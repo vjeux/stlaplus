@@ -85,7 +85,7 @@ public final class Compare {
         if (details) System.out.printf("%8.2f %8.2f %s%n", j.seconds, p.seconds, c.name);
         if (diff.isEmpty() && c.junit && !j.text.contains("passed ") && !j.text.contains("FAILED ")) idle.incrementAndGet();
         if (diff.isEmpty()) { same.incrementAndGet(); Files.deleteIfExists(f); } else { other.incrementAndGet(); bad.add(c.name); Files.writeString(f, diff); }
-      } catch (Exception e) { bad.add(c.name + ": " + e); e.printStackTrace(); }
+      } catch (Throwable e) { bad.add(c.name + ": " + e); e.printStackTrace(); } // also when a file is too large for the memory
     }));
     for (Future<?> f : all) f.get();
     x.shutdown();
@@ -285,7 +285,9 @@ public final class Compare {
       {"\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?", "TIME"},
       {"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \\d\\d \\d\\d:\\d\\d:\\d\\d [A-Z]+ \\d{4}", "DATE"},
       {"Finished in [0-9hmins ]+ at", "Finished in N at"},
+      {"(?m)^@!@!@STARTMSG 2200:0 @!@!@\\n(?:Progress\\(.*\\n)?@!@!@ENDMSG 2200 @!@!@\\n", ""}, // progress with -tool
       {"(?m)^Progress\\(.*\\n", ""},
+      {"(_Possible\\w*?_)\\d{13}\\b", "$1N"}, // names of modules that TLC makes
       {"\\([\\d,]+ s/min\\)", "(N s/min)"},
       {"\\([\\d,]+ ds/min\\)", "(N ds/min)"},
       {"_TTrace_\\d+", "_TTrace_N"},

@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+// Stands between Blood and Clang. Blood's WebAssembly programs have one thread; the changes here give them real ones: the
+// instructions for threads, plain loads and stores where the order does not matter (WebAssembly has no other cheap ones), and
+// the allocator in allocator.ll.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = fileURLToPath(import.meta.url), allocator = readFileSync(join(dirname(here), 'allocator.ll'), 'utf8');
+
+const ALLOCATOR = {
+  alloc: 'define private noalias ptr @__blood_wasm_alloc(i32 %size, i32 %align) #0 {',
+  free: 'define private void @__blood_wasm_free(ptr %p) #0 {',
+  realloc: 'define hidden ptr @realloc(ptr %p, i32 %bytes) #0 {',
+  calloc: 'define hidden ptr @calloc(i32 %count, i32 %size) #0 {',
+};
+
+function threads(s) {
+  s = s.replaceAll('"target-features"="+simd128', '"target-features"="+atomics,+simd128');
+  s = s.replace(/\bload atomic (i\d+|ptr), (ptr [^\n]*?) monotonic, align/g, 'load volatile $1, $2, align').replace(/\bstore atomic (i\d+|ptr) ([^\n]*?) monotonic, align/g, 'store volatile $1 $2, align');
+  if (!s.includes(ALLOCATOR.alloc)) return s;
+  for (const [name, d] of Object.entries(ALLOCATOR)) {
+    if (!s.includes(d)) throw new Error('This is not the allocator of Blood 0.0.19: ' + d);
+    s = s.replace(d, d.replace(/@\w+/, '@stla_inner_' + name).replace('define hidden', 'define private'));
+  }
+  return s + allocator;
+}
+
+const args = process.argv.slice(2);
+if (args.includes('-c')) {
+  for (let i = 0; i < args.length; i++) {
+    if (!args[i].endsWith('.ll')) continue;
+    const to = args[i].slice(0, -3) + '.threads.ll';
+    writeFileSync(to, threads(readFileSync(args[i], 'utf8')));
+    args[i] = to;
+  }
+  args.unshift('-matomics');
+}
+const clang = process.env.STLA_CLANG || '/usr/bin/clang';
+if (args.includes('--version')) {
+  // Blood keeps what it compiled as long as this text is the same, so it has to say what the changes are.
+  const r = spawnSync(clang, args, { encoding: 'utf8' }), id = createHash('sha256').update(readFileSync(here)).update(allocator).digest('hex').slice(0, 16);
+  process.stdout.write(r.stdout.replace('\n', ` threads ${id}\n`));
+  process.exit(r.status ?? 1);
+}
+process.exit(spawnSync(clang, args, { stdio: 'inherit' }).status ?? 1);

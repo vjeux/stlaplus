@@ -1,26 +1,47 @@
 package java.io;
 
+import java.util.Arrays;
+
+/** The pieces that go to the writer below are the same as in Java. Files that are open twice depend on it. */
 public class BufferedWriter extends Writer {
   private Writer out;
-  private final char[] c;
+  private char[] c;      // grows up to `max`
+  private final int max;
   private int n;
   public BufferedWriter(Writer out) { this(out, 8192); }
-  public BufferedWriter(Writer out, int size) { super(out); if (size <= 0) throw new IllegalArgumentException("Buffer size <= 0"); this.out = out; c = new char[size]; }
+  public BufferedWriter(Writer out, int size) { super(out); if (size <= 0) throw new IllegalArgumentException("Buffer size <= 0"); this.out = out; max = size; c = new char[Math.min(size, 512)]; }
   private void open() throws IOException { if (out == null) throw new IOException("Stream closed"); }
-  private void push() throws IOException { open(); if (n > 0) { out.write(c, 0, n); n = 0; } }
-  public void write(int v) throws IOException { synchronized (lock) { open(); if (n >= c.length) push(); c[n++] = (char) v; } }
-  public void write(char[] d, int off, int k) throws IOException {
+  private void room(int k) { if (k > c.length) c = Arrays.copyOf(c, Math.min(max, Math.max(k, 2 * c.length))); }
+  void flushBuffer() throws IOException { synchronized (lock) { open(); if (n > 0) { int k = n; n = 0; out.write(c, 0, k); } } }
+  @Override public void write(int v) throws IOException { synchronized (lock) { open(); if (n >= max) flushBuffer(); room(n + 1); c[n++] = (char) v; } }
+  @Override public void write(char[] d, int off, int k) throws IOException {
     synchronized (lock) {
       open();
       InputStream.check(off, k, d.length);
-      if (k >= c.length) { push(); out.write(d, off, k); return; }
-      if (k > c.length - n) push();
-      System.arraycopy(d, off, c, n, k);
-      n += k;
+      if (k >= max) { flushBuffer(); out.write(d, off, k); return; }
+      while (k > 0) {
+        int m = Math.min(max - n, k);
+        room(n + m);
+        System.arraycopy(d, off, c, n, m);
+        off += m; k -= m; n += m;
+        if (n >= max) flushBuffer();
+      }
     }
   }
-  public void write(String s, int off, int k) throws IOException { char[] d = new char[Math.max(k, 0)]; if (k > 0) s.getChars(off, off + k, d, 0); write(d, 0, d.length); }
-  public void newLine() throws IOException { write("\n"); }
-  public void flush() throws IOException { synchronized (lock) { push(); out.flush(); } }
-  public void close() throws IOException { synchronized (lock) { if (out == null) return; try { push(); } finally { Writer w = out; out = null; w.close(); } } }
+  /** Long strings go through the buffer, long arrays do not. */
+  @Override public void write(String s, int off, int k) throws IOException {
+    synchronized (lock) {
+      open();
+      while (k > 0) {
+        int m = Math.min(max - n, k);
+        room(n + m);
+        s.getChars(off, off + m, c, n);
+        off += m; k -= m; n += m;
+        if (n >= max) flushBuffer();
+      }
+    }
+  }
+  public void newLine() throws IOException { write(System.lineSeparator()); }
+  @Override public void flush() throws IOException { synchronized (lock) { flushBuffer(); out.flush(); } }
+  @Override public void close() throws IOException { synchronized (lock) { if (out == null) return; Writer w = out; try { flushBuffer(); } finally { out = null; w.close(); } } }
 }

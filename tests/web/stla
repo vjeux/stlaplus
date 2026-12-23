@@ -1,0 +1,27 @@
+#!/usr/bin/env -S node --experimental-wasm-jspi --no-warnings
+// The WebAssembly program, used like the native one: `tests/compare` takes it for `--port`. STLA_WASM names the program, STLA_TURNS=1
+// lets the threads take turns, and STLA_STACK is the stack of each worker in megabytes.
+import { readFileSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { Worker } from 'node:worker_threads';
+import { start, MOST } from '../../web/stla.mjs';
+
+const given = process.argv.slice(2), args = [];
+let heapMb = 1024, i = 0;
+for (; i < given.length && given[i].startsWith('-'); i++) {
+  const m = /^-Xmx(\d+)([mg])$/i.exec(given[i]);
+  if (m) heapMb = Math.min(MOST, Number(m[1]) * (/g/i.test(m[2]) ? 1024 : 1));
+  else if (given[i] === '-cp') args.push('-Djava.class.path=' + given[++i]);
+  else if (!given[i].startsWith('-X')) args.push(given[i]);
+}
+args.push(...given.slice(i));
+const spawn = () => {
+  const w = new Worker(new URL('../../web/worker.mjs', import.meta.url), { resourceLimits: { stackSizeMb: Number(process.env.STLA_STACK || 4) } });
+  w.on('message', data => w.onmessage({ data }));
+  w.on('error', e => w.onerror(e));
+  return w;
+};
+const module = new WebAssembly.Module(readFileSync(process.env.STLA_WASM || new URL('../../out/web/stla.wasm', import.meta.url)));
+const r = await start({ module, args, heapMb, spawn, threads: !process.env.STLA_TURNS, processors: availableParallelism(), host: new URL('files.mjs', import.meta.url).href }).done;
+if (r.error) console.error(r.error);
+process.exit(r.code);

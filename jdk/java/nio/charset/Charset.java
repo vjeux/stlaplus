@@ -31,14 +31,47 @@ public final class Charset implements Comparable<Charset> {
   /** The last character that it has. */
   int last() { return kind == 1 ? 255 : kind == 2 ? 127 : 0xffff; }
 
+  public boolean latin1() { return kind == 1; }
+  /** The most bytes that one character takes. */
+  public int most() { return kind == 0 ? 3 : kind <= 2 ? 1 : kind == 5 ? 4 : 2; }
+  /**
+   * Encodes characters until the end, or until the next one does not fit. `at[0]` is the place in `b`, and `at[1]` says whether
+   * something was written before. Returns the number of characters. A high surrogate at the end remains, unless this is `last`.
+   */
+  public int encode(char[] c, int from, int to, byte[] b, int[] at, boolean last) {
+    int i = from, n = at[0], end = b.length;
+    if (kind == 5 && at[1] == 0 && from < to) { if (end - n < 2) return 0; b[n++] = (byte) 0xfe; b[n++] = (byte) 0xff; }
+    at[1] = 1;
+    while (i < to) {
+      if (kind == 1 && n == end) break;
+      int x = c[i], k = 1;
+      if (x < 0x80 && kind < 3) { if (n == end) break; b[n++] = (byte) x; i++; continue; }
+      boolean bad = false;
+      if (x >= 0xd800 && x < 0xe000) {
+        if (x >= 0xdc00) bad = true;
+        else if (i + 1 == to) { if (!last) break; bad = true; }
+        else if (Character.isLowSurrogate(c[i + 1])) { x = Character.toCodePoint(c[i], c[i + 1]); k = 2; }
+        else bad = true;
+      }
+      if (kind >= 3) {
+        if (end - n < 2 * k) break;
+        for (int j = 0; j < k; j++) { int y = bad ? 0xfffd : c[i + j]; b[n++] = (byte) (kind == 4 ? y : y >> 8); b[n++] = (byte) (kind == 4 ? y >> 8 : y); }
+      } else if (bad || kind > 0 && x >= (kind == 1 ? 256 : 128)) { if (n == end) break; b[n++] = '?'; }
+      else if (kind > 0) { if (n == end) break; b[n++] = (byte) x; }
+      else if (x < 0x800) { if (end - n < 2) break; b[n++] = (byte) (0xc0 | x >> 6); b[n++] = (byte) (0x80 | x & 63); }
+      else if (x < 0x10000) { if (end - n < 3) break; b[n++] = (byte) (0xe0 | x >> 12); b[n++] = (byte) (0x80 | x >> 6 & 63); b[n++] = (byte) (0x80 | x & 63); }
+      else { if (end - n < 4) break; b[n++] = (byte) (0xf0 | x >> 18); b[n++] = (byte) (0x80 | x >> 12 & 63); b[n++] = (byte) (0x80 | x >> 6 & 63); b[n++] = (byte) (0x80 | x & 63); }
+      i += k;
+    }
+    at[0] = n;
+    return i - from;
+  }
   public byte[] encode(char[] v, int off, int n) {
     if (kind == 0) return new String(v, off, n).getBytes();
-    if (kind <= 2) { byte[] b = new byte[n]; int max = kind == 1 ? 256 : 128; for (int i = 0; i < n; i++) b[i] = v[off + i] < max ? (byte) v[off + i] : (byte) '?'; return b; }
-    int at = kind == 5 ? 2 : 0;
-    byte[] b = new byte[2 * n + at];
-    if (at > 0) { b[0] = (byte) 0xfe; b[1] = (byte) 0xff; }
-    for (int i = 0; i < n; i++) { char c = v[off + i]; b[at++] = (byte) (kind == 4 ? c : c >> 8); b[at++] = (byte) (kind == 4 ? c >> 8 : c); }
-    return b;
+    byte[] b = new byte[(kind <= 2 ? 1 : 2) * n + (kind == 5 && n > 0 ? 2 : 0)];
+    int[] at = new int[2];
+    encode(v, off, off + n, b, at, true);
+    return at[0] == b.length ? b : java.util.Arrays.copyOf(b, at[0]);
   }
   public char[] decode(byte[] b, int off, int n) {
     if (kind == 0) return new String(b, off, n).toCharArray();

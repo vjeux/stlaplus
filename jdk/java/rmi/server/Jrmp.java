@@ -226,62 +226,65 @@ public final class Jrmp {
     final Remote stub;
     final Map<Long, Method> methods = new HashMap<>();
     final Dispatcher special;
+    final Listener on;
     /** Who holds the object, and until when. */
     final Map<VMID, Long> holders = new HashMap<>();
     int calls;
-    Target(Remote o, Ref r, Remote s, Dispatcher d) { object = o; ref = r; stub = s; special = d; }
+    Target(Remote o, Ref r, Remote s, Dispatcher d, Listener l) { object = o; ref = r; stub = s; special = d; on = l; }
   }
   /** Answers calls with a number instead of a method. Returns what sends the result. */
   public interface Dispatcher { Send call(int op, ObjectInput i) throws Exception; }
 
-  /** Objects that others can call, and the one that everybody has, for leases. */
-  private static final Map<ObjID, Target> TARGETS = new HashMap<>();
-  private static final Target LEASES = new Target(null, new Ref(new Endpoint("", 0), new ObjID(ObjID.DGC_ID)), null, Jrmp::collector);
+  // Each port has a table of the objects that others can call there. This lock guards all of them.
+  private static final Object LOCK = new Object();
+  /** What every port has, for leases. */
+  private static final Target LEASES = new Target(null, new Ref(new Endpoint("", 0), new ObjID(ObjID.DGC_ID)), null, Jrmp::collector, null);
   private static final Map<Object, Target> OBJECTS = new IdentityHashMap<>();
   private static final Map<Integer, Listener> LISTENERS = new HashMap<>();
+  /** The program runs as long as somebody can call one of its objects. Registries do not count. */
+  private static int reasons;
   private static Thread keeper;
 
-  static Remote stub(Remote r) { synchronized (TARGETS) { Target t = OBJECTS.get(r); return t == null ? null : t.stub; } }
+  static Remote stub(Remote r) { synchronized (LOCK) { Target t = OBJECTS.get(r); return t == null ? null : t.stub; } }
 
   static Remote export(Remote o, int port) throws RemoteException {
-    synchronized (TARGETS) {
-      if (OBJECTS.containsKey(o)) throw new ExportException("object already exported");
-      Set<Class<?>> ifs = new LinkedHashSet<>();
-      Map<Long, Method> ms = new HashMap<>();
-      for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) for (Class<?> i : c.getInterfaces()) if (Remote.class.isAssignableFrom(i)) ifs.add(i);
-      for (Class<?> i : ifs) methods(i, ms);
-      Ref r = new Ref(new Endpoint(host(), listen(port).port), new ObjID());
+    Set<Class<?>> ifs = new LinkedHashSet<>();
+    Map<Long, Method> ms = new HashMap<>();
+    for (Class<?> c = o.getClass(); c != null; c = c.getSuperclass()) for (Class<?> i : c.getInterfaces()) if (Remote.class.isAssignableFrom(i)) ifs.add(i);
+    for (Class<?> i : ifs) methods(i, ms);
+    synchronized (LOCK) {
+      Listener l = listen(port);
+      Ref r = new Ref(new Endpoint(host(), l.port), new ObjID());
       Remote s = (Remote) java.lang.reflect.Proxy.newProxyInstance(o.getClass().getClassLoader(), ifs.toArray(new Class<?>[0]), new RemoteObjectInvocationHandler(r));
-      Target t = new Target(o, r, s, null);
+      Target t = new Target(o, r, s, null, l);
       t.methods.putAll(ms);
       add(t);
       return s;
     }
   }
   private static void methods(Class<?> i, Map<Long, Method> out) { for (Method m : i.getDeclaredMethods()) if (!Modifier.isStatic(m.getModifiers())) out.put(hash(m), m); for (Class<?> j : i.getInterfaces()) if (Remote.class.isAssignableFrom(j)) methods(j, out); }
-  /** An object with a number that everybody knows. */
-  public static void export(Remote o, ObjID id, int port, Dispatcher d) throws RemoteException {
-    synchronized (TARGETS) {
-      if (TARGETS.containsKey(id)) throw new ExportException("internal error: ObjID already in use");
-      add(new Target(o, new Ref(new Endpoint(host(), listen(port).port), id), null, d));
-    }
-  }
-  private static void add(Target t) {
-    TARGETS.put(t.ref.id, t);
+  /** An object with a number that everybody knows: a registry. */
+  public static void export(Remote o, ObjID id, int port, Dispatcher d) throws RemoteException { synchronized (LOCK) { Listener l = listen(port); add(new Target(o, new Ref(new Endpoint(host(), l.port), id), null, d, l)); } }
+  private static void add(Target t) throws ExportException {
+    try {
+      if (t.on.targets.containsKey(t.ref.id)) throw new ExportException("internal error: ObjID already in use");
+      if (OBJECTS.containsKey(t.object)) throw new ExportException("object already exported");
+    } catch (ExportException e) { t.on.closeIfIdle(); throw e; }
+    t.on.targets.put(t.ref.id, t);
     OBJECTS.put(t.object, t);
-    // The program runs as long as somebody can call one of its objects.
-    if (keeper == null || !keeper.isAlive()) { keeper = new Thread(Jrmp::keep, "RMI Reaper"); keeper.start(); }
+    if (t.special == null && reasons++ == 0) { keeper = new Thread(Jrmp::keep, "RMI Reaper"); keeper.start(); }
   }
-  private static void keep() { synchronized (TARGETS) { while (!TARGETS.isEmpty()) try { TARGETS.wait(); } catch (InterruptedException e) { return; } keeper = null; } }
+  private static void keep() { synchronized (LOCK) { while (reasons > 0 && Thread.currentThread() == keeper) try { LOCK.wait(); } catch (InterruptedException e) { return; } } }
 
   static boolean unexport(Remote o, boolean force) throws NoSuchObjectException {
-    synchronized (TARGETS) {
+    synchronized (LOCK) {
       Target t = OBJECTS.get(o);
       if (t == null) throw new NoSuchObjectException("object not exported");
       if (!force && t.calls > 0) return false;
       OBJECTS.remove(o);
-      TARGETS.remove(t.ref.id);
-      if (TARGETS.isEmpty()) TARGETS.notifyAll();
+      t.on.targets.remove(t.ref.id);
+      t.on.closeIfIdle();
+      if (t.special == null && --reasons == 0) LOCK.notifyAll();
       return true;
     }
   }
@@ -291,19 +294,23 @@ public final class Jrmp {
   /** The address of the caller while a call of it runs. */
   static final ThreadLocal<String> CLIENT = new ThreadLocal<>();
 
-  private static final class Listener {
+  static final class Listener {
+    final Map<ObjID, Target> targets = new HashMap<>();
     final ServerSocket s;
-    final int port;
+    final int asked, port;
     Listener(int p) throws RemoteException {
+      asked = p;
       try { s = new ServerSocket(p); } catch (IOException e) { throw new ExportException(e instanceof BindException ? "Port already in use: " + p : "Listen failed on port: " + p, e); }
       port = s.getLocalPort();
     }
+    /** A certain port is free again when it has no objects any more. */
+    void closeIfIdle() { if (asked != 0 && targets.isEmpty()) { LISTENERS.remove(asked); try { s.close(); } catch (IOException e) { } } }
     void run() {
       while (true) {
         Socket c;
         try { c = s.accept(); } catch (IOException e) { if (s.isClosed()) return; try { Thread.sleep(100); } catch (InterruptedException x) { return; } continue; }
         String from = c.getInetAddress().getHostAddress();
-        daemon(() -> { CLIENT.set(from); try { serve(c); } catch (IOException e) { } finally { try { c.close(); } catch (IOException e) { } } }, "RMI TCP Connection-" + from);
+        daemon(() -> { CLIENT.set(from); try { serve(c, this); } catch (IOException e) { } finally { try { c.close(); } catch (IOException e) { } } }, "RMI TCP Connection-" + from);
       }
     }
   }
@@ -314,12 +321,11 @@ public final class Jrmp {
     if (l != null) return l;
     Listener n = new Listener(port);
     LISTENERS.put(port, n);
-    LISTENERS.put(n.port, n);
     daemon(n::run, "RMI TCP Accept-" + port);
     return n;
   }
 
-  private static void serve(Socket s) throws IOException {
+  private static void serve(Socket s, Listener on) throws IOException {
     BufferedInputStream in = new BufferedInputStream(s.getInputStream());
     BufferedOutputStream out = new BufferedOutputStream(s.getOutputStream());
     DataInputStream i = new DataInputStream(in);
@@ -337,22 +343,23 @@ public final class Jrmp {
     while (true) {
       int t = in.read();
       if (t < 0) return;
-      if (t == CALL) { answer(in, out); if (kind == SINGLE) return; }
+      if (t == CALL) { answer(in, out, on); if (kind == SINGLE) return; }
       else if (t == PING) { o.writeByte(PING_ACK); o.flush(); }
       else if (t == DGC_ACK) UID.read(i);
       else return;
     }
   }
 
-  private static void answer(InputStream in, OutputStream out) throws IOException {
+  private static void answer(InputStream in, OutputStream out, Listener on) throws IOException {
     In i = new In(in);
     ObjID id = ObjID.read(i);
     Target t;
-    synchronized (TARGETS) { t = id.equals(LEASES.ref.id) ? LEASES : TARGETS.get(id); if (t != null) t.calls++; }
+    synchronized (LOCK) { t = id.equals(LEASES.ref.id) ? LEASES : on.targets.get(id); if (t != null) t.calls++; }
+    // Arguments that remain on the connection end it, as they are no message.
+    if (t == null) { i.skipBytes(i.available()); reply(out, EXCEPTIONAL, new NoSuchObjectException("no such object in table"), null); return; }
     Send result = null;
     Throwable failure = null;
     try {
-      if (t == null) throw new NoSuchObjectException("no such object in table");
       int op = i.readInt();
       if (t.special != null) result = t.special.call(op, i);
       else {
@@ -375,7 +382,7 @@ public final class Jrmp {
         // Nothing of the call can be left on the connection.
         reply(out, EXCEPTIONAL, failure, null);
       } else reply(out, NORMAL, null, result);
-    } finally { if (t != null) synchronized (TARGETS) { t.calls--; } }
+    } finally { synchronized (LOCK) { t.calls--; } }
   }
   /** A result that cannot be written ends with the exception inside of the stream, and with it ends the connection. */
   private static void reply(OutputStream out, int kind, Throwable e, Send result) throws IOException {
@@ -431,7 +438,7 @@ public final class Jrmp {
     holders(ids, who, System.currentTimeMillis() + time);
     return o -> o.writeObject(new Lease(who, time));
   }
-  private static void holders(ObjID[] ids, VMID who, long until) { synchronized (TARGETS) { for (ObjID id : ids) { Target t = TARGETS.get(id); if (t != null) if (until == 0) t.holders.remove(who); else t.holders.put(who, until); } } }
+  private static void holders(ObjID[] ids, VMID who, long until) { synchronized (LOCK) { for (ObjID id : ids) for (Listener l : LISTENERS.values()) { Target t = l.targets.get(id); if (t != null) if (until == 0) t.holders.remove(who); else t.holders.put(who, until); } } }
 
   // ---------------------------------------------------------------- the registry
 

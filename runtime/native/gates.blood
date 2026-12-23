@@ -1,0 +1,51 @@
+namespace stla
+
+// How threads wait and where they run, with the threads of the operating system. The version for browsers has a file of its own
+// in place of this one: web/runtime/gates.blood.
+
+/// Gates count how often they may be passed. New threads stand in `fresh` until the starter takes them.
+pub struct Gates { pub all: Vec<std.sync.Semaphore>, pub fresh: Vec<std.sync.Atomic<u32>> }
+pub fn Gates.new(n: u64) -> Gates { Gates { all: Vec.from_fn(n) { i => std.sync.Semaphore.new(0) }, fresh: Vec.zeroed_atomic_u32(THREADS.to_u64()) } }
+pub fn VM.release(vm: VM, g: u32) needs { Os } { vm.park.gates.all[g].release(1) }
+/// Waits until the gate opens. False if the time was over before; 0 is no limit.
+pub fn VM.acquire(vm: VM, g: u32, nanos: i64) -> bool needs { Os } {
+    let s: view std.sync.Semaphore = vm.park.gates.all[g]
+    if nanos == 0 { s.acquire(1); return true }
+    s.acquire_timeout(1, std.time.Duration { ns: nanos })
+}
+
+/// The address of something on the native stack.
+pub fn here() -> u64 needs { Os } { let b: [u8; 1] = [0]; Os.find(b, 0, 1) }
+/// Native stack that a thread may use: tasks get 8 MiB.
+pub const NATIVE_STACK: u64 = 7000000
+/// Lowest address that the native stack of a new thread may reach.
+@overflow(wrap) pub fn lowest() -> u64 needs { Os } { here() - NATIVE_STACK }
+
+/// Whether there is room for more calls: `here` says that already.
+@inline(always) pub fn Th.room(th: Th) -> bool needs { Os } { true }
+/// How often a thread looks at the end of its stacks: after 2 to the power of this words of the shadow stack.
+pub const LOOK: u32 = 10
+
+/// Lets a thread run. Its place in the table is filled in.
+@overflow(wrap) pub fn VM.fork(vm: VM, id: u32) needs { Os } {
+    let i = vm.add(G_FRESH_IN, 1) % THREADS
+    seqSet(vm.park.gates.fresh, i, id)
+    vm.release(GATE_START)
+}
+/// Starts threads: only code inside of a `scope` can do that.
+pub fn starter(vm: VM) needs { std.tasks.Tasks, Os } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let i: u32 = 0
+        loop {
+            let _ = vm.acquire(GATE_START, 0)
+            let id: u32 = 0
+            while id == 0 { id = seqAt(vm.park.gates.fresh, i % THREADS) }
+            if id == THREADS { break }
+            seqSet(vm.park.gates.fresh, i % THREADS, 0)
+            i += 1
+            tasks.push_linear(fork { threadMain(id, vm) })
+        }
+        tasks.drain_with() { move t => t.join_ok() }
+    }
+}

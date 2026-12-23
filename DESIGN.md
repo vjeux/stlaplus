@@ -29,7 +29,7 @@ Two of the files have no Blood counterpart because they have no code: `util/Byte
 
 ## Threads
 
-Each Java thread is a thread of the system. Monitors, `wait` and `notify` live in the word before each object and in 64 wait queues (`runtime/thread.blood`). Loops that wait for other threads ask the collector now and then whether it wants them to stop.
+Each Java thread is a thread of the system, or a worker of the page in a browser. What differs is in `runtime/native/` and `web/runtime/`. Monitors, `wait` and `notify` live in the word before each object and in 64 wait queues (`runtime/thread.blood`). Loops that wait for other threads ask the collector now and then whether it wants them to stop.
 
 ## Classes of users
 

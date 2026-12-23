@@ -2,6 +2,7 @@ namespace stla
 
 // Translated from java/io/BufferedWriter.java
 
+// The pieces that go to the writer below are the same as in Java. Files that are open twice depend on it.
 // class java.io.BufferedWriter extends java.io.Writer
 @derive(Copy, Eq) pub struct BufferedWriter { pub r: u32 }
 pub const BufferedWriter.null: BufferedWriter = BufferedWriter { r: 0 }
@@ -13,16 +14,19 @@ pub const BufferedWriter.null: BufferedWriter = BufferedWriter { r: 0 }
 @inline(always) pub fn BufferedWriter.out_set(this: BufferedWriter, v: Writer, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) pub fn BufferedWriter.c_(this: BufferedWriter, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); CharArr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
 @inline(always) pub fn BufferedWriter.c_set(this: BufferedWriter, v: CharArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
-@inline(always) @overflow(wrap) pub fn BufferedWriter.n_(this: BufferedWriter, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn BufferedWriter.n_set(this: BufferedWriter, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn BufferedWriter.max_(this: BufferedWriter, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn BufferedWriter.max_set(this: BufferedWriter, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn BufferedWriter.n_(this: BufferedWriter, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn BufferedWriter.n_set(this: BufferedWriter, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
+// grows up to `max`
 @inline(always) pub fn BufferedWriter.init_Writer(this: BufferedWriter, out: Writer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     BufferedWriter.init_Writer_int(this, out, 8192, vm, mut th)?
     return ()
 }
 pub fn BufferedWriter.new_Writer(a0: Writer, vm: VM, mut th: Th) -> BufferedWriter needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = BufferedWriter { r: alloc(C_BufferedWriter, 5, vm, mut th)? }.keep(sf, vm)
+    let this = BufferedWriter { r: alloc(C_BufferedWriter, 6, vm, mut th)? }.keep(sf, vm)
     this.init_Writer(a0, vm, mut th)?
     return leave(this, sf, mut th)
 }
@@ -34,12 +38,13 @@ pub fn BufferedWriter.init_Writer_int(this: BufferedWriter, out: Writer, size: i
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Buffer_size_0, vm, mut th)? }).r)
     }
     this.out_set(out, vm)
-    this.c_set(CharArr.new(size, vm, mut th)?, vm)
+    this.max_set(size, vm)
+    this.c_set(CharArr.new(Math.min_int_int(size, 512), vm, mut th)?, vm)
     th.sp = sf; return ()
 }
 pub fn BufferedWriter.new_Writer_int(a0: Writer, a1: i32, vm: VM, mut th: Th) -> BufferedWriter needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = BufferedWriter { r: alloc(C_BufferedWriter, 5, vm, mut th)? }.keep(sf, vm)
+    let this = BufferedWriter { r: alloc(C_BufferedWriter, 6, vm, mut th)? }.keep(sf, vm)
     this.init_Writer_int(a0, a1, vm, mut th)?
     return leave(this, sf, mut th)
 }
@@ -51,13 +56,35 @@ pub fn BufferedWriter.new_Writer_int(a0: Writer, a1: i32, vm: VM, mut th: Th) ->
     return ()
 }
 
-pub fn BufferedWriter.push(this: BufferedWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@overflow(wrap)
+pub fn BufferedWriter.room(this: BufferedWriter, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    BufferedWriter.open(this, vm, mut th)?
-    if this.n_(vm) > 0 {
-        Writer.write_chars_int_int_v(this.out_(vm).keep(sf, vm), this.c_(vm), 0, this.n_(vm), vm, mut th)?
-        this.n_set(0, vm)
+    if k > this.c_(vm).len(vm)? {
+        this.c_set(Arrays.copyOf_chars_int(this.c_(vm).keep(sf, vm), Math.min_int_int(this.max_(vm), Math.max_int_int(k, 2 * this.c_(vm).len(vm)?)), vm, mut th)?, vm)
     }
+    th.sp = sf; return ()
+}
+
+pub fn BufferedWriter.flushBuffer(this: BufferedWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let mm1: Object = Writer { r: this.r }.lock_(vm).keep(sf, vm)
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            BufferedWriter.open(this, vm, mut th)?
+            if this.n_(vm) > 0 {
+                let k: i32 = this.n_(vm)
+                this.n_set(0, vm)
+                Writer.write_chars_int_int_v(this.out_(vm).keep(sf + 2, vm), this.c_(vm).keep(sf + 1, vm), 0, k, vm, mut th)?
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 3
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
     th.sp = sf; return ()
 }
 
@@ -69,9 +96,10 @@ pub fn BufferedWriter.write_int(this: BufferedWriter, v: i32, vm: VM, mut th: Th
     try {
         {
             BufferedWriter.open(this, vm, mut th)?
-            if this.n_(vm) >= this.c_(vm).len(vm)? {
-                BufferedWriter.push(this, vm, mut th)?
+            if this.n_(vm) >= this.max_(vm) {
+                BufferedWriter.flushBuffer(this, vm, mut th)?
             }
+            BufferedWriter.room(this, this.n_(vm) + 1, vm, mut th)?
             this.c_(vm).set({ let t1: i32 = this.n_(vm); this.n_set(t1 + 1, vm); t1 }, v.to_u16(), vm)?
         }
     } catch { ee3 => {
@@ -87,6 +115,8 @@ pub fn BufferedWriter.write_int(this: BufferedWriter, v: i32, vm: VM, mut th: Th
 @overflow(wrap)
 pub fn BufferedWriter.write_chars_int_int(this: BufferedWriter, d: CharArr, off: i32, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
+    let off: i32 = off
+    let k: i32 = k
     let mm1: Object = Writer { r: this.r }.lock_(vm).keep(sf, vm)
     mm1.enter(vm, mut th)?
     let ff2: bool = false
@@ -94,18 +124,24 @@ pub fn BufferedWriter.write_chars_int_int(this: BufferedWriter, d: CharArr, off:
         {
             BufferedWriter.open(this, vm, mut th)?
             InputStream.check(off, k, d.len(vm)?, vm, mut th)?
-            if k >= this.c_(vm).len(vm)? {
-                BufferedWriter.push(this, vm, mut th)?
+            if k >= this.max_(vm) {
+                BufferedWriter.flushBuffer(this, vm, mut th)?
                 Writer.write_chars_int_int_v(this.out_(vm).keep(sf + 1, vm), d, off, k, vm, mut th)?
                 ff2 = true
                 mm1.exit(vm, mut th)
                 th.sp = sf; return ()
             }
-            if k > (this.c_(vm).len(vm)? - this.n_(vm)) {
-                BufferedWriter.push(this, vm, mut th)?
+            while k > 0 {
+                let m: i32 = Math.min_int_int(this.max_(vm) - this.n_(vm), k)
+                BufferedWriter.room(this, this.n_(vm) + m, vm, mut th)?
+                System.arraycopy(Object { r: d.r }, off, Object { r: this.c_(vm).r }.keep(sf + 1, vm), this.n_(vm), m, System.on(vm, mut th)?, mut th)?
+                off = off + m
+                k = k - m
+                this.n_set(this.n_(vm) + m, vm)
+                if this.n_(vm) >= this.max_(vm) {
+                    BufferedWriter.flushBuffer(this, vm, mut th)?
+                }
             }
-            System.arraycopy(Object { r: d.r }, off, Object { r: this.c_(vm).r }, this.n_(vm), k, System.on(vm, mut th)?, mut th)?
-            this.n_set(this.n_(vm) + k, vm)
         }
     } catch { ee3 => {
         if ff2 { fail ee3 }
@@ -118,20 +154,43 @@ pub fn BufferedWriter.write_chars_int_int(this: BufferedWriter, d: CharArr, off:
     th.sp = sf; return ()
 }
 
+/// Long strings go through the buffer, long arrays do not.
 @overflow(wrap)
 pub fn BufferedWriter.write_Str_int_int(this: BufferedWriter, s: Str, off: i32, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let d: CharArr = CharArr.new(Math.max_int_int(k, 0), vm, mut th)?.keep(sf, vm)
-    if k > 0 {
-        Str.getChars(s.nn()?, off, off + k, d, 0, vm, mut th)?
-    }
-    BufferedWriter.write_chars_int_int_v(this, d, 0, d.len(vm)?, vm, mut th)?
+    let sf = th.enter(2, vm)?
+    let off: i32 = off
+    let k: i32 = k
+    let mm1: Object = Writer { r: this.r }.lock_(vm).keep(sf, vm)
+    mm1.enter(vm, mut th)?
+    try {
+        {
+            BufferedWriter.open(this, vm, mut th)?
+            while k > 0 {
+                let m: i32 = Math.min_int_int(this.max_(vm) - this.n_(vm), k)
+                BufferedWriter.room(this, this.n_(vm) + m, vm, mut th)?
+                Str.getChars(s.nn()?, off, off + m, this.c_(vm).keep(sf + 1, vm), this.n_(vm), vm, mut th)?
+                off = off + m
+                k = k - m
+                this.n_set(this.n_(vm) + m, vm)
+                if this.n_(vm) >= this.max_(vm) {
+                    BufferedWriter.flushBuffer(this, vm, mut th)?
+                }
+            }
+        }
+    } catch { ee3 => {
+        th.sp = sf + 2
+        vm.st(sf + 1, ee3.ref())
+        mm1.exit(vm, mut th)
+        fail ee3
+    } }
+    mm1.exit(vm, mut th)
     th.sp = sf; return ()
 }
 
-@inline(always) pub fn BufferedWriter.newLine(this: BufferedWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Writer.write_Str_v(Writer { r: this.r }, S__2e2a, vm, mut th)?
-    return ()
+pub fn BufferedWriter.newLine(this: BufferedWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Writer.write_Str_v(Writer { r: this.r }, ({ let _ = System.on(vm, mut th)?; System.lineSeparator() }).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
 }
 
 pub fn BufferedWriter.flush(this: BufferedWriter, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -140,7 +199,7 @@ pub fn BufferedWriter.flush(this: BufferedWriter, vm: VM, mut th: Th) needs { Os
     mm1.enter(vm, mut th)?
     try {
         {
-            BufferedWriter.push(this, vm, mut th)?
+            BufferedWriter.flushBuffer(this, vm, mut th)?
             Writer.flush_v(this.out_(vm).keep(sf + 1, vm), vm, mut th)?
         }
     } catch { ee3 => {
@@ -165,24 +224,23 @@ pub fn BufferedWriter.close(this: BufferedWriter, vm: VM, mut th: Th) needs { Os
                 mm1.exit(vm, mut th)
                 th.sp = sf; return ()
             }
+            let w: Writer = this.out_(vm).keep(sf + 1, vm)
             try {
                 {
-                    BufferedWriter.push(this, vm, mut th)?
+                    BufferedWriter.flushBuffer(this, vm, mut th)?
                 }
             } catch { ee4 => {
                 th.sp = sf + 3
-                vm.st(sf + 1, ee4.ref())
+                vm.st(sf + 2, ee4.ref())
                 {
-                    let w: Writer = this.out_(vm)
                     this.out_set(Writer.null, vm)
-                    Writer.close_v(w.keep(sf + 2, vm), vm, mut th)?
+                    Writer.close_v(w, vm, mut th)?
                 }
                 fail ee4
             } }
             {
-                let w: Writer = this.out_(vm)
                 this.out_set(Writer.null, vm)
-                Writer.close_v(w.keep(sf + 1, vm), vm, mut th)?
+                Writer.close_v(w, vm, mut th)?
             }
         }
     } catch { ee5 => {

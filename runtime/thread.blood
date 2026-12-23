@@ -42,15 +42,13 @@ pub const M_WAITERS: u32 = 0x80000000
 
 pub struct Park {
     /// Each thread waits at its own gate. There are three more, see below.
-    pub gates: Vec<std.sync.Semaphore>
+    pub gates: Gates
     /// Threads that wait, in 64 queues by the object they wait for: first and last one, and a lock.
     pub heads: Vec<std.sync.Atomic<u32>>
     pub tails: Vec<std.sync.Atomic<u32>>
     pub locks: Vec<std.sync.Atomic<u32>>
     /// Monitors that one thread entered more than 31 times.
     pub deep: Vec<std.sync.Atomic<u32>>
-    /// New threads for the starter.
-    pub fresh: Vec<std.sync.Atomic<u32>>
 }
 /// Nobody ever opens this gate: for short waits.
 pub const GATE_NEVER: u32 = THREADS
@@ -60,19 +58,18 @@ pub const GATE_START: u32 = THREADS + 1
 pub const GATE_IDLE: u32 = THREADS + 2
 pub fn Park.new() -> Park {
     Park {
-        gates: Vec.from_fn((THREADS + 3).to_u64()) { i => std.sync.Semaphore.new(0) }
+        gates: Gates.new((THREADS + 3).to_u64())
         heads: Vec.zeroed_atomic_u32(64)
         tails: Vec.zeroed_atomic_u32(64)
         locks: Vec.zeroed_atomic_u32(1024)
         deep: Vec.zeroed_atomic_u32(512)
-        fresh: Vec.zeroed_atomic_u32(THREADS.to_u64())
     }
 }
 
 @inline(always) @overflow(wrap) pub fn VM.t(vm: VM, id: u32, k: u32) -> u32 { vm.ldv(THREAD_TABLE + id * T_WORDS + k) }
 @inline(always) @overflow(wrap) pub fn VM.setT(vm: VM, id: u32, k: u32, v: u32) { vm.stv(THREAD_TABLE + id * T_WORDS + k, v) }
 /// Waits for a moment.
-pub fn VM.nap(vm: VM, micros: i64) { let _ = vm.park.gates[GATE_NEVER].acquire_timeout(1, std.time.Duration { ns: micros * 1000 }) }
+pub fn VM.nap(vm: VM, micros: i64) needs { Os } { let _ = vm.acquire(GATE_NEVER, micros * 1000) }
 
 // ---------------------------------------------------------------- stopping for a collection
 
@@ -93,13 +90,11 @@ pub fn Th.inside(mut th: Th, vm: VM) needs { Os } {
 @inline(always) pub fn Th.poll(mut th: Th, vm: VM) needs { Os } { if vm.ld(G_STOP) != 0 { th.stopped(vm) } }
 @cold pub fn Th.stopped(mut th: Th, vm: VM) needs { Os } { th.outside(vm); th.inside(vm) }
 
-/// The rare part of entering a function: another thread wants to collect, or the stack grows by another 1024 words.
+/// The rare part of entering a function: another thread wants to collect, or the stack grew by some words.
 @cold @overflow(wrap) pub fn Th.check(mut th: Th, top: u32, vm: VM) needs { Os } fails { Ex } {
     if vm.ldv(G_STOP) != 0 { th.stopped(vm) }
-    if top > th.limit || here() < th.low { fail Ex { v: EX_STACK.to_u64() } }
+    if top > th.limit || here() < th.low || !th.room() { fail Ex { v: EX_STACK.to_u64() } }
 }
-/// About where the native stack is now: the address of a local variable.
-pub fn here() -> u64 needs { Os } { let b: [u8; 1] = [0]; Os.find(b, 0, 1) }
 
 // ---------------------------------------------------------------- waiting
 
@@ -136,7 +131,7 @@ fn VM.waiting(vm: VM, o: u32, why: u32, after: u32) -> u32 {
     while i != 0 && (vm.t(i, T_WAITS) != o || vm.t(i, T_WHY) != why) { i = vm.t(i, T_NEXT) }
     i
 }
-fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
+fn VM.open(vm: VM, id: u32) needs { Os } { vm.release(id) }
 
 // ---------------------------------------------------------------- monitors
 
@@ -165,7 +160,7 @@ fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
         vm.join(th.id, o, W_ENTER)
         vm.park.unlock(b)
         th.outside(vm)
-        vm.park.gates[th.id].acquire(1)
+        let _ = vm.acquire(th.id, 0)
         th.inside(vm)
         vm.setT(th.id, T_WAITS, 0)
         spins = 0
@@ -175,7 +170,7 @@ fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
     let h = vm.ld(this.r)
     if (h & (M_AGAIN | M_WAITERS)) != 0 || !vm.cas(this.r, h, h & ~M_ALL) { vm.exitSlow(this.r) }
 }
-@overflow(wrap) fn VM.exitSlow(vm: VM, o: u32) {
+@overflow(wrap) fn VM.exitSlow(vm: VM, o: u32) needs { Os } {
     loop {
         let h = vm.ldv(o)
         if (h & M_AGAIN) != 0 {
@@ -187,7 +182,7 @@ fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
     }
 }
 /// Gives a monitor up that others wait for, and wakes the first of them.
-@overflow(wrap) fn VM.leaveTo(vm: VM, o: u32) {
+@overflow(wrap) fn VM.leaveTo(vm: VM, o: u32) needs { Os } {
     let b = bucket(o)
     vm.park.lock(b)
     let w = vm.waiting(o, W_ENTER, 0)
@@ -225,7 +220,7 @@ pub fn Thread.holds(o: Object, vm: VM, mut th: Th) -> bool needs { Os } { vm.own
 pub fn Object.notify(this: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } { if !vm.owns(this.r, th) { fail notOwner(vm, mut th) }; let _ = vm.call(this.r) }
 pub fn Object.notifyAll(this: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } { if !vm.owns(this.r, th) { fail notOwner(vm, mut th) }; while vm.call(this.r) {} }
 /// Wakes the thread that waits longest for a notification. False if there is none.
-fn VM.call(vm: VM, o: u32) -> bool {
+fn VM.call(vm: VM, o: u32) -> bool needs { Os } {
     let b = bucket(o)
     if seqAt(vm.park.heads, b) == 0 { return false }
     vm.park.lock(b)
@@ -239,9 +234,7 @@ fn VM.call(vm: VM, o: u32) -> bool {
 /// Waits until this thread is called, stopped, or the time is over. Its queue entry has been made.
 @overflow(wrap) fn Th.sit(mut th: Th, o: u32, nanos: i64, vm: VM) needs { Os } {
     th.outside(vm)
-    let g: view std.sync.Semaphore = vm.park.gates[th.id]
-    let called = true
-    if nanos <= 0 { g.acquire(1) } else { called = g.acquire_timeout(1, std.time.Duration { ns: nanos }) }
+    let called = vm.acquire(th.id, if nanos <= 0 { 0 } else { nanos })
     if !called {
         let b = bucket(o)
         vm.park.lock(b)
@@ -249,7 +242,7 @@ fn VM.call(vm: VM, o: u32) -> bool {
         if why == W_NOTIFY || why == W_SLEEP { vm.remove(th.id, 0) } else { called = true }
         vm.park.unlock(b)
         // Someone called at the last moment, so the gate opens.
-        if called { g.acquire(1) }
+        if called { let _ = vm.acquire(th.id, 0) }
     }
     th.inside(vm)
 }
@@ -339,47 +332,26 @@ pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread 
     vm.setT(id, T_OBJ, this.r)
     vm.setT(id, T_DAEMON, if daemon { 1 } else { 0 })
     if !daemon { let _ = vm.add(G_USERS, 1) }
-    let i = vm.add(G_FRESH_IN, 1) % THREADS
-    seqSet(vm.park.fresh, i, id)
-    vm.park.gates[GATE_START].release(1)
+    vm.fork(id)
     true
 }
 
-/// Starts threads: only code inside of a `scope` can do that.
-pub fn starter(vm: VM) needs { std.tasks.Tasks, Os } {
-    scope {
-        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let i: u32 = 0
-        loop {
-            vm.park.gates[GATE_START].acquire(1)
-            let id: u32 = 0
-            while id == 0 { id = seqAt(vm.park.fresh, i % THREADS) }
-            if id == THREADS { break }
-            seqSet(vm.park.fresh, i % THREADS, 0)
-            i += 1
-            tasks.push_linear(fork { threadMain(id, vm) })
-        }
-        tasks.drain_with() { move t => t.join_ok() }
-    }
-}
-/// Native stack that a thread may use: tasks get 8 MiB.
-pub const NATIVE_STACK: u64 = 7000000
-
-@overflow(wrap) fn threadMain(id: u32, vm: VM) needs { Os } {
+/// What a new thread does.
+@overflow(wrap) pub fn threadMain(id: u32, vm: VM) needs { Os } {
     let base = vm.t(id, T_BASE)
-    let th = Th { sp: base, limit: base + STACK_WORDS - 4 * SHADOW_RESERVE, low: here() - NATIVE_STACK, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0 }
+    let th = Th { sp: base, limit: base + STACK_WORDS - 4 * SHADOW_RESERVE, low: lowest(), id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, count: 0, gapAt: 0, gapEnd: 0, color: 0, spare: 0 }
     th.inside(vm)
     try { Thread { r: vm.t(id, T_OBJ) }.main_(id.to_i32(), vm, mut th)? } catch { x => {} }
     th.outside(vm)
     let user = vm.t(id, T_DAEMON) == 0
     vm.setT(id, T_OBJ, 0)
     vm.setT(id, T_STATE, FREE)
-    if user && vm.sub(G_USERS, 1) == 1 { vm.park.gates[GATE_IDLE].release(1) }
+    if user && vm.sub(G_USERS, 1) == 1 { vm.release(GATE_IDLE) }
 }
 /// The program ends when only daemon threads are left.
 pub fn Thread.awaitUsers(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.outside(vm)
-    while vm.ldv(G_USERS) != 0 { vm.park.gates[GATE_IDLE].acquire(1) }
+    while vm.ldv(G_USERS) != 0 { let _ = vm.acquire(GATE_IDLE, 0) }
     th.inside(vm)
 }
 

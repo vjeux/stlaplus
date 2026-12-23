@@ -55,7 +55,8 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
     if (blocks) left -= k;
     return k;
   }
-  @Override public int available() throws IOException { return blocks ? block() ? left : 0 : in.available(); }
+  /** What can be read without waiting. */
+  @Override public int available() throws IOException { return !blocks ? in.available() : left == 0 && peeked == -2 && in.available() == 0 ? 0 : block() ? left : 0; }
   @Override public void close() throws IOException { handles.clear(); in.close(); }
   @Override public void readFully(byte[] b) throws IOException { readFully(b, 0, b.length); }
   @Override public void readFully(byte[] b, int off, int n) throws IOException { while (n > 0) { int k = read(b, off, n); if (k < 0) throw new EOFException(); off += k; n -= k; } }

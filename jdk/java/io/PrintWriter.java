@@ -46,7 +46,9 @@ public class PrintWriter extends Writer {
   public void println(Object v) { String s = String.valueOf(v); synchronized (lock) { print(s); println(); } }
   public PrintWriter printf(String f, Object... a) { return format(f, a); }
   public PrintWriter printf(Locale l, String f, Object... a) { return format(f, a); }
-  public PrintWriter format(String f, Object... a) { synchronized (lock) { write(String.format(f, a)); if (autoFlush) flush(); } return this; }
+  public PrintWriter format(String f, Object... a) { synchronized (lock) { try { open(); new java.util.Formatter(this).format(f, a); if (autoFlush) out.flush(); } catch (IOException e) { trouble = true; } } return this; }
+  public PrintWriter format(Locale l, String f, Object... a) { return format(f, a); }
   public PrintWriter append(CharSequence s) { write(String.valueOf(s)); return this; }
+  public PrintWriter append(CharSequence s, int a, int b) { return append((s == null ? "null" : s).subSequence(a, b)); }
   public PrintWriter append(char c) { write(c); return this; }
 }

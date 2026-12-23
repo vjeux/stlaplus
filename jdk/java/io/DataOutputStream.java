@@ -20,8 +20,11 @@ public class DataOutputStream extends FilterOutputStream implements DataOutput {
   public final void writeUTF(String s) throws IOException {
     byte[] b = utf(s);
     if (b.length > 65535) throw new UTFDataFormatException(tooLong(s, b.length));
-    writeShort(b.length);
-    write(b, 0, b.length);
+    byte[] all = new byte[b.length + 2];
+    all[0] = (byte) (b.length >> 8);
+    all[1] = (byte) b.length;
+    System.arraycopy(b, 0, all, 2, b.length);
+    write(all, 0, all.length);
   }
   static String tooLong(String s, int n) { return "encoded string (" + s.substring(0, 8) + "..." + s.substring(s.length() - 8) + ") too long: " + n + " bytes"; }
   static byte[] utf(String s) {

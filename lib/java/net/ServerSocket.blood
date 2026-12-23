@@ -9,10 +9,14 @@ pub const ServerSocket.null: ServerSocket = ServerSocket { r: 0 }
 @inline(always) pub fn ServerSocket.keep(this: ServerSocket, at: u32, vm: VM) -> ServerSocket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ServerSocket.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ServerSocket || (k >= CLASS_COUNT && vm.isUser(k, C_ServerSocket)) }
 @inline(always) pub fn ServerSocket.cast(o: u32, vm: VM) -> ServerSocket fails { Ex } { if o != 0 && !ServerSocket.is(o, vm) { fail badCast(o, C_ServerSocket, vm) }; ServerSocket { r: o } }
-@inline(always) @overflow(wrap) pub fn ServerSocket.fd_(this: ServerSocket, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
-@inline(always) @overflow(wrap) pub fn ServerSocket.fd_set(this: ServerSocket, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) pub fn ServerSocket.at_(this: ServerSocket, vm: VM) -> InetSocketAddress { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); InetSocketAddress { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn ServerSocket.at_set(this: ServerSocket, v: InetSocketAddress, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ServerSocket.fd_(this: ServerSocket, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst).to_i32() }
+/// For an object that no other thread can see yet.
+@inline(always) @overflow(wrap) pub fn ServerSocket.fd_init(this: ServerSocket, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Release) }
+@inline(always) @overflow(wrap) pub fn ServerSocket.fd_set(this: ServerSocket, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.SeqCst) }
+@inline(always) @overflow(wrap) pub fn ServerSocket.timeout_(this: ServerSocket, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ServerSocket.timeout_set(this: ServerSocket, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ServerSocket.at_(this: ServerSocket, vm: VM) -> InetSocketAddress { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); InetSocketAddress { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ServerSocket.at_set(this: ServerSocket, v: InetSocketAddress, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn ServerSocket.init_int(this: ServerSocket, port: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     ServerSocket.init_int_int_InetAddress(this, port, 50, InetAddress.null, vm, mut th)?
@@ -20,7 +24,7 @@ pub const ServerSocket.null: ServerSocket = ServerSocket { r: 0 }
 }
 pub fn ServerSocket.new_int(a0: i32, vm: VM, mut th: Th) -> ServerSocket needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = ServerSocket { r: alloc(C_ServerSocket, 3, vm, mut th)? }.keep(sf, vm)
+    let this = ServerSocket { r: alloc(C_ServerSocket, 4, vm, mut th)? }.keep(sf, vm)
     this.init_int(a0, vm, mut th)?
     return leave(this, sf, mut th)
 }
@@ -31,13 +35,20 @@ pub fn ServerSocket.new_int(a0: i32, vm: VM, mut th: Th) -> ServerSocket needs {
 }
 pub fn ServerSocket.new_int_int(a0: i32, a1: i32, vm: VM, mut th: Th) -> ServerSocket needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = ServerSocket { r: alloc(C_ServerSocket, 3, vm, mut th)? }.keep(sf, vm)
+    let this = ServerSocket { r: alloc(C_ServerSocket, 4, vm, mut th)? }.keep(sf, vm)
     this.init_int_int(a0, a1, vm, mut th)?
     return leave(this, sf, mut th)
 }
 
 pub fn ServerSocket.init_int_int_InetAddress(this: ServerSocket, port: i32, backlog: i32, a: InetAddress, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(2, vm)?
+    let backlog: i32 = backlog
+    if (port < 0) || (port > 65535) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat2(S_Port_value_out_of_range, Str.valueOf_int(port, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    if backlog < 1 {
+        backlog = 50
+    }
     // One socket for both kinds of addresses, if the system knows IPv6.
     this.fd_set(Sys.socket(10, 524289, vm), vm)
     let both: bool = this.fd_(vm) >= 0
@@ -63,7 +74,7 @@ pub fn ServerSocket.init_int_int_InetAddress(this: ServerSocket, port: i32, back
     }
     if e < 0 {
         ServerSocket.close_v(this, vm, mut th)?
-        fail thrown(({ let _ = Throwable.on(vm, mut th)?; BindException.new_Str(cat2(Sys.error(e, vm, mut th)?.keep(sf + 1, vm), S_Bind_failed, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; BindException.new_Str(Sys.error(e, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
     }
     let n: IntArr = IntArr.new(2, vm, mut th)?.keep(sf + 1, vm)
     let _ = Sys.sockname(this.fd_(vm), ByteArr.new(16, vm, mut th)?, n, vm)
@@ -72,7 +83,7 @@ pub fn ServerSocket.init_int_int_InetAddress(this: ServerSocket, port: i32, back
 }
 pub fn ServerSocket.new_int_int_InetAddress(a0: i32, a1: i32, a2: InetAddress, vm: VM, mut th: Th) -> ServerSocket needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = ServerSocket { r: alloc(C_ServerSocket, 3, vm, mut th)? }.keep(sf, vm)
+    let this = ServerSocket { r: alloc(C_ServerSocket, 4, vm, mut th)? }.keep(sf, vm)
     this.init_int_int_InetAddress(a0, a1, a2, vm, mut th)?
     return leave(this, sf, mut th)
 }
@@ -81,7 +92,14 @@ pub fn ServerSocket.accept(this: ServerSocket, vm: VM, mut th: Th) -> Socket nee
     let sf = th.enter(5, vm)?
     let p: IntArr = IntArr.new(2, vm, mut th)?.keep(sf, vm)
     let b: ByteArr = ByteArr.new(16, vm, mut th)?.keep(sf + 1, vm)
-    let f: i32 = Sys.accept(this.fd_(vm), b, p, vm, mut th)?
+    let f: i32 = this.fd_(vm)
+    if f < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str(S_Socket_is_closed, vm, mut th)? }).r)
+    }
+    if (this.timeout_(vm) > 0) && (Sys.poll(f, 1, this.timeout_(vm), vm, mut th)? == 0) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketTimeoutException.new_Str(S_Accept_timed_out, vm, mut th)? }).r)
+    }
+    f = Sys.accept(f, b, p, vm, mut th)?
     if f < 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; SocketException.new_Str((if this.fd_(vm) < 0 { S_Socket_closed } else { Sys.error(f, vm, mut th)? }).keep(sf + 2, vm), vm, mut th)? }).r)
     }
@@ -100,12 +118,29 @@ pub fn ServerSocket.accept(this: ServerSocket, vm: VM, mut th: Th) -> Socket nee
     return InetSocketAddress.getAddress(this.at_(vm).nn()?, vm)
 }
 
+@inline(always) pub fn ServerSocket.isBound(this: ServerSocket) -> bool {
+    return true
+}
+
 @inline(always) pub fn ServerSocket.isClosed(this: ServerSocket, vm: VM) -> bool {
     return this.fd_(vm) < 0
 }
 
-@inline(always) pub fn ServerSocket.setSoTimeout(this: ServerSocket, ms: i32) {
+pub fn ServerSocket.toString(this: ServerSocket, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    return leave(cat5(S_ServerSocket_addr, Str.valueOf_Object(Object { r: InetSocketAddress.getAddress(this.at_(vm).nn()?, vm).r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_localport, Str.valueOf_int(InetSocketAddress.getPort(this.at_(vm).nn()?, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__7a27, vm, mut th)?, sf, mut th)
+}
+
+pub fn ServerSocket.setSoTimeout(this: ServerSocket, ms: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if ms < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_timeout_0, vm, mut th)? }).r)
+    }
+    this.timeout_set(ms, vm)
     return ()
+}
+
+@inline(always) pub fn ServerSocket.getSoTimeout(this: ServerSocket, vm: VM) -> i32 {
+    return this.timeout_(vm)
 }
 
 @inline(always) pub fn ServerSocket.setReuseAddress(this: ServerSocket, b: bool) {

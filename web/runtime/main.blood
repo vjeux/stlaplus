@@ -1,0 +1,52 @@
+namespace stla
+
+// The calls that the page makes. A program runs from `stla_boot` on until `stla_main` returns.
+
+/// A program: all of its threads share the heap.
+pub linear struct World { pub vm: std.sync.Shared<VM>, pub args: Vec<str> }
+
+/// Makes a program with a heap of so many bytes. Its arguments end in line feeds. The answer is its number, or 0.
+@export("stla_boot") pub fn webBoot(input: [u8], heap: u32) -> u64 {
+    let options: Vec<str> = Vec.new()
+    let rest: Vec<str> = Vec.new()
+    let asserts = false
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        if input[i] == '\n' {
+            let a = lossy(input[from..i])
+            from = i + 1
+            if rest.len() > 0 { rest.push(a) } else if a == "-ea" { asserts = true } else if a.starts_with("-D") { options.push(a[2..a.len()].clone()) } else { rest.push(a) }
+        }
+        i += 1
+    }
+    let env: Vec<u8> = Vec.new()
+    let vm = boot((heap / 4).to_u64() + HEAP_START.to_u64(), 1024, asserts, false, 0, options, env)
+    match std.hot.try_box_new_shared<World>(World { vm: std.sync.Shared.new<VM>(move vm), args: rest }) {
+        .Ok(h) => h,
+        .Err(w) => { let World { vm, args } = w; std.sync.Shared.release<VM>(move vm); 0 },
+    }
+}
+
+/// Takes it to look at it. Another thread may have it for a moment.
+fn takeWorld(world: u64) -> World { loop { match std.hot.try_box_take<World>(world) { .Some(w) => { return w }, .None => {} } } }
+
+/// Runs the main thread. The answer is the exit code.
+@export("stla_main") pub fn webMain(world: u64) -> i32 {
+    let w = takeWorld(world)
+    let mine = w.vm.share()
+    let args = w.args.clone()
+    std.hot.box_put<World>(world, move w)
+    let code = provide { Os } { mine.with() { vm => launch(vm, args, lowest()).to_i32() } }
+    std.sync.Shared.release<VM>(move mine)
+    code
+}
+
+/// Runs another thread, after `Os.fork`.
+@export("stla_thread") pub fn webThread(world: u64, id: u32) {
+    let w = takeWorld(world)
+    let mine = w.vm.share()
+    std.hot.box_put<World>(world, move w)
+    provide { Os } { mine.with() { vm => threadMain(id, vm) } }
+    std.sync.Shared.release<VM>(move mine)
+}

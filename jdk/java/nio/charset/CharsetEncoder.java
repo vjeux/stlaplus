@@ -6,6 +6,7 @@ public final class CharsetEncoder {
   private final Charset c;
   private boolean malformed = true, unmappable = true; // whether these are reported
   CharsetEncoder(Charset c) { this.c = c; }
+  public Charset charset() { return c; }
   public CharsetEncoder onMalformedInput(CodingErrorAction a) { malformed = a == CodingErrorAction.REPORT; return this; }
   public CharsetEncoder onUnmappableCharacter(CodingErrorAction a) { unmappable = a == CodingErrorAction.REPORT; return this; }
   public ByteBuffer encode(CharBuffer b) throws CharacterCodingException {

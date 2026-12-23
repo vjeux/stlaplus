@@ -25,12 +25,17 @@ Without `--lto=thin` you do not need LLD, and the program is about 13% slower.
 
 Your own Java classes work: operators that a `.class` file beside the module or a jar in `-cp` overrides, and the Java part of the [CommunityModules](https://github.com/tlaplus/CommunityModules), for example. An interpreter for Java bytecode runs them. They can use the classes of the tools and the parts of the Java library that are in `jdk/`; for anything else you get a `NoClassDefFoundError` or `NoSuchMethodError`.
 
+## In the browser
+
+`node web/build.mjs --serve` makes a page with the parser, the PlusCal translator and the model checker, as WebAssembly, and shows it on your machine. Its threads are real ones where the page may share memory between them. [`web/README.md`](web/README.md) has the details.
+
 ## What is where
 
 - `src/` has one Blood file for each Java file of the TLA+ tools, with the same path, names, order and comments. A translator writes it from the syntax tree of the Java compiler, so to compare a file with its original, open both side by side.
 - `runtime/` is written by hand in Blood: memory and its collector, threads, monitors, files, sockets.
 - `jdk/` and `ext/` replace the parts of the Java library and of other libraries (Gson, LSP4J, JLine, JavaMail, prettier4j) that the tools use. They are written for this project, in Java, to behave like the originals. They are not ports of them. `lib/` has the Blood code made from them.
 - `gen/` has tables that the translator writes: classes, strings, calls that depend on the class, reflection.
+- `web/` has what the version for browsers needs instead of `runtime/native/`, and the page.
 - `translator/` is the translator, `tests/` the comparison with Java.
 - `ocaml/`, `cpp/` and `sml/` have the proof manager and its provers, see below.
 
@@ -61,13 +66,13 @@ Each is a program of its own, translated from its original sources in the same w
 - [`cpp/`](cpp/README.md): Z3 and LS4.
 - [`sml/`](sml): the part of Isabelle that the TLA+ theory needs, with the theory itself.
 
-They have been compared with the originals one by one; their pages say how, and what is open. They have not been put together yet: there is no command that runs the ported tlapm with the ported provers.
+They have been compared with the originals one by one, and all together: with only ported programs, tlapm proves the same obligations as the original installation in 577 of 579 modules. In the other two, 5 of 6,217 obligations can reach the time limit of 5 seconds that tlapm gives Z3, depending on how busy the machine is. Their pages say how, and what is open.
 
 ## What is missing
 
 - HTTPS, line editing in the REPL, stack traces, and the long texts of NullPointerExceptions.
 - Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
-- The language server of tlapm, and everything from tlapm to its provers in one piece.
+- The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.
 
 ## License

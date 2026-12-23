@@ -109,40 +109,121 @@ pub fn Charset.named(s: Str, vm: VM, mut th: Th) -> Charset needs { Os } fails {
     return if this.kind_(vm) == 1 { 255 } else { if this.kind_(vm) == 2 { 127i32 } else { 65535 } }
 }
 
+@inline(always) pub fn Charset.latin1(this: Charset, vm: VM) -> bool {
+    return this.kind_(vm) == 1
+}
+
+/// The most bytes that one character takes.
+@inline(always) pub fn Charset.most(this: Charset, vm: VM) -> i32 {
+    return if this.kind_(vm) == 0 { 3 } else { if this.kind_(vm) <= 2 { 1 } else { if this.kind_(vm) == 5 { 4i32 } else { 2 } } }
+}
+
+/// Encodes characters until the end, or until the next one does not fit. `at[0]` is the place in `b`, and `at[1]` says whether
+/// something was written before. Returns the number of characters. A high surrogate at the end remains, unless this is `last`.
 @overflow(wrap)
-pub fn Charset.encode(this: Charset, v: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+pub fn Charset.encode_chars_int_int_bytes_ints_boolean(this: Charset, c: CharArr, from_: i32, to: i32, b: ByteArr, at: IntArr, last: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let i: i32 = from_
+    let n: i32 = at.at(0, vm)?
+    let end: i32 = b.len(vm)?
+    if ((this.kind_(vm) == 5) && (at.at(1, vm)? == 0)) && (from_ < to) {
+        if (end - n) < 2 {
+            return 0
+        }
+        b.set({ let t1: i32 = n; n = t1 + 1; t1 }, -2, vm)?
+        b.set({ let t2: i32 = n; n = t2 + 1; t2 }, -1, vm)?
+    }
+    at.set(1, 1, vm)?
+    while i < to {
+        if (this.kind_(vm) == 1) && (n == end) {
+            break
+        }
+        let x: i32 = c.at(i, vm)?.to_i32()
+        let k: i32 = 1
+        if (x < 128) && (this.kind_(vm) < 3) {
+            if n == end {
+                break
+            }
+            b.set({ let t3: i32 = n; n = t3 + 1; t3 }, x.to_i8(), vm)?
+            i = i + 1
+            continue
+        }
+        let bad: bool = false
+        if (x >= 55296) && (x < 57344) {
+            if x >= 56320 {
+                bad = true
+            } else if (i + 1) == to {
+                if !last {
+                    break
+                }
+                bad = true
+            } else if ({ let t4: u16 = c.at(i + 1, vm)?; let _ = Character.on(vm, mut th)?; Character.isLowSurrogate(t4) }) {
+                x = { let t5: u16 = c.at(i, vm)?; let t6: u16 = c.at(i + 1, vm)?; let _ = Character.on(vm, mut th)?; Character.toCodePoint(t5, t6) }
+                k = 2
+            } else {
+                bad = true
+            }
+        }
+        if this.kind_(vm) >= 3 {
+            if (end - n) < (2 * k) {
+                break
+            }
+            {
+                let j: i32 = 0
+                while j < k {
+                    let y: i32 = (if bad { 65533u16 } else { c.at(i + j, vm)? }).to_i32()
+                    b.set({ let t7: i32 = n; n = t7 + 1; t7 }, (if this.kind_(vm) == 4 { y } else { y >> 8 }).to_i8(), vm)?
+                    b.set({ let t8: i32 = n; n = t8 + 1; t8 }, (if this.kind_(vm) == 4 { y >> 8 } else { y }).to_i8(), vm)?
+                    j = j + 1
+                }
+            }
+        } else if (bad || ((this.kind_(vm) > 0) && (x >= (if this.kind_(vm) == 1 { 256i32 } else { 128 })))) {
+            if n == end {
+                break
+            }
+            b.set({ let t9: i32 = n; n = t9 + 1; t9 }, 63, vm)?
+        } else if this.kind_(vm) > 0 {
+            if n == end {
+                break
+            }
+            b.set({ let t10: i32 = n; n = t10 + 1; t10 }, x.to_i8(), vm)?
+        } else if x < 2048 {
+            if (end - n) < 2 {
+                break
+            }
+            b.set({ let t11: i32 = n; n = t11 + 1; t11 }, (192 | (x >> 6)).to_i8(), vm)?
+            b.set({ let t12: i32 = n; n = t12 + 1; t12 }, (128 | (x & 63)).to_i8(), vm)?
+        } else if x < 65536 {
+            if (end - n) < 3 {
+                break
+            }
+            b.set({ let t13: i32 = n; n = t13 + 1; t13 }, (224 | (x >> 12)).to_i8(), vm)?
+            b.set({ let t14: i32 = n; n = t14 + 1; t14 }, (128 | ((x >> 6) & 63)).to_i8(), vm)?
+            b.set({ let t15: i32 = n; n = t15 + 1; t15 }, (128 | (x & 63)).to_i8(), vm)?
+        } else {
+            if (end - n) < 4 {
+                break
+            }
+            b.set({ let t16: i32 = n; n = t16 + 1; t16 }, (240 | (x >> 18)).to_i8(), vm)?
+            b.set({ let t17: i32 = n; n = t17 + 1; t17 }, (128 | ((x >> 12) & 63)).to_i8(), vm)?
+            b.set({ let t18: i32 = n; n = t18 + 1; t18 }, (128 | ((x >> 6) & 63)).to_i8(), vm)?
+            b.set({ let t19: i32 = n; n = t19 + 1; t19 }, (128 | (x & 63)).to_i8(), vm)?
+        }
+        i = i + k
+    }
+    at.set(0, n, vm)?
+    return i - from_
+}
+
+@overflow(wrap)
+pub fn Charset.encode_chars_int_int(this: Charset, v: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
     if this.kind_(vm) == 0 {
         return leave(Str.getBytes(({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(v, off, n, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
     }
-    if this.kind_(vm) <= 2 {
-        let b: ByteArr = ByteArr.new(n, vm, mut th)?
-        let max: i32 = if this.kind_(vm) == 1 { 256i32 } else { 128 }
-        {
-            let i: i32 = 0
-            while i < n {
-                b.set(i, if v.at(off + i, vm)?.to_i32() < max { v.at(off + i, vm)?.to_i8() } else { 63 }, vm)?
-                i = i + 1
-            }
-        }
-        return leave(b, sf, mut th)
-    }
-    let at: i32 = if this.kind_(vm) == 5 { 2i32 } else { 0 }
-    let b: ByteArr = ByteArr.new((2 * n) + at, vm, mut th)?
-    if at > 0 {
-        b.set(0, -2, vm)?
-        b.set(1, -1, vm)?
-    }
-    {
-        let i: i32 = 0
-        while i < n {
-            let c: u16 = v.at(off + i, vm)?
-            b.set({ let t1: i32 = at; at = t1 + 1; t1 }, (if this.kind_(vm) == 4 { c.to_i32() } else { c.to_i32() >> 8 }).to_i8(), vm)?
-            b.set({ let t2: i32 = at; at = t2 + 1; t2 }, (if this.kind_(vm) == 4 { c.to_i32() >> 8 } else { c.to_i32() }).to_i8(), vm)?
-            i = i + 1
-        }
-    }
-    return leave(b, sf, mut th)
+    let b: ByteArr = ByteArr.new(((if this.kind_(vm) <= 2 { 1i32 } else { 2 }) * n) + (if (this.kind_(vm) == 5) && (n > 0) { 2i32 } else { 0 }), vm, mut th)?.keep(sf, vm)
+    let at: IntArr = IntArr.new(2, vm, mut th)?.keep(sf + 1, vm)
+    let _ = Charset.encode_chars_int_int_bytes_ints_boolean(this, v, off, off + n, b, at, true, vm, mut th)?
+    return leave(if at.at(0, vm)? == b.len(vm)? { b } else { Arrays.copyOf_bytes_int(b, at.at(0, vm)?, vm, mut th)? }, sf, mut th)
 }
 
 @overflow(wrap)
