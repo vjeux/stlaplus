@@ -1,0 +1,375 @@
+(*  Title:      core.ML
+
+The language between ML and Blood: names are resolved, patterns and functions still have the shape they have in ML.
+*)
+
+structure Core =
+struct
+
+(* how a value is passed around in Blood: as a V, a bool, or not at all *)
+
+datatype rep = RV | RB | RU;
+
+type var = {id: int, name: string, rep: rep, imm: bool};  (*imm: never a reference to the heap*)
+
+(*Constructors without argument and those with one are numbered separately.*)
+type con =
+ {name: string,        (*in Blood*)
+  num: int,
+  nullary: bool,
+  flat: int,           (*number of fields*)
+  nullaries: int,      (*constructors of this datatype without argument*)
+  blocks: int};        (*and with one*)
+
+(*Parameters of a function, one for each curried argument. A tuple is taken apart.*)
+datatype par = P1 of var | PN of var list;
+
+datatype failure = Match_Fail | Bind_Fail | Reraise;
+
+datatype pat =
+  PWild
+| PVar of var
+| PAs of var * pat
+| PCon of con * pat list * var option     (*var: the argument as a tuple*)
+| PTuple of pat list
+| PInt of int
+| PChr of int
+| PWord of int
+| PLarge of int
+| PStr of string
+| PBool of bool
+| PExn of cx * string * pat option
+| PRef of pat
+
+and cx =
+  XVar of var
+| XTop of top * inst option
+| XParam of param
+| XInt of int
+| XChr of int
+| XWord of int
+| XLarge of int                            (*64 bits, boxed*)
+| XReal of string
+| XStr of string
+| XBool of bool
+| XUnit
+| XCon0 of con
+| XCon of con * cx list
+| XTuple of cx list
+| XList of cx list
+| XSel of int * cx
+| XApp of cx * cx list
+| XLam of lam
+| XLet of var * cx * cx * int              (*line*)
+| XFix of (var * lam) list * cx * int
+| XIf of cx * cx * cx * int
+| XMatch of cx list * clause list * failure * Dump.loc
+| XRaise of cx * Dump.loc
+| XHandle of cx * var * cx
+| XWhile of cx * cx
+| XSeq of cx * cx * int
+| XPrim of string * Dump.ty * cx list      (*saturated*)
+| XPrimRef of string * Dump.ty             (*as a value*)
+| XExnId of string                         (*a new exception*)
+| XExn of cx * string * cx                 (*an exception that has not been raised: identity, name, argument*)
+| XSet of top * inst option * cx           (*gives a value at the top level its value*)
+
+(*a value or function at the top level of a file, a structure or a functor*)
+and top = Top of
+ {id: int, name: string, owner: fctor option, def: def Unsynchronized.ref, ty: Dump.ty, loc: Dump.loc}
+and def =
+  Undefined
+| Function of lam
+| Slot of int                              (*number among the values of its owner*)
+
+(*an instance of a functor: K is the one that generic code is compiled for*)
+and inst = IK | IM of marker * inst option
+and marker = Marker of
+ {id: int, name: string, fctor: fctor, owner: fctor option, arg: senv Unsynchronized.ref,
+  slots: int Unsynchronized.ref, codes: int Unsynchronized.ref}    (*offsets in the owner*)
+and fctor = Fctor of
+ {id: int, name: string, params: param list Unsynchronized.ref, env: senv Unsynchronized.ref,
+  slots: int Unsynchronized.ref, codes: int Unsynchronized.ref, markers: marker list Unsynchronized.ref}
+
+and param = Param of {fctor: int, name: string, path: string, ty: Dump.ty, slot: int, exn: bool}  (*exn: the identity of an exception*)
+
+(*what a name stands for*)
+and ent =
+  EVar of var
+| ETop of top * inst option
+| EParam of param
+| ECon of con
+| EExn of cx * string * bool               (*identity, name, whether it has an argument*)
+| EPrim of string * Dump.ty
+| EId of cx                                (*the identity of an exception*)
+
+and senv = SEnv of
+ {vals: ent Symtab.table, strs: senv Symtab.table,
+  typs: (string * con) list Symtab.table}    (*datatypes with their constructors*)
+
+withtype lam = {pars: par list, body: cx, ret: rep, name: string, loc: Dump.loc}
+and clause = {pats: pat list, body: cx, line: int};
+
+
+(* names and numbers *)
+
+val counter = Unsynchronized.ref 0;
+fun new_id () = Unsynchronized.inc counter;
+
+fun new_var name rep imm : var = {id = new_id (), name = name, rep = rep, imm = imm};
+fun eq_var (v: var, w: var) = #id v = #id w;
+
+fun top_id (Top {id, ...}) = id;
+fun top_name (Top {name, ...}) = name;
+fun top_def (Top {def, ...}) = ! def;
+fun top_ty (Top {ty, ...}) = ty;
+fun top_loc (Top {loc, ...}) = loc;
+fun top_owner (Top {owner, ...}) = owner;
+
+fun fctor_id (Fctor {id, ...}) = id;
+fun eq_fctor (f, g) = fctor_id f = fctor_id g;
+fun fctor_name (Fctor {name, ...}) = name;
+fun fctor_params (Fctor {params, ...}) = ! params;
+fun marker_name (Marker {name, ...}) = name;
+fun marker_id (Marker {id, ...}) = id;
+fun marker_fctor (Marker {fctor, ...}) = fctor;
+
+val empty_env = SEnv {vals = Symtab.empty, strs = Symtab.empty, typs = Symtab.empty};
+
+fun pars_vars pars = maps (fn P1 v => [v] | PN vs => vs) pars;
+fun par_size (P1 _) = 1 | par_size (PN vs) = length vs;
+
+exception Error of string * Dump.loc;
+val no_loc: Dump.loc = {file = "", l1 = 0, p1 = 0, l2 = 0, p2 = 0};
+
+
+(* types *)
+
+local open Dump in
+
+(*datatypes: how many constructors without and with an argument*)
+val datatypes = Unsynchronized.ref (Symtab.empty: (int * int) Symtab.table);
+
+fun is_unit (TRec []) = true | is_unit _ = false;
+
+fun rep_of ty =
+  (case ty of
+    TCon (_, "bool", _) => RB
+  | TRec [] => RU
+  | _ => RV);
+
+(*values of this type are never references*)
+fun imm_ty ty =
+  (case ty of
+    TCon (_, d, _) =>
+      member (op =) ["char", "word", "FixedInt.int", "bool"] d orelse
+        (case Symtab.lookup (! datatypes) d of SOME (_, 0) => true | _ => false)
+  | TRec [] => true
+  | _ => false);
+
+(*The number of fields of a function's argument: 1 unless the type is a tuple, record or unit.*)
+fun ty_size (TRec fs) = length fs
+  | ty_size _ = 1;
+
+fun strip_fun (TFun (a, r)) = let val (l, r') = strip_fun r in (a :: l, r') end
+  | strip_fun r = ([], r);
+
+fun label_ord (a, b) = prod_ord int_ord string_ord ((size a, a), (size b, b));
+
+end;
+
+
+(* patterns *)
+
+fun pat_vars p =
+  (case p of
+    PVar v => [v]
+  | PAs (v, p) => v :: pat_vars p
+  | PCon (_, ps, v) => the_list v @ maps pat_vars ps
+  | PTuple ps => maps pat_vars ps
+  | PExn (_, _, SOME p) => pat_vars p
+  | PRef p => pat_vars p
+  | _ => []);
+
+fun irrefutable p =
+  (case p of
+    PWild => true
+  | PVar _ => true
+  | PAs (_, p) => irrefutable p
+  | PCon ({nullaries, blocks, ...}, ps, _) => nullaries + blocks = 1 andalso forall irrefutable ps
+  | PTuple ps => forall irrefutable ps
+  | PRef p => irrefutable p
+  | _ => false);
+
+
+(* traversal *)
+
+fun map_pat_cx f p =
+  (case p of
+    PAs (v, p) => PAs (v, map_pat_cx f p)
+  | PCon (c, ps, v) => PCon (c, map (map_pat_cx f) ps, v)
+  | PTuple ps => PTuple (map (map_pat_cx f) ps)
+  | PExn (e, n, p) => PExn (f e, n, Option.map (map_pat_cx f) p)
+  | PRef p => PRef (map_pat_cx f p)
+  | _ => p);
+
+fun fold_pat_cx f p =
+  (case p of
+    PAs (_, p) => fold_pat_cx f p
+  | PCon (_, ps, _) => fold (fold_pat_cx f) ps
+  | PTuple ps => fold (fold_pat_cx f) ps
+  | PExn (e, _, p) => f e #> (case p of SOME p => fold_pat_cx f p | NONE => I)
+  | PRef p => fold_pat_cx f p
+  | _ => I);
+
+(*Applies f to the direct parts of an expression.*)
+fun map_cx f e =
+  (case e of
+    XCon (c, es) => XCon (c, map f es)
+  | XTuple es => XTuple (map f es)
+  | XList es => XList (map f es)
+  | XSel (i, e) => XSel (i, f e)
+  | XApp (e, es) => let val e = f e in XApp (e, map f es) end
+  | XLam lam => XLam (map_lam f lam)
+  | XLet (v, a, b, l) => let val a = f a in XLet (v, a, f b, l) end
+  | XFix (fs, b, l) => let val fs = map (apsnd (map_lam f)) fs in XFix (fs, f b, l) end
+  | XIf (a, b, c, l) => let val a = f a; val b = f b in XIf (a, b, f c, l) end
+  | XMatch (es, cs, k, l) =>
+      let val es = map f es
+      in XMatch (es, map (fn {pats, body, line} => {pats = map (map_pat_cx f) pats, body = f body, line = line}) cs, k, l) end
+  | XRaise (e, l) => XRaise (f e, l)
+  | XHandle (a, v, b) => let val a = f a in XHandle (a, v, f b) end
+  | XWhile (a, b) => let val a = f a in XWhile (a, f b) end
+  | XSeq (a, b, l) => let val a = f a in XSeq (a, f b, l) end
+  | XPrim (n, t, es) => XPrim (n, t, map f es)
+  | XExn (i, n, e) => let val i = f i in XExn (i, n, f e) end
+  | XSet (t, i, e) => XSet (t, i, f e)
+  | _ => e)
+and map_lam f ({pars, body, ret, name, loc}: lam) : lam = {pars = pars, body = f body, ret = ret, name = name, loc = loc};
+
+fun fold_cx f e =
+  (case e of
+    XCon (_, es) => fold f es
+  | XTuple es => fold f es
+  | XList es => fold f es
+  | XSel (_, e) => f e
+  | XApp (e, es) => f e #> fold f es
+  | XLam {body, ...} => f body
+  | XLet (_, a, b, _) => f a #> f b
+  | XFix (fs, b, _) => fold (fn (_, {body, ...}) => f body) fs #> f b
+  | XIf (a, b, c, _) => f a #> f b #> f c
+  | XMatch (es, cs, _, _) => fold f es #> fold (fn {pats, body, ...} => fold (fold_pat_cx f) pats #> f body) cs
+  | XRaise (e, _) => f e
+  | XHandle (a, _, b) => f a #> f b
+  | XWhile (a, b) => f a #> f b
+  | XSeq (a, b, _) => f a #> f b
+  | XPrim (_, _, es) => fold f es
+  | XExn (i, _, e) => f i #> f e
+  | XSet (_, _, e) => f e
+  | _ => I);
+
+fun size_cx e = fold_cx (fn e => fn n => n + size_cx e) e 1;
+
+(*Gives new numbers to everything that is bound.*)
+fun rename_var tab (v: var) = (case Inttab.lookup tab (#id v) of SOME w => w | NONE => v);
+fun fresh (v: var) tab =
+  let val w = {id = new_id (), name = #name v, rep = #rep v, imm = #imm v} in (w, Inttab.update (#id v, w) tab) end;
+fun fresh_list vs tab = fold_map fresh vs tab;
+
+fun rename_pat tab p =
+  (case p of
+    PVar v => PVar (rename_var tab v)
+  | PAs (v, p) => PAs (rename_var tab v, rename_pat tab p)
+  | PCon (c, ps, v) => PCon (c, map (rename_pat tab) ps, Option.map (rename_var tab) v)
+  | PTuple ps => PTuple (map (rename_pat tab) ps)
+  | PExn (e, n, p) => PExn (rename tab e, n, Option.map (rename_pat tab) p)
+  | PRef p => PRef (rename_pat tab p)
+  | _ => p)
+
+and rename tab e =
+  (case e of
+    XVar v => XVar (rename_var tab v)
+  | XLam lam => XLam (rename_lam tab lam)
+  | XLet (v, a, b, l) => let val a = rename tab a; val (w, tab') = fresh v tab in XLet (w, a, rename tab' b, l) end
+  | XFix (fs, b, l) =>
+      let val (ws, tab') = fresh_list (map #1 fs) tab
+      in XFix (ws ~~ map (rename_lam tab' o #2) fs, rename tab' b, l) end
+  | XMatch (es, cs, k, l) =>
+      let
+        val es = map (rename tab) es;
+        fun clause {pats, body, line} =
+          let val tab' = #2 (fresh_list (maps pat_vars pats) tab)
+          in {pats = map (rename_pat tab') pats, body = rename tab' body, line = line} end;
+      in XMatch (es, map clause cs, k, l) end
+  | XHandle (a, v, b) => let val a = rename tab a; val (w, tab') = fresh v tab in XHandle (a, w, rename tab' b) end
+  | _ => map_cx (rename tab) e)
+
+and rename_lam tab ({pars, body, ret, name, loc}: lam) : lam =
+  let
+    fun par (P1 v) tab = let val (w, tab) = fresh v tab in (P1 w, tab) end
+      | par (PN vs) tab = let val (ws, tab) = fresh_list vs tab in (PN ws, tab) end;
+    val (pars', tab') = fold_map par pars tab;
+  in {pars = pars', body = rename tab' body, ret = ret, name = name, loc = loc} end;
+
+
+(* instances of functors: from the view of the functor to that of a user of the instance *)
+
+fun lookup_path (SEnv {vals, strs, ...}) path =
+  (case path of
+    [] => NONE
+  | [a] => Symtab.lookup vals a
+  | a :: rest => (case Symtab.lookup strs a of SOME env => lookup_path env rest | NONE => NONE));
+
+fun view_inst NONE i = i
+  | view_inst (SOME i) IK = i
+  | view_inst inst (IM (m, NONE)) = IM (m, NONE)
+  | view_inst inst (IM (m, SOME j)) = IM (m, SOME (view_inst inst j));
+
+exception No_Param of string;
+
+(*The entity that a functor's parameter stands for in an instance.*)
+fun param_ent inst (Param {path, exn, ...}) =
+  (case inst of
+    IK => raise No_Param path
+  | IM (Marker {arg, name, ...}, owner) =>
+      (case lookup_path (! arg) (space_explode "." path) of
+        SOME (EExn (e, _, _)) => if exn then EId (case owner of NONE => e | SOME i => view_cx i e) else raise No_Param (name ^ ": " ^ path)
+      | SOME ent => view_ent owner ent
+      | NONE => raise No_Param (name ^ ": " ^ path)))
+
+and view_ent NONE ent = ent
+  | view_ent (SOME IK) ent = ent
+  | view_ent (SOME inst) ent =
+      (case ent of
+        ETop (t, i) => ETop (t, Option.map (view_inst (SOME inst)) i)
+      | EParam p => param_ent inst p
+      | EExn (e, n, a) => EExn (view_cx inst e, n, a)
+      | EId e => EId (view_cx inst e)
+      | _ => ent)
+
+and ent_cx ent =
+  (case ent of
+    EVar v => XVar v
+  | ETop (t, i) => XTop (t, i)
+  | EParam p => XParam p
+  | EPrim (n, t) => XPrimRef (n, t)
+  | EId e => e
+  | ECon c => if #nullary c then XCon0 c else
+      let val vs = map (fn i => new_var ("x" ^ string_of_int i) RV false) (1 upto #flat c)
+      in XLam {pars = [if #flat c = 1 then P1 (hd vs) else PN vs], body = XCon (c, map XVar vs), ret = RV, name = "con", loc = no_loc} end
+  | EExn (e, n, false) => XExn (e, n, XUnit)
+  | EExn (e, n, true) =>
+      let val v = new_var "x" RV false
+      in XLam {pars = [P1 v], body = XExn (e, n, XVar v), ret = RV, name = "exn", loc = no_loc} end)
+
+and view_cx inst e =
+  (case e of
+    XTop (t, i) => XTop (t, Option.map (view_inst (SOME inst)) i)
+  | XSet (t, i, e) => XSet (t, Option.map (view_inst (SOME inst)) i, view_cx inst e)
+  | XParam p => ent_cx (param_ent inst p)
+  | _ => map_cx (view_cx inst) e);
+
+fun view_env inst (SEnv {vals, strs, typs}) =
+  SEnv {vals = Symtab.map (K (view_ent (SOME inst))) vals, strs = Symtab.map (K (view_env inst)) strs, typs = typs};
+
+end;

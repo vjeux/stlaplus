@@ -1,0 +1,287 @@
+--- a/mlsource/MLCompiler/COMPILER_BODY.ML
++++ b/mlsource/MLCompiler/COMPILER_BODY.ML
+@@ -198,6 +198,7 @@
+                 then (SOME(structsExportTree(parentTreeNav, parseTree)), NONE)
+                 else
+                 let
++                    val () = if STRUCTURES.dumpEnabled () then STRUCTURES.dumpProgram parseTree else ()
+                     (* Only code-generate if there were no errors and it's not a directive. *)
+                     val (structCode, nLocals) = STRUCTURES.gencodeStructs (parseTree, lex)
+                 in
+@@ -224,12 +225,22 @@
+              structures: (string * structVals) list, signatures: (string * signatures) list,
+              functors: (string * functors) list, types: (string * typeConstrSet) list }) option =
+     let
+-        val debugSwitches = parameters 
++        (* Everything that is read, for the translator. Positions are counted from the start of the text. *)
++        val dump = STRUCTURES.dumpEnabled ()
++        val text: char list ref = ref []
++        val count: FixedInt.int ref = ref 0
++        val getChar =
++            if dump then fn () => case getChar () of SOME c => (text := c :: ! text; count := ! count + 1; SOME c) | NONE => NONE
++            else getChar
++        val debugSwitches =
++            if dump then Universal.tagInject DEBUG.offsetTag (fn () => ! count) :: parameters
++            else parameters
+         val lex = LEX.initial(getChar, debugSwitches)
+         val compilerOutput = getCompilerOutput parameters
+         fun printReport s = compilerOutput(PrettyString s)
+     in
+         baseCompiler(lex, nameSpace, debugSwitches)
++            before (if dump then STRUCTURES.dumpText (String.implode (List.rev (! text))) else ())
+       handle
+         SML90.Interrupt =>
+         (
+--- a/mlsource/MLCompiler/ParseTree/ml_bind.ML
++++ b/mlsource/MLCompiler/ParseTree/ml_bind.ML
+@@ -37,6 +37,13 @@
+             structure PRETTY     = Pretty
+          )
+ 
++    structure DumpTree =
++        DUMP_PARSETREE(
++            structure BASEPARSETREE = BaseParseTree
++            structure STRUCTVALS = StructVals
++            structure TYPETREE   = TypeTree
++         )
++
+     structure ExportTree =
+         EXPORT_PARSETREE(
+             structure BASEPARSETREE = BaseParseTree
+@@ -107,6 +114,7 @@
+         PARSE_TREE (
+             structure BASEPARSETREE = BaseParseTree
+             structure PRINTTREE  = PrintTree
++            structure DUMPTREE   = DumpTree
+             structure EXPORTTREE = ExportTree
+             structure CODEGENPARSETREE = CodeGenParseTree
+             structure TYPECHECKTREE = TypeCheckParsetree
+--- a/mlsource/MLCompiler/ParseTree/PARSE_TREE.ML
++++ b/mlsource/MLCompiler/ParseTree/PARSE_TREE.ML
+@@ -29,6 +29,7 @@
+ 
+ structure BASEPARSETREE : BaseParseTreeSig
+ structure PRINTTREE: PrintParsetreeSig
++structure DUMPTREE: DUMPSIG
+ structure EXPORTTREE: ExportParsetreeSig
+ structure TYPECHECKTREE: TypeCheckParsetreeSig
+ structure CODEGENPARSETREE: CodegenParsetreeSig
+@@ -40,6 +41,10 @@
+ sharing LEX.Sharing = TYPETREE.Sharing = STRUCTVALS.Sharing
+        = BASEPARSETREE.Sharing = PRINTTREE.Sharing = EXPORTTREE.Sharing = CODEGENPARSETREE.Sharing
+        = TYPECHECKTREE.Sharing
++sharing type DUMPTREE.parsetree = BASEPARSETREE.parsetree
++sharing type DUMPTREE.types = STRUCTVALS.types
++sharing type DUMPTREE.values = STRUCTVALS.values
++sharing type DUMPTREE.typeConstrSet = STRUCTVALS.typeConstrSet
+ 
+ ) : PARSETREESIG =
+    
+@@ -54,6 +59,8 @@
+     open CODEGENPARSETREE
+     open TYPECHECKTREE
+    
++    structure Dump = DUMPTREE
++
+     val badType              = BadType
+   
+     fun isIdent               (Ident _)               = true | isIdent _               = false;
+--- a/mlsource/MLCompiler/PARSETREESIG.sml
++++ b/mlsource/MLCompiler/PARSETREESIG.sml
+@@ -155,6 +155,12 @@
+             (codeBinding list * debuggerStatus * typeVarMap -> codeBinding list * debuggerStatus)
+             -> codeBinding list * debuggerStatus
+ 
++    (* Writes the tree for the translator. *)
++    structure Dump: DUMPSIG
++        where type parsetree = parsetree
++        where type types = types
++        where type values = values
++
+     (* Types that can be shared. *)
+     structure Sharing:
+     sig
+--- a/mlsource/MLCompiler/STRUCTURES_.ML
++++ b/mlsource/MLCompiler/STRUCTURES_.ML
+@@ -840,6 +840,77 @@
+         exportTree trees
+     end
+ 
++    (* Writes the tree for the translator, see DUMP_PARSETREE.sml. *)
++    local
++        structure D = PARSETREE.Dump
++        fun node (tag, l, body) = (D.out ("\n(" ^ tag); D.loc l; body (); D.out ")")
++        fun list f l = (D.out " ("; List.app f l; D.out ")")
++        (* The names in a signature. *)
++        fun interface (Signatures {tab, ...}) =
++        let
++            fun item (name, u, ()) =
++                if tagIs valueVar u
++                then (D.out " (v"; D.str name; D.value (tagProject valueVar u); D.ty (valTypeOf (tagProject valueVar u)); D.out ")")
++                else if tagIs structVar u
++                then
++                let
++                    val Struct {signat, ...} = tagProject structVar u
++                in
++                    D.out " (s"; D.str name; interface signat; D.out ")"
++                end
++                else ()
++        in
++            D.out " ("; univFold (tab, item, ()); D.out ")"
++        end
++        fun struc (SOME (Struct {signat, ...})) = interface signat
++        |   struc NONE = D.out " ()"
++
++        fun strDec d =
++            case d of
++                StructureDec {bindings, line, ...} =>
++                    node ("Structure", line, fn () =>
++                        List.app (fn {name, value, valRef, line, ...} =>
++                            node ("Sb", line, fn () => (D.str name; struc (! valRef); strVal value))) bindings)
++            |   CoreLang {dec, ...} => D.tree dec
++            |   Localdec {decs, body, line} =>
++                    node ("Slocal", line, fn () => (list strDec decs; list strDec body))
++        and strVal v =
++            case v of
++                StructureIdent {name, location, ...} => node ("Sid", location, fn () => D.str name)
++            |   StructDec {alist, location, ...} => node ("Struct", location, fn () => List.app strDec alist)
++            |   FunctorAppl {name, arg, fullLoc, valRef, ...} =>
++                    node ("Fapp", fullLoc, fn () =>
++                    (
++                        D.str name;
++                        case ! valRef of SOME (Functor {arg=Struct {signat, ...}, result, ...}) => (interface signat; interface result) | NONE => D.out " () ()";
++                        strVal arg
++                    ))
++            |   LetDec {decs, body, line} => node ("Slet", line, fn () => (list strDec decs; strVal body))
++            |   SigConstraint {str, csig, opaque, sigLoc, ...} =>
++                    node ("Scon", sigLoc, fn () => (D.out (if opaque then " 1" else " 0"); strVal str))
++
++        fun topDec t =
++            case t of
++                StrDec (d, _) => strDec d
++            |   FunctorDec (l, location) =>
++                    node ("Functor", location, fn () =>
++                        List.app (fn {name, body, arg={name=argName, valRef=argRef, ...}, valRef, line, ...} =>
++                            node ("Fu", line, fn () =>
++                            (
++                                D.str name; D.str argName; struc (! argRef);
++                                case ! valRef of SOME (Functor {result, ...}) => interface result | NONE => D.out " ()";
++                                strVal body
++                            ))) l)
++            |   SignatureDec (l, location) =>
++                    node ("Signature", location, fn () =>
++                        List.app (fn {name, sigRef, line, ...} =>
++                            node ("Si", line, fn () => (D.str name; interface (! sigRef)))) l)
++    in
++        val dumpEnabled = D.enabled
++        fun dumpProgram ((l, location): program) = (node ("Program", location, fn () => List.app topDec l); D.out "\n"; D.flush ())
++        fun dumpText s = (D.out "(Text"; D.str s; D.out ")\n"; D.flush ())
++    end
++
+     (* Puts out an error message and then prints the piece of tree. *)
+     fun errorMsgNear (lex, hard, near, lno, message) : unit =
+     let
+--- a/mlsource/MLCompiler/STRUCTURESSIG.sml
++++ b/mlsource/MLCompiler/STRUCTURESSIG.sml
+@@ -86,6 +86,11 @@
+ 
+     val gencodeStructs: program * lexan -> codetree * int
+ 
++    (* Writes the typed tree for the translator. *)
++    val dumpEnabled: unit -> bool
++    val dumpProgram: program -> unit
++    val dumpText: string -> unit
++
+     val displayProgram: program * FixedInt.int -> pretty;
+ 
+     val structsExportTree: navigation * program -> exportTree
+--- a/ROOT0.ML
++++ b/ROOT0.ML
+@@ -97,6 +97,7 @@
+ ML_file "mlsource/MLCompiler/TypeIDCodeStruct.sml";
+ ML_file "mlsource/MLCompiler/DatatypeRep.ML";
+ ML_file "mlsource/MLCompiler/ValueOps.ML";
++ML_file "mlsource/MLCompiler/DUMPSIG.sml";
+ ML_file "mlsource/MLCompiler/PARSETREESIG.sml";
+ ML_file "mlsource/MLCompiler/SIGNATURESSIG.sml";
+ ML_file "mlsource/MLCompiler/DEBUGGER.sig";
+@@ -107,6 +108,7 @@
+ ML_file "mlsource/MLCompiler/ParseTree/BASE_PARSE_TREE.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/PrintParsetreeSig.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/PRINT_PARSETREE.sml";
++ML_file "mlsource/MLCompiler/ParseTree/DUMP_PARSETREE.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/ExportParsetreeSig.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/EXPORT_PARSETREE.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/TypeCheckParsetreeSig.sml";
+--- a/RootArm64.ML
++++ b/RootArm64.ML
+@@ -113,6 +113,7 @@
+ use "mlsource/MLCompiler/TypeIDCodeStruct.sml";
+ use "mlsource/MLCompiler/DatatypeRep.ML";
+ use "mlsource/MLCompiler/ValueOps.ML";
++use "mlsource/MLCompiler/DUMPSIG.sml";
+ use "mlsource/MLCompiler/PARSETREESIG.sml";
+ use "mlsource/MLCompiler/SIGNATURESSIG.sml";
+ use "mlsource/MLCompiler/DEBUGGER.sig";
+@@ -123,6 +124,7 @@
+ use "mlsource/MLCompiler/ParseTree/BASE_PARSE_TREE.sml";
+ use "mlsource/MLCompiler/ParseTree/PrintParsetreeSig.sml";
+ use "mlsource/MLCompiler/ParseTree/PRINT_PARSETREE.sml";
++use "mlsource/MLCompiler/ParseTree/DUMP_PARSETREE.sml";
+ use "mlsource/MLCompiler/ParseTree/ExportParsetreeSig.sml";
+ use "mlsource/MLCompiler/ParseTree/EXPORT_PARSETREE.sml";
+ use "mlsource/MLCompiler/ParseTree/TypeCheckParsetreeSig.sml";
+--- a/RootInterpreted.ML
++++ b/RootInterpreted.ML
+@@ -94,6 +94,7 @@
+ use "mlsource/MLCompiler/TypeIDCodeStruct.sml";
+ use "mlsource/MLCompiler/DatatypeRep.ML";
+ use "mlsource/MLCompiler/ValueOps.ML";
++use "mlsource/MLCompiler/DUMPSIG.sml";
+ use "mlsource/MLCompiler/PARSETREESIG.sml";
+ use "mlsource/MLCompiler/SIGNATURESSIG.sml";
+ use "mlsource/MLCompiler/DEBUGGER.sig";
+@@ -104,6 +105,7 @@
+ use "mlsource/MLCompiler/ParseTree/BASE_PARSE_TREE.sml";
+ use "mlsource/MLCompiler/ParseTree/PrintParsetreeSig.sml";
+ use "mlsource/MLCompiler/ParseTree/PRINT_PARSETREE.sml";
++use "mlsource/MLCompiler/ParseTree/DUMP_PARSETREE.sml";
+ use "mlsource/MLCompiler/ParseTree/ExportParsetreeSig.sml";
+ use "mlsource/MLCompiler/ParseTree/EXPORT_PARSETREE.sml";
+ use "mlsource/MLCompiler/ParseTree/TypeCheckParsetreeSig.sml";
+--- a/ROOT.ML
++++ b/ROOT.ML
+@@ -98,6 +98,7 @@
+ ML_file "mlsource/MLCompiler/TypeIDCodeStruct.sml";
+ ML_file "mlsource/MLCompiler/DatatypeRep.ML";
+ ML_file "mlsource/MLCompiler/ValueOps.ML";
++ML_file "mlsource/MLCompiler/DUMPSIG.sml";
+ ML_file "mlsource/MLCompiler/PARSETREESIG.sml";
+ ML_file "mlsource/MLCompiler/SIGNATURESSIG.sml";
+ ML_file "mlsource/MLCompiler/DEBUGGER.sig";
+@@ -108,6 +109,7 @@
+ ML_file "mlsource/MLCompiler/ParseTree/BASE_PARSE_TREE.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/PrintParsetreeSig.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/PRINT_PARSETREE.sml";
++ML_file "mlsource/MLCompiler/ParseTree/DUMP_PARSETREE.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/ExportParsetreeSig.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/EXPORT_PARSETREE.sml";
+ ML_file "mlsource/MLCompiler/ParseTree/TypeCheckParsetreeSig.sml";
+--- a/RootX86.ML
++++ b/RootX86.ML
+@@ -114,6 +114,7 @@
+ use "mlsource/MLCompiler/TypeIDCodeStruct.sml";
+ use "mlsource/MLCompiler/DatatypeRep.ML";
+ use "mlsource/MLCompiler/ValueOps.ML";
++use "mlsource/MLCompiler/DUMPSIG.sml";
+ use "mlsource/MLCompiler/PARSETREESIG.sml";
+ use "mlsource/MLCompiler/SIGNATURESSIG.sml";
+ use "mlsource/MLCompiler/DEBUGGER.sig";
+@@ -124,6 +125,7 @@
+ use "mlsource/MLCompiler/ParseTree/BASE_PARSE_TREE.sml";
+ use "mlsource/MLCompiler/ParseTree/PrintParsetreeSig.sml";
+ use "mlsource/MLCompiler/ParseTree/PRINT_PARSETREE.sml";
++use "mlsource/MLCompiler/ParseTree/DUMP_PARSETREE.sml";
+ use "mlsource/MLCompiler/ParseTree/ExportParsetreeSig.sml";
+ use "mlsource/MLCompiler/ParseTree/EXPORT_PARSETREE.sml";
+ use "mlsource/MLCompiler/ParseTree/TypeCheckParsetreeSig.sml";
