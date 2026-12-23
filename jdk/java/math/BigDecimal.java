@@ -46,6 +46,8 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
   public BigDecimal abs() { return signum() < 0 ? negate() : this; }
   public BigDecimal multiply(BigDecimal o) { return new BigDecimal(v.multiply(o.v), scale + o.scale); }
   public BigDecimal multiply(BigDecimal o, MathContext c) { return multiply(o).round(c); }
+  public BigDecimal movePointRight(int n) { BigDecimal d = new BigDecimal(v, scale - n); return d.scale < 0 ? d.setScale(0) : d; }
+  public BigDecimal movePointLeft(int n) { return movePointRight(-n); }
   public BigDecimal pow(int n) { return new BigDecimal(v.pow(n), scale * n); }
 
   private static BigInteger quotient(BigInteger a, BigInteger b, RoundingMode m) {

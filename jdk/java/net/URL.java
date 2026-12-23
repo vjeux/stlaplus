@@ -42,7 +42,7 @@ public final class URL implements Serializable {
     if (protocol.equals("resource")) { InputStream i = Resources.open(file); if (i != null) return i; throw new FileNotFoundException(file); }
     throw new UnknownServiceException("protocol doesn't support input: " + protocol);
   }
-  public URLConnection openConnection() throws IOException { return new URLConnection(this); }
+  public URLConnection openConnection() throws IOException { return protocol.startsWith("http") ? new HttpURLConnection(this) : new URLConnection(this); }
 
   /** Percent-encodes what may not stand in the path of a URL. */
   public static String quote(String s) {

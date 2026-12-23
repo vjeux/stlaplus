@@ -1,0 +1,15 @@
+package java.net;
+
+public class URLEncoder {
+  public static String encode(String s, String cs) throws java.io.UnsupportedEncodingException { return encode(s, java.nio.charset.Charset.named(cs)); }
+  public static String encode(String s, java.nio.charset.Charset c) {
+    StringBuilder b = new StringBuilder();
+    for (byte x : s.getBytes(c)) {
+      char v = (char) (x & 0xff);
+      if (v >= 'a' && v <= 'z' || v >= 'A' && v <= 'Z' || v >= '0' && v <= '9' || ".-*_".indexOf(v) >= 0) b.append(v);
+      else if (v == ' ') b.append('+');
+      else b.append('%').append(Character.toUpperCase(Character.forDigit(v >> 4, 16))).append(Character.toUpperCase(Character.forDigit(v & 15, 16)));
+    }
+    return b.toString();
+  }
+}
