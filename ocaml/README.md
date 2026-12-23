@@ -150,7 +150,7 @@ ln $D/bin/tlapm $B/bin/zenon
 ln $D/bin/tlapm $B/bin/ptl_to_trp
 (cd cpp/ls4 && blood build --lto thin --pgo use=ls4.profdata -o $B/bin/ls4)
 (cd cpp/z3 && blood build --lto thin --pgo use=z3.profdata -o $B/bin/z3)
-(cd sml && blood build -o $I/poly/poly && $I/poly/poly --build isabelle --save $I/heaps/Options)
+(cd sml && blood build --lto thin --pgo use=isabelle.profdata -o $I/poly/poly && $I/poly/poly --build isabelle --save $I/heaps/Options)
 printf Isabelle2025 > $I/etc/ISABELLE_IDENTIFIER
 $D/bin/tlapm Example.tla
 ```
