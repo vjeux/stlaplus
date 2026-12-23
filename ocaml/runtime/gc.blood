@@ -1,16 +1,24 @@
 // Memory management. The heap consists of memory blocks of 4096 words, and those of lines of 16 words. The program fills
-// the free lines of one memory block after the other. A collection marks what can be reached, and finds out which lines are
-// free again. Nothing ever moves.
+// the free lines of one memory block after the other. Nothing ever moves.
+//
+// A collection finds out which lines are free again. Most of them look only at what was allocated since the last one: what
+// survived a collection is old, and is taken for alive until the next collection of everything. So that a small
+// collection finds values that only an old block refers to, `VM.set` writes down where it put them.
+//
+// The program is interrupted after as many words as OCaml's own collector would let it allocate, because the end of weak
+// pointers can be seen in what a program prints.
 
 pub const BLOCK: u64 = 4096
 pub const LINE: u64 = 16
 pub const LINES: u64 = 256
 /// Objects from this size on get memory blocks of their own.
 pub const LARGE: u64 = 2048
+/// OCaml puts larger objects among the old ones at once (`Max_young_wosize`).
+pub const MAX_YOUNG: u64 = 256
+/// Bits of a header that say whether a block is old: 0 is new, and the two other colors take turns at the collections of
+/// everything.
 pub const COLOR: u64 = 0x300
-/// The two colors that take turns.
 pub const COLOR_A: u64 = 0x100
-pub const COLOR_B: u64 = 0x200
 
 // What a memory block is used for.
 pub const B_FRESH: u64 = 0
@@ -20,22 +28,31 @@ pub const B_LARGE: u64 = 3
 /// Goes on with the large object before it.
 pub const B_MORE: u64 = 4
 
+/// How many places a log can have.
+pub const LOG: u64 = 1048576
+/// A collection of everything comes when this many lines are old, at the earliest.
+pub const FIRST_FULL: u64 = 262144
+
 pub struct Gc {
     /// First word of the heap, and the end of it, where the stack of roots starts.
     pub start: u64
     pub end: u64
     pub blocks: Vec<std.sync.Atomic<u32>>
-    /// One bit for each line: it has something of a live object in it.
+    /// One bit for each line: it has something of an old object in it.
     pub lines: Vec<std.sync.Atomic<u64>>
-    /// Memory blocks to fill, found by the last collection: first those that are partly used, then free ones.
+    /// Memory blocks with room, found by the last collection: partly used ones, and free ones.
     pub part: Vec<std.sync.Atomic<u32>>
     pub free: Vec<std.sync.Atomic<u32>>
+    /// Places in old blocks where new values were put.
+    pub log: Vec<std.sync.Atomic<u64>>
+    /// Places of weak pointers to new values.
+    pub weak: Vec<std.sync.Atomic<u64>>
 }
 
 @inline(always) fn at(v: Vec<std.sync.Atomic<u32>>, i: u64) -> u64 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.Relaxed).to_u64() }
 @inline(always) fn set_at(v: Vec<std.sync.Atomic<u32>>, i: u64, x: u64) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x.to_u32(), std.sync.Ordering.Relaxed) }
-@inline(always) fn VM.line_word(vm: VM, i: u64) -> u64 { let s: [std.sync.Atomic<u64>] = vm.gc.lines.view_of(); s[i].load(std.sync.Ordering.Relaxed) }
-@inline(always) fn VM.set_line_word(vm: VM, i: u64, x: u64) { let s: [std.sync.Atomic<u64>] = vm.gc.lines.view_of(); s[i].store(x, std.sync.Ordering.Relaxed) }
+@inline(always) fn at64(v: Vec<std.sync.Atomic<u64>>, i: u64) -> u64 { let s: [std.sync.Atomic<u64>] = v.view_of(); s[i].load(std.sync.Ordering.Relaxed) }
+@inline(always) fn set_at64(v: Vec<std.sync.Atomic<u64>>, i: u64, x: u64) { let s: [std.sync.Atomic<u64>] = v.view_of(); s[i].store(x, std.sync.Ordering.Relaxed) }
 
 // ---------------------------------------------------------------- allocation
 
@@ -46,42 +63,56 @@ pub struct Gc {
     if stress != 0 {
         let c = vm.ld(G_COUNT) + 1
         vm.st(G_COUNT, if c >= stress { 0 } else { c })
-        if c >= stress { vm.collect(sp) }
+        if c >= stress { if vm.ld(G_ROUNDS) % 4 == 3 { vm.collect_all(sp) } else { vm.collect_young(sp) } }
     }
+    vm.settle()
     let p: u64 = 0
-    if k >= LARGE { p = vm.alloc_large(k, sp) } else if k > LINE {
-        // From a free memory block: looking for a gap would skip many small ones.
-        if k > vm.ld(G_BIG_END) - vm.ld(G_BIG) {
-            let b = vm.free_block()
-            if b == 0 { vm.collect(sp); b = vm.free_block() }
-            if b == 0 { vm.exhausted() }
-            vm.st(G_BIG, b * BLOCK)
-            vm.st(G_BIG_END, (b + 1) * BLOCK)
-        }
-        p = vm.ld(G_BIG)
-        vm.st(G_BIG, p + k)
+    if n > MAX_YOUNG {
+        vm.st(G_DIRECT, vm.ld(G_DIRECT) + k)
+        if vm.ld(G_DIRECT) > 4 * vm.ld(G_NURSERY) { vm.collect_young(sp) }
+        p = if k >= LARGE { vm.alloc_large(k, sp) } else { vm.alloc_big(k, sp) }
     } else {
-        if k > vm.ld(G_END) - vm.ld(G_CUR) || stress != 0 {
-            if !vm.refill() {
-                vm.collect(sp)
-                if !vm.refill() { vm.exhausted() }
-            }
+        if k > vm.ld(G_LEFT) { vm.collect_young(sp) }
+        if k > LINE {
+            vm.st(G_LEFT, vm.ld(G_LEFT) - k)
+            p = vm.alloc_big(k, sp)
+            vm.limit()
+        } else {
+            if k > vm.ld(G_GAP_END) - vm.ld(G_CUR) || stress != 0 { vm.refill(sp) }
+            p = vm.ld(G_CUR)
+            vm.st(G_CUR, p + k)
+            vm.limit()
+            // In the stress mode the next allocation has to come here again.
+            if stress != 0 { vm.settle(); vm.st(G_LINE, (vm.ld(G_CUR) + LINE - 1) / LINE); vm.st(G_CUR, 1); vm.st(G_START, 1); vm.st(G_END, 1); vm.st(G_GAP_END, 1) }
         }
-        p = vm.ld(G_CUR)
-        vm.st(G_CUR, p + k)
-        // In the stress mode the next allocation has to come here again.
-        if stress != 0 { vm.st(G_LINE, (vm.ld(G_CUR) + LINE - 1) / LINE); vm.st(G_CUR, 1); vm.st(G_END, 1) }
     }
-    vm.st(p, (n << 10) | vm.ld(G_COLOR) | tag)
+    vm.st(p, (n << 10) | tag)
     p + 1
+}
+/// Takes what was allocated in the current gap off the words that are left.
+@inline(always) @overflow(wrap) fn VM.settle(vm: VM) { vm.st(G_LEFT, vm.ld(G_LEFT) - (vm.ld(G_CUR) - vm.ld(G_START))); vm.st(G_START, vm.ld(G_CUR)) }
+/// The current gap ends where it ends, or where a collection is due.
+@inline(always) @overflow(wrap) fn VM.limit(vm: VM) { let used = vm.ld(G_CUR) - vm.ld(G_START); vm.st(G_END, std.num.min<u64>(vm.ld(G_GAP_END), vm.ld(G_CUR) + (vm.ld(G_LEFT) - used))) }
+/// Something longer than a line, from a free memory block: looking for a gap would skip many small ones.
+@overflow(wrap) fn VM.alloc_big(vm: VM, k: u64, sp: u64) -> u64 {
+    if k > vm.ld(G_BIG_END) - vm.ld(G_BIG) {
+        let b = vm.free_block()
+        if b == 0 { vm.collect_all(sp); b = vm.free_block() }
+        if b == 0 { vm.exhausted() }
+        vm.st(G_BIG, b * BLOCK)
+        vm.st(G_BIG_END, (b + 1) * BLOCK)
+    }
+    let p = vm.ld(G_BIG)
+    vm.st(G_BIG, p + k)
+    p
 }
 /// OCaml would raise `Out_of_memory` here at best.
 @cold fn VM.exhausted(vm: VM) { let _ = V.trap("the heap is full") }
 
-@inline(always) @overflow(wrap) fn VM.live(vm: VM, line: u64) -> bool { ((vm.line_word(line >> 6) >> (line & 63)) & 1) != 0 }
+@inline(always) @overflow(wrap) fn VM.live(vm: VM, line: u64) -> bool { ((at64(vm.gc.lines, line >> 6) >> (line & 63)) & 1) != 0 }
 
-/// Finds the next gap for small objects. False if it is time to collect.
-@overflow(wrap) fn VM.refill(vm: VM) -> bool {
+/// Finds the next gap for small objects.
+@overflow(wrap) fn VM.refill(vm: VM, sp: u64) {
     loop {
         let l = vm.ld(G_LINE)
         let end = vm.ld(G_LINE_END)
@@ -90,36 +121,29 @@ pub struct Gc {
             let from = l
             while l < end && !vm.live(l) { l += 1 }
             vm.st(G_LINE, l)
-            vm.st(G_CUR, from * LINE)
-            vm.st(G_END, l * LINE)
-            return true
+            vm.gap(from * LINE, l * LINE)
+            return
         }
-        vm.st(G_LINE, l)
-        if vm.ld(G_PART_AT) >= vm.ld(G_PART_END) || vm.spent() { break }
-        let b = at(vm.gc.part, vm.ld(G_PART_AT))
-        vm.st(G_PART_AT, vm.ld(G_PART_AT) + 1)
-        vm.st(G_SPENT, vm.ld(G_SPENT) + LINES - vm.used_lines(b))
+        let b = vm.take_free()
+        if b == 0 && vm.ld(G_PART_AT) < vm.ld(G_PART_END) {
+            b = at(vm.gc.part, vm.ld(G_PART_AT))
+            vm.st(G_PART_AT, vm.ld(G_PART_AT) + 1)
+        }
+        if b == 0 { b = vm.fresh_blocks(1); if b != 0 { set_at(vm.gc.blocks, b, B_SMALL) } }
+        if b == 0 {
+            vm.collect_all(sp)
+            if vm.ld(G_PART_END) + vm.ld(G_FREE_END) == 0 { vm.exhausted() }
+            continue
+        }
         vm.st(G_LINE, b * LINES)
         vm.st(G_LINE_END, (b + 1) * LINES)
     }
-    let b = vm.free_block()
-    if b == 0 { return false }
-    vm.st(G_LINE, (b + 1) * LINES)
-    vm.st(G_LINE_END, (b + 1) * LINES)
-    vm.st(G_CUR, b * BLOCK)
-    vm.st(G_END, (b + 1) * BLOCK)
-    // The stress mode cuts the memory block into pieces, and then the rest has to be found again.
-    if vm.ld(G_STRESS) != 0 { vm.st(G_LINE_END, (b + 1) * LINES) }
-    true
 }
-@overflow(wrap) fn VM.used_lines(vm: VM, b: u64) -> u64 { std.u64.popcount(vm.line_word(b * 4)) + std.u64.popcount(vm.line_word(b * 4 + 1)) + std.u64.popcount(vm.line_word(b * 4 + 2)) + std.u64.popcount(vm.line_word(b * 4 + 3)) }
-/// Whether it is time to collect.
-@inline(always) fn VM.spent(vm: VM) -> bool { vm.ld(G_SPENT) >= vm.ld(G_BUDGET) }
+fn VM.gap(vm: VM, from: u64, end: u64) { vm.st(G_CUR, from); vm.st(G_START, from); vm.st(G_GAP_END, end) }
+@overflow(wrap) fn VM.used_lines(vm: VM, b: u64) -> u64 { std.u64.popcount(at64(vm.gc.lines, b * 4)) + std.u64.popcount(at64(vm.gc.lines, b * 4 + 1)) + std.u64.popcount(at64(vm.gc.lines, b * 4 + 2)) + std.u64.popcount(at64(vm.gc.lines, b * 4 + 3)) }
 
-/// An empty memory block, or 0 if it is time to collect.
-@overflow(wrap) fn VM.free_block(vm: VM) -> u64 {
-    if vm.spent() { return 0 }
-    vm.st(G_SPENT, vm.ld(G_SPENT) + LINES)
+/// A memory block that the last collection found empty, or 0.
+@overflow(wrap) fn VM.take_free(vm: VM) -> u64 {
     while vm.ld(G_FREE_AT) < vm.ld(G_FREE_END) {
         let b = at(vm.gc.free, vm.ld(G_FREE_AT))
         vm.st(G_FREE_AT, vm.ld(G_FREE_AT) + 1)
@@ -128,10 +152,9 @@ pub struct Gc {
         set_at(vm.gc.blocks, b, B_SMALL)
         return b
     }
-    let b = vm.fresh_blocks(1)
-    if b != 0 { set_at(vm.gc.blocks, b, B_SMALL) }
-    b
+    0
 }
+fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fresh_blocks(1); if b != 0 { set_at(vm.gc.blocks, b, B_SMALL) } }; b }
 /// Memory blocks that were never used, or 0.
 @overflow(wrap) fn VM.fresh_blocks(vm: VM, n: u64) -> u64 {
     let b = vm.ld(G_TOP)
@@ -140,10 +163,9 @@ pub struct Gc {
     b
 }
 @overflow(wrap) fn VM.alloc_large(vm: VM, n: u64, sp: u64) -> u64 {
-    if vm.spent() { vm.collect(sp) }
     let k = (n + BLOCK - 1) / BLOCK
     let b = vm.large_run(k)
-    if b == 0 { vm.collect(sp); b = vm.large_run(k) }
+    if b == 0 { vm.collect_all(sp); b = vm.large_run(k) }
     if b == 0 { vm.exhausted() }
     b * BLOCK
 }
@@ -164,28 +186,70 @@ pub struct Gc {
     set_at(vm.gc.blocks, from, B_LARGE)
     let i: u64 = 1
     while i < k { set_at(vm.gc.blocks, from + i, B_MORE); i += 1 }
-    vm.st(G_SPENT, vm.ld(G_SPENT) + k * LINES)
     from
+}
+
+// ---------------------------------------------------------------- what old blocks refer to
+
+/// An old block got a value that is a block at this place.
+@overflow(wrap) pub fn VM.remember(vm: VM, place: u64, v: V) {
+    let q = v.v >> 1
+    if q < vm.gc.start || (vm.ld(q - 1) & COLOR) != 0 { return }
+    let n = vm.ld(G_LOG)
+    // If there are too many, the next collection looks at everything.
+    if n >= LOG { vm.st(G_WANT_ALL, 1); return }
+    set_at64(vm.gc.log, n, place)
+    vm.st(G_LOG, n + 1)
+}
+/// The same for a weak pointer, wherever it is.
+@overflow(wrap) pub fn VM.remember_weak(vm: VM, place: u64, x: u64) {
+    if (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) != 0 { return }
+    let n = vm.ld(G_WEAK_LOG)
+    if n >= LOG { vm.st(G_WANT_ALL, 1); return }
+    set_at64(vm.gc.weak, n, place)
+    vm.st(G_WEAK_LOG, n + 1)
 }
 
 // ---------------------------------------------------------------- collection
 
-@cold @overflow(wrap) pub fn VM.collect(vm: VM, sp: u64) {
-    let color = vm.ld(G_COLOR) ^ COLOR
-    vm.st(G_COLOR, color)
-    let first = vm.gc.start / BLOCK
-    let top = vm.ld(G_TOP)
-    let i = first * 4
-    while i < top * 4 { vm.set_line_word(i, 0); i += 1 }
+/// Collects what is new, or everything if it is time for that.
+@cold pub fn VM.collect_young(vm: VM, sp: u64) {
+    if vm.ld(G_WANT_ALL) != 0 || vm.ld(G_ALIVE) >= vm.ld(G_NEXT_ALL) { vm.collect_all(sp) } else { vm.collect(sp, false) }
+}
+@cold @overflow(wrap) pub fn VM.collect_all(vm: VM, sp: u64) {
+    vm.st(G_COLOR, vm.ld(G_COLOR) ^ COLOR)
+    let i = vm.gc.start / BLOCK * 4
+    let top = vm.ld(G_TOP) * 4
+    while i < top { set_at64(vm.gc.lines, i, 0); i += 1 }
+    vm.collect(sp, true)
+    vm.st(G_WANT_ALL, 0)
+    vm.st(G_NEXT_ALL, std.num.max<u64>(2 * vm.ld(G_ALIVE), vm.ld(G_FIRST_ALL)))
+    vm.st(G_ROUNDS_ALL, vm.ld(G_ROUNDS_ALL) + 1)
+}
+@overflow(wrap) fn VM.collect(vm: VM, sp: u64, all: bool) {
+    let color = vm.ld(G_COLOR)
     let work: Vec<u64> = Vec.with_capacity(4096)
     vm.scan(G_ROOTS, G_ROOTS_END, color, mut work)
     vm.scan(GLOBALS_START, GLOBALS_END, color, mut work)
     vm.scan(vm.gc.end, sp, color, mut work)
+    vm.mark_pending(color, mut work)
+    if !all {
+        let i: u64 = 0
+        while i < vm.ld(G_LOG) { vm.reach(vm.ld(at64(vm.gc.log, i)), color, mut work); i += 1 }
+        vm.keep_final(color, mut work)
+    }
     vm.trace(color, mut work)
-    vm.sweep(color, first, top)
+    if all {
+        vm.mark_ephemerons(color, mut work)
+        if vm.ld(G_FINAL) != 0 { vm.mark_final(color, mut work); vm.mark_ephemerons(color, mut work) }
+        vm.clean_ephemerons(color)
+    } else { vm.clean_young_ephemerons(color, mut work) }
+    vm.st(G_LOG, 0)
+    vm.st(G_WEAK_LOG, 0)
+    vm.sweep(color)
     vm.st(G_ROUNDS, vm.ld(G_ROUNDS) + 1)
 }
-@inline(always) @overflow(wrap) fn VM.reach(vm: VM, x: u64, color: u64, mut work: Vec<u64>) {
+@inline(always) @overflow(wrap) pub fn VM.reach(vm: VM, x: u64, color: u64, mut work: Vec<u64>) {
     if (x & 1) != 0 { return }
     let p = x >> 1
     if p < vm.gc.start { return }
@@ -195,26 +259,29 @@ pub struct Gc {
     work.push(p)
 }
 @overflow(wrap) fn VM.scan(vm: VM, from: u64, end: u64, color: u64, mut work: Vec<u64>) { let a = from; while a < end { vm.reach(vm.ld(a), color, mut work); a += 1 } }
-@overflow(wrap) fn VM.trace(vm: VM, color: u64, mut work: Vec<u64>) {
+@overflow(wrap) pub fn VM.trace(vm: VM, color: u64, mut work: Vec<u64>) {
     while work.len() > 0 {
         let p = work[work.len() - 1]
         work.truncate(work.len() - 1)
         let h = vm.ld(p - 1)
         let n = h >> 10
         if (h & 255) < NO_SCAN { let i = n; while i > 0 { i -= 1; vm.reach(vm.ld(p + i), color, mut work) } }
-        if n + 1 >= LARGE { continue }
+        // A long object may also lie in a memory block for small ones, if it fitted into a gap.
+        if n + 1 >= LARGE && at(vm.gc.blocks, p / BLOCK) >= B_LARGE { continue }
         let line = (p - 1) / LINE
         let last = (p - 1 + n) / LINE
-        while line <= last { let k = line >> 6; vm.set_line_word(k, vm.line_word(k) | (1u64 << (line & 63))); line += 1 }
+        while line <= last { let k = line >> 6; set_at64(vm.gc.lines, k, at64(vm.gc.lines, k) | (1u64 << (line & 63))); line += 1 }
     }
 }
 /// Finds out which memory blocks are free, and which have room.
-@overflow(wrap) fn VM.sweep(vm: VM, color: u64, first: u64, top: u64) {
+@overflow(wrap) fn VM.sweep(vm: VM, color: u64) {
     let parts: u64 = 0
     let frees: u64 = 0
     let alive: u64 = 0
     let stress = vm.ld(G_STRESS)
-    let b = first
+    let b = vm.gc.start / BLOCK
+    let first = b
+    let top = vm.ld(G_TOP)
     while b < top {
         let s = at(vm.gc.blocks, b)
         if s == B_SMALL || s == B_FREE {
@@ -240,10 +307,12 @@ pub struct Gc {
     vm.st(G_FREE_END, frees)
     vm.st(G_LARGE_AT, first)
     vm.st(G_ALIVE, alive)
-    vm.st(G_SPENT, 0)
-    vm.st(G_BUDGET, std.num.max<u64>(alive, vm.ld(G_MINIMUM)))
+    vm.st(G_LEFT, vm.ld(G_NURSERY))
+    vm.st(G_DIRECT, 0)
     vm.st(G_CUR, 1)
+    vm.st(G_START, 1)
     vm.st(G_END, 1)
+    vm.st(G_GAP_END, 1)
     vm.st(G_LINE, 0)
     vm.st(G_LINE_END, 0)
     vm.st(G_BIG, 0)

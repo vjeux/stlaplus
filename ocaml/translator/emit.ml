@@ -319,10 +319,10 @@ let rec value c r e : string * int =
   | List (l, t) -> (
       let k = List.length l in
       let texts = List.map fst (operands c (List.map (fun a -> V, a) (l @ [ t ]))) in
-      let items = List.filteri (fun i _ -> i < k) texts and tail = List.nth texts k in
+      let items = List.filteri (fun i _ -> i < k) texts and tail = (match List.nth texts k with "V.int(0)" -> "NIL" | s -> s) in
       match items with
       | [ x ] -> Printf.sprintf "vm.cons(%s, %s, %s)" x tail (sp c), 10
-      | _ -> Printf.sprintf "vm.list([%s], %s, %s)" (String.concat ", " items) (if tail = "V.int(0)" then "NIL" else tail) (sp c), 10)
+      | _ -> Printf.sprintf "vm.list([%s], %s, %s)" (String.concat ", " items) tail (sp c), 10)
   | Test (a, ls) -> test_text (value c a.r a) a.r ls
   | And (a, b) | Or (a, b) -> (
       let is_and = match e.d with And _ -> true | _ -> false in
@@ -618,17 +618,16 @@ and complex c prefix m r e =
 and handler c m r x used body =
   ignore m; ignore r;
   braces_long c (fun c ->
-      (* [e] is the failure, [x] the exception. *)
       let (), s =
         capture c (fun c' ->
             let b = { c' with ind = c.ind + 1 } in
             let n = declare b x used in
-            line b (Printf.sprintf "let %s = V.of(e)%s" n (if rooted c x then Printf.sprintf ".keep(vm, %s)" (sp b) else ""));
+            line b (Printf.sprintf "let %s = V.of(caught)%s" n (if rooted c x then Printf.sprintf ".keep(vm, %s)" (sp b) else ""));
             if rooted c x then b.depth <- b.depth + 1;
             body b;
             c'.temps <- b.temps; c'.deepest <- max c'.deepest b.deepest; c'.wraps <- c'.wraps || b.wraps)
       in
-      line c ("e => {\n" ^ s ^ String.make (4 * c.ind) ' ' ^ "}"))
+      line c ("caught => {\n" ^ s ^ String.make (4 * c.ind) ' ' ^ "}"))
 
 and braces_long c f =
   let (), s = capture c (fun c' -> let b = { c' with ind = c.ind + 1 } in f b; c'.temps <- b.temps; c'.deepest <- max c'.deepest b.deepest; c'.wraps <- c'.wraps || b.wraps) in
@@ -792,7 +791,8 @@ and stmt c e =
       let scope = c.scope in
       let n = declare c v (fun w -> occurs w b) in
       if up then begin
-        line c (Printf.sprintf "for %s in %s..=%s {" n (paren 3 a) (paren 3 z));
+        let literal e = match e.d with Int _ | Char _ -> true | _ -> false in
+        line c (Printf.sprintf "for %s%s in %s..=%s {" n (if literal lo && literal hi then ": i64" else "") (paren 3 a) (paren 3 z));
         c.ind <- c.ind + 1; stmt c b; c.ind <- c.ind - 1;
         line c "}"
       end

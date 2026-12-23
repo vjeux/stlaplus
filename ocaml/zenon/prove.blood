@@ -1,0 +1,2814 @@
+namespace zenon
+
+// Translated from prove.ml
+
+// Copyright 2002 INRIA
+
+pub fn Prove.op_eq_percent_eq_op_eq(a1: V, a2: V, vm: VM) -> bool fails { Ex } {
+    vm.equal(a1, a2)?
+}
+pub fn Prove.op_eq_percent_eq_init(vm: VM) {
+    vm.set_global(279, fun(68606, "Prove.op_eq_percent_eq_op_eq"))
+}
+@inline(always) pub fn Prove.op_eq_percent_eq(vm: VM) -> V { vm.global(279) }
+
+pub fn Prove.op_eq_init(vm: VM) {
+    vm.set_global(280, Expr.equal(vm))
+}
+@inline(always) pub fn Prove.op_eq(vm: VM) -> V { vm.global(280) }
+
+// type state = {
+//   queue : queue;
+//   (* forms : indexes of the current branch's formulas *)
+//   (* cur_depth : int; *)
+//   (* extended_state : state records of the active extensions *)
+// }
+pub const Prove.queue: u64 = 0
+
+// type branch_state =
+// | Open
+// | Closed of proof
+// | Backtrack
+pub const Prove.Open: u64 = 1
+pub const Prove.Closed: u64 = 0
+pub const Prove.Backtrack: u64 = 3
+
+// type frame = {
+//   node : node;
+//   state : state;
+//   brst : branch_state array;
+//   curbr : int;
+// }
+pub const Prove.node: u64 = 0
+pub const Prove.state: u64 = 1
+pub const Prove.brst: u64 = 2
+pub const Prove.curbr: u64 = 3
+
+// *************
+pub fn Prove.cur_depth_init(vm: VM, sp: u64) {
+    vm.set_global(281, vm.new_ref(V.int(0), sp))
+}
+@inline(always) pub fn Prove.cur_depth(vm: VM) -> V { vm.global(281) }
+
+pub fn Prove.top_depth_init(vm: VM, sp: u64) {
+    vm.set_global(282, vm.new_ref(V.int(0), sp))
+}
+@inline(always) pub fn Prove.top_depth(vm: VM) -> V { vm.global(282) }
+
+pub fn Prove.max_depth_init(vm: VM, sp: u64) {
+    vm.set_global(283, vm.new_ref(V.int(1000000000), sp))
+}
+@inline(always) pub fn Prove.max_depth(vm: VM) -> V { vm.global(283) }
+
+pub fn Prove.steps_init(vm: VM, sp: u64) {
+    vm.set_global(284, vm.new_ref(vm.flt(0.0, sp), sp))
+}
+@inline(always) pub fn Prove.steps(vm: VM) -> V { vm.global(284) }
+
+// **************
+// complement : Expr.expr -> Expr.expr * Expr.expr
+@overflow(wrap) pub fn Prove.complement(fm: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(fm) == Expr.Enot {
+        let p = vm.f(fm, 0)
+        return vm.tuple2(p, p, sp)
+    }
+    let p = fm.keep(vm, sp)
+    vm.tuple2(Expr.enot(p, vm, sp + 1)?, p, sp + 1)
+}
+
+// replace_meta : Expr.t -> Expr.t -> Expr.t -> Expr.t
+@overflow(wrap) pub fn Prove.replace_meta(m: V, va: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, m)
+    vm.root(sp + 1, va)
+    vm.root(sp + 2, e)
+    match vm.con(e) {
+        Expr.Evar => { e }
+        Expr.Emeta => { if vm.apply2(Expr.equal(vm), e, m, sp + 3)?.b() { va } else { e } }
+        Expr.Eapp => {
+            let s = vm.f(e, 0).keep(vm, sp + 3)
+            let args = vm.f(e, 1).keep(vm, sp + 4)
+            Expr.eapp(s, List.map(vm.partial(fun(68610, "Prove.replace_meta"), [m, va], sp + 5), args, vm, sp + 5)?, vm, sp + 5)?
+        }
+        Expr.Enot => {
+            let f = vm.f(e, 0)
+            Expr.enot(replace_meta(m, va, f, vm, sp + 3)?, vm, sp + 3)?
+        }
+        Expr.Eand => {
+            let f = vm.f(e, 0).keep(vm, sp + 3)
+            let g = vm.f(e, 1)
+            let t1 = replace_meta(m, va, g, vm, sp + 4)?.keep(vm, sp + 4)
+            Expr.eand(replace_meta(m, va, f, vm, sp + 5)?, t1, vm, sp + 5)?
+        }
+        Expr.Eor => {
+            let f = vm.f(e, 0).keep(vm, sp + 3)
+            let g = vm.f(e, 1)
+            let t1 = replace_meta(m, va, g, vm, sp + 4)?.keep(vm, sp + 4)
+            Expr.eor(replace_meta(m, va, f, vm, sp + 5)?, t1, vm, sp + 5)?
+        }
+        Expr.Eimply => {
+            let f = vm.f(e, 0).keep(vm, sp + 3)
+            let g = vm.f(e, 1)
+            let t1 = replace_meta(m, va, g, vm, sp + 4)?.keep(vm, sp + 4)
+            Expr.eimply(replace_meta(m, va, f, vm, sp + 5)?, t1, vm, sp + 5)?
+        }
+        Expr.Eequiv => {
+            let f = vm.f(e, 0).keep(vm, sp + 3)
+            let g = vm.f(e, 1)
+            let t1 = replace_meta(m, va, g, vm, sp + 4)?.keep(vm, sp + 4)
+            Expr.eequiv(replace_meta(m, va, f, vm, sp + 5)?, t1, vm, sp + 5)?
+        }
+        Expr.Etrue => { e }
+        Expr.Efalse => { e }
+        Expr.Eall => {
+            let v = vm.f(e, 0).keep(vm, sp + 3)
+            let t = vm.f(e, 1).keep(vm, sp + 4)
+            let f = vm.f(e, 2)
+            Expr.eall(v, t, replace_meta(m, va, f, vm, sp + 5)?, vm, sp + 5)?
+        }
+        Expr.Eex => {
+            let v = vm.f(e, 0).keep(vm, sp + 3)
+            let t = vm.f(e, 1).keep(vm, sp + 4)
+            let f = vm.f(e, 2)
+            Expr.eex(v, t, replace_meta(m, va, f, vm, sp + 5)?, vm, sp + 5)?
+        }
+        Expr.Etau => {
+            let v = vm.f(e, 0).keep(vm, sp + 3)
+            let t = vm.f(e, 1).keep(vm, sp + 4)
+            let f = vm.f(e, 2)
+            Expr.etau(v, t, replace_meta(m, va, f, vm, sp + 5)?, vm, sp + 5)?
+        }
+        _ => {
+            let v = vm.f(e, 0).keep(vm, sp + 3)
+            let t = vm.f(e, 1).keep(vm, sp + 4)
+            let f = vm.f(e, 2)
+            Expr.elam(v, t, replace_meta(m, va, f, vm, sp + 5)?, vm, sp + 5)?
+        } // Expr.Elam
+    }
+}
+
+// is_meta : Expr.expr -> bool
+pub fn Prove.is_meta(p: V, vm: VM) -> bool {
+    if vm.con(p) == Expr.Emeta { return true }
+    false
+}
+
+pub fn Prove.pure_meta_all_different(l: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    if l == NIL { true } else {
+        let h = vm.f(l, 0)
+        let t = vm.f(l, 1).keep(vm, sp)
+        !List.exists(vm.apply1(Expr.equal(vm), h, sp + 1)?, t, vm, sp + 1)? && pure_meta_all_different(t, vm, sp + 1)?
+    }
+}
+// pure_meta : Expr.t list -> bool
+@overflow(wrap) pub fn Prove.pure_meta(l: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    loop (l: V = l) {
+        vm.root(sp, l)
+        if l == NIL { return false } else if l != NIL {
+            let x = vm.f(l, 0)
+            if vm.con(x) == Expr.Eapp {
+                let x1 = vm.f(l, 1)
+                if x1 == NIL {
+                    let l1 = vm.f(x, 1)
+                    continue(l1)
+                }
+            }
+        }
+        return List.for_all(fun(68614, "Prove.is_meta"), l, vm, sp + 1)? && pure_meta_all_different(l, vm, sp + 1)?
+    }
+}
+
+// **************
+// add_node : state -> Node.node -> state
+pub fn Prove.add_node(st: V, n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.tuple1(Node.insert(vm.f(st, Prove.queue), n, vm, sp)?, sp)
+    // st with
+}
+
+// add_node_list : state -> Node.node list -> state
+pub fn Prove.add_node_list(st: V, ns: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.fold_left(fun(68618, "Prove.add_node"), st, ns, vm, sp)?
+}
+
+// make_inst : state -> Expr.expr -> Expr.expr -> Expr.goalness -> state * bool
+@overflow(wrap) pub fn Prove.make_inst(st: V, m: V, term: V, g: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, m)
+    vm.root(sp + 2, term)
+    match vm.con(m) {
+        Expr.Eall => {
+            let v = vm.f(m, 0)
+            let p = vm.f(m, 2).keep(vm, sp + 3)
+            let n = Expr.substitute(vm.cons(vm.tuple2(v, term, sp + 4), NIL, sp + 4), p, vm, sp + 4)?
+            let t1 = vm.tuple1(vm.cons(n, NIL, sp + 4), sp + 4).keep(vm, sp + 4)
+            let t2 = vm.new1(Node.Inst, m, sp + 5).keep(vm, sp + 5)
+            let t3 = vm.new2(Mlproof.All, m, term, sp + 6).keep(vm, sp + 6)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(m, NIL, sp + 7), t3, t2, V.int(g), t1, sp + 7), vm, sp + 7)?, V.int(0), sp + 7)
+        }
+        Expr.Eex => {
+            let v = vm.f(m, 0).keep(vm, sp + 3)
+            let p = vm.f(m, 2)
+            let t1 = Expr.enot(p, vm, sp + 4)?.keep(vm, sp + 4)
+            let n = Expr.substitute(vm.cons(vm.tuple2(v, term, sp + 5), NIL, sp + 5), t1, vm, sp + 5)?.keep(vm, sp + 4)
+            let nm = Expr.enot(m, vm, sp + 5)?.keep(vm, sp + 5)
+            let t2 = vm.tuple1(vm.cons(n, NIL, sp + 6), sp + 6).keep(vm, sp + 6)
+            let t3 = vm.new1(Node.Inst, m, sp + 7).keep(vm, sp + 7)
+            let t4 = vm.new2(Mlproof.NotEx, nm, term, sp + 8).keep(vm, sp + 8)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(nm, NIL, sp + 9), t4, t3, V.int(g), t2, sp + 9), vm, sp + 9)?, V.int(0), sp + 9)
+        }
+        Expr.Eapp => {
+            let sym = vm.f(m, 0)
+            return vm.tuple2(add_node_list(st, Extension.make_inst(sym, m, term, g, vm, sp + 3)?, vm, sp + 3)?, V.int(0), sp + 3)
+        }
+        _ => {}
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(68628, "(\"prove.ml\", 117, 9)"), sp + 3))
+}
+
+// [make_inequals l1 l2]
+// l1 and l2 are the same length
+// returns the pairwise inequalities between corresponding elements of l1 and l2
+// return it as a list of lists
+// make_inequals_aux : Expr.expr list -> Expr.expr list -> Expr.expr list list
+pub fn Prove.make_inequals_aux(l1: V, l2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if l1 == NIL { if l2 == NIL { return NIL } } else if l1 != NIL {
+        if l2 != NIL {
+            let h1 = vm.f(l1, 0).keep(vm, sp)
+            let t1 = vm.f(l1, 1)
+            let h2 = vm.f(l2, 0).keep(vm, sp + 1)
+            let t2 = vm.f(l2, 1)
+            let t3 = make_inequals_aux(t1, t2, vm, sp + 2)?.keep(vm, sp + 2)
+            return vm.cons(vm.cons(Expr.enot(Expr.eapp(lit(68636, "="), vm.list([h1, h2], NIL, sp + 3), vm, sp + 3)?, vm, sp + 3)?, NIL, sp + 3), t3, sp + 3)
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(68640, "(\"prove.ml\", 130, 12)"), sp))
+}
+
+// make_inequals : Expr.expr list -> Expr.expr list -> Expr.expr list array
+pub fn Prove.make_inequals(l1: V, l2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Array.of_list(make_inequals_aux(l1, l2, vm, sp)?, vm, sp)?
+}
+
+// arity_warning : string -> unit
+pub fn Prove.arity_warning(s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    if vm.is(s, "TLA.set") || vm.is(s, "TLA.tuple") || vm.is(s, "TLA.record") || vm.is(s, "TLA.recordset") { return }
+    if vm.is(s, "@") || vm.is(s, "$$match") {} else {
+        Error.warn(vm.apply1(Printf.sprintf(lit(68696, "(11(\"symbol \", 2(0, 11(\" is used with inconsistent aritie..."), vm, sp + 1)?, s, sp + 1)?, vm, sp + 1)?
+    }
+}
+
+// higher_order_warning : string -> unit
+@overflow(wrap) pub fn Prove.higher_order_warning(s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Error.warn(vm.apply1(Printf.sprintf(lit(68746, "(11(\"symbol \", 2(0, 11(\" is used in higher-order substitu..."), vm, sp + 1)?, s, sp + 1)?, vm, sp + 1)?
+}
+
+// good_match_e : Expr.t -> Expr.t -> bool
+pub fn Prove.good_match_e(e1: V, e2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    loop (e1: V = e1, e2: V = e2) {
+        if vm.con(e1) == Expr.Evar {
+            if vm.con(e2) == Expr.Evar {
+                let v1 = vm.f(e1, 0)
+                let v2 = vm.f(e2, 0)
+                return vm.apply2(op_eq_percent_eq(vm), v1, v2, sp)?.b()
+            }
+        } else if vm.con(e1) == Expr.Emeta { return true }
+        if vm.con(e2) == Expr.Emeta { return true }
+        if vm.con(e1) == Expr.Eapp {
+            if vm.con(e2) == Expr.Eapp {
+                let s1 = vm.f(e1, 0)
+                let s2 = vm.f(e2, 0)
+                return vm.apply2(op_eq_percent_eq(vm), s1, s2, sp)?.b()
+            }
+        } else if vm.con(e1) == Expr.Enot {
+            if vm.con(e2) == Expr.Enot {
+                let e1 = vm.f(e1, 0)
+                let e2 = vm.f(e2, 0)
+                continue(e1, e2)
+            }
+        }
+        if vm.con(e1) == Expr.Eand && vm.con(e2) == Expr.Eand || vm.con(e1) == Expr.Eor && vm.con(e2) == Expr.Eor || vm.con(e1) == Expr.Eimply && vm.con(e2) == Expr.Eimply || vm.con(e1) == Expr.Eequiv && vm.con(e2) == Expr.Eequiv {
+            let e4 = vm.f(e2, 1).keep(vm, sp)
+            let e3 = vm.f(e2, 0)
+            let e2 = vm.f(e1, 1).keep(vm, sp + 1)
+            let e1 = vm.f(e1, 0)
+            return good_match_e(e1, e3, vm, sp + 2)? || good_match_e(e2, e4, vm, sp + 2)?
+        }
+        match vm.con(e1) {
+            Expr.Etrue => { if e2.v == Expr.Etrue { return true } }
+            Expr.Efalse => { if e2.v == Expr.Efalse { return true } }
+            Expr.Eall => { return false }
+            Expr.Eex => { return false }
+            Expr.Elam => { return false }
+            Expr.Etau => { if vm.con(e2) == Expr.Etau { return vm.apply2(Expr.equal(vm), e1, e2, sp)?.b() } }
+            _ => {}
+        }
+        return false
+    }
+}
+
+// good_match : Expr.t list -> Expr.t list -> bool
+pub fn Prove.good_match(l1: V, l2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    if l1 == NIL { if l2 == NIL { return true } }
+    List.for_all2(fun(68752, "Prove.good_match_e"), l1, l2, vm, sp)?
+}
+
+// constructor_mismatch : Expr.expr -> Expr.expr -> bool
+@overflow(wrap) pub fn Prove.constructor_mismatch(e1: V, e2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, e1)
+    vm.root(sp + 1, e2)
+    if vm.con(e1) == Expr.Evar {
+        if vm.con(e2) == Expr.Evar {
+            let v1 = vm.f(e1, 0)
+            let v2 = vm.f(e2, 0).keep(vm, sp + 2)
+            if !vm.str_equal(v1, v2) && (Ext_induct.is_constr(v1, vm, sp + 3)? && Ext_induct.is_constr(v2, vm, sp + 3)?) { return true }
+        }
+    } else if vm.con(e1) == Expr.Eapp {
+        if vm.con(e2) == Expr.Eapp {
+            let s1 = vm.f(e1, 0)
+            let s2 = vm.f(e2, 0).keep(vm, sp + 2)
+            if !vm.str_equal(s1, s2) && (Ext_induct.is_constr(s1, vm, sp + 3)? && Ext_induct.is_constr(s2, vm, sp + 3)?) { return true }
+            let s1 = vm.f(e1, 0).keep(vm, sp + 3)
+            let args1 = vm.f(e1, 1).keep(vm, sp + 4)
+            let s2 = vm.f(e2, 0)
+            let args2 = vm.f(e2, 1).keep(vm, sp + 5)
+            if vm.apply2(op_eq_percent_eq(vm), s1, s2, sp + 6)?.b() && Ext_induct.is_constr(s1, vm, sp + 6)? {
+                try {
+                    return List.exists2(fun(68756, "Prove.constructor_mismatch"), args1, args2, vm, sp + 6)?
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if vm.f(exn, 0) == Invalid_argument { return false } else { fail raise(exn) }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+// make_notequiv : state -> bool -> Expr.expr * Expr.goalness -> Expr.expr * Expr.goalness -> state
+@overflow(wrap) pub fn Prove.make_notequiv(st: V, sym: bool, p: V, p1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    let p2 = vm.f(p, 0).keep(vm, sp + 1)
+    let g: i64 = vm.f(p, 1).i()
+    let np = vm.f(p1, 0).keep(vm, sp + 2)
+    let ng: i64 = vm.f(p1, 1).i()
+    if vm.con(p2) == Expr.Eapp {
+        let s1 = vm.f(p2, 0).keep(vm, sp + 3)
+        if vm.is(s1, "TLA.in") {
+            let x = vm.f(p2, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let s1 = vm.f(x1, 0).keep(vm, sp + 4)
+                    if vm.con(s1) == Expr.Evar {
+                        let x1 = vm.f(x1, 1)
+                        if x1 == NIL {
+                            if vm.con(np) == Expr.Enot {
+                                let x1 = vm.f(np, 0)
+                                if vm.con(x1) == Expr.Eapp {
+                                    let x1 = vm.f(x1, 1)
+                                    if x1 != NIL {
+                                        let x2 = vm.f(x1, 1)
+                                        if x2 != NIL {
+                                            let x3 = vm.f(x2, 1)
+                                            if x3 == NIL {
+                                                let e1 = vm.f(x, 0).keep(vm, sp + 5)
+                                                let e2 = vm.f(x1, 0).keep(vm, sp + 6)
+                                                let s2 = vm.f(x2, 0).keep(vm, sp + 7)
+                                                if !vm.apply2(Expr.equal(vm), s1, s2, sp + 8)?.b() && (!(is_meta(e1, vm) || (is_meta(s1, vm) || (is_meta(e2, vm) || is_meta(s2, vm)))) && !vm.apply2(Expr.equal(vm), e1, e2, sp + 8)?.b()) { return st }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if vm.is(s1, "Is_true") { if Extension.is_active(lit(68760, "focal"), vm, sp + 4)? { return st } }
+        if vm.con(np) == Expr.Enot {
+            let x = vm.f(np, 0)
+            if vm.con(x) == Expr.Eapp {
+                let args1 = vm.f(p2, 1).keep(vm, sp + 4)
+                let s2 = vm.f(x, 0)
+                let args2 = vm.f(x, 1).keep(vm, sp + 5)
+                if vm.apply2(op_eq_percent_eq(vm), s1, s2, sp + 6)?.b() {} else { fail raise(vm.tuple2(Assert_failure, lit(68764, "(\"prove.ml\", 193, 6)"), sp + 6)) }
+                if sym && List.length(args2, vm) != 2 || List.length(args1, vm) != List.length(args2, vm) {
+                    arity_warning(s1, vm, sp + 6)?
+                    return st
+                } else if Extension.is_active(lit(68772, "induct"), vm, sp + 6)? && List.exists2(fun(68756, "Prove.constructor_mismatch"), args1, args2, vm, sp + 6)? { return st } else {
+                    let myrule = (if sym { vm.new3(Mlproof.P_NotP_sym, s1, p2, np, sp + 6) } else { vm.new2(Mlproof.P_NotP, p2, np, sp + 6) }).keep(vm, sp + 6)
+                    let myargs1 = (if sym { List.rev(args1, vm, sp + 7) } else { args1 }).keep(vm, sp + 7)
+                    let prio = (if good_match(args1, args2, vm, sp + 8)? { if vm.apply2(op_eq_percent_eq(vm), s1, lit(68636, "="), sp + 8)?.b() { V.con(Node.Arity_eq) } else { V.con(Node.Arity) } } else { vm.new1(Node.Inst, p2, sp + 8) }).keep(vm, sp + 8)
+                    let t1 = make_inequals(myargs1, args2, vm, sp + 9)?.keep(vm, sp + 9)
+                    let t2 = Stdlib.min(V.int(g), V.int(ng), vm)?.keep(vm, sp + 10)
+                    return add_node(st, vm.tuple5(vm.list([p2, np], NIL, sp + 11), myrule, prio, t2, t1, sp + 11), vm, sp + 11)?
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(68776, "(\"prove.ml\", 215, 9)"), sp + 3))
+}
+
+// [is_conj f m]:
+// f is a n-ary conjunctive formula
+// return 0 if n >= m; return m-n otherwise
+// is_conj : Expr.expr -> int -> int
+pub fn Prove.is_conj(f: V, m: i64, vm: VM) -> i64 {
+    loop (f: V = f, m: i64 = m) {
+        if m <= 0 { return 0 } else {
+            if vm.con(f) == Expr.Eand {
+                let a = vm.f(f, 0)
+                let b = vm.f(f, 1)
+                continue(b, is_conj(a, m, vm))
+            } else if vm.con(f) == Expr.Enot {
+                let a = vm.f(f, 0)
+                return is_disj(a, m, vm)
+            }
+            return i63(m - 1)
+        }
+    }
+}
+
+// is_disj : Expr.expr -> int -> int
+pub fn Prove.is_disj(f: V, m: i64, vm: VM) -> i64 {
+    loop (f: V = f, m: i64 = m) {
+        if m <= 0 { return 0 } else {
+            match vm.con(f) {
+                Expr.Eor => {
+                    let a = vm.f(f, 0)
+                    let b = vm.f(f, 1)
+                    continue(b, is_disj(a, m, vm))
+                }
+                Expr.Eimply => {
+                    let a = vm.f(f, 0)
+                    let b = vm.f(f, 1)
+                    continue(b, is_conj(a, m, vm))
+                }
+                Expr.Enot => {
+                    let a = vm.f(f, 0)
+                    return is_conj(a, m, vm)
+                }
+                _ => {}
+            }
+            return i63(m - 1)
+        }
+    }
+}
+
+// decomp_conj : bool -> Expr.expr list -> Expr.expr -> Expr.expr list
+@overflow(wrap) pub fn Prove.decomp_conj(neg: bool, accu: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (accu: V = accu, f: V = f) {
+        vm.root(sp, accu)
+        if vm.con(f) == Expr.Eand {
+            let a = vm.f(f, 0).keep(vm, sp + 1)
+            let b = vm.f(f, 1)
+            continue(decomp_conj(neg, accu, b, vm, sp + 2)?, a)
+        } else if vm.con(f) == Expr.Enot {
+            let a = vm.f(f, 0)
+            return decomp_disj(!neg, accu, a, vm, sp + 1)?
+        }
+        if neg { return vm.cons(Expr.enot(f, vm, sp + 1)?, accu, sp + 1) }
+        return vm.cons(f, accu, sp + 1)
+    }
+}
+
+// decomp_disj : bool -> Expr.expr list -> Expr.expr -> Expr.expr list
+@overflow(wrap) pub fn Prove.decomp_disj(neg: bool, accu: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (accu: V = accu, f: V = f) {
+        vm.root(sp, accu)
+        match vm.con(f) {
+            Expr.Eor => {
+                let a = vm.f(f, 0).keep(vm, sp + 1)
+                let b = vm.f(f, 1)
+                continue(decomp_disj(neg, accu, b, vm, sp + 2)?, a)
+            }
+            Expr.Eimply => {
+                let a = vm.f(f, 0).keep(vm, sp + 1)
+                let b = vm.f(f, 1)
+                return decomp_conj(!neg, decomp_disj(neg, accu, b, vm, sp + 2)?, a, vm, sp + 2)?
+            }
+            Expr.Enot => {
+                let a = vm.f(f, 0)
+                return decomp_conj(!neg, accu, a, vm, sp + 1)?
+            }
+            _ => {}
+        }
+        if neg { return vm.cons(Expr.enot(f, vm, sp + 1)?, accu, sp + 1) }
+        return vm.cons(f, accu, sp + 1)
+    }
+}
+
+// newnodes_absurd : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_absurd(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Enot {
+        let p = vm.f(fm, 0).keep(vm, sp + 2)
+        if Index.member(p, vm, sp + 3)? {
+            let t1 = vm.new1(Mlproof.Close, p, sp + 3).keep(vm, sp + 3)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.list([fm, p], NIL, sp + 4), t1, V.con(Node.Prop), V.int(g), V.ATOM, sp + 4), vm, sp + 4)?, V.int(1), sp + 4)
+        }
+    }
+    let p = fm.keep(vm, sp + 2)
+    if Index.member(Expr.enot(p, vm, sp + 3)?, vm, sp + 3)? {
+        let t1 = vm.new1(Mlproof.Close, p, sp + 3).keep(vm, sp + 3)
+        vm.tuple2(add_node(st, vm.tuple5(vm.list([p, Expr.enot(p, vm, sp + 4)?], NIL, sp + 4), t1, V.con(Node.Prop), V.int(g), V.ATOM, sp + 4), vm, sp + 4)?, V.int(1), sp + 4)
+    } else { vm.tuple2(st, V.int(0), sp + 3) }
+}
+
+// newnodes_closure : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_closure(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    match vm.con(fm) {
+        Expr.Efalse => {
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 2), V.con(Mlproof.False), V.con(Node.Prop), V.int(g), V.ATOM, sp + 2), vm, sp + 2)?, V.int(1), sp + 2)
+        }
+        Expr.Enot => {
+            let x = vm.f(fm, 0)
+            if x.v == Expr.Etrue {
+                return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 2), V.con(Mlproof.NotTrue), V.con(Node.Prop), V.int(g), V.ATOM, sp + 2), vm, sp + 2)?, V.int(1), sp + 2)
+            } else if vm.con(x) == Expr.Eapp {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 != NIL {
+                        let x3 = vm.f(x2, 1)
+                        if x3 == NIL {
+                            let s = vm.f(x, 0).keep(vm, sp + 2)
+                            let a = vm.f(x1, 0).keep(vm, sp + 3)
+                            let b = vm.f(x2, 0).keep(vm, sp + 4)
+                            if Eqrel.refl(s, vm, sp + 5)? && vm.apply2(Expr.equal(vm), a, b, sp + 5)?.b() {
+                                let t1 = vm.new2(Mlproof.Close_refl, s, a, sp + 5).keep(vm, sp + 5)
+                                return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t1, V.con(Node.Prop), V.int(g), V.ATOM, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Expr.Eapp => {
+            let x = vm.f(fm, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        let s = vm.f(fm, 0).keep(vm, sp + 2)
+                        let e1 = vm.f(x, 0).keep(vm, sp + 3)
+                        let e2 = vm.f(x1, 0).keep(vm, sp + 4)
+                        if Eqrel.sym(s, vm, sp + 5)? && Index.member(Expr.enot(Expr.eapp(s, vm.list([e2, e1], NIL, sp + 5), vm, sp + 5)?, vm, sp + 5)?, vm, sp + 5)? {
+                            let t1 = vm.new3(Mlproof.Close_sym, s, e1, e2, sp + 5).keep(vm, sp + 5)
+                            return vm.tuple2(add_node(st, vm.tuple5(vm.list([fm, Expr.enot(Expr.eapp(s, vm.list([e2, e1], NIL, sp + 6), vm, sp + 6)?, vm, sp + 6)?], NIL, sp + 6), t1, V.con(Node.Prop), V.int(g), V.ATOM, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x2 = vm.f(x1, 1)
+                if x2 != NIL {
+                    let x3 = vm.f(x2, 1)
+                    if x3 == NIL {
+                        let s = vm.f(x, 0).keep(vm, sp + 2)
+                        let e1 = vm.f(x1, 0).keep(vm, sp + 3)
+                        let e2 = vm.f(x2, 0).keep(vm, sp + 4)
+                        if Eqrel.sym(s, vm, sp + 5)? && Index.member(Expr.eapp(s, vm.list([e2, e1], NIL, sp + 5), vm, sp + 5)?, vm, sp + 5)? {
+                            let t1 = vm.new3(Mlproof.Close_sym, s, e2, e1, sp + 5).keep(vm, sp + 5)
+                            return vm.tuple2(add_node(st, vm.tuple5(vm.list([fm, Expr.eapp(s, vm.list([e2, e1], NIL, sp + 6), vm, sp + 6)?], NIL, sp + 6), t1, V.con(Node.Prop), V.int(g), V.ATOM, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+                        }
+                    }
+                }
+            }
+        }
+    } else if vm.con(fm) == Expr.Eapp {
+        let x = vm.f(fm, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(fm, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 0)
+                if vm.con(x1) == Expr.Eapp {
+                    let x2 = vm.f(x1, 0)
+                    if vm.is(x2, "$$string") {
+                        let x1 = vm.f(x1, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let x = vm.f(x, 1)
+                                if x != NIL {
+                                    let x2 = vm.f(x, 0)
+                                    if vm.con(x2) == Expr.Eapp {
+                                        let x3 = vm.f(x2, 0)
+                                        if vm.is(x3, "$$string") {
+                                            let x2 = vm.f(x2, 1)
+                                            if x2 != NIL {
+                                                let x3 = vm.f(x2, 1)
+                                                if x3 == NIL {
+                                                    let x = vm.f(x, 1)
+                                                    if x == NIL {
+                                                        let v1 = vm.f(x1, 0).keep(vm, sp + 2)
+                                                        let v2 = vm.f(x2, 0).keep(vm, sp + 3)
+                                                        if !vm.apply2(Expr.equal(vm), v1, v2, sp + 4)?.b() {
+                                                            let t1 = vm.new3(Mlproof.Ext, lit(68784, ""), lit(68788, "stringequal"), vm.list([v1, v2], NIL, sp + 4), sp + 4).keep(vm, sp + 4)
+                                                            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 5), t1, V.con(Node.Prop), V.int(g), V.ATOM, sp + 5), vm, sp + 5)?, V.int(1), sp + 5)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+@overflow(wrap) pub fn Prove.newnodes_eq_str_mk_node(p: V, rule: V, e1: V, s1: V, e2: V, s2: V, eq: V, fm: V, g: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, rule)
+    vm.root(sp + 1, e1)
+    vm.root(sp + 2, s1)
+    vm.root(sp + 3, e2)
+    vm.root(sp + 4, s2)
+    vm.root(sp + 5, eq)
+    vm.root(sp + 6, fm)
+    let st = vm.f(p, 0).keep(vm, sp + 7)
+    let b = vm.f(p, 1).b()
+    if vm.apply2(Expr.equal(vm), s1, s2, sp + 8)?.b() { vm.tuple2(st, V.bool(b), sp + 8) } else {
+        let t1 = vm.tuple1(vm.cons(Expr.enot(Expr.eapp(lit(68636, "="), vm.list([e1, e2], NIL, sp + 8), vm, sp + 8)?, vm, sp + 8)?, NIL, sp + 8), sp + 8).keep(vm, sp + 8)
+        let t2 = vm.new3(Mlproof.Ext, lit(68784, ""), rule, vm.list([e1, s1, e2, s2], NIL, sp + 9), sp + 9).keep(vm, sp + 9)
+        vm.tuple2(add_node(st, vm.tuple5(vm.list([fm, eq], NIL, sp + 10), t2, V.con(Node.Prop), V.int(g), t1, sp + 10), vm, sp + 10)?, V.int(0), sp + 10)
+    }
+}
+@overflow(wrap) pub fn Prove.newnodes_eq_str_fl(st: V, p: V, fm: V, g: i64, s1: V, e1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    vm.root(sp + 2, s1)
+    vm.root(sp + 3, e1)
+    let e2 = vm.f(p, 0).keep(vm, sp + 4)
+    let s = vm.f(p, 1)
+    let s2 = Expr.eapp(lit(68794, "$$string"), vm.cons(Expr.evar(s, vm, sp + 5)?, NIL, sp + 5), vm, sp + 5)?.keep(vm, sp + 5)
+    let eq = Expr.eapp(lit(68636, "="), vm.list([e2, s2], NIL, sp + 6), vm, sp + 6)?
+    newnodes_eq_str_mk_node(st, lit(68798, "stringdiffrl"), e1, s1, e2, s2, eq, fm, g, vm, sp + 6)?
+}
+@overflow(wrap) pub fn Prove.newnodes_eq_str_fr(st: V, p: V, fm: V, g: i64, s1: V, e1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    vm.root(sp + 2, s1)
+    vm.root(sp + 3, e1)
+    let e2 = vm.f(p, 0).keep(vm, sp + 4)
+    let s = vm.f(p, 1)
+    let s2 = Expr.eapp(lit(68794, "$$string"), vm.cons(Expr.evar(s, vm, sp + 5)?, NIL, sp + 5), vm, sp + 5)?.keep(vm, sp + 5)
+    let eq = Expr.eapp(lit(68636, "="), vm.list([s2, e2], NIL, sp + 6), vm, sp + 6)?
+    newnodes_eq_str_mk_node(st, lit(68804, "stringdiffrr"), e1, s1, e2, s2, eq, fm, g, vm, sp + 6)?
+}
+@overflow(wrap) pub fn Prove.newnodes_eq_str_fl2(st: V, p: V, fm: V, g: i64, s1: V, e1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    vm.root(sp + 2, s1)
+    vm.root(sp + 3, e1)
+    let e2 = vm.f(p, 0).keep(vm, sp + 4)
+    let s = vm.f(p, 1)
+    let s2 = Expr.eapp(lit(68794, "$$string"), vm.cons(Expr.evar(s, vm, sp + 5)?, NIL, sp + 5), vm, sp + 5)?.keep(vm, sp + 5)
+    let eq = Expr.eapp(lit(68636, "="), vm.list([e2, s2], NIL, sp + 6), vm, sp + 6)?
+    newnodes_eq_str_mk_node(st, lit(68810, "stringdiffll"), e1, s1, e2, s2, eq, fm, g, vm, sp + 6)?
+}
+@overflow(wrap) pub fn Prove.newnodes_eq_str_fr2(st: V, p: V, fm: V, g: i64, s1: V, e1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    vm.root(sp + 2, s1)
+    vm.root(sp + 3, e1)
+    let e2 = vm.f(p, 0).keep(vm, sp + 4)
+    let s = vm.f(p, 1)
+    let s2 = Expr.eapp(lit(68794, "$$string"), vm.cons(Expr.evar(s, vm, sp + 5)?, NIL, sp + 5), vm, sp + 5)?.keep(vm, sp + 5)
+    let eq = Expr.eapp(lit(68636, "="), vm.list([s2, e2], NIL, sp + 6), vm, sp + 6)?
+    newnodes_eq_str_mk_node(st, lit(68816, "stringdifflr"), e1, s1, e2, s2, eq, fm, g, vm, sp + 6)?
+}
+// newnodes_eq_str : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_eq_str(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Eapp {
+        let x = vm.f(fm, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(fm, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let s1 = vm.f(x1, 0).keep(vm, sp + 2)
+                    if vm.con(s1) == Expr.Eapp {
+                        let x2 = vm.f(s1, 0)
+                        if vm.is(x2, "$$string") {
+                            let x2 = vm.f(s1, 1)
+                            if x2 != NIL {
+                                let x2 = vm.f(x2, 1)
+                                if x2 == NIL {
+                                    let x1 = vm.f(x1, 1)
+                                    if x1 == NIL {
+                                        let e1 = vm.f(x, 0).keep(vm, sp + 3)
+                                        let l = Index.find_eq_str(vm).keep(vm, sp + 4)
+                                        let r = Index.find_str_eq(vm).keep(vm, sp + 5)
+                                        let fl = vm.closure(99842, "newnodes_eq_str_fl2", [fm, V.int(g), s1, e1], sp + 6).keep(vm, sp + 6)
+                                        let fr = vm.closure(100098, "newnodes_eq_str_fr2", [fm, V.int(g), s1, e1], sp + 7).keep(vm, sp + 7)
+                                        return List.fold_left(fr, List.fold_left(fl, vm.tuple2(st, V.int(0), sp + 8), l, vm, sp + 8)?, r, vm, sp + 8)?
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if vm.is(x, "=") {
+            let x = vm.f(fm, 1)
+            if x != NIL {
+                let s1 = vm.f(x, 0).keep(vm, sp + 2)
+                if vm.con(s1) == Expr.Eapp {
+                    let x1 = vm.f(s1, 0)
+                    if vm.is(x1, "$$string") {
+                        let x1 = vm.f(s1, 1)
+                        if x1 != NIL {
+                            let x1 = vm.f(x1, 1)
+                            if x1 == NIL {
+                                let x = vm.f(x, 1)
+                                if x != NIL {
+                                    let x1 = vm.f(x, 1)
+                                    if x1 == NIL {
+                                        let e1 = vm.f(x, 0).keep(vm, sp + 3)
+                                        let l = Index.find_eq_str(vm).keep(vm, sp + 4)
+                                        let r = Index.find_str_eq(vm).keep(vm, sp + 5)
+                                        let fl = vm.closure(99330, "newnodes_eq_str_fl", [fm, V.int(g), s1, e1], sp + 6).keep(vm, sp + 6)
+                                        let fr = vm.closure(99586, "newnodes_eq_str_fr", [fm, V.int(g), s1, e1], sp + 7).keep(vm, sp + 7)
+                                        return List.fold_left(fr, List.fold_left(fl, vm.tuple2(st, V.int(0), sp + 8), l, vm, sp + 8)?, r, vm, sp + 8)?
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+pub fn Prove.newnodes_jtree_fun(x: V, vm: VM, sp: u64) -> V {
+    vm.cons(x, NIL, sp)
+}
+// newnodes_jtree : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_jtree(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Eand || vm.con(fm) == Expr.Enot && vm.con(vm.f(fm, 0)) == Expr.Eor || vm.con(fm) == Expr.Enot && vm.con(vm.f(fm, 0)) == Expr.Eimply {
+        if is_conj(fm, 3, vm) == 0 {
+            let t1 = vm.tuple1(decomp_conj(false, NIL, fm, vm, sp + 2)?, sp + 2).keep(vm, sp + 2)
+            let t2 = vm.new1(Mlproof.ConjTree, fm, sp + 3).keep(vm, sp + 3)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 4), t2, V.con(Node.Prop), V.int(g), t1, sp + 4), vm, sp + 4)?, V.int(1), sp + 4)
+        }
+    }
+    if vm.con(fm) == Expr.Eor || vm.con(fm) == Expr.Enot && vm.con(vm.f(fm, 0)) == Expr.Eand || vm.con(fm) == Expr.Eimply {
+        if is_disj(fm, 3, vm) == 0 {
+            let forms = Array.of_list(decomp_disj(false, NIL, fm, vm, sp + 2)?, vm, sp + 2)?
+            let branches = Array.map(fun(68822, "Prove.newnodes_jtree_fun"), forms, vm, sp + 2)?.keep(vm, sp + 2)
+            let t1 = vm.new1(Mlproof.DisjTree, fm, sp + 3).keep(vm, sp + 3)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 4), t1, V.con(Node.Prop), V.int(g), branches, sp + 4), vm, sp + 4)?, V.int(1), sp + 4)
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// newnodes_alpha : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_alpha(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Enot {
+            let a = vm.f(x, 0).keep(vm, sp + 2)
+            let t1 = vm.tuple1(vm.cons(a, NIL, sp + 3), sp + 3).keep(vm, sp + 3)
+            let t2 = vm.new1(Mlproof.NotNot, a, sp + 4).keep(vm, sp + 4)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 5), t2, V.con(Node.Prop), V.int(g), t1, sp + 5), vm, sp + 5)?, V.int(1), sp + 5)
+        }
+    } else if vm.con(fm) == Expr.Eand {
+        let a = vm.f(fm, 0).keep(vm, sp + 2)
+        let b = vm.f(fm, 1).keep(vm, sp + 3)
+        let t1 = vm.tuple1(vm.list([a, b], NIL, sp + 4), sp + 4).keep(vm, sp + 4)
+        let t2 = vm.new2(Mlproof.And, a, b, sp + 5).keep(vm, sp + 5)
+        return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t2, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+    }
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eor {
+            let a = vm.f(x, 0).keep(vm, sp + 2)
+            let b = vm.f(x, 1).keep(vm, sp + 3)
+            let t2 = Expr.enot(b, vm, sp + 4)?.keep(vm, sp + 4)
+            let t1 = vm.tuple1(vm.list([Expr.enot(a, vm, sp + 5)?, t2], NIL, sp + 5), sp + 5).keep(vm, sp + 4)
+            let t3 = vm.new2(Mlproof.NotOr, a, b, sp + 5).keep(vm, sp + 5)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t3, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+        } else if vm.con(x) == Expr.Eimply {
+            let a = vm.f(x, 0).keep(vm, sp + 2)
+            let b = vm.f(x, 1).keep(vm, sp + 3)
+            let t1 = vm.tuple1(vm.list([a, Expr.enot(b, vm, sp + 4)?], NIL, sp + 4), sp + 4).keep(vm, sp + 4)
+            let t2 = vm.new2(Mlproof.NotImpl, a, b, sp + 5).keep(vm, sp + 5)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t2, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// newnodes_beta : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_beta(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    match vm.con(fm) {
+        Expr.Eor => {
+            let a = vm.f(fm, 0).keep(vm, sp + 2)
+            let b = vm.f(fm, 1).keep(vm, sp + 3)
+            let t2 = vm.cons(b, NIL, sp + 4).keep(vm, sp + 4)
+            let t1 = vm.tuple2(vm.cons(a, NIL, sp + 5), t2, sp + 5).keep(vm, sp + 4)
+            let t3 = vm.new2(Mlproof.Or, a, b, sp + 5).keep(vm, sp + 5)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t3, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+        }
+        Expr.Eimply => {
+            let a = vm.f(fm, 0).keep(vm, sp + 2)
+            let b = vm.f(fm, 1).keep(vm, sp + 3)
+            let t2 = vm.cons(b, NIL, sp + 4).keep(vm, sp + 4)
+            let t1 = vm.tuple2(vm.cons(Expr.enot(a, vm, sp + 5)?, NIL, sp + 5), t2, sp + 5).keep(vm, sp + 4)
+            let t3 = vm.new2(Mlproof.Impl, a, b, sp + 5).keep(vm, sp + 5)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t3, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+        }
+        Expr.Enot => {
+            let x = vm.f(fm, 0)
+            if vm.con(x) == Expr.Eand {
+                let a = vm.f(x, 0).keep(vm, sp + 2)
+                let b = vm.f(x, 1).keep(vm, sp + 3)
+                let t2 = vm.cons(Expr.enot(b, vm, sp + 4)?, NIL, sp + 4).keep(vm, sp + 4)
+                let t1 = vm.tuple2(vm.cons(Expr.enot(a, vm, sp + 5)?, NIL, sp + 5), t2, sp + 5).keep(vm, sp + 4)
+                let t3 = vm.new2(Mlproof.NotAnd, a, b, sp + 5).keep(vm, sp + 5)
+                return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t3, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+            }
+        }
+        Expr.Eequiv => {
+            let a = vm.f(fm, 0).keep(vm, sp + 2)
+            let b = vm.f(fm, 1).keep(vm, sp + 3)
+            let t2 = vm.list([a, b], NIL, sp + 4).keep(vm, sp + 4)
+            let t3 = Expr.enot(b, vm, sp + 5)?.keep(vm, sp + 5)
+            let t1 = vm.tuple2(vm.list([Expr.enot(a, vm, sp + 6)?, t3], NIL, sp + 6), t2, sp + 6).keep(vm, sp + 4)
+            let t4 = vm.new2(Mlproof.Equiv, a, b, sp + 5).keep(vm, sp + 5)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t4, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+        }
+        _ => {}
+    }
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eequiv {
+            let a = vm.f(x, 0).keep(vm, sp + 2)
+            let b = vm.f(x, 1).keep(vm, sp + 3)
+            let t2 = vm.list([a, Expr.enot(b, vm, sp + 4)?], NIL, sp + 4).keep(vm, sp + 4)
+            let t1 = vm.tuple2(vm.list([Expr.enot(a, vm, sp + 5)?, b], NIL, sp + 5), t2, sp + 5).keep(vm, sp + 4)
+            let t3 = vm.new2(Mlproof.NotEquiv, a, b, sp + 5).keep(vm, sp + 5)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t3, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// get_var_name : Expr.expr -> string
+pub fn Prove.get_var_name(e: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(e) == Expr.Evar {
+        let name = vm.f(e, 0)
+        return name
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(68826, "(\"prove.ml\", 480, 9)"), sp))
+}
+
+// orelse : ('a -> 'b option) -> 'a -> ('c -> 'b option) -> 'c -> 'b option
+@overflow(wrap) pub fn Prove.orelse(f1: V, x1: V, f2: V, x2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f2)
+    vm.root(sp + 1, x2)
+    let x = vm.apply1(f1, x1, sp + 2)?
+    if x == NONE { return vm.apply1(f2, x2, sp + 2)? }
+    x
+}
+
+// andalso : ('a -> Expr.expr list option) -> 'a -> ('b -> Expr.expr list option) -> 'b -> Expr.expr list option
+@overflow(wrap) pub fn Prove.andalso(f1: V, x1: V, f2: V, x2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f2)
+    vm.root(sp + 1, x2)
+    let x = vm.apply1(f1, x1, sp + 2)?
+    if x == NONE { NONE } else {
+        let r1 = vm.f(x, 0).keep(vm, sp + 2)
+        let x = vm.apply1(f2, x2, sp + 3)?
+        if x == NONE { NONE } else {
+            let r2 = vm.f(x, 0)
+            vm.some(Expr.union(r1, r2, vm, sp + 3)?, sp + 3)
+        }
+    }
+}
+
+pub fn Prove.interferes_p_fun(x: V, fv: V, vm: VM) -> bool fails { Ex } {
+    List.mem(x, fv, vm)?
+}
+@overflow(wrap) pub fn Prove.interferes_p(ee: V, env: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, env)
+    let fv = Expr.get_fv(ee, vm)
+    List.exists(vm.closure(206849, "interferes_p_fun", [fv], sp + 1), env, vm, sp + 1)?
+}
+// interferes : string list -> Expr.expr list -> bool
+@overflow(wrap) pub fn Prove.interferes(env: V, vs: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, vs)
+    let p = vm.closure(206593, "interferes_p", [env], sp + 1)
+    List.exists(p, vs, vm, sp + 1)?
+}
+
+// has_free_var : string -> Expr.expr -> bool
+pub fn Prove.has_free_var(v: V, e: V, vm: VM) -> bool fails { Ex } {
+    List.mem(v, Expr.get_fv(e, vm), vm)?
+}
+
+// newnodes_delta : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_delta(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Eex {
+        let v = vm.f(fm, 0).keep(vm, sp + 2)
+        let t = vm.f(fm, 1)
+        let p = vm.f(fm, 2).keep(vm, sp + 3)
+        let h = Expr.substitute(vm.cons(vm.tuple2(v, Expr.etau(v, t, p, vm, sp + 4)?, sp + 4), NIL, sp + 4), p, vm, sp + 4)?
+        let t1 = vm.tuple1(vm.cons(h, NIL, sp + 4), sp + 4).keep(vm, sp + 4)
+        let t2 = vm.new1(Mlproof.Ex_, fm, sp + 5).keep(vm, sp + 5)
+        return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 6), t2, V.con(Node.Prop), V.int(g), t1, sp + 6), vm, sp + 6)?, V.int(1), sp + 6)
+    } else if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eall {
+            let v = vm.f(x, 0).keep(vm, sp + 2)
+            let t = vm.f(x, 1).keep(vm, sp + 3)
+            let p = vm.f(x, 2).keep(vm, sp + 4)
+            let t1 = Expr.enot(p, vm, sp + 5)?.keep(vm, sp + 5)
+            let h1 = Expr.substitute(vm.cons(vm.tuple2(v, Expr.etau(v, t, Expr.enot(p, vm, sp + 6)?, vm, sp + 6)?, sp + 6), NIL, sp + 6), t1, vm, sp + 6)?.keep(vm, sp + 5)
+            let h2 = Expr.eex(v, t, Expr.enot(p, vm, sp + 6)?, vm, sp + 6)?
+            let t2 = vm.tuple1(vm.list([h1, h2], NIL, sp + 6), sp + 6).keep(vm, sp + 6)
+            let t3 = vm.new1(Mlproof.NotAllEx, fm, sp + 7).keep(vm, sp + 7)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 8), t3, V.con(Node.Prop), V.int(g), t2, sp + 8), vm, sp + 8)?, V.int(1), sp + 8)
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// newnodes_gamma : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_gamma(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Eall {
+        let v = vm.f(fm, 0).keep(vm, sp + 2)
+        let p = vm.f(fm, 2).keep(vm, sp + 3)
+        let w = Expr.emeta(fm, vm, sp + 4)?.keep(vm, sp + 4)
+        let branches = vm.tuple1(vm.cons(Expr.substitute(vm.cons(vm.tuple2(v, w, sp + 5), NIL, sp + 5), p, vm, sp + 5)?, NIL, sp + 5), sp + 5).keep(vm, sp + 5)
+        let t1 = vm.new2(Mlproof.All, fm, w, sp + 6).keep(vm, sp + 6)
+        return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 7), t1, V.con(Node.Arity), V.int(g), branches, sp + 7), vm, sp + 7)?, V.int(1), sp + 7)
+    } else if vm.con(fm) == Expr.Enot {
+        let fm1 = vm.f(fm, 0)
+        if vm.con(fm1) == Expr.Eex {
+            let v = vm.f(fm1, 0).keep(vm, sp + 2)
+            let p = vm.f(fm1, 2).keep(vm, sp + 3)
+            let w = Expr.emeta(fm1, vm, sp + 4)?.keep(vm, sp + 4)
+            let branches = vm.tuple1(vm.cons(Expr.enot(Expr.substitute(vm.cons(vm.tuple2(v, w, sp + 5), NIL, sp + 5), p, vm, sp + 5)?, vm, sp + 5)?, NIL, sp + 5), sp + 5).keep(vm, sp + 5)
+            let t1 = vm.new2(Mlproof.NotEx, fm, w, sp + 6).keep(vm, sp + 6)
+            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 7), t1, V.con(Node.Arity), V.int(g), branches, sp + 7), vm, sp + 7)?, V.int(1), sp + 7)
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+pub fn Prove.newnodes_unfold_mk_unfold_fun(x: V, y: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(x, y, sp)
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_mk_unfold(ctx: V, p: V, args: V, st: V, fm: V, g: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ctx)
+    vm.root(sp + 1, p)
+    vm.root(sp + 2, args)
+    vm.root(sp + 3, st)
+    vm.root(sp + 4, fm)
+    try {
+        let t = Index.get_def(p, vm, sp + 5)?
+        let d = vm.f(t, 0).keep(vm, sp + 5)
+        let params = vm.f(t, 1).keep(vm, sp + 6)
+        let body = vm.f(t, 2).keep(vm, sp + 7)
+        let prio = (if vm.con(d) == Expr.DefRec || vm.con(d) == Expr.DefReal && vm.f(d, 4) != NONE { vm.new1(Node.Inst, fm, sp + 8) } else { V.con(Node.Prop) }).keep(vm, sp + 8)
+        if params == NIL {
+            if args != NONE {
+                if vm.con(body) == Expr.Evar {
+                    let aa = vm.f(args, 0)
+                    let b = vm.f(body, 0)
+                    let unfolded = vm.apply1(ctx, Expr.eapp(b, aa, vm, sp + 9)?, sp + 9)?.keep(vm, sp + 9)
+                    let t1 = vm.tuple1(vm.cons(unfolded, NIL, sp + 10), sp + 10).keep(vm, sp + 10)
+                    let t2 = vm.new3(Mlproof.Definition, d, fm, unfolded, sp + 11).keep(vm, sp + 11)
+                    return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 12), t2, prio, V.int(g), t1, sp + 12), vm, sp + 12)?, V.int(1), sp + 12)
+                }
+            }
+        }
+        let aa = if args == NONE { NIL } else {
+            let l = vm.f(args, 0)
+            l
+        }
+        let subst = List.map2(fun(68834, "Prove.newnodes_unfold_mk_unfold_fun"), params, aa, vm, sp + 9)?
+        let unfolded = vm.apply1(ctx, Expr.substitute_2nd(subst, body, vm, sp + 9)?, sp + 9)?.keep(vm, sp + 9)
+        let t1 = vm.tuple1(vm.cons(unfolded, NIL, sp + 10), sp + 10).keep(vm, sp + 10)
+        let t2 = vm.new3(Mlproof.Definition, d, fm, unfolded, sp + 11).keep(vm, sp + 11)
+        vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 12), t2, prio, V.int(g), t1, sp + 12), vm, sp + 12)?, V.int(1), sp + 12)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Expr.Higher_order {
+                higher_order_warning(p, vm, sp + 5)?
+                return vm.tuple2(st, V.int(0), sp + 5)
+            }
+            if vm.f(exn, 0) == Invalid_argument {
+                arity_warning(p, vm, sp + 5)?
+                return vm.tuple2(st, V.int(0), sp + 5)
+            }
+            if exn == Not_found { fail raise(vm.tuple2(Assert_failure, lit(68838, "(\"prove.ml\", 590, 19)"), sp + 5)) } else { fail raise(exn) }
+        }
+    }
+}
+pub fn Prove.newnodes_unfold_ctx(x: V) -> V {
+    x
+}
+pub fn Prove.newnodes_unfold_ctx2(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.enot(x, vm, sp)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx3(x: V, s: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.eapp(s, vm.list([x, e], NIL, sp + 1), vm, sp + 1)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx4(x: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.eapp(s, vm.list([e, x], NIL, sp + 1), vm, sp + 1)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx5(x: V, s: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.enot(Expr.eapp(s, vm.list([x, e], NIL, sp + 1), vm, sp + 1)?, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx6(x: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.enot(Expr.eapp(s, vm.list([e, x], NIL, sp + 1), vm, sp + 1)?, vm, sp + 1)?
+}
+pub fn Prove.newnodes_unfold_ctx7(x: V) -> V {
+    x
+}
+pub fn Prove.newnodes_unfold_ctx8(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.enot(x, vm, sp)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx9(x: V, s: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.eapp(s, vm.list([x, e], NIL, sp + 1), vm, sp + 1)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx10(x: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.eapp(s, vm.list([e, x], NIL, sp + 1), vm, sp + 1)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx11(x: V, s: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.enot(Expr.eapp(s, vm.list([x, e], NIL, sp + 1), vm, sp + 1)?, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Prove.newnodes_unfold_ctx12(x: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    Expr.enot(Expr.eapp(s, vm.list([e, x], NIL, sp + 1), vm, sp + 1)?, vm, sp + 1)?
+}
+// newnodes_unfold : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_unfold(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Eapp {
+        let p = vm.f(fm, 0).keep(vm, sp + 2)
+        let args = vm.f(fm, 1).keep(vm, sp + 3)
+        if Index.has_def(p, vm, sp + 4)? {
+            return newnodes_unfold_mk_unfold(fun(68846, "Prove.newnodes_unfold_ctx"), p, vm.some(args, sp + 4), st, fm, g, vm, sp + 4)?
+        }
+    } else if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eapp {
+            let p = vm.f(x, 0).keep(vm, sp + 2)
+            let args = vm.f(x, 1).keep(vm, sp + 3)
+            if Index.has_def(p, vm, sp + 4)? {
+                return newnodes_unfold_mk_unfold(fun(68850, "Prove.newnodes_unfold_ctx2"), p, vm.some(args, sp + 4), st, fm, g, vm, sp + 4)?
+            }
+        }
+    }
+    match vm.con(fm) {
+        Expr.Eapp => {
+            let x = vm.f(fm, 1).keep(vm, sp + 2)
+            if x != NIL {
+                let e = vm.f(x, 0).keep(vm, sp + 3)
+                if vm.con(e) == Expr.Eapp {
+                    let x = vm.f(x, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 == NIL {
+                            let s = vm.f(fm, 0).keep(vm, sp + 4)
+                            let p = vm.f(e, 0).keep(vm, sp + 5)
+                            let args = vm.f(e, 1).keep(vm, sp + 6)
+                            let e = vm.f(x, 0).keep(vm, sp + 7)
+                            if Eqrel.any_(s, vm, sp + 8)? && Index.has_def(p, vm, sp + 8)? {
+                                let ctx = vm.closure(207617, "newnodes_unfold_ctx3", [s, e], sp + 8).keep(vm, sp + 8)
+                                return newnodes_unfold_mk_unfold(ctx, p, vm.some(args, sp + 9), st, fm, g, vm, sp + 9)?
+                            }
+                        }
+                    }
+                }
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 0)
+                    if vm.con(x1) == Expr.Eapp {
+                        let x = vm.f(x, 1)
+                        if x == NIL {
+                            let s = vm.f(fm, 0).keep(vm, sp + 4)
+                            let p = vm.f(x1, 0).keep(vm, sp + 5)
+                            let args = vm.f(x1, 1).keep(vm, sp + 6)
+                            if Eqrel.any_(s, vm, sp + 7)? && Index.has_def(p, vm, sp + 7)? {
+                                let ctx = vm.closure(207873, "newnodes_unfold_ctx4", [e, s], sp + 7).keep(vm, sp + 7)
+                                return newnodes_unfold_mk_unfold(ctx, p, vm.some(args, sp + 8), st, fm, g, vm, sp + 8)?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Expr.Enot => {
+            let x = vm.f(fm, 0).keep(vm, sp + 2)
+            if vm.con(x) == Expr.Eapp {
+                let x1 = vm.f(x, 1).keep(vm, sp + 3)
+                if x1 != NIL {
+                    let e = vm.f(x1, 0).keep(vm, sp + 4)
+                    if vm.con(e) == Expr.Eapp {
+                        let x1 = vm.f(x1, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let s = vm.f(x, 0).keep(vm, sp + 5)
+                                let p = vm.f(e, 0).keep(vm, sp + 6)
+                                let args = vm.f(e, 1).keep(vm, sp + 7)
+                                let e = vm.f(x1, 0).keep(vm, sp + 8)
+                                if Eqrel.any_(s, vm, sp + 9)? && Index.has_def(p, vm, sp + 9)? {
+                                    let ctx = vm.closure(208129, "newnodes_unfold_ctx5", [s, e], sp + 9).keep(vm, sp + 9)
+                                    return newnodes_unfold_mk_unfold(ctx, p, vm.some(args, sp + 10), st, fm, g, vm, sp + 10)?
+                                }
+                            }
+                        }
+                    }
+                    let x1 = vm.f(x1, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 0)
+                        if vm.con(x2) == Expr.Eapp {
+                            let x1 = vm.f(x1, 1)
+                            if x1 == NIL {
+                                let s = vm.f(x, 0).keep(vm, sp + 5)
+                                let p = vm.f(x2, 0).keep(vm, sp + 6)
+                                let args = vm.f(x2, 1).keep(vm, sp + 7)
+                                if Eqrel.any_(s, vm, sp + 8)? && Index.has_def(p, vm, sp + 8)? {
+                                    let ctx = vm.closure(208385, "newnodes_unfold_ctx6", [e, s], sp + 8).keep(vm, sp + 8)
+                                    return newnodes_unfold_mk_unfold(ctx, p, vm.some(args, sp + 9), st, fm, g, vm, sp + 9)?
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Expr.Evar => {
+            let v = vm.f(fm, 0).keep(vm, sp + 2)
+            if Index.has_def(v, vm, sp + 3)? {
+                return newnodes_unfold_mk_unfold(fun(68854, "Prove.newnodes_unfold_ctx7"), v, NONE, st, fm, g, vm, sp + 3)?
+            }
+        }
+        _ => {}
+    }
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Evar {
+            let v = vm.f(x, 0).keep(vm, sp + 2)
+            if Index.has_def(v, vm, sp + 3)? {
+                return newnodes_unfold_mk_unfold(fun(68858, "Prove.newnodes_unfold_ctx8"), v, NONE, st, fm, g, vm, sp + 3)?
+            }
+        }
+    } else if vm.con(fm) == Expr.Eapp {
+        let x = vm.f(fm, 1).keep(vm, sp + 2)
+        if x != NIL {
+            let e = vm.f(x, 0).keep(vm, sp + 3)
+            if vm.con(e) == Expr.Evar {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 1)
+                    if x1 == NIL {
+                        let s = vm.f(fm, 0).keep(vm, sp + 4)
+                        let v = vm.f(e, 0).keep(vm, sp + 5)
+                        let e = vm.f(x, 0).keep(vm, sp + 6)
+                        if Eqrel.any_(s, vm, sp + 7)? && Index.has_def(v, vm, sp + 7)? {
+                            let ctx = vm.closure(209153, "newnodes_unfold_ctx9", [s, e], sp + 7)
+                            return newnodes_unfold_mk_unfold(ctx, v, NONE, st, fm, g, vm, sp + 7)?
+                        }
+                    }
+                }
+            }
+            let x = vm.f(x, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 0)
+                if vm.con(x1) == Expr.Evar {
+                    let x = vm.f(x, 1)
+                    if x == NIL {
+                        let s = vm.f(fm, 0).keep(vm, sp + 4)
+                        let v = vm.f(x1, 0).keep(vm, sp + 5)
+                        if Eqrel.any_(s, vm, sp + 6)? && Index.has_def(v, vm, sp + 6)? {
+                            let ctx = vm.closure(209409, "newnodes_unfold_ctx10", [e, s], sp + 6)
+                            return newnodes_unfold_mk_unfold(ctx, v, NONE, st, fm, g, vm, sp + 6)?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0).keep(vm, sp + 2)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 1).keep(vm, sp + 3)
+            if x1 != NIL {
+                let e = vm.f(x1, 0).keep(vm, sp + 4)
+                if vm.con(e) == Expr.Evar {
+                    let x1 = vm.f(x1, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            let s = vm.f(x, 0).keep(vm, sp + 5)
+                            let v = vm.f(e, 0).keep(vm, sp + 6)
+                            let e = vm.f(x1, 0).keep(vm, sp + 7)
+                            if Eqrel.any_(s, vm, sp + 8)? && Index.has_def(v, vm, sp + 8)? {
+                                let ctx = vm.closure(209665, "newnodes_unfold_ctx11", [s, e], sp + 8)
+                                return newnodes_unfold_mk_unfold(ctx, v, NONE, st, fm, g, vm, sp + 8)?
+                            }
+                        }
+                    }
+                }
+                let x1 = vm.f(x1, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 0)
+                    if vm.con(x2) == Expr.Evar {
+                        let x1 = vm.f(x1, 1)
+                        if x1 == NIL {
+                            let s = vm.f(x, 0).keep(vm, sp + 5)
+                            let v = vm.f(x2, 0).keep(vm, sp + 6)
+                            if Eqrel.any_(s, vm, sp + 7)? && Index.has_def(v, vm, sp + 7)? {
+                                let ctx = vm.closure(209921, "newnodes_unfold_ctx12", [e, s], sp + 7)
+                                return newnodes_unfold_mk_unfold(ctx, v, NONE, st, fm, g, vm, sp + 7)?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+@overflow(wrap) pub fn Prove.orient_meta_get_metas_fun(a: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, a)
+    List.rev_append(orient_meta_get_metas(e, vm, sp + 1)?, a, vm, sp + 1)
+}
+pub fn Prove.orient_meta_get_metas(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (e: V = e) {
+        match vm.con(e) {
+            Expr.Evar => { return NIL }
+            Expr.Emeta => {
+                let m = vm.f(e, 0).keep(vm, sp)
+                return vm.cons(m, orient_meta_get_metas(m, vm, sp + 1)?, sp + 1)
+            }
+            Expr.Eapp => {
+                let es = vm.f(e, 1)
+                return List.fold_left(fun(68862, "Prove.orient_meta_get_metas_fun"), NIL, es, vm, sp)?
+            }
+            Expr.Enot => {
+                let e1 = vm.f(e, 0)
+                continue(e1)
+            }
+            _ => {}
+        }
+        if vm.con(e) == Expr.Eand || vm.con(e) == Expr.Eor || vm.con(e) == Expr.Eimply || vm.con(e) == Expr.Eequiv {
+            let e1 = vm.f(e, 0).keep(vm, sp)
+            let e2 = vm.f(e, 1)
+            let t1 = orient_meta_get_metas(e2, vm, sp + 1)?.keep(vm, sp + 1)
+            return List.rev_append(orient_meta_get_metas(e1, vm, sp + 2)?, t1, vm, sp + 2)
+        }
+        if e.v == Expr.Etrue || e.v == Expr.Efalse { return NIL }
+        let e1 = vm.f(e, 2)
+        continue(e1)
+    }
+}
+// orient_meta : Expr.expr -> Expr.expr -> bool
+@overflow(wrap) pub fn Prove.orient_meta(m1: V, m2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, m1)
+    vm.root(sp + 1, m2)
+    let l1 = orient_meta_get_metas(m1, vm, sp + 2)?.keep(vm, sp + 2)
+    let l2 = orient_meta_get_metas(m2, vm, sp + 3)?
+    if List.memq(m1, l2, vm) { false } else if List.memq(m2, l1, vm) { true } else { List.length(l1, vm) > List.length(l2, vm) }
+}
+
+// newnodes_refl : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_refl(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0).keep(vm, sp + 2)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 1).keep(vm, sp + 3)
+            if x1 != NIL {
+                let x2 = vm.f(x1, 1)
+                if x2 != NIL {
+                    let x3 = vm.f(x2, 1)
+                    if x3 == NIL {
+                        let s = vm.f(x, 0).keep(vm, sp + 4)
+                        let e1 = vm.f(x1, 0).keep(vm, sp + 5)
+                        let e2 = vm.f(x2, 0).keep(vm, sp + 6)
+                        if !vm.is(s, "=") && Eqrel.refl(s, vm, sp + 7)? {
+                            let t1 = vm.tuple1(vm.cons(Expr.enot(Expr.eapp(lit(68636, "="), vm.list([e1, e2], NIL, sp + 7), vm, sp + 7)?, vm, sp + 7)?, NIL, sp + 7), sp + 7).keep(vm, sp + 7)
+                            let t2 = vm.new3(Mlproof.Refl, s, e1, e2, sp + 8).keep(vm, sp + 8)
+                            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 9), t2, V.con(Node.Arity), V.int(g), t1, sp + 9), vm, sp + 9)?, V.int(0), sp + 9)
+                        }
+                    }
+                }
+            }
+            let x = vm.f(x, 0)
+            if vm.is(x, "=") {
+                if x1 != NIL {
+                    let e1 = vm.f(x1, 0)
+                    if vm.con(e1) == Expr.Emeta {
+                        let x = vm.f(x1, 1)
+                        if x != NIL {
+                            let e2 = vm.f(x, 0).keep(vm, sp + 4)
+                            if vm.con(e2) == Expr.Emeta {
+                                let x = vm.f(x, 1)
+                                if x == NIL {
+                                    let m1 = vm.f(e1, 0).keep(vm, sp + 5)
+                                    let m2 = vm.f(e2, 0)
+                                    let t = make_inst(st, m2, e1, g, vm, sp + 6)?
+                                    let st1 = vm.f(t, 0)
+                                    return make_inst(st1, m1, e2, g, vm, sp + 6)?
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if vm.is(x, "=") {
+                if x1 != NIL {
+                    let x = vm.f(x1, 0)
+                    if vm.con(x) == Expr.Emeta {
+                        let x1 = vm.f(x1, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let m = vm.f(x, 0)
+                                let e = vm.f(x1, 0)
+                                return make_inst(st, m, e, g, vm, sp + 4)?
+                            }
+                        }
+                    }
+                }
+            }
+            if vm.is(x, "=") {
+                if x1 != NIL {
+                    let x = vm.f(x1, 1)
+                    if x != NIL {
+                        let x2 = vm.f(x, 0)
+                        if vm.con(x2) == Expr.Emeta {
+                            let x = vm.f(x, 1)
+                            if x == NIL {
+                                let e = vm.f(x1, 0)
+                                let m = vm.f(x2, 0)
+                                return make_inst(st, m, e, g, vm, sp + 4)?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// newnodes_match_congruence : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_match_congruence(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0).keep(vm, sp + 2)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 0).keep(vm, sp + 3)
+            if vm.is(x1, "=") {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 0)
+                    if vm.con(x1) == Expr.Eapp {
+                        let x2 = vm.f(x1, 0)
+                        if vm.is(x2, "$$string") {
+                            let x1 = vm.f(x1, 1)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 1)
+                                if x2 == NIL {
+                                    let x = vm.f(x, 1)
+                                    if x != NIL {
+                                        let x2 = vm.f(x, 0)
+                                        if vm.con(x2) == Expr.Eapp {
+                                            let x3 = vm.f(x2, 0)
+                                            if vm.is(x3, "$$string") {
+                                                let x2 = vm.f(x2, 1)
+                                                if x2 != NIL {
+                                                    let x3 = vm.f(x2, 1)
+                                                    if x3 == NIL {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL {
+                                                            let s1 = vm.f(x1, 0)
+                                                            let s2 = vm.f(x2, 0)
+                                                            if !vm.apply2(Expr.equal(vm), s1, s2, sp + 4)?.b() { return vm.tuple2(st, V.int(0), sp + 4) }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if vm.is(x1, "=") {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let e1 = vm.f(x, 0).keep(vm, sp + 4)
+                    if vm.con(e1) == Expr.Eapp {
+                        let x = vm.f(x, 1)
+                        if x != NIL {
+                            let e2 = vm.f(x, 0).keep(vm, sp + 5)
+                            if vm.con(e2) == Expr.Eapp {
+                                let x = vm.f(x, 1)
+                                if x == NIL {
+                                    let f1 = vm.f(e1, 0).keep(vm, sp + 6)
+                                    let a1 = vm.f(e1, 1).keep(vm, sp + 7)
+                                    let f2 = vm.f(e2, 0)
+                                    let a2 = vm.f(e2, 1).keep(vm, sp + 8)
+                                    if vm.apply2(op_eq_percent_eq(vm), f1, f2, sp + 9)?.b() {
+                                        if List.length(a1, vm) == List.length(a2, vm) {
+                                            let t1 = make_inequals(a1, a2, vm, sp + 9)?.keep(vm, sp + 9)
+                                            let t2 = vm.new2(Mlproof.NotEqual, e1, e2, sp + 10).keep(vm, sp + 10)
+                                            return vm.tuple2(add_node(st, vm.tuple5(vm.cons(fm, NIL, sp + 11), t2, V.con(Node.Arity), V.int(g), t1, sp + 11), vm, sp + 11)?, V.int(0), sp + 11)
+                                        } else {
+                                            arity_warning(f1, vm, sp + 9)?
+                                            return vm.tuple2(st, V.int(0), sp + 9)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // FIXME determiner si c'est utile...
+    // | Enot (Eapp ("=", [Etau (v1, t1, f1, _); Etau (v2, t2, f2, _)], _), _) ->
+    //     let f2a = Expr.substitute [(v2, v1)] f2 in
+    //     let u = Expr.preunify f1 f2a in
+    //     let f (st, _) (m, e) = make_inst st m e in
+    //     List.fold_left f (st, false) u
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// mknode_trans : bool -> Expr.expr * Expr.goalness -> Expr.expr * Expr.goalness -> Node.node
+@overflow(wrap) pub fn Prove.mknode_trans(sym: bool, p: V, p1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let e1 = vm.f(p, 0).keep(vm, sp)
+    let g1: i64 = vm.f(p, 1).i()
+    let e2 = vm.f(p1, 0).keep(vm, sp + 1)
+    let g2: i64 = vm.f(p1, 1).i()
+    let t = loop {
+        if vm.con(e1) == Expr.Eapp {
+            let x = vm.f(e1, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        if vm.con(e2) == Expr.Enot {
+                            let x2 = vm.f(e2, 0)
+                            if vm.con(x2) == Expr.Eapp {
+                                let x3 = vm.f(x2, 1)
+                                if x3 != NIL {
+                                    let x4 = vm.f(x3, 1)
+                                    if x4 != NIL {
+                                        let x5 = vm.f(x4, 1)
+                                        if x5 == NIL {
+                                            let r = vm.f(e1, 0).keep(vm, sp + 2)
+                                            let a = vm.f(x, 0).keep(vm, sp + 3)
+                                            let b = vm.f(x1, 0).keep(vm, sp + 4)
+                                            let rr = vm.f(x2, 0)
+                                            let c = vm.f(x3, 0).keep(vm, sp + 5)
+                                            let d = vm.f(x4, 0).keep(vm, sp + 6)
+                                            if vm.apply2(op_eq_percent_eq(vm), r, rr, sp + 7)?.b() {} else { fail raise(vm.tuple2(Assert_failure, lit(68866, "(\"prove.ml\", 711, 6)"), sp + 7)) }
+                                            break vm.tuple5(r, a, b, c, d, sp + 7)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(68874, "(\"prove.ml\", 713, 14)"), sp + 2))
+    }
+    let r = vm.f(t, 0).keep(vm, sp + 2)
+    let a = vm.f(t, 1)
+    let b = vm.f(t, 2)
+    let c = vm.f(t, 3)
+    let d = vm.f(t, 4)
+    let t = if sym { vm.tuple4(d, a, b, c, sp + 3) } else { vm.tuple4(c, a, b, d, sp + 3) }
+    let x = vm.f(t, 0).keep(vm, sp + 3)
+    let y = vm.f(t, 1).keep(vm, sp + 4)
+    let z = vm.f(t, 2).keep(vm, sp + 5)
+    let t = vm.f(t, 3).keep(vm, sp + 6)
+    let t2 = Expr.enot(Expr.eapp(r, vm.list([z, t], NIL, sp + 7), vm, sp + 7)?, vm, sp + 7)?.keep(vm, sp + 7)
+    let t1 = vm.list([Expr.enot(Expr.eapp(lit(68636, "="), vm.list([z, t], NIL, sp + 8), vm, sp + 8)?, vm, sp + 8)?, t2], NIL, sp + 8).keep(vm, sp + 7)
+    let t3 = Expr.enot(Expr.eapp(r, vm.list([x, y], NIL, sp + 8), vm, sp + 8)?, vm, sp + 8)?.keep(vm, sp + 8)
+    let branches = vm.tuple2(vm.list([Expr.enot(Expr.eapp(lit(68636, "="), vm.list([x, y], NIL, sp + 9), vm, sp + 9)?, vm, sp + 9)?, t3], NIL, sp + 9), t1, sp + 9).keep(vm, sp + 7)
+    let t4 = Stdlib.min(V.int(g1), V.int(g2), vm)?.keep(vm, sp + 8)
+    let t5 = (if vm.apply2(op_eq_percent_eq(vm), r, lit(68636, "="), sp + 9)?.b() { V.con(Node.Arity_eq) } else { V.con(Node.Arity) }).keep(vm, sp + 9)
+    let t6 = (if sym { vm.new2(Mlproof.Trans_sym, e1, e2, sp + 10) } else { vm.new2(Mlproof.Trans, e1, e2, sp + 10) }).keep(vm, sp + 10)
+    vm.tuple5(vm.list([e1, e2], NIL, sp + 11), t6, t5, t4, branches, sp + 11)
+}
+
+// mknode_negtrans : bool -> Expr.expr * Expr.goalness -> Expr.expr * Expr.goalness -> Node.node
+pub fn Prove.mknode_negtrans(sym: bool, eg2: V, eg1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    mknode_trans(sym, eg1, eg2, vm, sp)?
+}
+
+// mknode_transeq : bool -> Expr.expr * Expr.goalness -> Expr.expr * Expr.goalness -> Node.node
+@overflow(wrap) pub fn Prove.mknode_transeq(sym: bool, p: V, p1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let e1 = vm.f(p, 0).keep(vm, sp)
+    let g1: i64 = vm.f(p, 1).i()
+    let e2 = vm.f(p1, 0).keep(vm, sp + 1)
+    let g2: i64 = vm.f(p1, 1).i()
+    let t = loop {
+        if vm.con(e1) == Expr.Eapp {
+            let x = vm.f(e1, 0)
+            if vm.is(x, "=") {
+                let x = vm.f(e1, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            if vm.con(e2) == Expr.Enot {
+                                let x2 = vm.f(e2, 0)
+                                if vm.con(x2) == Expr.Eapp {
+                                    let x3 = vm.f(x2, 1)
+                                    if x3 != NIL {
+                                        let x4 = vm.f(x3, 1)
+                                        if x4 != NIL {
+                                            let x5 = vm.f(x4, 1)
+                                            if x5 == NIL {
+                                                let a = vm.f(x, 0)
+                                                let b = vm.f(x1, 0)
+                                                let r = vm.f(x2, 0)
+                                                let c = vm.f(x3, 0)
+                                                let d = vm.f(x4, 0)
+                                                break vm.tuple5(r, a, b, c, d, sp + 2)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(68882, "(\"prove.ml\", 735, 14)"), sp + 2))
+    }
+    let r = vm.f(t, 0).keep(vm, sp + 2)
+    let a = vm.f(t, 1).keep(vm, sp + 3)
+    let b = vm.f(t, 2).keep(vm, sp + 4)
+    let c = vm.f(t, 3).keep(vm, sp + 5)
+    let d = vm.f(t, 4).keep(vm, sp + 6)
+    let rsym = Eqrel.sym(r, vm, sp + 7)?
+    let t = if sym { if rsym { vm.tuple4(d, a, b, c, sp + 7) } else { vm.tuple4(c, b, a, d, sp + 7) } } else { vm.tuple4(c, a, b, d, sp + 7) }
+    let x = vm.f(t, 0).keep(vm, sp + 7)
+    let y = vm.f(t, 1).keep(vm, sp + 8)
+    let z = vm.f(t, 2).keep(vm, sp + 9)
+    let t = vm.f(t, 3).keep(vm, sp + 10)
+    let t2 = Expr.enot(Expr.eapp(r, vm.list([z, t], NIL, sp + 11), vm, sp + 11)?, vm, sp + 11)?.keep(vm, sp + 11)
+    let t1 = vm.list([Expr.enot(Expr.eapp(lit(68636, "="), vm.list([z, t], NIL, sp + 12), vm, sp + 12)?, vm, sp + 12)?, t2], NIL, sp + 12).keep(vm, sp + 11)
+    let t4 = Expr.enot(Expr.eapp(r, vm.list([z, t], NIL, sp + 12), vm, sp + 12)?, vm, sp + 12)?.keep(vm, sp + 12)
+    let t3 = vm.list([Expr.enot(Expr.eapp(r, vm.list([x, y], NIL, sp + 13), vm, sp + 13)?, vm, sp + 13)?, t4], NIL, sp + 13).keep(vm, sp + 12)
+    let t5 = Expr.enot(Expr.eapp(r, vm.list([x, y], NIL, sp + 13), vm, sp + 13)?, vm, sp + 13)?.keep(vm, sp + 13)
+    let branches = vm.tuple3(vm.list([Expr.enot(Expr.eapp(lit(68636, "="), vm.list([x, y], NIL, sp + 14), vm, sp + 14)?, vm, sp + 14)?, t5], NIL, sp + 14), t3, t1, sp + 14).keep(vm, sp + 11)
+    let t6 = Stdlib.min(V.int(g1), V.int(g2), vm)?.keep(vm, sp + 12)
+    let t7 = (if vm.apply2(op_eq_percent_eq(vm), r, lit(68636, "="), sp + 13)?.b() { V.con(Node.Arity_eq) } else { V.con(Node.Arity) }).keep(vm, sp + 13)
+    let t8 = (if sym { if rsym { vm.new3(Mlproof.TransEq_sym, a, b, e2, sp + 14) } else { vm.new3(Mlproof.TransEq2, a, b, e2, sp + 14) } } else { vm.new3(Mlproof.TransEq, a, b, e2, sp + 14) }).keep(vm, sp + 14)
+    vm.tuple5(vm.list([e1, e2], NIL, sp + 15), t8, t7, t6, branches, sp + 15)
+}
+
+// mknode_negtranseq : bool -> Expr.expr * Expr.goalness -> Expr.expr * Expr.goalness -> Node.node
+pub fn Prove.mknode_negtranseq(sym: bool, eg2: V, eg1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    mknode_transeq(sym, eg1, eg2, vm, sp)?
+}
+
+// get_rhs : Expr.expr * 'a -> Expr.expr * 'a
+pub fn Prove.get_rhs(e: V, g: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 1)
+        if x != NIL {
+            let x = vm.f(x, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 == NIL {
+                    let f2 = vm.f(x, 0)
+                    return vm.tuple2(f2, g, sp)
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(68890, "(\"prove.ml\", 765, 9)"), sp))
+}
+
+// get_lhs : Expr.expr * 'a -> Expr.expr * 'a
+pub fn Prove.get_lhs(e: V, g: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 1)
+        if x != NIL {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x1 = vm.f(x1, 1)
+                if x1 == NIL {
+                    let f1 = vm.f(x, 0)
+                    return vm.tuple2(f1, g, sp)
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(68898, "(\"prove.ml\", 771, 9)"), sp))
+}
+
+pub fn Prove.preunif_g_fun(m: V, e: V, g2: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(m, e, g2, sp)
+}
+// preunif_g : Expr.expr -> Expr.expr * 'a -> (Expr.expr * Expr.expr * 'a) list
+@overflow(wrap) pub fn Prove.preunif_g(e1: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let e2 = vm.f(p, 0)
+    let g2 = vm.f(p, 1).keep(vm, sp)
+    let t1 = Expr.preunify(e1, e2, vm, sp + 1)?.keep(vm, sp + 1)
+    List.map(vm.closure(210177, "preunif_g_fun", [g2], sp + 2), t1, vm, sp + 2)?
+}
+
+// newnodes_match_trans : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_match_trans(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    try {
+        let fmg = vm.tuple2(fm, V.int(g), sp + 2).keep(vm, sp + 2)
+        if vm.con(fm) == Expr.Eapp {
+            let s = vm.f(fm, 0).keep(vm, sp + 3)
+            if vm.is(s, "=") {
+                let x = vm.f(fm, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 0)
+                    if vm.con(x1) == Expr.Emeta {
+                        let x = vm.f(x, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 0)
+                            if vm.con(x1) == Expr.Emeta {
+                                let x = vm.f(x, 1)
+                                if x == NIL {
+                                    let t1 = Index.find_neg(lit(68636, "="), vm, sp + 4)?.keep(vm, sp + 4)
+                                    let nodes = List.map(vm.partial(fun(68906, "Prove.mknode_transeq"), [V.int(0), fmg], sp + 5), t1, vm, sp + 5)?
+                                    return vm.tuple2(add_node_list(st, nodes, vm, sp + 4)?, V.int(0), sp + 4)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if vm.is(s, "=") {
+                let x = vm.f(fm, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            let e1 = vm.f(x, 0).keep(vm, sp + 4)
+                            let e2 = vm.f(x1, 0).keep(vm, sp + 5)
+                            Index.add_trans(fm, vm, sp + 6)?
+                            let h1 = Index.get_head(e1, vm, sp + 6)?.keep(vm, sp + 6)
+                            let h2 = Index.get_head(e2, vm, sp + 7)?.keep(vm, sp + 7)
+                            let matches_ll = Index.find_all_negtrans_left(h1, vm, sp + 8)?.keep(vm, sp + 8)
+                            let matches_rr = Index.find_all_negtrans_right(h2, vm, sp + 9)?.keep(vm, sp + 9)
+                            let matches_lr = Index.find_all_negtrans_left(h2, vm, sp + 10)?.keep(vm, sp + 10)
+                            let matches_rl = Index.find_all_negtrans_right(h1, vm, sp + 11)?.keep(vm, sp + 11)
+                            let t1 = List.map(vm.partial(fun(68906, "Prove.mknode_transeq"), [V.int(0), fmg], sp + 12), matches_rr, vm, sp + 12)?.keep(vm, sp + 12)
+                            let t2 = List.map(vm.partial(fun(68906, "Prove.mknode_transeq"), [V.int(1), fmg], sp + 13), matches_rl, vm, sp + 13)?.keep(vm, sp + 13)
+                            let t3 = List.map(vm.partial(fun(68906, "Prove.mknode_transeq"), [V.int(1), fmg], sp + 14), matches_lr, vm, sp + 14)?.keep(vm, sp + 14)
+                            let nodes = List.flatten(vm.list([List.map(vm.partial(fun(68906, "Prove.mknode_transeq"), [V.int(0), fmg], sp + 15), matches_ll, vm, sp + 15)?, t3, t2, t1], NIL, sp + 15), vm, sp + 15)
+                            return vm.tuple2(add_node_list(st, nodes, vm, sp + 12)?, V.int(0), sp + 12)
+                        }
+                    }
+                }
+            }
+            let x = vm.f(fm, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        let e1 = vm.f(x, 0).keep(vm, sp + 4)
+                        let e2 = vm.f(x1, 0).keep(vm, sp + 5)
+                        if Eqrel.trans(s, vm, sp + 6)? {
+                            Index.add_trans(fm, vm, sp + 6)?
+                            let h1 = Index.get_head(e1, vm, sp + 6)?.keep(vm, sp + 6)
+                            let h2 = Index.get_head(e2, vm, sp + 7)?.keep(vm, sp + 7)
+                            let matches_ll = Index.find_negtrans_left(s, h1, vm, sp + 8)?.keep(vm, sp + 8)
+                            let matches_rr = Index.find_negtrans_right(s, h2, vm, sp + 9)?.keep(vm, sp + 9)
+                            let matches_lr = (if Eqrel.sym(s, vm, sp + 10)? { Index.find_negtrans_left(s, h2, vm, sp + 10)? } else { NIL }).keep(vm, sp + 10)
+                            let matches_rl = (if Eqrel.sym(s, vm, sp + 11)? { Index.find_negtrans_right(s, h1, vm, sp + 11)? } else { NIL }).keep(vm, sp + 11)
+                            let t1 = List.map(vm.partial(fun(68910, "Prove.mknode_trans"), [V.int(0), fmg], sp + 12), matches_rr, vm, sp + 12)?.keep(vm, sp + 12)
+                            let t2 = List.map(vm.partial(fun(68910, "Prove.mknode_trans"), [V.int(1), fmg], sp + 13), matches_rl, vm, sp + 13)?.keep(vm, sp + 13)
+                            let t3 = List.map(vm.partial(fun(68910, "Prove.mknode_trans"), [V.int(1), fmg], sp + 14), matches_lr, vm, sp + 14)?.keep(vm, sp + 14)
+                            let nodes = List.flatten(vm.list([List.map(vm.partial(fun(68910, "Prove.mknode_trans"), [V.int(0), fmg], sp + 15), matches_ll, vm, sp + 15)?, t3, t2, t1], NIL, sp + 15), vm, sp + 15)
+                            return vm.tuple2(add_node_list(st, nodes, vm, sp + 12)?, V.int(0), sp + 12)
+                        }
+                    }
+                }
+            }
+        } else if vm.con(fm) == Expr.Enot {
+            let x = vm.f(fm, 0)
+            if vm.con(x) == Expr.Eapp {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 != NIL {
+                        let x3 = vm.f(x2, 1)
+                        if x3 == NIL {
+                            let s = vm.f(x, 0).keep(vm, sp + 3)
+                            let e1 = vm.f(x1, 0).keep(vm, sp + 4)
+                            let e2 = vm.f(x2, 0).keep(vm, sp + 5)
+                            if Eqrel.trans(s, vm, sp + 6)? {
+                                Index.add_negtrans(fm, vm, sp + 6)?
+                                let h1 = Index.get_head(e1, vm, sp + 6)?.keep(vm, sp + 6)
+                                let h2 = Index.get_head(e2, vm, sp + 7)?.keep(vm, sp + 7)
+                                let matches_ll = Index.find_trans_left(s, h1, vm, sp + 8)?.keep(vm, sp + 8)
+                                let matches_rr = Index.find_trans_right(s, h2, vm, sp + 9)?.keep(vm, sp + 9)
+                                let matches_lr = (if Eqrel.sym(s, vm, sp + 10)? { Index.find_trans_right(s, h1, vm, sp + 10)? } else { NIL }).keep(vm, sp + 10)
+                                let matches_rl = (if Eqrel.sym(s, vm, sp + 11)? { Index.find_trans_left(s, h2, vm, sp + 11)? } else { NIL }).keep(vm, sp + 11)
+                                let t1 = List.map(vm.partial(fun(68914, "Prove.mknode_negtrans"), [V.int(0), fmg], sp + 12), matches_rr, vm, sp + 12)?.keep(vm, sp + 12)
+                                let t2 = List.map(vm.partial(fun(68914, "Prove.mknode_negtrans"), [V.int(1), fmg], sp + 13), matches_rl, vm, sp + 13)?.keep(vm, sp + 13)
+                                let t3 = List.map(vm.partial(fun(68914, "Prove.mknode_negtrans"), [V.int(1), fmg], sp + 14), matches_lr, vm, sp + 14)?.keep(vm, sp + 14)
+                                let nodes = List.flatten(vm.list([List.map(vm.partial(fun(68914, "Prove.mknode_negtrans"), [V.int(0), fmg], sp + 15), matches_ll, vm, sp + 15)?, t3, t2, t1], NIL, sp + 15), vm, sp + 15).keep(vm, sp + 12)
+                                let eqnodes = if vm.apply2(op_eq_percent_eq(vm), s, lit(68636, "="), sp + 13)?.b() { NIL } else {
+                                    let eqmatches_ll = Index.find_trans_left(lit(68636, "="), h1, vm, sp + 13)?.keep(vm, sp + 13)
+                                    let eqmatches_rr = Index.find_trans_right(lit(68636, "="), h2, vm, sp + 14)?.keep(vm, sp + 14)
+                                    let eqmatches_lr = Index.find_trans_right(lit(68636, "="), h1, vm, sp + 15)?.keep(vm, sp + 15)
+                                    let eqmatches_rl = Index.find_trans_left(lit(68636, "="), h2, vm, sp + 16)?.keep(vm, sp + 16)
+                                    let t4 = List.map(vm.partial(fun(68918, "Prove.mknode_negtranseq"), [V.int(0), fmg], sp + 17), eqmatches_rr, vm, sp + 17)?.keep(vm, sp + 17)
+                                    let t5 = List.map(vm.partial(fun(68918, "Prove.mknode_negtranseq"), [V.int(1), fmg], sp + 18), eqmatches_rl, vm, sp + 18)?.keep(vm, sp + 18)
+                                    let t6 = List.map(vm.partial(fun(68918, "Prove.mknode_negtranseq"), [V.int(1), fmg], sp + 19), eqmatches_lr, vm, sp + 19)?.keep(vm, sp + 19)
+                                    List.flatten(vm.list([List.map(vm.partial(fun(68918, "Prove.mknode_negtranseq"), [V.int(0), fmg], sp + 20), eqmatches_ll, vm, sp + 20)?, t6, t5, t4], NIL, sp + 20), vm, sp + 20)
+                                }
+                                return vm.tuple2(add_node_list(st, List.rev_append(eqnodes, nodes, vm, sp + 13), vm, sp + 13)?, V.int(0), sp + 13)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        vm.tuple2(st, V.int(0), sp + 3)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Index.No_head { vm.tuple2(st, V.int(0), sp + 2) } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Prove.newnodes_match_sym_do_match(st: V, pg: V, fmg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_notequiv(st, true, pg, fmg, vm, sp)?
+}
+pub fn Prove.newnodes_match_sym_do_match2(st: V, pg: V, fmg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_notequiv(st, true, fmg, pg, vm, sp)?
+}
+// newnodes_match_sym : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_match_sym(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    let fmg = vm.tuple2(fm, V.int(g), sp + 2).keep(vm, sp + 2)
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x1 = vm.f(x1, 1)
+                if x1 != NIL {
+                    let x1 = vm.f(x1, 1)
+                    if x1 == NIL {
+                        let s = vm.f(x, 0).keep(vm, sp + 3)
+                        if !vm.is(s, "=") && Eqrel.sym(s, vm, sp + 4)? {
+                            let do_match = vm.closure(100866, "newnodes_match_sym_do_match", [fmg], sp + 4).keep(vm, sp + 4)
+                            return vm.tuple2(List.fold_left(do_match, st, Index.find_pos(s, vm, sp + 5)?, vm, sp + 5)?, V.int(0), sp + 5)
+                        }
+                    }
+                }
+            }
+        }
+    } else if vm.con(fm) == Expr.Eapp {
+        let x = vm.f(fm, 1)
+        if x != NIL {
+            let x = vm.f(x, 1)
+            if x != NIL {
+                let x = vm.f(x, 1)
+                if x == NIL {
+                    let s = vm.f(fm, 0).keep(vm, sp + 3)
+                    if !vm.is(s, "=") && Eqrel.sym(s, vm, sp + 4)? {
+                        let do_match = vm.closure(101122, "newnodes_match_sym_do_match2", [fmg], sp + 4).keep(vm, sp + 4)
+                        return vm.tuple2(List.fold_left(do_match, st, Index.find_neg(s, vm, sp + 5)?, vm, sp + 5)?, V.int(0), sp + 5)
+                    }
+                }
+            }
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 3)
+}
+
+pub fn Prove.newnodes_match_do_match(st: V, pg: V, fmg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_notequiv(st, false, pg, fmg, vm, sp)?
+}
+pub fn Prove.newnodes_match_do_match2(st: V, pg: V, fmg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_notequiv(st, false, fmg, pg, vm, sp)?
+}
+// newnodes_match : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_match(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    let fmg = vm.tuple2(fm, V.int(g), sp + 2)
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eapp {
+            let s = vm.f(x, 0).keep(vm, sp + 2)
+            if !vm.is(s, "=") {
+                let do_match = vm.closure(101378, "newnodes_match_do_match", [fmg], sp + 3).keep(vm, sp + 3)
+                return vm.tuple2(List.fold_left(do_match, st, Index.find_pos(s, vm, sp + 4)?, vm, sp + 4)?, V.int(1), sp + 4)
+            }
+        }
+    } else if vm.con(fm) == Expr.Eapp {
+        let s = vm.f(fm, 0).keep(vm, sp + 2)
+        if !vm.is(s, "=") {
+            let do_match = vm.closure(101634, "newnodes_match_do_match2", [fmg], sp + 3).keep(vm, sp + 3)
+            return vm.tuple2(List.fold_left(do_match, st, Index.find_neg(s, vm, sp + 4)?, vm, sp + 4)?, V.int(1), sp + 4)
+        }
+    }
+    vm.tuple2(st, V.int(0), sp + 2)
+}
+
+// goodmatch stuff, not ready yet
+//
+// type match_type =
+//   | Nimply
+//   | Nequiv
+//   | Nequal
+//   | Nsubset
+//   | Nle
+//   | Nlt
+// ;;
+//
+// exception Mismatch;;
+//
+// (* env: list of (left-var, right-var, inst-left-p)
+//    mt: match_type
+//    e1: left-e
+//    e2: right-e
+//    lr: bool (left-to-right)
+// *)
+//
+// let rec get_match env mt e1 e2 lr =
+//   match mt, e1, e2, lr with
+//   | Nlt, Evar (s1, _), e2, true when is_bound s1 env true -> raise Mismatch
+//   | Nlt, e1, Evar (s2, _), false when is_bound s2 env false -> raise Mismatch
+//   | _, Evar (s1, _), e2, true when check_env s1 e2 env true -> ([(s1, e2)], [])
+//   | _, e1, Evar (s2, _), false when check_env s2 e1 env false -> ([(s2, e1)], [])
+//   | Nlt, e1, e2, _ when Expr.equal e1 e2 -> raise Mismatch
+//   | _, e1, e2 when Expr.equal e1 e2 -> ([], [])
+//   | Nimply, Enot (e1, _), Enot (e2, _), _ -> get_match env Nimply e1 e2 (not lr)
+//   | Nimply, Eand (e1a, e1b, _), Eand (e2a, e2b), _ ->
+//      let insta, nodesa = get_match env Nimply e1a e2a lr in
+//      let instb, nodesb = get_match env Nimply e1b e2b lr in
+//      (merge_inst insta instb, nodesa @ nodesb)
+//   | Nimply, Eor (e1a, e1b, _), Eor (e2a, e2b), _ ->
+//      let insta, nodesa = get_match env Nimply e1a e2a lr in
+//      let instb, nodesb = get_match env Nimply e1b e2b lr in
+//      (merge_inst insta instb, nodesa @ nodesb)
+//   | Nimply, Eimply (e1a, e1b, _), Eimply (e2a, e2b), _ ->
+//      let insta, nodesa = get_match env Nimply e1a e2a (not lr) in
+//      let instb, nodesb = get_match env Nimply e1b e2b lr in
+//      (merge_inst insta instb, nodesa @ nodesb)
+//   | Nimply, Eequiv (e1a, e1b, _), Eequiv (e2a, e2b), _ ->
+//      let insta, nodesa = get_match env Nequiv e1a e2a true in
+//      let instb, nodesb = get_match env Nequiv e1b e2b true in
+//      (merge_inst insta instb, nodesa @ nodesb)
+//   | Nimply, Efalse, _, true -> ([], [])
+//   | Nimply, _, Efalse, false -> ([], [])
+//   | Nimply, _, Etrue, true -> ([], [])
+//   | Nimply, Etrue, _, false -> ([], [])
+//   | Nimply, Eall (x1, t1, b1, _), Eall (x2, t2, b2, _), _ ->
+//      let newenv = (x1, x2, lr) :: env in
+//      let inst, nodes = get_match newenv Nimply b1 b2 lr in
+//      (erase_inst x1 x2 lr inst, nodes)
+//   | Nimply, Eex (x1, t1, b1, _), Eex (x2, t2, b2, _), _ ->
+//      let newenv = (x1, x2, not lr) :: env in
+//      let inst, nodes = get_match newenv Nimply b1 b2 (not lr) in
+//      (erase_inst x1 x2 (not lr) inst, nodes
+//   | Nimply, Eapp ("=", [e1a; e1b], _), Eapp ("=", [e2a; e2b], _), _ ->
+//      let insta, nodesa = get_match env Nequal e1a e2a true in
+//      let instb, nodesb = get_match env Nequal e1b e2b true in
+//      (merge_inst insta instb, nodesa @ nodesb)
+//   | Nimply, Eapp ("arith.le", [e1a; e1b], _), Eapp ("arith.le", [e1a; e1b], _),
+//     _ ->
+//      let insta, nodesa = get_match env Nle e2a e1a true in
+//      let instb, nodesb = get_match env Nequal e1b e2b true in
+//      ...
+// ;;
+//
+// let mk_goodmatch e1 ne2 =
+//   let e2 = match ne2 with Enot (e2, _) -> e2 | _ -> assert false in
+//   let (nsym, branches) = get_match [Nimply (e1, e2)] [] (0, []) in
+//   if nsym > !Globals.good_match_size
+//   then
+//     [ Node {
+//       ...
+//     } ]
+//   else []
+// in
+//
+// let newnodes_goodmatch st fm g =
+//   match fm with
+//   | Eapp (s, args, _) ->
+//      List.flatten (List.map (fun n -> mk_goodmatch fm n) (Index.find_neg s))
+//   | Enot (Eapp (s, args, _), _) ->
+//      List.flatten (List.map (fun p -> mk_goodmatch p fm) (Index.find_pos s))
+//   | Eall (v, t, p, _) ->
+//      List.flatten (List.map (fun n -> mk_goodmatch fm n) (Index.find_neg "A."))
+//   | Enot (Eall (v, t, p, _), _) ->
+//      List.flatten (List.map (fun p -> mk_goodmatch p fm) (Index.find_pos "A."))
+//   | Eex (v, t, p, _) ->
+//      List.flatten (List.map (fun n -> mk_goodmatch fm n) (Index.find_neg "E."))
+//   | Enot (Eex (v, t, p, _), _) ->
+//      List.flatten (List.map (fun p -> mk_goodmatch p fm) (Index.find_pos "E."))
+//   | _ -> (st, false)
+// ;;
+//
+// end goodmatch stuff
+pub fn Prove.newnodes_preunif_do_match_f(st1: V, p: V, g: i64, g2: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let m = vm.f(p, 0)
+    let e = vm.f(p, 1)
+    vm.f(make_inst(st1, m, e, Stdlib.min(V.int(g), V.int(g2), vm)?.i(), vm, sp)?, 0)
+}
+@overflow(wrap) pub fn Prove.newnodes_preunif_do_match(st: V, p: V, fm: V, g: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    let p1 = vm.f(p, 0).keep(vm, sp + 2)
+    let g2: i64 = vm.f(p, 1).i()
+    let f = vm.closure(102146, "newnodes_preunif_do_match_f", [V.int(g), V.int(g2)], sp + 3).keep(vm, sp + 3)
+    List.fold_left(f, st, Expr.preunify(p1, fm, vm, sp + 4)?, vm, sp + 4)?
+}
+pub fn Prove.newnodes_preunif_do_match2_f(st1: V, p: V, g: i64, g2: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let m = vm.f(p, 0)
+    let e = vm.f(p, 1)
+    vm.f(make_inst(st1, m, e, Stdlib.min(V.int(g), V.int(g2), vm)?.i(), vm, sp)?, 0)
+}
+@overflow(wrap) pub fn Prove.newnodes_preunif_do_match2(st: V, p: V, fm: V, g: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, fm)
+    let p1 = vm.f(p, 0).keep(vm, sp + 2)
+    let g2: i64 = vm.f(p, 1).i()
+    let f = vm.closure(102658, "newnodes_preunif_do_match2_f", [V.int(g), V.int(g2)], sp + 3).keep(vm, sp + 3)
+    List.fold_left(f, st, Expr.preunify(p1, fm, vm, sp + 4)?, vm, sp + 4)?
+}
+// newnodes_preunif : state -> Expr.expr -> Expr.goalness -> 'a -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_preunif(st: V, fm: V, g: i64, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    if vm.con(fm) == Expr.Enot {
+        let x = vm.f(fm, 0)
+        if vm.con(x) == Expr.Eapp {
+            let s = vm.f(x, 0).keep(vm, sp + 1)
+            let do_match = vm.closure(101890, "newnodes_preunif_do_match", [fm, V.int(g)], sp + 2).keep(vm, sp + 2)
+            return vm.tuple2(List.fold_left(do_match, st, Index.find_pos(s, vm, sp + 3)?, vm, sp + 3)?, V.int(0), sp + 3)
+        }
+    } else if vm.con(fm) == Expr.Eapp {
+        let s = vm.f(fm, 0).keep(vm, sp + 1)
+        let do_match = vm.closure(102402, "newnodes_preunif_do_match2", [fm, V.int(g)], sp + 2).keep(vm, sp + 2)
+        return vm.tuple2(List.fold_left(do_match, st, Index.find_neg(s, vm, sp + 3)?, vm, sp + 3)?, V.int(0), sp + 3)
+    }
+    vm.tuple2(st, V.int(0), sp + 1)
+}
+
+// newnodes_useless : 'a -> Expr.expr -> 'b -> 'c -> 'a * bool
+pub fn Prove.newnodes_useless(st: V, fm: V, g: V, p: V, vm: VM, sp: u64) -> V {
+    if vm.con(fm) == Expr.Evar || vm.con(fm) == Expr.Enot && vm.con(vm.f(fm, 0)) == Expr.Evar || vm.con(fm) == Expr.Etau || vm.con(fm) == Expr.Enot && vm.con(vm.f(fm, 0)) == Expr.Etau { return vm.tuple2(st, V.int(1), sp) }
+    if fm.v == Expr.Etrue || vm.con(fm) == Expr.Enot && vm.f(fm, 0).v == Expr.Efalse { vm.tuple2(st, V.int(1), sp) } else {
+        // NOTE: meta can happen with TLA+
+        // | Emeta _ | Elam _ | Enot ((Emeta _ | Elam _), _)
+        //   ->
+        //     if !Error.warnings_flag then begin
+        //       eprintf "add_nodes: unexpected formula meta or lambda ";
+        //       Print.expr (Print.Chan stderr) fm;
+        //       eprintf "\n";
+        //     end;
+        //     st, true
+        vm.tuple2(st, V.int(0), sp)
+    }
+}
+
+pub fn Prove.newnodes_extensions_insert_node(s: V, n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.tuple1(Node.insert(vm.f(s, Prove.queue), n, vm, sp)?, sp)
+    // s with
+}
+// newnodes_extensions : state -> Expr.expr -> Expr.goalness -> (Expr.expr * Expr.goalness) list -> state * bool
+@overflow(wrap) pub fn Prove.newnodes_extensions(state: V, fm: V, g: i64, fms: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    let t = Node.relevant(Extension.newnodes(fm, g, fms, vm, sp + 1)?, vm, sp + 1)
+    let newnodes = vm.f(t, 0)
+    let stop = vm.f(t, 1).b()
+    let state2 = List.fold_left(fun(68922, "Prove.newnodes_extensions_insert_node"), state, newnodes, vm, sp + 1)?
+    vm.tuple2(state2, V.bool(stop), sp + 1)
+}
+
+pub fn Prove.prove_rules_init(vm: VM, sp: u64) {
+    vm.set_global(285, vm.list([fun(68926, "Prove.newnodes_absurd"), fun(68930, "Prove.newnodes_closure"), fun(68934, "Prove.newnodes_extensions"), fun(68938, "Prove.newnodes_jtree"), fun(68942, "Prove.newnodes_alpha"), fun(68946, "Prove.newnodes_beta"), fun(68950, "Prove.newnodes_eq_str"), fun(68954, "Prove.newnodes_delta"), fun(68958, "Prove.newnodes_gamma"), fun(68962, "Prove.newnodes_unfold"), fun(68966, "Prove.newnodes_refl"), fun(68970, "Prove.newnodes_preunif"), fun(68974, "Prove.newnodes_match_congruence"), fun(68978, "Prove.newnodes_match_trans"), fun(68982, "Prove.newnodes_match_sym"), fun(68986, "Prove.newnodes_match"), fun(68990, "Prove.newnodes_useless")], NIL, sp))
+}
+@inline(always) pub fn Prove.prove_rules(vm: VM) -> V { vm.global(285) }
+
+// TODO permettre aux extensions de modifier l'etat ?
+pub fn Prove.add_nodes_combine(p: V, f: V, fm: V, g: V, fms: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let state = vm.f(p, 0)
+    let stop = vm.f(p, 1).b()
+    if stop { vm.tuple2(state, V.int(1), sp) } else { vm.apply4(f, state, fm, g, fms, sp)? }
+}
+// add_nodes : ('a -> 'b -> 'c -> 'd -> 'a * bool) list -> 'a -> 'b -> 'c -> 'd -> 'a
+@overflow(wrap) pub fn Prove.add_nodes(rules: V, st: V, fm: V, g: V, fms: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, rules)
+    vm.root(sp + 1, st)
+    let combine = vm.closure(103170, "add_nodes_combine", [fm, g, fms], sp + 2).keep(vm, sp + 2)
+    let t = List.fold_left(combine, vm.tuple2(st, V.int(0), sp + 3), rules, vm, sp + 3)?
+    vm.f(t, 0)
+}
+
+// reduce_list : Expr.t list -> Expr.t list -> Expr.t list
+@overflow(wrap) pub fn Prove.reduce_list(accu: V, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (accu: V = accu, l: V = l) {
+        vm.root(sp, accu)
+        vm.root(sp + 1, l)
+        let t1 = if l != NIL && vm.con(vm.f(l, 0)) == Expr.Enot && vm.f(vm.f(l, 0), 0).v == Expr.Efalse || l != NIL && vm.f(l, 0).v == Expr.Etrue { true } else {
+            l != NIL && vm.con(vm.f(l, 0)) == Expr.Enot && vm.con(vm.f(vm.f(l, 0), 0)) == Expr.Eapp && vm.is(vm.f(vm.f(vm.f(l, 0), 0), 0), "TLA.in") && vm.f(vm.f(vm.f(l, 0), 0), 1) != NIL && vm.f(vm.f(vm.f(vm.f(l, 0), 0), 1), 1) != NIL && vm.con(vm.f(vm.f(vm.f(vm.f(vm.f(l, 0), 0), 1), 1), 0)) == Expr.Evar && vm.is(vm.f(vm.f(vm.f(vm.f(vm.f(vm.f(l, 0), 0), 1), 1), 0), 0), "TLA.emptyset") && vm.f(vm.f(vm.f(vm.f(vm.f(l, 0), 0), 1), 1), 1) == NIL
+        }
+        if t1 {
+            let t = vm.f(l, 1)
+            continue(accu, t)
+        }
+        if l != NIL {
+            let f = vm.f(l, 0).keep(vm, sp + 2)
+            if vm.con(f) == Expr.Eapp {
+                let x = vm.f(f, 1).keep(vm, sp + 3)
+                if x != NIL {
+                    let x1 = vm.f(x, 1).keep(vm, sp + 4)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            let t = vm.f(l, 1).keep(vm, sp + 5)
+                            let s = vm.f(f, 0).keep(vm, sp + 6)
+                            let e1 = vm.f(x, 0)
+                            let e2 = vm.f(x1, 0)
+                            if vm.apply2(Expr.equal(vm), e1, e2, sp + 7)?.b() && Eqrel.refl(s, vm, sp + 7)? { continue(accu, t) }
+                            let t = vm.f(l, 1).keep(vm, sp + 7)
+                            let s = vm.f(f, 0).keep(vm, sp + 8)
+                            let e1 = vm.f(x, 0).keep(vm, sp + 9)
+                            let e2 = vm.f(x1, 0).keep(vm, sp + 10)
+                            if Eqrel.sym(s, vm, sp + 11)? {
+                                let g = Expr.eapp(s, vm.list([e2, e1], NIL, sp + 11), vm, sp + 11)?.keep(vm, sp + 11)
+                                if Index.member(f, vm, sp + 12)? || (Index.member(g, vm, sp + 12)? || (List.exists(vm.apply1(Expr.equal(vm), f, sp + 12)?, accu, vm, sp + 12)? || List.exists(vm.apply1(Expr.equal(vm), g, sp + 12)?, accu, vm, sp + 12)?)) { continue(accu, t) } else { continue(vm.cons(f, accu, sp + 12), t) }
+                            }
+                        }
+                    }
+                }
+            } else if vm.con(f) == Expr.Enot {
+                let x = vm.f(f, 0)
+                if vm.con(x) == Expr.Eapp {
+                    let x1 = vm.f(x, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 != NIL {
+                            let x3 = vm.f(x2, 1)
+                            if x3 == NIL {
+                                let t = vm.f(l, 1).keep(vm, sp + 3)
+                                let s = vm.f(x, 0).keep(vm, sp + 4)
+                                let e1 = vm.f(x1, 0).keep(vm, sp + 5)
+                                let e2 = vm.f(x2, 0).keep(vm, sp + 6)
+                                if Eqrel.sym(s, vm, sp + 7)? {
+                                    let g = Expr.enot(Expr.eapp(s, vm.list([e2, e1], NIL, sp + 7), vm, sp + 7)?, vm, sp + 7)?.keep(vm, sp + 7)
+                                    if Index.member(f, vm, sp + 8)? || (Index.member(g, vm, sp + 8)? || (List.exists(vm.apply1(Expr.equal(vm), f, sp + 8)?, accu, vm, sp + 8)? || List.exists(vm.apply1(Expr.equal(vm), g, sp + 8)?, accu, vm, sp + 8)?)) { continue(accu, t) } else { continue(vm.cons(f, accu, sp + 8), t) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let t = vm.f(l, 1).keep(vm, sp + 3)
+            if Index.member(f, vm, sp + 4)? || List.exists(vm.apply1(Expr.equal(vm), f, sp + 4)?, accu, vm, sp + 4)? { continue(accu, t) } else { continue(vm.cons(f, accu, sp + 4), t) }
+        } else { return accu }
+    }
+}
+
+@overflow(wrap) pub fn Prove.reduce_branches_array_exists(f: V, a: V, i: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    loop (i: i64 = i) {
+        if i >= vm.size(a) { return false } else if vm.apply1(f, vm.aget(a, i, sp + 2)?, sp + 2)?.b() { return true } else { continue(i63(i + 1)) }
+    }
+}
+pub fn Prove.reduce_branches_fun(p: V) -> bool {
+    if p == NIL { return true }
+    false
+}
+// reduce_branches : Node.node -> Node.node option
+@overflow(wrap) pub fn Prove.reduce_branches(n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, n)
+    let reduced = Array.map(vm.partial(fun(68994, "Prove.reduce_list"), [NIL], sp + 1), vm.f(n, Node.nbranches), vm, sp + 1)?.keep(vm, sp + 1)
+    if reduce_branches_array_exists(fun(68998, "Prove.reduce_branches_fun"), reduced, 0, vm, sp + 2)? { NONE } else {
+        vm.some(vm.tuple5(vm.f(n, Node.nconc), vm.f(n, Node.nrule), vm.f(n, Node.nprio), vm.f(n, Node.ngoal), reduced, sp + 2), sp + 2)
+    }
+}
+
+@overflow(wrap) pub fn Prove.sort_uniq_uniq(l: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (l: V = l, accu: V = accu) {
+        vm.root(sp, l)
+        vm.root(sp + 1, accu)
+        if l == NIL || l != NIL && vm.f(l, 1) == NIL { return Stdlib.op_at(l, accu, vm, sp + 2) }
+        let t = vm.f(l, 1).keep(vm, sp + 2)
+        if t != NIL {
+            let x = vm.f(l, 0)
+            let y = vm.f(t, 0)
+            if vm.apply2(Expr.equal(vm), x, y, sp + 3)?.b() { continue(t, accu) }
+        }
+        let x = vm.f(l, 0)
+        continue(t, vm.cons(x, accu, sp + 3))
+    }
+}
+// sort_uniq : Expr.t list -> Expr.t list
+pub fn Prove.sort_uniq(l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let l1 = List.stable_sort(fun(20842, "Expr.compare"), l, vm, sp)?
+    sort_uniq_uniq(l1, NIL, vm, sp)?
+}
+
+// not_meta_eq : Expr.expr -> bool
+pub fn Prove.not_meta_eq(e: V, vm: VM) -> bool {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL && vm.con(vm.f(x, 0)) == Expr.Emeta && vm.f(x, 1) != NIL && vm.f(vm.f(x, 1), 1) == NIL || x != NIL && vm.f(x, 1) != NIL && vm.con(vm.f(vm.f(x, 1), 0)) == Expr.Emeta && vm.f(vm.f(x, 1), 1) == NIL { return false }
+        }
+        let x = vm.f(e, 1)
+        if x != NIL && vm.con(vm.f(x, 0)) == Expr.Evar && vm.is(vm.f(vm.f(x, 0), 0), "_") && vm.f(x, 1) != NIL && vm.con(vm.f(vm.f(x, 1), 0)) == Expr.Emeta && vm.f(vm.f(x, 1), 1) != NIL && vm.f(vm.f(vm.f(x, 1), 1), 1) == NIL || x != NIL && vm.f(x, 1) != NIL && vm.con(vm.f(vm.f(x, 1), 0)) == Expr.Emeta && vm.f(vm.f(x, 1), 1) == NIL { return false }
+    }
+    if vm.con(e) == Expr.Eand || vm.con(e) == Expr.Eor {
+        let e1 = vm.f(e, 0)
+        let e2 = vm.f(e, 1)
+        // FIXME HACK see ext_focal.ml
+        not_meta_eq(e1, vm) || not_meta_eq(e2, vm)
+    } else { true }
+}
+
+// get_meta_weight : Expr.expr -> int
+pub fn Prove.get_meta_weight(e: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    if vm.apply2(op_eq_percent_eq(vm), Expr.get_metas(e, vm), NIL, sp)?.b() { 1 } else { 0 }
+}
+
+@overflow(wrap) pub fn Prove.count_meta_list_fun(x: i64, y: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    i63(x + get_meta_weight(y, vm, sp)?)
+}
+// count_meta_list : Expr.expr list -> int
+pub fn Prove.count_meta_list(l: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let l = List.find_all(fun(69002, "Prove.not_meta_eq"), l, vm, sp)?
+    let l = sort_uniq(List.flatten(List.map(fun(69006, "Expr.get_metas"), l, vm, sp)?, vm, sp), vm, sp)?
+    List.fold_left(fun(69010, "Prove.count_meta_list_fun"), V.int(0), l, vm, sp)?.i()
+}
+
+// not_trivial : Expr.expr -> bool
+pub fn Prove.not_trivial(e: V, vm: VM) -> bool {
+    if vm.con(e) == Expr.Enot {
+        let x = vm.f(e, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 0)
+            if vm.is(x1, "=") {
+                let x = vm.f(x, 1)
+                if x != NIL && vm.con(vm.f(x, 0)) == Expr.Emeta && vm.f(x, 1) != NIL && vm.f(vm.f(x, 1), 1) == NIL || x != NIL && vm.f(x, 1) != NIL && vm.con(vm.f(vm.f(x, 1), 0)) == Expr.Emeta && vm.f(vm.f(x, 1), 1) == NIL { return false }
+            }
+            if vm.is(x1, "TLA.in") {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 0)
+                    if vm.con(x1) == Expr.Emeta {
+                        let x = vm.f(x, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 0)
+                            if vm.con(x1) == Expr.Evar {
+                                let x1 = vm.f(x1, 0)
+                                if vm.is(x1, "TLA.emptyset") {
+                                    let x = vm.f(x, 1)
+                                    if x == NIL { return true }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if vm.is(x1, "TLA.in") {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 0)
+                    if vm.con(x1) == Expr.Emeta {
+                        let x = vm.f(x, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 0)
+                            if vm.con(x1) == Expr.Evar {
+                                let x = vm.f(x, 1)
+                                if x == NIL { return false }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if vm.con(e) == Expr.Eand || vm.con(e) == Expr.Eor {
+        let e1 = vm.f(e, 0)
+        let e2 = vm.f(e, 1)
+        not_trivial(e1, vm) || not_trivial(e2, vm)
+    } else { true }
+}
+
+// count_nontrivial : Expr.expr list -> int
+pub fn Prove.count_nontrivial(l: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    List.length(List.find_all(fun(69014, "Prove.not_trivial"), l, vm, sp)?, vm)
+}
+
+pub fn Prove.rndstate_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(286, vm.new_ref(Random.State.make(vm.tuple1(V.int(0), sp), vm, sp)?, sp))
+}
+@inline(always) pub fn Prove.rndstate(vm: VM) -> V { vm.global(286) }
+
+@overflow(wrap) pub fn Prove.find_open_branch_loop_(accu: V, i: i64, brstate: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, brstate)
+    loop (accu: V = accu, i: i64 = i) {
+        vm.root(sp + 1, accu)
+        if i < 0 { return accu } else if vm.apply2(op_eq_percent_eq(vm), vm.at(brstate, i)?, V.con(Prove.Open), sp + 2)?.b() { continue(vm.cons(V.int(i), accu, sp + 2), i63(i - 1)) } else { continue(accu, i63(i - 1)) }
+    }
+}
+@overflow(wrap) pub fn Prove.find_open_branch_score_f(accu: i64, x: V, vm: VM) -> i64 {
+    i63(accu + Expr.get_size(x, vm))
+}
+@overflow(wrap) pub fn Prove.find_open_branch_score(i: i64, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let fs = vm.at(vm.f(node, Node.nbranches), i)?.keep(vm, sp)
+    let s: i64 = List.fold_left(fun(69018, "Prove.find_open_branch_score_f"), V.int(0), fs, vm, sp + 1)?.i()
+    let t1 = V.int(count_meta_list(fs, vm, sp + 1)?)
+    vm.tuple5(fs, V.int(count_nontrivial(fs, vm, sp + 1)?), t1, V.int(s), V.int(i), sp + 1)
+}
+pub fn Prove.find_open_branch_cmp(p: V, p1: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let nt1: i64 = vm.f(p, 1).i()
+    let len1: i64 = vm.f(p, 2).i()
+    let size1: i64 = vm.f(p, 3).i()
+    let nt2: i64 = vm.f(p1, 1).i()
+    let len2: i64 = vm.f(p1, 2).i()
+    let size2: i64 = vm.f(p1, 3).i()
+    if vm.apply2(op_eq_percent_eq(vm), V.int(nt1), V.int(0), sp)?.b() { 1 } else if vm.apply2(op_eq_percent_eq(vm), V.int(nt2), V.int(0), sp)?.b() { -1 } else if len1 != len2 { i63(len2 - len1) } else { i63(size1 - size2) }
+}
+// find_open_branch : Node.node -> branch_state array -> int option
+@overflow(wrap) pub fn Prove.find_open_branch(node: V, brstate: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, node)
+    vm.root(sp + 1, brstate)
+    let last: i64 = vm.size(brstate) - 1
+    if vm.apply2(op_eq_percent_eq(vm), brstate, V.ATOM, sp + 2)?.b() { NONE } else if vm.apply2(op_eq_percent_eq(vm), vm.at(brstate, last)?, V.con(Prove.Open), sp + 2)?.b() && List.exists(fun(69002, "Prove.not_meta_eq"), vm.at(vm.f(node, Node.nbranches), last)?, vm, sp + 2)? { vm.some(V.int(last), sp + 2) } else {
+        let open_branches = find_open_branch_loop_(NIL, last, brstate, vm, sp + 2)?
+        if open_branches == NIL { return NONE } else if open_branches != NIL {
+            let x = vm.f(open_branches, 1)
+            if x == NIL {
+                let i: i64 = vm.f(open_branches, 0).i()
+                return vm.some(V.int(i), sp + 2)
+            }
+        }
+        let l = open_branches.keep(vm, sp + 2)
+        let score = vm.closure(211201, "find_open_branch_score", [node], sp + 3)
+        let l1 = List.rev_map(score, l, vm, sp + 3)?
+        // match node.nrule with
+        // | P_NotP _ | P_NotP_sym _ ->
+        //    if len1 =%= len2 then size1 - size2
+        //    else len1 - len2
+        // | _ ->
+        //   if len1 =%= len2
+        //   then size1 - size2
+        //   else len2 - len1
+        let l2 = List.stable_sort(fun(69022, "Prove.find_open_branch_cmp"), l1, vm, sp + 3)?.keep(vm, sp + 3)
+        if vm.f(Globals.random_flag(vm), 0).b() {
+            let l: i64 = List.length(l2, vm)
+            let n: i64 = Random.State.int(vm.f(rndstate(vm), 0), l, vm, sp + 4)?
+            let x = List.nth(l2, n, vm, sp + 4)?
+            let i: i64 = vm.f(x, 4).i()
+            vm.some(V.int(i), sp + 4)
+        } else {
+            if l2 != NIL {
+                let i: i64 = vm.f(vm.f(l2, 0), 4).i()
+                return vm.some(V.int(i), sp + 4)
+            }
+            fail raise(vm.tuple2(Assert_failure, lit(69026, "(\"prove.ml\", 1183, 17)"), sp + 4))
+        }
+    }
+}
+
+pub fn Prove.dummy_proof_init(vm: VM, sp: u64) {
+    vm.set_global(287, vm.tuple4(NIL, V.con(Mlproof.False), V.ATOM, V.int(0), sp))
+}
+@inline(always) pub fn Prove.dummy_proof(vm: VM) -> V { vm.global(287) }
+
+// is_equiv : Mlproof.rule -> bool
+pub fn Prove.is_equiv(r: V, vm: VM) -> bool {
+    if vm.con(r) == Mlproof.Equiv || vm.con(r) == Mlproof.NotEquiv { return true }
+    false
+}
+
+pub fn Prove.add_virtual_branch_has_metas(fm: V, vm: VM) -> bool {
+    Expr.count_metas(fm, vm) > 0
+}
+// add_virtual_branch : Node.node -> Node.node * branch_state array
+pub fn Prove.add_virtual_branch(n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, n)
+    let len: i64 = vm.size(vm.f(n, Node.nbranches))
+    if len < 2 { vm.tuple2(n, caml_array_make(len, V.con(Prove.Open), vm, sp + 1)?, sp + 1) } else {
+        let branches = caml_array_make(len + 1, NIL, vm, sp + 1)?.keep(vm, sp + 1)
+        let brstate = caml_array_make(len + 1, V.con(Prove.Open), vm, sp + 2)?.keep(vm, sp + 2)
+        for i in 0..=len - 1 {
+            vm.set_at(branches, i, vm.at(vm.f(n, Node.nbranches), i)?)?
+            {
+                let with_metas = List.find_all(fun(69034, "Prove.add_virtual_branch_has_metas"), vm.at(vm.f(n, Node.nbranches), i)?, vm, sp + 3)?.keep(vm, sp + 3)
+                vm.set_at(branches, len, List.rev_append(with_metas, vm.at(branches, len)?, vm, sp + 4))?
+            }
+        }
+        if List.length(List.find_all(fun(69014, "Prove.not_trivial"), vm.at(branches, len)?, vm, sp + 3)?, vm) < 2 || is_equiv(vm.f(n, Node.nrule), vm) { vm.set_at(brstate, len, vm.new1(Prove.Closed, dummy_proof(vm), sp + 3))? }
+        vm.tuple2(vm.tuple5(vm.f(n, Node.nconc), vm.f(n, Node.nrule), vm.f(n, Node.nprio), vm.f(n, Node.ngoal), branches, sp + 3), brstate, sp + 3)
+    }
+}
+
+// remove_virtual_branch : Node.node -> 'a array -> Node.node * 'a array
+@overflow(wrap) pub fn Prove.remove_virtual_branch(n: V, brst: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, n)
+    vm.root(sp + 1, brst)
+    let len: i64 = vm.size(vm.f(n, Node.nbranches))
+    if len < 2 { vm.tuple2(n, brst, sp + 2) } else {
+        let branches = Array.sub(vm.f(n, Node.nbranches), 0, len - 1, vm, sp + 2)?.keep(vm, sp + 2)
+        let brstate = Array.sub(brst, 0, len - 1, vm, sp + 3)?.keep(vm, sp + 3)
+        vm.tuple2(vm.tuple5(vm.f(n, Node.nconc), vm.f(n, Node.nrule), vm.f(n, Node.nprio), vm.f(n, Node.ngoal), branches, sp + 4), brstate, sp + 4)
+    }
+}
+
+// good_lemma : Mlproof.rule -> bool
+pub fn Prove.good_lemma(rule: V, vm: VM) -> bool {
+    if vm.con(rule) == Mlproof.Close || vm.con(rule) == Mlproof.Close_refl || vm.con(rule) == Mlproof.Close_sym || vm.con(rule) == Mlproof.False || vm.con(rule) == Mlproof.NotTrue { return false }
+    true
+}
+
+// there is no [Open] in [branches]; make a proof node
+// make_result : Node.node -> branch_state array -> branch_state
+@overflow(wrap) pub fn Prove.make_result(n: V, nbranches: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, n)
+    vm.root(sp + 1, nbranches)
+    let concs = NIL.keep(vm, sp + 2)
+    let proofs = NIL.keep(vm, sp + 3)
+    for i in 0..=vm.size(nbranches) - 1 {
+        {
+            let x = vm.at(nbranches, i)?.keep(vm, sp + 4)
+            if x.v == Prove.Open || x.v == Prove.Backtrack { fail raise(vm.tuple2(Assert_failure, lit(69038, "(\"prove.ml\", 1248, 26)"), sp + 5)) } else {
+                let p = vm.f(x, 0).keep(vm, sp + 5)
+                proofs = vm.cons(p, proofs, sp + 6).keep(vm, sp + 3)
+                let t1 = concs.keep(vm, sp + 6)
+                concs = Expr.union(Expr.diff(vm.f(p, Mlproof.mlconc), vm.at(vm.f(n, Node.nbranches), i)?, vm, sp + 7)?, t1, vm, sp + 7)?.keep(vm, sp + 2)
+            }
+        }
+    }
+    if List.length(proofs, vm) == vm.size(vm.f(n, Node.nbranches)) {} else { fail raise(vm.tuple2(Assert_failure, lit(69046, "(\"prove.ml\", 1253, 2)"), sp + 4)) }
+    let t1 = Array.of_list(List.rev(proofs, vm, sp + 4), vm, sp + 4)?.keep(vm, sp + 4)
+    let prf_node = vm.tuple4(Expr.union(vm.f(n, Node.nconc), concs, vm, sp + 5)?, vm.f(n, Node.nrule), t1, V.int(1), sp + 5).keep(vm, sp + 4)
+    vm.incr(Globals.proof_nodes(vm), 1)
+    if good_lemma(vm.f(n, Node.nrule), vm) { Index.add_proof(prf_node, vm, sp + 5)? }
+    vm.new1(Prove.Closed, prf_node, sp + 5)
+}
+
+// good_head : Node.queue -> bool
+pub fn Prove.good_head(q: V, vm: VM, sp: u64) -> bool {
+    let x = Node.head(q, vm, sp)
+    if x == NONE { true } else {
+        let node = vm.f(x, 0)
+        good_lemma(vm.f(node, Node.nrule), vm)
+    }
+}
+
+pub fn Prove.NoProof_init(vm: VM) {
+    vm.define(Prove.NoProof)
+}
+pub const Prove.NoProof: V = V { v: 69060 }
+
+pub fn Prove.LimitsExceeded_init(vm: VM) {
+    vm.define(Prove.LimitsExceeded)
+}
+pub const Prove.LimitsExceeded: V = V { v: 69074 }
+
+pub fn Prove.progress_period_init(vm: VM, sp: u64) {
+    vm.set_global(288, vm.new_ref(V.int(100), sp))
+}
+@inline(always) pub fn Prove.progress_period(vm: VM) -> V { vm.global(288) }
+
+pub fn Prove.progress_counter_init(vm: VM, sp: u64) {
+    vm.set_global(289, vm.new_ref(vm.f(progress_period(vm), 0), sp))
+}
+@inline(always) pub fn Prove.progress_counter(vm: VM) -> V { vm.global(289) }
+
+pub fn Prove.progress_last_init(vm: VM, sp: u64) {
+    vm.set_global(290, vm.new_ref(vm.flt(0.0, sp), sp))
+}
+@inline(always) pub fn Prove.progress_last(vm: VM) -> V { vm.global(290) }
+
+pub const Prove.period_base: f64 = std.f64.from_bits(4599075939470750515)
+
+pub fn Prove.periodic_fun() {
+}
+pub fn Prove.periodic_flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_flush(a1, vm, sp)?
+}
+pub fn Prove.periodic_flush2(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_flush(a1, vm, sp)?
+}
+pub fn Prove.periodic_flush3(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_flush(a1, vm, sp)?
+}
+// periodic : char -> unit
+pub fn Prove.periodic(c: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set(progress_counter(vm), 0, V.int(vm.f(progress_period(vm), 0).i()))
+    Progress.do_progress(fun(69080, "Prove.periodic_fun"), c, vm, sp)?
+    let heap_size: i64 = vm.f(caml_gc_quick_stat(V.int(0), vm, sp), Gc.heap_words).i()
+    let tm: f64 = caml_sys_time(V.int(0))
+    if tm > vm.f(progress_last(vm), 0).fl(vm) + std.f64.from_bits(4562254508917369340) {
+        let new_period: f64 = vm.f(progress_period(vm), 0).i().to_f64() * period_base / (tm - vm.f(progress_last(vm), 0).fl(vm))
+        vm.seti(progress_period(vm), 0, V.int(V.trunc(new_period)))
+    }
+    if vm.f(progress_period(vm), 0).i() < 1 { vm.seti(progress_period(vm), 0, V.int(1)) }
+    vm.set(progress_last(vm), 0, vm.flt(tm, sp))
+    if tm > vm.f(Globals.time_limit(vm), 0).fl(vm) {
+        Progress.end_progress(lit(68784, ""), vm, sp)?
+        Error.err(lit(69084, "could not find a proof within the time limit"), vm, sp)?
+        periodic_flush(Stdlib.stderr(vm), vm, sp)?
+        fail raise(LimitsExceeded)
+    }
+    if heap_size.to_f64() * Sys.word_size.to_f64() / 8.0 > vm.f(Globals.size_limit(vm), 0).fl(vm) {
+        Progress.end_progress(lit(68784, ""), vm, sp)?
+        Error.err(lit(69098, "could not find a proof within the memory size limit"), vm, sp)?
+        periodic_flush2(Stdlib.stderr(vm), vm, sp)?
+        fail raise(LimitsExceeded)
+    }
+    if vm.f(steps(vm), 0).fl(vm) > vm.f(Globals.step_limit(vm), 0).fl(vm) {
+        Progress.end_progress(lit(68784, ""), vm, sp)?
+        Error.err(lit(69114, "could not find a proof within the inference steps limit"), vm, sp)?
+        periodic_flush3(Stdlib.stderr(vm), vm, sp)?
+        fail raise(LimitsExceeded)
+    }
+}
+
+// progress : unit -> unit
+pub fn Prove.progress(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.incr(progress_counter(vm), -1)
+    if vm.f(progress_counter(vm), 0).i() < 0 { periodic('*', vm, sp)? }
+}
+
+pub fn Prove.prove_fail_is_logic(e: V, vm: VM) -> bool {
+    if vm.con(e) == Expr.Eand || vm.con(e) == Expr.Eor || vm.con(e) == Expr.Eimply || vm.con(e) == Expr.Eequiv || vm.con(e) == Expr.Efalse || vm.con(e) == Expr.Etrue || vm.con(e) == Expr.Eall || vm.con(e) == Expr.Eex || vm.con(e) == Expr.Etau || vm.con(e) == Expr.Elam || vm.con(e) == Expr.Enot && vm.con(vm.f(e, 0)) == Expr.Enot { true } else { false }
+}
+@overflow(wrap) pub fn Prove.prove_fail_f(e: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    if prove_fail_is_logic(e, vm) { return }
+    if vm.con(e) == Expr.Enot {
+        let e1 = vm.f(e, 0)
+        if prove_fail_is_logic(e1, vm) { return }
+    }
+    Print.expr_soft(vm.new1(Print.Chan, Stdlib.stdout(vm), sp + 1), e, vm, sp + 1)?
+    let _ = Printf.printf(lit(69140, "(12(10, 0), \"\\n\")"), vm, sp + 1)?
+}
+pub fn Prove.prove_fail_flush(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_flush(a1, vm, sp)?
+}
+// prove_fail : unit -> 'a
+pub fn Prove.prove_fail(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.f(Globals.debug_flag(vm), 0).b() { Step.forms(lit(69146, "NO PROOF"), Index.get_all(vm, sp)?, vm, sp)? }
+    Error.err(lit(69152, "exhausted search space without finding a proof"), vm, sp)?
+    prove_fail_flush(Stdlib.stderr(vm), vm, sp)?
+    let _ = Printf.printf(lit(69180, "(11(\"(* Current branch:\\n\", 0), \"(* Current branch:\\n\")"), vm, sp)?
+    List.iter(fun(69186, "Prove.prove_fail_f"), Index.get_all(vm, sp)?, vm, sp)?
+    let _ = Printf.printf(lit(69200, "(11(\"*)\\n\", 0), \"*)\\n\")"), vm, sp)?
+    fail raise(NoProof)
+}
+
+// type rule =
+//   state -> expr -> int -> (expr * int) list -> state * bool
+// and params = {
+//   rules : rule list;
+//   fail : unit -> branch_state;
+//   progress : unit -> unit;
+//   end_progress : string -> unit;
+// }
+pub const Prove.rules: u64 = 0
+pub const Prove.fail_: u64 = 1
+pub const Prove.params.progress: u64 = 2
+pub const Prove.end_progress: u64 = 3
+
+// refute_aux : params -> frame list -> state -> (Expr.expr * Expr.goalness) list -> branch_state
+@overflow(wrap) pub fn Prove.refute_aux(prm: V, stk: V, st: V, forms: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prm)
+    vm.root(sp + 1, stk)
+    loop (st: V = st, forms: V = forms) {
+        vm.root(sp + 2, st)
+        vm.root(sp + 3, forms)
+        let _ = vm.apply1(vm.f(prm, Prove.params.progress), V.int(0), sp + 4)?
+        if forms == NIL {
+            if good_head(vm.f(st, Prove.queue), vm, sp + 4) {
+                let x = Index.search_proof(vm, sp + 4)?
+                if x != NONE {
+                    let p = vm.f(x, 0)
+                    vm.seti(p, Mlproof.mlrefc, V.int(i63(vm.f(p, Mlproof.mlrefc).i() + 1)))
+                    return unwind(prm, stk, vm.new1(Prove.Closed, p, sp + 4), vm, sp + 4)?
+                } else { return next_node(prm, stk, st, vm, sp + 4)? }
+            } else { return next_node(prm, stk, st, vm, sp + 4)? }
+        }
+        if forms != NIL && vm.f(vm.f(forms, 0), 0).v == Expr.Etrue || forms != NIL && vm.con(vm.f(vm.f(forms, 0), 0)) == Expr.Enot && vm.f(vm.f(vm.f(forms, 0), 0), 0).v == Expr.Efalse {
+            let fms = vm.f(forms, 1)
+            continue(st, fms)
+        }
+        let fm = vm.f(vm.f(forms, 0), 0).keep(vm, sp + 4)
+        if vm.con(fm) == Expr.Eapp {
+            let x = vm.f(fm, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        let fms = vm.f(forms, 1).keep(vm, sp + 5)
+                        let s = vm.f(fm, 0)
+                        let e1 = vm.f(x, 0).keep(vm, sp + 6)
+                        let e2 = vm.f(x1, 0).keep(vm, sp + 7)
+                        if Eqrel.refl(s, vm, sp + 8)? && vm.apply2(Expr.equal(vm), e1, e2, sp + 8)?.b() { continue(st, fms) }
+                    }
+                }
+            }
+        }
+        let g: i64 = vm.f(vm.f(forms, 0), 1).i()
+        let fms = vm.f(forms, 1).keep(vm, sp + 5)
+        Index.add(fm, g, vm, sp + 6)?
+        Extension.add_formula(fm, vm, sp + 6)?
+        continue(add_nodes(vm.f(prm, Prove.rules), st, fm, V.int(g), fms, vm, sp + 6)?, fms)
+    }
+}
+
+// refute : params -> frame list -> state -> (Expr.expr * Expr.goalness) list -> branch_state
+@overflow(wrap) pub fn Prove.refute(prm: V, stk: V, st: V, forms: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prm)
+    vm.root(sp + 1, stk)
+    vm.root(sp + 2, st)
+    vm.root(sp + 3, forms)
+    Step.forms(lit(69206, "refute"), forms, vm, sp + 4)?
+    refute_aux(prm, stk, st, forms, vm, sp + 4)?
+}
+
+// next_node : params -> frame list -> state -> branch_state
+@overflow(wrap) pub fn Prove.next_node(prm: V, stk: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prm)
+    vm.root(sp + 1, stk)
+    loop (st: V = st) {
+        vm.root(sp + 2, st)
+        let _ = vm.apply1(vm.f(prm, Prove.params.progress), V.int(0), sp + 3)?
+        vm.incr(Globals.inferences(vm), 1)
+        let x = Node.remove(vm.f(st, Prove.queue), vm, sp + 3)?
+        if x == NONE { return vm.apply1(vm.f(prm, Prove.fail_), V.int(0), sp + 3)? } else {
+            let n = vm.f(vm.f(x, 0), 0).keep(vm, sp + 3)
+            let q1 = vm.f(vm.f(x, 0), 1)
+            let st1 = vm.tuple1(q1, sp + 4).keep(vm, sp + 4)
+            // st with
+            let x = reduce_branches(n, vm, sp + 5)?
+            if x != NONE {
+                let n1 = vm.f(x, 0).keep(vm, sp + 5)
+                // let (n2, brstate) = add_virtual_branch n1 in
+                // next_branch stk n2 st1 brstate
+                let brstate = caml_array_make(vm.size(vm.f(n, Node.nbranches)), V.con(Prove.Open), vm, sp + 6)?
+                return next_branch(prm, stk, n1, st1, brstate, vm, sp + 6)?
+            } else { continue(st1) }
+        }
+    }
+}
+
+pub fn Prove.next_branch_fun(x: V, n: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(x, vm.f(n, Node.ngoal), sp)
+}
+// next_branch : params -> frame list -> Node.node -> state -> branch_state array -> branch_state
+@overflow(wrap) pub fn Prove.next_branch(prm: V, stk: V, n: V, st: V, brstate: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prm)
+    vm.root(sp + 1, stk)
+    vm.root(sp + 2, n)
+    vm.root(sp + 3, st)
+    vm.root(sp + 4, brstate)
+    Step.rule(lit(69210, "next_branch"), vm.f(n, Node.nrule), vm, sp + 5)?
+    let x = find_open_branch(n, brstate, vm, sp + 5)?
+    if x != NONE {
+        let i: i64 = vm.f(x, 0).i()
+        let fr = vm.tuple4(n, st, brstate, V.int(i), sp + 5).keep(vm, sp + 5)
+        vm.incr(cur_depth(vm), 1)
+        if vm.f(cur_depth(vm), 0).i() > vm.f(top_depth(vm), 0).i() { vm.set(top_depth(vm), 0, V.int(vm.f(cur_depth(vm), 0).i())) }
+        if vm.f(cur_depth(vm), 0).i() > vm.f(max_depth(vm), 0).i() { unwind(prm, stk, V.con(Prove.Backtrack), vm, sp + 6)? } else {
+            let t2 = vm.at(vm.f(n, Node.nbranches), i)?.keep(vm, sp + 6)
+            let t1 = List.map(vm.closure(212737, "next_branch_fun", [n], sp + 7), t2, vm, sp + 7)?.keep(vm, sp + 6)
+            refute(prm, vm.cons(fr, stk, sp + 7), st, t1, vm, sp + 7)?
+        }
+    } else {
+        // let (n1, brstate1) = remove_virtual_branch n brstate in
+        // let result = make_result n1 brstate1 in
+        let result = make_result(n, brstate, vm, sp + 5)?
+        unwind(prm, stk, result, vm, sp + 5)?
+    }
+}
+
+@overflow(wrap) pub fn Prove.unwind_f(x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, x)
+    if Index.member(x, vm, sp + 1)? {
+        // we can unwind before adding all forms
+        Extension.remove_formula(x, vm, sp + 1)?
+        Index.remove(x, vm, sp + 1)?
+    }
+}
+// unwind : params -> frame list -> branch_state -> branch_state
+@overflow(wrap) pub fn Prove.unwind(prm: V, stk: V, res: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prm)
+    vm.root(sp + 1, res)
+    loop (stk: V = stk) {
+        vm.root(sp + 2, stk)
+        let _ = vm.apply1(vm.f(prm, Prove.params.progress), V.int(0), sp + 3)?
+        vm.incr(cur_depth(vm), -1)
+        if stk == NIL { return res } else {
+            let fr = vm.f(stk, 0).keep(vm, sp + 3)
+            let stk1 = vm.f(stk, 1).keep(vm, sp + 4)
+            Step.rule(lit(69216, "unwind"), vm.f(vm.f(fr, Prove.node), Node.nrule), vm, sp + 5)?
+            List.iter(fun(69220, "Prove.unwind_f"), List.rev(vm.at(vm.f(vm.f(fr, Prove.node), Node.nbranches), vm.f(fr, Prove.curbr).i())?, vm, sp + 5), vm, sp + 5)?
+            if vm.con(res) == Prove.Closed {
+                let p = vm.f(res, 0)
+                if Expr.disjoint(vm.at(vm.f(vm.f(fr, Prove.node), Node.nbranches), vm.f(fr, Prove.curbr).i())?, vm.f(p, Mlproof.mlconc), vm, sp + 5)? { continue(stk1) }
+            } else if res.v == Prove.Backtrack { continue(stk1) }
+            if vm.con(res) == Prove.Closed {
+                vm.set_at(vm.f(fr, Prove.brst), vm.f(fr, Prove.curbr).i(), res)?
+                return next_branch(prm, stk1, vm.f(fr, Prove.node), vm.f(fr, Prove.state), vm.f(fr, Prove.brst), vm, sp + 5)?
+            } else { fail raise(vm.tuple2(Assert_failure, lit(69224, "(\"prove.ml\", 1435, 16)"), sp + 5)) }
+        }
+    }
+}
+
+pub fn Prove.reduce_initial_list_fun(e: V, p: V, f: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.apply2(Expr.equal(vm), f, e, sp)?.b()
+}
+// reduce_initial_list : (Expr.t * 'a) list -> (Expr.t * 'a) list -> (Expr.t * 'a) list
+pub fn Prove.reduce_initial_list(accu: V, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (accu: V = accu, l: V = l) {
+        vm.root(sp, accu)
+        if l == NIL { return accu } else {
+            let fp = vm.f(l, 0).keep(vm, sp + 1)
+            let f = vm.f(vm.f(l, 0), 0)
+            let t = vm.f(l, 1).keep(vm, sp + 2)
+            if List.exists(vm.closure(213249, "reduce_initial_list_fun", [f], sp + 3), accu, vm, sp + 3)? { continue(accu, t) } else { continue(vm.cons(fp, accu, sp + 3), t) }
+        }
+    }
+}
+
+@overflow(wrap) pub fn Prove.ticker_fun(tm: f64, heap_size: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    {
+        let t: i64 = V.div(heap_size, 1000000)?
+        let t1 = vm.f(Globals.stored_lemmas(vm), 0).keep(vm, sp)
+        let t2 = vm.f(Globals.proof_nodes(vm), 0).keep(vm, sp + 1)
+        let t3 = vm.f(Globals.inferences(vm), 0).keep(vm, sp + 2)
+        let t4 = vm.f(top_depth(vm), 0).keep(vm, sp + 3)
+        let t5 = vm.f(cur_depth(vm), 0).keep(vm, sp + 4)
+        let t6 = Printf.eprintf(lit(69412, "(11(\"depth \", 4(0, (1, 5), 0, 12(47, 4(0, 0, 0, 11(\"  sea..."), vm, sp + 5)?.keep(vm, sp + 5)
+        let _ = vm.apply7(t6, t5, t4, t3, t2, t1, V.int(t), vm.flt(tm, sp + 6), sp + 6)?
+    }
+    Expr.print_stats(Stdlib.stderr(vm), vm, sp)?
+}
+// ticker : bool -> unit -> unit
+pub fn Prove.ticker(finished: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let tm: f64 = caml_sys_time(V.int(0))
+    let heap_size: i64 = vm.f(caml_gc_quick_stat(V.int(0), vm, sp), Gc.heap_words).i()
+    Progress.do_progress(vm.closure(213505, "ticker_fun", [vm.flt(tm, sp), V.int(heap_size)], sp), '#', vm, sp)?
+    if !finished { periodic('#', vm, sp)? }
+}
+
+@overflow(wrap) pub fn Prove.iter_refute_fun(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t = vm.f(max_depth(vm), 0).keep(vm, sp)
+    let _ = vm.apply1(Printf.eprintf(lit(69452, "(11(\"increase max_depth to \", 4(0, 0, 0, 12(10, 0))), \"in..."), vm, sp + 1)?, t, sp + 1)?
+}
+// iter_refute : params -> (Expr.expr * Expr.goalness) list -> branch_state
+@overflow(wrap) pub fn Prove.iter_refute(prm: V, rl: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (prm: V = prm, rl: V = rl) {
+        vm.root(sp, prm)
+        vm.root(sp + 1, rl)
+        let x = refute(prm, NIL, vm.tuple1(Node.empty(vm), sp + 2), rl, vm, sp + 2)?
+        if x.v == Prove.Backtrack {
+            vm.seti(max_depth(vm), 0, V.int(i63(2 * vm.f(max_depth(vm), 0).i())))
+            Progress.do_progress(fun(69458, "Prove.iter_refute_fun"), '*', vm, sp + 2)?
+            continue(prm, rl)
+        }
+        return x
+    }
+}
+
+// prove : params -> Expr.definition list -> (Expr.t * Expr.goalness) list -> Mlproof.proof
+@overflow(wrap) pub fn Prove.prove(prm: V, defs: V, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prm)
+    vm.root(sp + 1, defs)
+    vm.root(sp + 2, l)
+    if vm.f(Globals.random_flag(vm), 0).b() {
+        vm.set(rndstate(vm), 0, Random.State.make(vm.tuple1(vm.f(Globals.random_seed(vm), 0), sp + 3), vm, sp + 3)?)
+        vm.seti(max_depth(vm), 0, V.int(100))
+    }
+    List.iter(fun(69462, "Index.add_def"), defs, vm, sp + 3)?
+    let al = Gc.create_alarm(vm.partial(fun(69466, "Prove.ticker"), [V.int(0)], sp + 3), vm, sp + 3)?.keep(vm, sp + 3)
+    let rl = reduce_initial_list(NIL, l, vm, sp + 4)?
+    vm.seti(Globals.inferences(vm), 0, V.int(0))
+    vm.seti(Globals.proof_nodes(vm), 0, V.int(0))
+    vm.seti(cur_depth(vm), 0, V.int(0))
+    vm.seti(top_depth(vm), 0, V.int(0))
+    try {
+        let x = iter_refute(prm, rl, vm, sp + 4)?
+        if vm.con(x) == Prove.Closed {
+            let p = vm.f(x, 0).keep(vm, sp + 4)
+            Gc.delete_alarm(al, vm)
+            ticker(true, vm, sp + 5)?
+            let _ = vm.apply1(vm.f(prm, Prove.end_progress), lit(68784, ""), sp + 5)?
+            p
+        } else { fail raise(vm.tuple2(Assert_failure, lit(69470, "(\"prove.ml\", 1491, 26)"), sp + 4)) }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let e = exn.keep(vm, sp + 4)
+            let _ = vm.apply1(vm.f(prm, Prove.end_progress), lit(69478, " no proof"), sp + 5)?
+            fail raise(e)
+        }
+    }
+}
+
+pub fn Prove.default_params_init(vm: VM, sp: u64) {
+    vm.set_global(291, vm.tuple4(prove_rules(vm), fun(69484, "Prove.prove_fail"), fun(69488, "Prove.progress"), fun(69492, "Progress.end_progress"), sp))
+}
+@inline(always) pub fn Prove.default_params(vm: VM) -> V { vm.global(291) }
+
+// What runs when the program starts, in order.
+pub fn Prove.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Prove.op_eq_percent_eq_init(vm)
+    Prove.op_eq_init(vm)
+    Prove.cur_depth_init(vm, sp)
+    Prove.top_depth_init(vm, sp)
+    Prove.max_depth_init(vm, sp)
+    Prove.steps_init(vm, sp)
+    Prove.prove_rules_init(vm, sp)
+    Prove.rndstate_init(vm, sp)?
+    Prove.dummy_proof_init(vm, sp)
+    Prove.NoProof_init(vm)
+    Prove.LimitsExceeded_init(vm)
+    Prove.progress_period_init(vm, sp)
+    Prove.progress_counter_init(vm, sp)
+    Prove.progress_last_init(vm, sp)
+    Prove.default_params_init(vm, sp)
+}

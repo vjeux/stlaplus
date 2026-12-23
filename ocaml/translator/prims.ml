@@ -120,6 +120,11 @@ let table : (string, op) Hashtbl.t =
   add "%atomic_cas_field" (op ~eff:{ writes with rd = true } "acasf" "vm.cas(%0, %1, %2, %3)" [ V; I; V; V ] B);
   add "%atomic_fetch_add_field" (op ~eff:{ writes with rd = true } "afaaf" "vm.fetch_add(%0, %1, %2)" [ V; I; I ] I);
   add "%opaque" (op "opaque" "%0" [ V ] V);
+  add "%caml_ba_unsafe_ref_1" (op ~eff:{ reads with gc = true } "baget" "vm.big_get(%0, %1, sp)" [ V; I ] V);
+  add "%caml_ba_unsafe_set_1" (op ~eff:writes "baset" "vm.big_set(%0, %1, %2)" [ V; I; V ] U);
+  add "%caml_ba_ref_1" (op ~eff:(fails { reads with gc = true }) "baget" "vm.big_at(%0, %1, sp)" [ V; I ] V);
+  add "%caml_ba_set_1" (op ~eff:(fails writes) "baset" "vm.big_put(%0, %1, %2)" [ V; I; V ] U);
+  add "%caml_ba_dim_1" (op ~eff:looks "badim" "vm.big_size(%0)" [ V ] I);
   add "%dls_get" (op ~eff:reads "dls" "V { v: vm.ld(G_DLS) }" [ V ] V);
   add "%poll" (op "poll" "UNIT" [] V);
   h

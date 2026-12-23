@@ -1,0 +1,344 @@
+namespace zenon
+
+// Translated from tptp.ml
+
+// Copyright 2004 INRIA
+
+// report_error : Lexing.lexbuf -> string -> 'a
+pub fn Tptp.report_error(lexbuf: V, msg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Error.errpos(Lexing.lexeme_start_p(lexbuf, vm), msg, vm, sp)?
+    Stdlib.exit(2, vm, sp)?
+}
+
+// Mapping from TPTP identifiers to coq expressions.
+pub fn Tptp.trans_table_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(251, Hashtbl.create(NONE, 35, vm, sp)?)
+}
+@inline(always) pub fn Tptp.trans_table(vm: VM) -> V { vm.global(251) }
+
+// Names of formula that have to be treated as (real) definitions.
+pub fn Tptp.eq_defs_init(vm: VM, sp: u64) {
+    vm.set_global(252, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Tptp.eq_defs(vm: VM) -> V { vm.global(252) }
+
+// Theorem name according to annotations.
+pub fn Tptp.annot_thm_name_init(vm: VM, sp: u64) {
+    vm.set_global(253, vm.new_ref(lit(48352, ""), sp))
+}
+@inline(always) pub fn Tptp.annot_thm_name(vm: VM) -> V { vm.global(253) }
+
+// Theorem name according to TPTP syntax.
+pub fn Tptp.tptp_thm_name_init(vm: VM, sp: u64) {
+    vm.set_global(254, vm.new_ref(lit(48352, ""), sp))
+}
+@inline(always) pub fn Tptp.tptp_thm_name(vm: VM) -> V { vm.global(254) }
+
+// Names of formulas that should be omitted.
+pub fn Tptp.to_ignore_init(vm: VM, sp: u64) {
+    vm.set_global(255, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Tptp.to_ignore(vm: VM) -> V { vm.global(255) }
+
+// add_ignore_directive : string -> string -> unit
+@overflow(wrap) pub fn Tptp.add_ignore_directive(ext: V, fname: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fname)
+    if vm.is(ext, "core") || Extension.is_active(ext, vm, sp + 1)? { vm.set(to_ignore(vm), 0, vm.cons(fname, vm.f(to_ignore(vm), 0), sp + 1)) }
+}
+
+// keep : Phrase.phrase -> bool
+pub fn Tptp.keep(form: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    if vm.con(form) == Phrase.Hyp {
+        let name = vm.f(form, 0)
+        !List.mem(name, vm.f(to_ignore(vm), 0), vm)?
+    } else { fail raise(vm.tuple2(Assert_failure, lit(48360, "(\"tptp.ml\", 40, 9)"), sp)) }
+}
+
+pub fn Tptp.add_annotation_fun(x: V, vm: VM) {
+    vm.set(annot_thm_name(vm), 0, x)
+}
+pub fn Tptp.add_annotation_fun2(x: V, vm: VM, sp: u64) {
+    vm.set(eq_defs(vm), 0, vm.cons(x, vm.f(eq_defs(vm), 0), sp))
+}
+// add_annotation : string -> unit
+@overflow(wrap) pub fn Tptp.add_annotation(s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    try {
+        let annot_key = String.sub(s, 0, String.index(s, ' ', vm)?, vm, sp + 1)?
+        if vm.is(annot_key, "coq_binding") {
+            let t = vm.partial(fun(48368, "Hashtbl.add"), [trans_table(vm)], sp + 1).keep(vm, sp + 1)
+            let _ = vm.apply1(Scanf.sscanf(s, lit(48414, "(11(\"coq_binding \", 2(0, 11(\" is \", 2(0, 0)))), \"coq_bind..."), vm, sp + 2)?, t, sp + 2)?
+            return
+        }
+        if vm.is(annot_key, "eq_def") {
+            let _ = vm.apply1(Scanf.sscanf(s, lit(48436, "(11(\"eq_def \", 2(0, 0)), \"eq_def %s\")"), vm, sp + 1)?, fun(48442, "Tptp.add_annotation_fun2"), sp + 1)?
+            return
+        }
+        if vm.is(annot_key, "thm_name") {
+            let _ = vm.apply1(Scanf.sscanf(s, lit(48464, "(11(\"thm_name \", 2(0, 0)), \"thm_name %s\")"), vm, sp + 1)?, fun(48470, "Tptp.add_annotation_fun"), sp + 1)?
+            return
+        }
+        if vm.is(annot_key, "zenon_ignore") {
+            let _ = vm.apply1(Scanf.sscanf(s, lit(48506, "(11(\"zenon_ignore \", 2(0, 12(32, 2(0, 0)))), \"zenon_ignor..."), vm, sp + 1)?, fun(48512, "Tptp.add_ignore_directive"), sp + 1)?
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Scanf.Scan_failure { return }
+            if exn == End_of_file { return }
+            if exn == Not_found {} else { fail raise(exn) }
+        }
+    }
+}
+
+// tptp_to_coq : string -> string
+@overflow(wrap) pub fn Tptp.tptp_to_coq(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    try {
+        Hashtbl.find(trans_table(vm), s, vm, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { s } else { fail raise(exn) }
+        }
+    }
+}
+
+// make_annot_expr : Expr.expr -> Expr.expr
+pub fn Tptp.make_annot_expr(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(e) {
+        Expr.Evar => { e }
+        Expr.Emeta => { e }
+        Expr.Eapp => {
+            let s = vm.f(e, 0)
+            let l = vm.f(e, 1).keep(vm, sp)
+            let s = tptp_to_coq(s, vm, sp + 1)?.keep(vm, sp + 1)
+            let l = List.map(fun(48516, "Tptp.make_annot_expr"), l, vm, sp + 2)?
+            Expr.eapp(s, l, vm, sp + 2)?
+        }
+        Expr.Enot => {
+            let e = vm.f(e, 0)
+            Expr.enot(make_annot_expr(e, vm, sp)?, vm, sp)?
+        }
+        Expr.Eand => {
+            let e1 = vm.f(e, 0).keep(vm, sp)
+            let e2 = vm.f(e, 1)
+            let t1 = make_annot_expr(e2, vm, sp + 1)?.keep(vm, sp + 1)
+            Expr.eand(make_annot_expr(e1, vm, sp + 2)?, t1, vm, sp + 2)?
+        }
+        Expr.Eor => {
+            let e1 = vm.f(e, 0).keep(vm, sp)
+            let e2 = vm.f(e, 1)
+            let t1 = make_annot_expr(e2, vm, sp + 1)?.keep(vm, sp + 1)
+            Expr.eor(make_annot_expr(e1, vm, sp + 2)?, t1, vm, sp + 2)?
+        }
+        Expr.Eimply => {
+            let e1 = vm.f(e, 0).keep(vm, sp)
+            let e2 = vm.f(e, 1)
+            let t1 = make_annot_expr(e2, vm, sp + 1)?.keep(vm, sp + 1)
+            Expr.eimply(make_annot_expr(e1, vm, sp + 2)?, t1, vm, sp + 2)?
+        }
+        Expr.Eequiv => {
+            let e1 = vm.f(e, 0).keep(vm, sp)
+            let e2 = vm.f(e, 1)
+            let t1 = make_annot_expr(e2, vm, sp + 1)?.keep(vm, sp + 1)
+            Expr.eequiv(make_annot_expr(e1, vm, sp + 2)?, t1, vm, sp + 2)?
+        }
+        Expr.Etrue | Expr.Efalse => { e }
+        Expr.Eall => {
+            let x = vm.f(e, 0).keep(vm, sp)
+            let s = vm.f(e, 1).keep(vm, sp + 1)
+            let e = vm.f(e, 2)
+            Expr.eall(x, s, make_annot_expr(e, vm, sp + 2)?, vm, sp + 2)?
+        }
+        Expr.Eex => {
+            let x = vm.f(e, 0).keep(vm, sp)
+            let s = vm.f(e, 1).keep(vm, sp + 1)
+            let e = vm.f(e, 2)
+            Expr.eex(x, s, make_annot_expr(e, vm, sp + 2)?, vm, sp + 2)?
+        }
+        Expr.Etau => {
+            let x = vm.f(e, 0).keep(vm, sp)
+            let s = vm.f(e, 1).keep(vm, sp + 1)
+            let e = vm.f(e, 2)
+            Expr.etau(x, s, make_annot_expr(e, vm, sp + 2)?, vm, sp + 2)?
+        }
+        _ => {
+            let x = vm.f(e, 0).keep(vm, sp)
+            let s = vm.f(e, 1).keep(vm, sp + 1)
+            let e = vm.f(e, 2)
+            Expr.elam(x, s, make_annot_expr(e, vm, sp + 2)?, vm, sp + 2)?
+        } // Expr.Elam
+    }
+}
+
+// make_definition : string -> Phrase.phrase -> Expr.expr -> 'a -> Phrase.phrase
+@overflow(wrap) pub fn Tptp.make_definition(name: V, form: V, body: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name)
+    vm.root(sp + 1, form)
+    vm.root(sp + 2, body)
+    try {
+        vm.new1(Phrase.Def, Phrase.change_to_def(Extension.predef(vm, sp + 3)?, body, vm, sp + 3)?, sp + 3)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Invalid_argument {
+                let msg = vm.apply1(Printf.sprintf(lit(48568, "(11(\"annotated formula \", 2(0, 11(\" is not a definition\",..."), vm, sp + 3)?, name, sp + 3)?
+                Error.warn(msg, vm, sp + 3)?
+                form
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Tptp.process_annotations_process_one(form: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, form)
+    if vm.con(form) == Phrase.Hyp {
+        let name = vm.f(form, 0).keep(vm, sp + 1)
+        let body = vm.f(form, 1)
+        let kind: i64 = vm.f(form, 2).i()
+        if List.mem(name, vm.f(eq_defs(vm), 0), vm)? { make_definition(name, form, make_annot_expr(body, vm, sp + 2)?, V.int(kind), vm, sp + 2)? } else {
+            let t1 = make_annot_expr(body, vm, sp + 2)?.keep(vm, sp + 2)
+            vm.new3(Phrase.Hyp, tptp_to_coq(name, vm, sp + 3)?, t1, V.int(kind), sp + 3)
+        }
+    } else { fail raise(vm.tuple2(Assert_failure, lit(48574, "(\"tptp.ml\", 103, 11)"), sp + 1)) }
+}
+// process_annotations : Phrase.phrase list -> Phrase.phrase list
+pub fn Tptp.process_annotations(forms: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.rev(List.rev_map(fun(48586, "Tptp.process_annotations_process_one"), List.find_all(fun(48582, "Tptp.keep"), forms, vm, sp)?, vm, sp)?, vm, sp)
+}
+
+// translate_one : string list -> Phrase.phrase list -> Phrase.tpphrase -> Phrase.phrase list
+pub fn Tptp.translate_one(dirs: V, accu: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, accu)
+    match vm.con(p) {
+        Phrase.Include => {
+            let x = vm.f(p, 1)
+            if x == NONE {
+                let f = vm.f(p, 0)
+                try_incl(dirs, f, accu, vm, sp + 1)?
+            } else {
+                // FIXME change try_incl and incl to implement selective include
+                // for the moment, we just ignore the include
+                accu
+            }
+        }
+        Phrase.Annotation => {
+            let s = vm.f(p, 0)
+            add_annotation(s, vm, sp + 1)?
+            accu
+        }
+        _ => {
+            let k = vm.f(p, 1)
+            if vm.is(k, "axiom") || vm.is(k, "definition") {
+                let name = vm.f(p, 0)
+                let body = vm.f(p, 2)
+                return vm.cons(vm.new3(Phrase.Hyp, name, body, V.int(2), sp + 1), accu, sp + 1)
+            }
+            if vm.is(k, "hypothesis") {
+                let name = vm.f(p, 0)
+                let body = vm.f(p, 2)
+                return vm.cons(vm.new3(Phrase.Hyp, name, body, V.int(1), sp + 1), accu, sp + 1)
+            }
+            if vm.is(k, "lemma") || vm.is(k, "theorem") {
+                let name = vm.f(p, 0)
+                let body = vm.f(p, 2)
+                return vm.cons(vm.new3(Phrase.Hyp, name, body, V.int(1), sp + 1), accu, sp + 1)
+            }
+            if vm.is(k, "conjecture") {
+                let name = vm.f(p, 0)
+                let body = vm.f(p, 2)
+                vm.set(tptp_thm_name(vm), 0, name)
+                return vm.cons(vm.new3(Phrase.Hyp, Namespace.goal_name(vm), Expr.enot(body, vm, sp + 1)?, V.int(0), sp + 1), accu, sp + 1)
+            }
+            if vm.is(k, "negated_conjecture") {
+                let name = vm.f(p, 0)
+                let body = vm.f(p, 2)
+                return vm.cons(vm.new3(Phrase.Hyp, name, body, V.int(0), sp + 1), accu, sp + 1)
+            }
+            let name = vm.f(p, 0).keep(vm, sp + 1)
+            let body = vm.f(p, 2).keep(vm, sp + 2)
+            Error.warn(vm.concat(lit(48590, "unknown formula kind: "), k, sp + 3), vm, sp + 3)?
+            vm.cons(vm.new3(Phrase.Hyp, name, body, V.int(1), sp + 3), accu, sp + 3)
+        } // Phrase.Formula
+    }
+}
+
+// xtranslate : string list -> Phrase.tpphrase list -> Phrase.phrase list -> Phrase.phrase list
+@overflow(wrap) pub fn Tptp.xtranslate(dirs: V, ps: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, accu)
+    List.fold_left(vm.partial(fun(48598, "Tptp.translate_one"), [dirs], sp + 2), accu, ps, vm, sp + 2)?
+}
+
+@overflow(wrap) pub fn Tptp.try_incl_loop_(p: V, dirs: V, f: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirs)
+    vm.root(sp + 1, f)
+    vm.root(sp + 2, accu)
+    loop (p: V = p) {
+        if p == NIL {
+            let msg = vm.apply1(Printf.sprintf(lit(48646, "(11(\"file \", 2(0, 11(\" not found in include path\", 0))), ..."), vm, sp + 3)?, f, sp + 3)?
+            Error.err(msg, vm, sp + 3)?
+            fail raise(Error.Abort)
+        } else {
+            let h = vm.f(p, 0)
+            let t = vm.f(p, 1).keep(vm, sp + 3)
+            try {
+                return incl(dirs, Filename.concat(h, f, vm, sp + 4)?, accu, vm, sp + 4)?
+            } catch {
+                caught => {
+                    let exn = V.of(caught)
+                    if vm.f(exn, 0) == Sys_error { continue(t) } else { fail raise(exn) }
+                }
+            }
+        }
+    }
+}
+// try_incl : string list -> string -> Phrase.phrase list -> Phrase.phrase list
+pub fn Tptp.try_incl(dirs: V, f: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try_incl_loop_(dirs, dirs, f, accu, vm, sp)?
+}
+
+pub fn Tptp.incl_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+// incl : string list -> string -> Phrase.phrase list -> Phrase.phrase list
+@overflow(wrap) pub fn Tptp.incl(dir: V, name: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dir)
+    vm.root(sp + 1, name)
+    vm.root(sp + 2, accu)
+    let chan = Stdlib.open_in(name, vm, sp + 3)?.keep(vm, sp + 3)
+    let lexbuf = Lexing.from_channel(NONE, chan, vm, sp + 4)?.keep(vm, sp + 4)
+    vm.set(lexbuf, Lexing.lex_curr_p, vm.tuple4(name, V.int(1), V.int(0), V.int(0), sp + 5))
+    try {
+        let tpphrases = Parsetptp.file(fun(48652, "Lextptp.token"), lexbuf, vm, sp + 5)?.keep(vm, sp + 5)
+        incl_close_in(chan, vm, sp + 6)?
+        xtranslate(dir, tpphrases, accu, vm, sp + 6)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Parsing.Parse_error { return report_error(lexbuf, lit(48656, "syntax error."), vm, sp + 5)? }
+            if vm.f(exn, 0) == Error.Lex_error {
+                let msg = vm.f(exn, 1)
+                report_error(lexbuf, msg, vm, sp + 5)?
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// translate : string list -> Phrase.tpphrase list -> Phrase.phrase list * string
+pub fn Tptp.translate(dirs: V, ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let raw = List.rev(xtranslate(dirs, ps, NIL, vm, sp)?, vm, sp)
+    let cooked = process_annotations(raw, vm, sp)?
+    let name = if !vm.is(vm.f(annot_thm_name(vm), 0), "") { vm.f(annot_thm_name(vm), 0) } else { if !vm.is(vm.f(tptp_thm_name(vm), 0), "") { vm.f(tptp_thm_name(vm), 0) } else { Namespace.thm_default_name(vm) } }
+    vm.tuple2(cooked, name, sp)
+}
+
+// What runs when the program starts, in order.
+pub fn Tptp.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Tptp.trans_table_init(vm, sp)?
+    Tptp.eq_defs_init(vm, sp)
+    Tptp.annot_thm_name_init(vm, sp)
+    Tptp.tptp_thm_name_init(vm, sp)
+    Tptp.to_ignore_init(vm, sp)
+}

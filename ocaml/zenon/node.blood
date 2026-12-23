@@ -1,0 +1,484 @@
+namespace zenon
+
+// Translated from node.ml
+
+// Copyright 2004 INRIA
+
+// type priority =
+// | Prop
+// | Arity
+// | Arity_eq
+// | Inst of expr
+pub const Node.Prop: u64 = 1
+pub const Node.Arity: u64 = 3
+pub const Node.Arity_eq: u64 = 5
+pub const Node.Inst: u64 = 0
+
+// type node = {
+//   nconc : expr list;
+//   nrule : Mlproof.rule;
+//   nprio : priority;
+//   ngoal : goalness;
+//   nbranches : expr list array;
+// }
+pub const Node.nconc: u64 = 0
+pub const Node.nrule: u64 = 1
+pub const Node.nprio: u64 = 2
+pub const Node.ngoal: u64 = 3
+pub const Node.nbranches: u64 = 4
+
+// type node_item =
+// | Node of node
+// | Stop
+pub const Node.Node: u64 = 0
+pub const Node.Stop: u64 = 1
+
+// xrelevant : node_item list -> node_item list list -> node list -> node list * bool
+pub fn Node.xrelevant(cur: V, l: V, accu: V, vm: VM, sp: u64) -> V {
+    loop (cur: V = cur, l: V = l, accu: V = accu) {
+        if cur == NIL {
+            if l != NIL {
+                let h = vm.f(l, 0)
+                let t = vm.f(l, 1)
+                continue(h, t, accu)
+            }
+        } else if cur != NIL {
+            let x = vm.f(cur, 0)
+            if vm.con(x) == Node.Node {
+                let t = l.keep(vm, sp)
+                let t1 = vm.f(cur, 1).keep(vm, sp + 1)
+                let n = vm.f(x, 0)
+                continue(t1, t, vm.cons(n, accu, sp + 2))
+            } else { return vm.tuple2(List.rev(accu, vm, sp), V.int(1), sp) }
+        }
+        return vm.tuple2(List.rev(accu, vm, sp), V.int(0), sp)
+    }
+}
+
+// relevant : node_item list list -> node list * bool
+pub fn Node.relevant(l: V, vm: VM, sp: u64) -> V {
+    xrelevant(NIL, l, NIL, vm, sp)
+}
+
+// first draft: use stacks for finite nodes, and a pseudo-FIFO
+// for the instantiation nodes
+// TODO: efficient FIFO
+// type queue = {
+//   prop1 : node list;
+//   prop2 : node list;
+//   unary : node list;
+//   binary : node list;
+//   nary : node list;
+//   eq_front : node list;
+//   eq_back : node list;
+//   eq_count : int;
+//   inst_state : int;
+//   inst_size : (int * node Heap.t) list;
+//   inst_front : node list;
+//   inst_back : node list;
+// }
+pub const Node.prop1: u64 = 0
+pub const Node.prop2: u64 = 1
+pub const Node.unary: u64 = 2
+pub const Node.binary: u64 = 3
+pub const Node.nary: u64 = 4
+pub const Node.eq_front: u64 = 5
+pub const Node.eq_back: u64 = 6
+pub const Node.eq_count: u64 = 7
+pub const Node.inst_state: u64 = 8
+pub const Node.inst_size: u64 = 9
+pub const Node.inst_front: u64 = 10
+pub const Node.inst_back: u64 = 11
+
+pub const Node.k_meta_mul: i64 = 5
+
+pub const Node.k_tau_div: i64 = 8
+
+pub const Node.use_goalness: bool = true
+
+pub const Node.ist_small: i64 = 16
+
+// ist_small must be even
+pub const Node.ist_old: i64 = 2
+
+pub fn Node.ist_max_init(vm: VM) {
+    vm.set_global(217, V.int(ist_small + ist_old))
+}
+@inline(always) pub fn Node.ist_max(vm: VM) -> V { vm.global(217) }
+
+pub const Node.num_eq: i64 = 10
+
+pub fn Node.compare_nodes_get_size(n: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let nrule = vm.f(n, Node.nrule)
+    if vm.con(nrule) == Mlproof.All || vm.con(nrule) == Mlproof.NotEx {
+        let e = vm.f(nrule, 1)
+        i63(Expr.get_size(e, vm) + Expr.count_metas(e, vm) * k_meta_mul + V.div(Expr.get_taus(e, vm), k_tau_div)?)
+    } else { fail raise(vm.tuple2(Assert_failure, lit(24880, "(\"node.ml\", 71, 11)"), sp)) }
+}
+// compare_nodes : node -> node -> int
+@overflow(wrap) pub fn Node.compare_nodes(n1: V, n2: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, n1)
+    let t1: i64 = compare_nodes_get_size(n2, vm, sp + 1)?
+    i63(compare_nodes_get_size(n1, vm, sp + 1)? - t1)
+}
+
+pub fn Node.empty_init(vm: VM, sp: u64) {
+    vm.set_global(218, vm.new(0, [NIL, NIL, NIL, NIL, NIL, NIL, NIL, V.int(num_eq), V.int(0), NIL, NIL, NIL], sp))
+}
+@inline(always) pub fn Node.empty(vm: VM) -> V { vm.global(218) }
+
+pub fn Node.insert_by_goalness_list_insert(i: V, e: V, l: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, l)
+    if l == NIL { vm.cons(vm.tuple2(i, e, sp + 1), NIL, sp + 1) } else {
+        let j = vm.f(vm.f(l, 0), 0)
+        let t = vm.f(l, 1).keep(vm, sp + 1)
+        if vm.equal(j, i)? { return vm.cons(vm.tuple2(i, e, sp + 2), t, sp + 2) }
+        let j = vm.f(vm.f(l, 0), 0)
+        if vm.greater(j, i)? { return vm.cons(vm.tuple2(i, e, sp + 2), l, sp + 2) }
+        let h = vm.f(l, 0).keep(vm, sp + 2)
+        let t = vm.f(l, 1)
+        vm.cons(h, insert_by_goalness_list_insert(i, e, t, vm, sp + 3)?, sp + 3)
+    }
+}
+// insert_by_goalness : (Expr.goalness * node Heap.t) list -> node -> (Expr.goalness * node Heap.t) list
+@overflow(wrap) pub fn Node.insert_by_goalness(l: V, n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    vm.root(sp + 1, n)
+    let gness: i64 = if use_goalness { vm.f(n, Node.ngoal).i() } else { 0 }
+    let h = try {
+        List.assoc(V.int(gness), l, vm)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { Heap.empty(fun(24888, "Node.compare_nodes"), vm, sp + 2) } else { fail raise(exn) }
+        }
+    }
+    let nh = Heap.insert(h, n, vm, sp + 2)?
+    insert_by_goalness_list_insert(V.int(gness), nh, l, vm, sp + 2)?
+}
+
+// can_instantiate : Expr.t -> Expr.expr -> bool
+pub fn Node.can_instantiate(m: V, e: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, m)
+    loop (e: V = e) {
+        match vm.con(e) {
+            Expr.Evar => { return true }
+            Expr.Emeta => {
+                let m1 = vm.f(e, 0).keep(vm, sp + 1)
+                return !List.exists(vm.apply1(Expr.equal(vm), m, sp + 2)?, Expr.get_metas(m1, vm), vm, sp + 2)?
+            }
+            Expr.Eapp => {
+                let es = vm.f(e, 1).keep(vm, sp + 1)
+                return List.for_all(vm.partial(fun(24892, "Node.can_instantiate"), [m], sp + 2), es, vm, sp + 2)?
+            }
+            Expr.Enot => {
+                let e1 = vm.f(e, 0)
+                continue(e1)
+            }
+            _ => {}
+        }
+        if vm.con(e) == Expr.Eand || vm.con(e) == Expr.Eor || vm.con(e) == Expr.Eimply || vm.con(e) == Expr.Eequiv {
+            let e1 = vm.f(e, 0)
+            let e2 = vm.f(e, 1).keep(vm, sp + 1)
+            return can_instantiate(m, e1, vm, sp + 2)? && can_instantiate(m, e2, vm, sp + 2)?
+        }
+        if e.v == Expr.Etrue || e.v == Expr.Efalse { return true }
+        let e1 = vm.f(e, 2)
+        continue(e1)
+    }
+}
+
+// insert : queue -> node -> queue
+@overflow(wrap) pub fn Node.insert(q: V, n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, q)
+    vm.root(sp + 1, n)
+    let nprio = vm.f(n, Node.nprio)
+    match vm.con(nprio) {
+        Node.Prop => {
+            if vm.size(vm.f(n, Node.nbranches)) < 2 {
+                vm.new(0, [vm.cons(n, vm.f(q, Node.prop1), sp + 2), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+            } else {
+                vm.new(0, [vm.f(q, Node.prop1), vm.cons(n, vm.f(q, Node.prop2), sp + 2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+            }
+        }
+        Node.Arity => {
+            let x: i64 = vm.size(vm.f(n, Node.nbranches))
+            match x {
+                0 => {
+                    return vm.new(0, [vm.cons(n, vm.f(q, Node.prop1), sp + 2), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+                }
+                1 => {
+                    return vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.cons(n, vm.f(q, Node.unary), sp + 2), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+                }
+                2 => {
+                    return vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.cons(n, vm.f(q, Node.binary), sp + 2), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+                }
+                _ => {}
+            }
+            vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.cons(n, vm.f(q, Node.nary), sp + 2), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+        }
+        Node.Arity_eq => {
+            vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.cons(n, vm.f(q, Node.eq_back), sp + 2), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2)
+        }
+        _ => {
+            let nrule = vm.f(n, Node.nrule)
+            if vm.con(nrule) == Mlproof.All || vm.con(nrule) == Mlproof.NotEx && vm.con(vm.f(nrule, 0)) == Expr.Enot {
+                let m = if vm.con(nrule) == Mlproof.All { vm.f(nrule, 0) } else { vm.f(vm.f(nrule, 0), 0) }
+                let e = vm.f(nrule, 1)
+                if can_instantiate(m, e, vm, sp + 2)? {
+                    let t1 = vm.cons(n, vm.f(q, Node.inst_back), sp + 2).keep(vm, sp + 2)
+                    return vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), insert_by_goalness(vm.f(q, Node.inst_size), n, vm, sp + 3)?, vm.f(q, Node.inst_front), t1], sp + 3)
+                }
+            }
+            vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.cons(n, vm.f(q, Node.inst_back), sp + 2)], sp + 2)
+        } // Node.Inst
+    }
+}
+
+pub fn Node.remove_by_goalness_remove_at(i: V, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    loop (l: V = l) {
+        if l == NIL { return NONE } else {
+            let j = vm.f(vm.f(l, 0), 0).keep(vm, sp + 1)
+            let h = vm.f(vm.f(l, 0), 1).keep(vm, sp + 2)
+            let t = vm.f(l, 1)
+            if vm.less(j, i)? {
+                let x = remove_by_goalness_remove_at(i, t, vm, sp + 3)?
+                if x == NONE { return NONE } else {
+                    let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp + 3)
+                    let nl = vm.f(vm.f(x, 0), 1).keep(vm, sp + 4)
+                    return vm.some(vm.tuple2(x1, vm.cons(vm.tuple2(j, h, sp + 5), nl, sp + 5), sp + 5), sp + 5)
+                }
+            }
+            let j = vm.f(vm.f(l, 0), 0).keep(vm, sp + 3)
+            let h = vm.f(vm.f(l, 0), 1)
+            let t = vm.f(l, 1).keep(vm, sp + 4)
+            let x = Heap.remove(h, vm, sp + 5)?
+            if x == NONE { continue(t) } else {
+                let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp + 5)
+                let nh = vm.f(vm.f(x, 0), 1)
+                return vm.some(vm.tuple2(x1, vm.cons(vm.tuple2(j, nh, sp + 6), t, sp + 6), sp + 6), sp + 6)
+            }
+        }
+    }
+}
+pub fn Node.remove_by_goalness_better(r1: V, r2: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    if r1 == NONE { return false }
+    if r2 == NONE { return true }
+    let n1 = vm.f(r1, 0)
+    let n2 = vm.f(r2, 0)
+    compare_nodes(n1, n2, vm, sp)? < 0
+}
+@overflow(wrap) pub fn Node.remove_by_goalness_find_best(i: V, hd: V, l: V, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (i: V = i, hd: V = hd, l: V = l) {
+        vm.root(sp, i)
+        vm.root(sp + 1, hd)
+        if l == NIL { return i } else {
+            let j = vm.f(vm.f(l, 0), 0).keep(vm, sp + 2)
+            let h = vm.f(vm.f(l, 0), 1)
+            let t = vm.f(l, 1).keep(vm, sp + 3)
+            let hd2 = Heap.head(h, vm, sp + 4).keep(vm, sp + 4)
+            if remove_by_goalness_better(hd2, hd, vm, sp + 5)? { continue(j, hd2, t) } else { continue(i, hd, t) }
+        }
+    }
+}
+// remove_by_goalness : int -> (int * node Heap.t) list -> (node * (int * node Heap.t) list) option
+pub fn Node.remove_by_goalness(ist: i64, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    if V.rem(ist, 2)? == 0 { remove_by_goalness_remove_at(V.int(0), l, vm, sp + 1)? } else {
+        remove_by_goalness_remove_at(remove_by_goalness_find_best(V.int(0), NONE, l, vm, sp + 1)?, l, vm, sp + 1)?
+    }
+}
+
+// is_empty : ('a * 'b Heap.t) list -> bool
+pub fn Node.is_empty(l: V, vm: VM) -> bool {
+    if l == NIL { true } else {
+        let h = vm.f(vm.f(l, 0), 1)
+        let t = vm.f(l, 1)
+        Heap.is_empty(h, vm) && is_empty(t, vm)
+    }
+}
+
+// remove_eq : queue -> (node * queue) option
+pub fn Node.remove_eq(q: V, vm: VM, sp: u64) -> V {
+    loop (q: V = q) {
+        vm.root(sp, q)
+        let eq_front = vm.f(q, Node.eq_front)
+        if eq_front != NIL {
+            let h = vm.f(eq_front, 0).keep(vm, sp + 1)
+            let t = vm.f(eq_front, 1)
+            return vm.some(vm.tuple2(h, vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), t, vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2), sp + 2), sp + 2)
+        }
+        let eq_back = vm.f(q, Node.eq_back)
+        if eq_back != NIL {
+            continue(vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), List.rev(vm.f(q, Node.eq_back), vm, sp + 1), NIL, vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1))
+        }
+        return NONE
+    }
+}
+
+// remove_inst : queue -> (node * queue) option
+@overflow(wrap) pub fn Node.remove_inst(q: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (q: V = q) {
+        vm.root(sp, q)
+        let ist: i64 = vm.f(q, Node.inst_state).i()
+        let hpl = vm.f(q, Node.inst_size)
+        if ist < ist_small {
+            let x = remove_by_goalness(ist, hpl, vm, sp + 1)?
+            if x != NONE {
+                let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp + 1)
+                let l = vm.f(vm.f(x, 0), 1)
+                return vm.some(vm.tuple2(x1, vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), V.int(i63(ist + 1)), l, vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 2), sp + 2), sp + 2)
+            } else {
+                continue(vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), V.int(ist_small), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1))
+            }
+        }
+        let inst_front = vm.f(q, Node.inst_front)
+        if inst_front != NIL {
+            let ist: i64 = vm.f(q, Node.inst_state).i()
+            let h = vm.f(inst_front, 0).keep(vm, sp + 1)
+            let t = vm.f(inst_front, 1)
+            return vm.some(vm.tuple2(h, vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), V.int(V.rem(i63(ist + 1), ist_max(vm).i())?), vm.f(q, Node.inst_size), t, vm.f(q, Node.inst_back)], sp + 2), sp + 2), sp + 2)
+        }
+        let l = vm.f(q, Node.inst_back)
+        if l == NIL {
+            let hpl = vm.f(q, Node.inst_size)
+            if is_empty(hpl, vm) { return NONE } else {
+                continue(vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), V.int(0), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1))
+            }
+        }
+        continue(vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), List.rev(l, vm, sp + 1), NIL], sp + 1))
+    }
+}
+
+// chain : ('a -> 'b option) -> ('a -> 'b option) -> 'a -> 'b option
+@overflow(wrap) pub fn Node.chain(r1: V, r2: V, q: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, r2)
+    vm.root(sp + 1, q)
+    let x = vm.apply1(r1, q, sp + 2)?
+    if x == NONE { return vm.apply1(r2, q, sp + 2)? }
+    x
+}
+
+// remove : queue -> (node * queue) option
+pub fn Node.remove(q: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let prop1 = vm.f(q, Node.prop1)
+    if prop1 != NIL {
+        let h = vm.f(prop1, 0).keep(vm, sp)
+        let t = vm.f(prop1, 1)
+        return vm.some(vm.tuple2(h, vm.new(0, [t, vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1), sp + 1), sp + 1)
+    }
+    let prop2 = vm.f(q, Node.prop2)
+    if prop2 != NIL {
+        let h = vm.f(prop2, 0).keep(vm, sp)
+        let t = vm.f(prop2, 1)
+        return vm.some(vm.tuple2(h, vm.new(0, [vm.f(q, Node.prop1), t, vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1), sp + 1), sp + 1)
+    }
+    let unary = vm.f(q, Node.unary)
+    if unary != NIL {
+        let h = vm.f(unary, 0).keep(vm, sp)
+        let t = vm.f(unary, 1)
+        return vm.some(vm.tuple2(h, vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), t, vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1), sp + 1), sp + 1)
+    }
+    let binary = vm.f(q, Node.binary)
+    if binary != NIL {
+        let h = vm.f(binary, 0).keep(vm, sp)
+        let t = vm.f(binary, 1)
+        return vm.some(vm.tuple2(h, vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), t, vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1), sp + 1), sp + 1)
+    }
+    let nary = vm.f(q, Node.nary)
+    if nary != NIL {
+        let h = vm.f(nary, 0).keep(vm, sp)
+        let t = vm.f(nary, 1)
+        return vm.some(vm.tuple2(h, vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), t, vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), vm.f(q, Node.eq_count), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp + 1), sp + 1), sp + 1)
+    }
+    let count: i64 = vm.f(q, Node.eq_count).i()
+    if count > 0 {
+        chain(fun(24896, "Node.remove_eq"), fun(24900, "Node.remove_inst"), vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), V.int(i63(count - 1)), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp), vm, sp)?
+    } else {
+        chain(fun(24900, "Node.remove_inst"), fun(24896, "Node.remove_eq"), vm.new(0, [vm.f(q, Node.prop1), vm.f(q, Node.prop2), vm.f(q, Node.unary), vm.f(q, Node.binary), vm.f(q, Node.nary), vm.f(q, Node.eq_front), vm.f(q, Node.eq_back), V.int(num_eq), vm.f(q, Node.inst_state), vm.f(q, Node.inst_size), vm.f(q, Node.inst_front), vm.f(q, Node.inst_back)], sp), vm, sp)?
+    }
+}
+
+// last : 'a -> 'a list -> 'a
+pub fn Node.last(x: V, l: V, vm: VM) -> V {
+    loop (x: V = x, l: V = l) {
+        if l == NIL { return x } else {
+            let h = vm.f(l, 0)
+            let t = vm.f(l, 1)
+            continue(h, t)
+        }
+    }
+}
+
+// head : queue -> node option
+pub fn Node.head(q: V, vm: VM, sp: u64) -> V {
+    let prop1 = vm.f(q, Node.prop1)
+    if prop1 != NIL {
+        let h = vm.f(prop1, 0)
+        return vm.some(h, sp)
+    }
+    let prop2 = vm.f(q, Node.prop2)
+    if prop2 != NIL {
+        let h = vm.f(prop2, 0)
+        return vm.some(h, sp)
+    }
+    let unary = vm.f(q, Node.unary)
+    if unary != NIL {
+        let h = vm.f(unary, 0)
+        return vm.some(h, sp)
+    }
+    let binary = vm.f(q, Node.binary)
+    if binary != NIL {
+        let h = vm.f(binary, 0)
+        return vm.some(h, sp)
+    }
+    let nary = vm.f(q, Node.nary)
+    if nary != NIL {
+        let h = vm.f(nary, 0)
+        return vm.some(h, sp)
+    }
+    let eq_front = vm.f(q, Node.eq_front)
+    if eq_front != NIL {
+        let h = vm.f(eq_front, 0)
+        return vm.some(h, sp)
+    }
+    let eq_back = vm.f(q, Node.eq_back)
+    if eq_back != NIL {
+        let h = vm.f(eq_back, 0)
+        let t = vm.f(eq_back, 1)
+        return vm.some(last(h, t, vm), sp)
+    }
+    let inst_front = vm.f(q, Node.inst_front)
+    if inst_front != NIL {
+        let h = vm.f(inst_front, 0)
+        return vm.some(h, sp)
+    }
+    let inst_back = vm.f(q, Node.inst_back)
+    if inst_back != NIL {
+        let h = vm.f(inst_back, 0)
+        let t = vm.f(inst_back, 1)
+        return vm.some(last(h, t, vm), sp)
+    }
+    NONE
+}
+
+// size : queue -> string
+pub fn Node.size(q: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t: i64 = List.length(vm.f(q, Node.inst_back), vm)
+    let t1: i64 = List.length(vm.f(q, Node.inst_front), vm)
+    let t2: i64 = List.length(vm.f(q, Node.eq_back), vm)
+    let t3: i64 = List.length(vm.f(q, Node.eq_front), vm)
+    let t4: i64 = List.length(vm.f(q, Node.nary), vm)
+    let t5: i64 = List.length(vm.f(q, Node.binary), vm)
+    let t6: i64 = List.length(vm.f(q, Node.unary), vm)
+    let t7: i64 = List.length(vm.f(q, Node.prop2), vm)
+    let t8: i64 = List.length(vm.f(q, Node.prop1), vm)
+    vm.apply9(Printf.sprintf(lit(25092, "(11(\"p1:\", 4(0, 0, 0, 11(\" p2:\", 4(0, 0, 0, 11(\" a1:\", 4(..."), vm, sp)?, V.int(t8), V.int(t7), V.int(t6), V.int(t5), V.int(t4), V.int(t3), V.int(t2), V.int(t1), V.int(t), sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Node.start(vm: VM, sp: u64) {
+    Node.ist_max_init(vm)
+    Node.empty_init(vm, sp)
+}

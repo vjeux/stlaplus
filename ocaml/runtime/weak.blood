@@ -1,0 +1,250 @@
+// Weak pointers, functions that run when something is lost, and numbers about memory. Translated from runtime/weak.c,
+// runtime/finalise.c and runtime/gc_ctrl.c of OCaml 5.5.2 (Copyright 1997 Institut National de Recherche en Informatique et en
+// Automatique, LGPL 2.1 with the linking exception, see LICENSE in this directory).
+
+// An ephemeron is a block that the collector does not look into: the next ephemeron, the data, the keys.
+const EPHE_DATA: u64 = 1
+const EPHE_KEYS: u64 = 2
+/// What stands for a missing key.
+const EPHE_NONE: u64 = 0
+
+@overflow(wrap) pub fn caml_ephe_create(len: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let n = len.to_u64() + EPHE_KEYS
+    if len < 0 || n > MAX_WOSIZE.to_u64() { fail vm.invalid_arg("Weak.create", sp) }
+    let p = vm.alloc(n, TAG_ABSTRACT, sp)
+    vm.st(p, vm.ld(G_EPHEMERONS))
+    vm.st(G_EPHEMERONS, V.block(p).v)
+    let i: u64 = 1
+    while i < n { vm.st(p + i, EPHE_NONE); i += 1 }
+    V.block(p)
+}
+pub fn caml_weak_create(len: i64, vm: VM, sp: u64) -> V fails { Ex } { caml_ephe_create(len, vm, sp)? }
+@overflow(wrap) fn VM.key_place(vm: VM, e: V, n: i64, what: str, sp: u64) -> u64 fails { Ex } { let i = n.to_u64() + EPHE_KEYS; if n < 0 || i >= vm.words(e) { fail vm.invalid_arg(what, sp) }; e.at() + i }
+pub fn caml_ephe_set_key(e: V, n: i64, x: V, vm: VM, sp: u64) fails { Ex } { let p = vm.key_place(e, n, "Weak.set", sp)?; vm.st(p, x.v); vm.remember_weak(p, x.v) }
+pub fn caml_ephe_unset_key(e: V, n: i64, vm: VM, sp: u64) fails { Ex } { vm.st(vm.key_place(e, n, "Weak.set", sp)?, EPHE_NONE) }
+pub fn caml_ephe_set_data(e: V, x: V, vm: VM) { vm.set(e, EPHE_DATA, x) }
+pub fn caml_ephe_unset_data(e: V, vm: VM) { vm.set(e, EPHE_DATA, V { v: EPHE_NONE }) }
+fn VM.key_option(vm: VM, x: u64, sp: u64) -> V { if x == EPHE_NONE { NONE } else { vm.some(V { v: x }, sp) } }
+pub fn caml_ephe_get_key(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_option(vm.ld(vm.key_place(e, n, "Weak.get", sp)?), sp) }
+pub fn caml_weak_get(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_option(vm.ld(vm.key_place(e, n, "Weak.get", sp)?), sp) }
+pub fn caml_ephe_get_data(e: V, vm: VM, sp: u64) -> V { vm.key_option(vm.f(e, EPHE_DATA).v, sp) }
+/// The value with a copy of its block, so that looking at it does not keep it.
+fn VM.key_copy(vm: VM, x: u64, sp: u64) -> V {
+    if x == EPHE_NONE { return NONE }
+    let v = V { v: x }
+    if v.is_int() || vm.tag(v) == TAG_CUSTOM || vm.words(v) == 0 { return vm.some(v, sp) }
+    vm.some(caml_obj_dup(v, vm, sp), sp)
+}
+pub fn caml_ephe_get_key_copy(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_copy(vm.ld(vm.key_place(e, n, "Weak.get_copy", sp)?), sp) }
+pub fn caml_weak_get_copy(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_copy(vm.ld(vm.key_place(e, n, "Weak.get_copy", sp)?), sp) }
+pub fn caml_ephe_get_data_copy(e: V, vm: VM, sp: u64) -> V { vm.key_copy(vm.f(e, EPHE_DATA).v, sp) }
+pub fn caml_ephe_check_key(e: V, n: i64, vm: VM, sp: u64) -> bool fails { Ex } { vm.ld(vm.key_place(e, n, "Weak.check", sp)?) != EPHE_NONE }
+pub fn caml_weak_check(e: V, n: i64, vm: VM, sp: u64) -> bool fails { Ex } { vm.ld(vm.key_place(e, n, "Weak.check", sp)?) != EPHE_NONE }
+// reads
+pub fn caml_ephe_check_data(e: V, vm: VM) -> bool { vm.f(e, EPHE_DATA).v != EPHE_NONE }
+pub fn caml_ephe_blit_key(a: V, i: i64, b: V, j: i64, n: i64, vm: VM) { caml_weak_blit(a, i, b, j, n, vm) }
+@overflow(wrap) pub fn caml_weak_blit(a: V, i: i64, b: V, j: i64, n: i64, vm: VM) {
+    let p = a.at() + EPHE_KEYS + i.to_u64()
+    let q = b.at() + EPHE_KEYS + j.to_u64()
+    let k = n.to_u64()
+    if p < q { while k > 0 { k -= 1; let x = vm.ld(p + k); vm.st(q + k, x); vm.remember_weak(q + k, x) } } else { let m: u64 = 0; while m < k { let x = vm.ld(p + m); vm.st(q + m, x); vm.remember_weak(q + m, x); m += 1 } }
+}
+pub fn caml_ephe_blit_data(a: V, b: V, vm: VM) { vm.set(b, EPHE_DATA, vm.f(a, EPHE_DATA)) }
+
+/// Whether the collection has reached a value.
+@overflow(wrap) fn VM.reached(vm: VM, x: u64, color: u64) -> bool { (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) == color }
+/// Data lives as long as all its keys and the ephemeron do. Marks what this keeps, until nothing is new.
+@overflow(wrap) pub fn VM.mark_ephemerons(vm: VM, color: u64, mut work: Vec<u64>) {
+    loop {
+        let more = false
+        let e = V { v: vm.ld(G_EPHEMERONS) }
+        while e.v > 1 {
+            let d = vm.f(e, EPHE_DATA).v
+            if d != EPHE_NONE && vm.reached(e.v, color) && !vm.reached(d, color) {
+                let all = true
+                let i = EPHE_KEYS
+                while i < vm.words(e) { let k = vm.f(e, i).v; if k != EPHE_NONE && !vm.reached(k, color) { all = false; break }; i += 1 }
+                if all { vm.reach(d, color, mut work); vm.trace(color, mut work); more = true }
+            }
+            e = vm.f(e, 0)
+        }
+        if !more { return }
+    }
+}
+/// Forgets the keys that were lost, and the ephemerons that were.
+@overflow(wrap) pub fn VM.clean_ephemerons(vm: VM, color: u64) {
+    let place = G_EPHEMERONS
+    let e = V { v: vm.ld(G_EPHEMERONS) }
+    while e.v > 1 {
+        let next = vm.f(e, 0)
+        if vm.reached(e.v, color) {
+            vm.st(place, e.v)
+            place = e.at()
+            let n = vm.words(e)
+            let i = EPHE_KEYS
+            let lost = false
+            while i < n { let k = vm.f(e, i).v; if k != EPHE_NONE && !vm.reached(k, color) { vm.set(e, i, V { v: EPHE_NONE }); lost = true }; i += 1 }
+            if lost { vm.set(e, EPHE_DATA, V { v: EPHE_NONE }) }
+        }
+        e = next
+    }
+    vm.st(place, 0)
+    vm.st(G_OLD_EPHEMERON, vm.ld(G_EPHEMERONS))
+}
+
+/// After a small collection: forgets the weak pointers to new values that were lost, and the new ephemerons that were. Data of new
+/// ephemerons stays, whatever happened to the keys: only a collection of everything decides about that.
+@overflow(wrap) pub fn VM.clean_young_ephemerons(vm: VM, color: u64, mut work: Vec<u64>) {
+    let e = V { v: vm.ld(G_EPHEMERONS) }
+    let old = vm.ld(G_OLD_EPHEMERON)
+    while e.v != old { let d = vm.f(e, EPHE_DATA).v; if d != EPHE_NONE && vm.reached(e.v, color) { vm.reach(d, color, mut work) }; e = vm.f(e, 0) }
+    vm.trace(color, mut work)
+    let i: u64 = 0
+    while i < vm.ld(G_WEAK_LOG) { let p = vm.weak_place(i); let k = vm.ld(p); if k != EPHE_NONE && !vm.reached(k, color) { vm.st(p, EPHE_NONE) }; i += 1 }
+    let place = G_EPHEMERONS
+    e = V { v: vm.ld(G_EPHEMERONS) }
+    while e.v != old { let next = vm.f(e, 0); if vm.reached(e.v, color) { vm.st(place, e.v); place = e.at() }; e = next }
+    vm.st(place, old)
+    vm.st(G_OLD_EPHEMERON, vm.ld(G_EPHEMERONS))
+}
+fn VM.weak_place(vm: VM, i: u64) -> u64 { at64(vm.gc.weak, i) }
+
+// Functions that run when a value is lost. G_FINAL is a list of blocks: the function, the value, the next one. The list itself is
+// a root, but the values in it do not count: the block is one that the collector does not look into.
+pub fn caml_final_register(f: V, x: V, vm: VM, sp: u64) {
+    vm.root(sp, f)
+    vm.root(sp + 1, x)
+    let p = vm.alloc(3, TAG_ABSTRACT, sp + 2)
+    vm.st(p, f.v)
+    vm.st(p + 1, x.v)
+    vm.st(p + 2, vm.ld(G_FINAL))
+    vm.st(G_FINAL, V.block(p).v)
+}
+pub fn caml_final_release(u: V, vm: VM) {}
+/// Values that only the list knows go to the list of what has to run, where they stay alive.
+@overflow(wrap) pub fn VM.mark_final(vm: VM, color: u64, mut work: Vec<u64>) {
+    let e = V { v: vm.ld(G_FINAL) }
+    let place = G_FINAL
+    while e.v > 1 {
+        let next = vm.f(e, 2)
+        vm.reach(e.v, color, mut work)
+        vm.reach(vm.f(e, 0).v, color, mut work)
+        vm.trace(color, mut work)
+        if vm.reached(vm.f(e, 1).v, color) { vm.st(place, e.v); place = e.at() + 2 } else {
+            vm.reach(vm.f(e, 1).v, color, mut work)
+            vm.trace(color, mut work)
+            vm.set(e, 2, V { v: vm.ld(G_PENDING) })
+            vm.st(G_PENDING, e.v)
+        }
+        e = next
+    }
+    vm.st(place, 0)
+}
+/// In a small collection nothing in the list is lost.
+pub fn VM.keep_final(vm: VM, color: u64, mut work: Vec<u64>) { let e = V { v: vm.ld(G_FINAL) }; while e.v > 1 { vm.reach(e.v, color, mut work); vm.reach(vm.f(e, 0).v, color, mut work); vm.reach(vm.f(e, 1).v, color, mut work); e = vm.f(e, 2) } }
+/// What waits from an earlier collection.
+@overflow(wrap) pub fn VM.mark_pending(vm: VM, color: u64, mut work: Vec<u64>) {
+    let e = V { v: vm.ld(G_PENDING) }
+    while e.v > 1 { vm.reach(e.v, color, mut work); vm.reach(vm.f(e, 0).v, color, mut work); vm.reach(vm.f(e, 1).v, color, mut work); e = vm.f(e, 2) }
+}
+/// Runs what waits. This happens where the program calls a function that is a value.
+@cold pub fn VM.run_pending(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    while vm.ld(G_PENDING) != 0 {
+        let e = V { v: vm.ld(G_PENDING) }
+        vm.st(G_PENDING, vm.f(e, 2).v)
+        let f = vm.f(e, 0)
+        let _ = vm.apply1(f, vm.f(e, 1), sp)?
+    }
+}
+
+/// `Gc.stat`. What this collector does not count is 0.
+@overflow(wrap) pub fn caml_gc_quick_stat(u: V, vm: VM, sp: u64) -> V {
+    let words = ((vm.ld(G_TOP) * BLOCK - vm.gc.start)).to_i64()
+    let live = (vm.ld(G_ALIVE) * LINE).to_i64()
+    let z = vm.flt(0.0, sp).keep(vm, sp)
+    let r = V.block(vm.alloc(18, 0, sp + 1))
+    let i: u64 = 0
+    while i < 18 { vm.set(r, i, if i < 3 { z } else { V.int(0) }); i += 1 }
+    vm.set(r, 3, V.int(vm.ld(G_ROUNDS).to_i64()))
+    vm.set(r, 4, V.int(vm.ld(G_ROUNDS_ALL).to_i64()))
+    vm.set(r, 5, V.int(words))
+    vm.set(r, 7, V.int(live))
+    vm.set(r, 9, V.int(words - live))
+    vm.set(r, 14, V.int(words))
+    r
+}
+pub fn caml_gc_stat(u: V, vm: VM, sp: u64) -> V { caml_gc_quick_stat(u, vm, sp) }
+pub fn caml_gc_minor_words(u: V, vm: VM) -> f64 { 0.0 }
+pub fn caml_gc_counters(u: V, vm: VM, sp: u64) -> V { let z = vm.flt(0.0, sp); vm.tuple3(z, z, z, sp) }
+/// The settings of OCaml's collector. Only the first one means something here: after how many words it collects.
+pub fn caml_gc_get(u: V, vm: VM, sp: u64) -> V { vm.new(0, [V.int(vm.ld(G_NURSERY).to_i64()), V.int(0), V.int(120), V.int(0), V.int(0), V.int(134217728), V.int(0), V.int(0), V.int(44), V.int(100), V.int(70000)], sp) }
+@overflow(wrap) pub fn caml_gc_set(c: V, vm: VM, sp: u64) {
+    // A multiple of the size of a page, as caml_norm_minor_heap_size has it.
+    let n = (vm.f(c, 0).i().to_u64() + 511) / 512 * 512
+    if n != vm.ld(G_NURSERY) { vm.st(G_NURSERY, n); vm.collect_young(sp) }
+}
+
+// ---------------------------------------------------------------- arrays of numbers
+
+// A big array with one dimension: a custom block with kind and layout, the size, and the elements in 64-bit words.
+pub const KIND_BIGARRAY: i64 = 5
+const BA_INT64: i64 = 7
+@overflow(wrap) pub fn caml_ba_create(kind: V, layout: V, dims: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let k = kind.i()
+    if vm.words(dims) != 1 || (k != 1 && k != BA_INT64 && k != 8 && k != 9) { let _ = vm.fatal("this port has no big arrays of this kind") }
+    let n = vm.f(dims, 0).i()
+    if n < 0 { fail vm.invalid_arg("Bigarray.create: negative dimension", sp) }
+    let p = vm.alloc(n.to_u64() + 4, TAG_CUSTOM, sp)
+    vm.st(p, V.int(KIND_BIGARRAY).v)
+    vm.st(p + 1, k.to_u64())
+    vm.st(p + 2, layout.i().to_u64())
+    vm.st(p + 3, n.to_u64())
+    let i: u64 = 0
+    while i < n.to_u64() { vm.st(p + 4 + i, 0); i += 1 }
+    V.block(p)
+}
+@inline(always) @overflow(wrap) pub fn VM.big_get(vm: VM, b: V, i: i64, sp: u64) -> V {
+    let k = vm.ld(b.at() + 1)
+    let x = vm.ld(b.at() + 4 + i.to_u64())
+    match k { 1 => vm.flt(std.f64.from_bits(x), sp), 7 => vm.int64(x.to_i64(), sp), 8 => V.int(x.to_i64()), _ => vm.nativeint(x.to_i64(), sp) }
+}
+@inline(always) @overflow(wrap) pub fn VM.big_set(vm: VM, b: V, i: i64, v: V) {
+    let k = vm.ld(b.at() + 1)
+    vm.st(b.at() + 4 + i.to_u64(), match k { 1 => vm.ld(v.at()), 8 => v.i().to_u64(), _ => v.j(vm).to_u64() })
+}
+pub fn VM.big_at(vm: VM, b: V, i: i64, sp: u64) -> V fails { Ex } { if i.to_u64() >= vm.ld(b.at() + 3) { fail out_of_bounds() }; vm.big_get(b, i, sp) }
+pub fn VM.big_put(vm: VM, b: V, i: i64, v: V) fails { Ex } { if i.to_u64() >= vm.ld(b.at() + 3) { fail out_of_bounds() }; vm.big_set(b, i, v) }
+pub fn VM.big_size(vm: VM, b: V) -> i64 { vm.ld(b.at() + 3).to_i64() }
+pub fn caml_ba_dim(b: V, n: i64, vm: VM) -> i64 { if n != 0 { let _ = V.trap("dimension of a big array") }; vm.big_size(b) }
+pub fn caml_ba_kind(b: V, vm: VM) -> V { V.int(vm.ld(b.at() + 1).to_i64()) }
+pub fn caml_ba_layout(b: V, vm: VM) -> V { V.int(vm.ld(b.at() + 2).to_i64()) }
+@overflow(wrap) pub fn caml_ba_blit(a: V, b: V, vm: VM) fails { Ex } {
+    if vm.big_size(a) != vm.big_size(b) { fail raise(BIGARRAY_BLIT) }
+    let i: u64 = 0
+    while i < vm.big_size(a).to_u64() { vm.st(b.at() + 4 + i, vm.ld(a.at() + 4 + i)); i += 1 }
+}
+
+// Random numbers. The L64X128 member of the LXM family.  Taken from figure 1 in "LXM: Better Splittable Pseudorandom Number
+// Generators (and Almost as Fast)" by Guy L. Steele Jr. and Sebastiano Vigna, OOPSLA 2021. (runtime/prng.c)
+@overflow(wrap) pub fn caml_lxm_next(v: V, vm: VM, sp: u64) -> V {
+    let p = v.at() + 4
+    let s = vm.ld(p + 1)
+    // Combining operation
+    let z = s + vm.ld(p + 2)
+    // Mixing function
+    z = (z ^ (z >> 32)) * 0xdaba0b6eb09322e3
+    z = (z ^ (z >> 32)) * 0xdaba0b6eb09322e3
+    z = z ^ (z >> 32)
+    // LCG update
+    vm.st(p + 1, s * 0xd1342543de82ef95 + vm.ld(p))
+    // XBG update
+    let q0 = vm.ld(p + 2)
+    let q1 = vm.ld(p + 3)
+    q1 = q1 ^ q0
+    q0 = (q0 << 24) | (q0 >> 40)
+    q0 = q0 ^ q1 ^ (q1 << 16)
+    q1 = (q1 << 37) | (q1 >> 27)
+    vm.st(p + 2, q0)
+    vm.st(p + 3, q1)
+    vm.int64(z.to_i64(), sp)
+}

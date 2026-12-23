@@ -90,7 +90,7 @@ let predefined =
 let predefined_exn n = Cexn { xname = n; xtext = n; xunit = "" }
 
 (** Exceptions that the runtime raises where it cannot allocate. *)
-let ready = [ "INDEX_OUT_OF_BOUNDS", "index out of bounds"; "COMPARE_ABSTRACT", "compare: abstract value"; "COMPARE_FUNCTIONAL", "compare: functional value" ]
+let ready = [ "INDEX_OUT_OF_BOUNDS", "index out of bounds"; "COMPARE_ABSTRACT", "compare: abstract value"; "COMPARE_FUNCTIONAL", "compare: functional value"; "BIGARRAY_BLIT", "Bigarray.blit: dimension mismatch" ]
 
 let constants () =
   List.iteri (fun i n -> Hashtbl.replace numbers n (-i - 1)) predefined;

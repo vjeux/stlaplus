@@ -1,0 +1,1991 @@
+// Translated from scanf.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Pierre Weis, projet Cristal, INRIA Rocquencourt
+// Copyright 2002 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// alias to avoid warning for ambiguity between
+// Stdlib.format6
+// and CamlinternalFormatBasics.format6
+//
+// (the former is in fact an alias for the latter,
+//  but the ambiguity warning doesn't care)
+// type ('a, 'b, 'c, 'd, 'e, 'f) format6 =
+// ('a, 'b, 'c, 'd, 'e, 'f) Stdlib.format6
+
+// The run-time library for scanners.
+// Scanning buffers.
+// The scanning buffer reading from [Stdlib.stdin].
+// [Scanning.next_char ib] advance the scanning buffer for
+// one character.
+// If no more character can be read, sets a end of file condition and
+// returns '\000'.
+// [Scanning.invalidate_current_char ib] mark the current_char as already
+// scanned.
+// [Scanning.peek_char ib] returns the current char available in
+// the buffer or reads one if necessary (when the current character is
+// already scanned).
+// If no character can be read, sets an end of file condition and
+// returns '\000'.
+// Same as [Scanning.peek_char] above but always returns a valid char or
+// fails: instead of returning a null char when the reading method of the
+// input buffer has reached an end of file, the function raises exception
+// [End_of_file].
+// [Scanning.store_char lim ib c] adds [c] to the token buffer
+// of the scanning buffer [ib]. It also advances the scanning buffer for
+// one character and returns [lim - 1], indicating the new limit for the
+// length of the current token.
+// [Scanning.skip_char lim ib] ignores the current character.
+// [Scanning.ignore_char ib lim] ignores the current character and
+// decrements the limit.
+// [Scanning.token ib] returns the string stored into the token
+// buffer of the scanning buffer: it returns the token matched by the
+// format.
+// [Scanning.reset_token ib] resets the token buffer of
+// the given scanning buffer.
+// [Scanning.char_count ib] returns the number of characters
+// read so far from the given buffer.
+// [Scanning.line_count ib] returns the number of new line
+// characters read so far from the given buffer.
+// [Scanning.token_count ib] returns the number of tokens read
+// so far from [ib].
+// [Scanning.eof ib] returns the end of input condition
+// of the given buffer.
+// [Scanning.end_of_input ib] tests the end of input condition
+// of the given buffer (if no char has ever been read, an attempt to
+// read one is performed).
+// [Scanning.beginning_of_input ib] tests the beginning of input
+// condition of the given buffer.
+// [Scanning.name_of_input ib] returns the name of the character
+// source for input buffer [ib].
+// The run-time library for scanf.
+// type file_name = string
+
+// type in_channel_name =
+// | From_channel of Stdlib.in_channel
+// | From_file of file_name * Stdlib.in_channel
+// | From_function
+// | From_string
+pub const Scanf.Scanning.From_channel: u64 = 0
+pub const Scanf.Scanning.From_file: u64 = 2
+pub const Scanf.Scanning.From_function: u64 = 1
+pub const Scanf.Scanning.From_string: u64 = 3
+
+// type in_channel = {
+//   mutable ic_eof : bool;
+//   mutable ic_current_char : char;
+//   mutable ic_current_char_is_valid : bool;
+//   mutable ic_char_count : int;
+//   mutable ic_line_count : int;
+//   mutable ic_token_count : int;
+//   ic_get_next_char : unit -> char;
+//   ic_token_buffer : Buffer.t;
+//   ic_input_name : in_channel_name;
+// }
+pub const Scanf.Scanning.ic_eof: u64 = 0
+pub const Scanf.Scanning.ic_current_char: u64 = 1
+pub const Scanf.Scanning.ic_current_char_is_valid: u64 = 2
+pub const Scanf.Scanning.ic_char_count: u64 = 3
+pub const Scanf.Scanning.ic_line_count: u64 = 4
+pub const Scanf.Scanning.ic_token_count: u64 = 5
+pub const Scanf.Scanning.ic_get_next_char: u64 = 6
+pub const Scanf.Scanning.ic_token_buffer: u64 = 7
+pub const Scanf.Scanning.ic_input_name: u64 = 8
+
+// type scanbuf = in_channel
+
+pub const Scanf.Scanning.null_char: i64 = 0
+
+// Reads a new character from input buffer.
+// Next_char never fails, even in case of end of input:
+// it then simply sets the end of file condition.
+// next_char : in_channel -> char
+@overflow(wrap) pub fn Scanf.Scanning.next_char(ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    try {
+        let c: i64 = vm.apply1(vm.f(ib, Scanf.Scanning.ic_get_next_char), V.int(0), sp + 1)?.i()
+        vm.seti(ib, Scanf.Scanning.ic_current_char, V.int(c))
+        vm.seti(ib, Scanf.Scanning.ic_current_char_is_valid, V.int(1))
+        vm.seti(ib, Scanf.Scanning.ic_char_count, V.int(i63(vm.f(ib, Scanf.Scanning.ic_char_count).i() + 1)))
+        if c == '\n' {
+            vm.seti(ib, Scanf.Scanning.ic_line_count, V.int(i63(vm.f(ib, Scanf.Scanning.ic_line_count).i() + 1)))
+        }
+        c
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file {
+                let c: i64 = null_char
+                vm.seti(ib, Scanf.Scanning.ic_current_char, V.int(c))
+                vm.seti(ib, Scanf.Scanning.ic_current_char_is_valid, V.int(0))
+                vm.seti(ib, Scanf.Scanning.ic_eof, V.int(1))
+                c
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// peek_char : in_channel -> char
+pub fn Scanf.Scanning.peek_char(ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    if vm.f(ib, Scanf.Scanning.ic_current_char_is_valid).b() { vm.f(ib, Scanf.Scanning.ic_current_char).i() } else { next_char(ib, vm, sp)? }
+}
+
+// Returns a valid current char for the input buffer. In particular
+// no irrelevant null character (as set by [next_char] in case of end
+// of input) is returned, since [End_of_file] is raised when
+// [next_char] sets the end of file condition while trying to read a
+// new character.
+// checked_peek_char : in_channel -> char
+@overflow(wrap) pub fn Scanf.Scanning.checked_peek_char(ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c: i64 = peek_char(ib, vm, sp + 1)?
+    if vm.f(ib, Scanf.Scanning.ic_eof).b() { fail raise(End_of_file) }
+    c
+}
+
+// end_of_input : in_channel -> bool
+@overflow(wrap) pub fn Scanf.Scanning.end_of_input(ib: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let _ = peek_char(ib, vm, sp + 1)?
+    vm.f(ib, Scanf.Scanning.ic_eof).b()
+}
+
+// eof : in_channel -> bool
+pub fn Scanf.Scanning.eof(ib: V, vm: VM) -> bool {
+    vm.f(ib, Scanf.Scanning.ic_eof).b()
+}
+
+// char_count : in_channel -> int
+pub fn Scanf.Scanning.char_count(ib: V, vm: VM) -> i64 {
+    if vm.f(ib, Scanf.Scanning.ic_current_char_is_valid).b() { i63(vm.f(ib, Scanf.Scanning.ic_char_count).i() - 1) } else { vm.f(ib, Scanf.Scanning.ic_char_count).i() }
+}
+
+// line_count : in_channel -> int
+pub fn Scanf.Scanning.line_count(ib: V, vm: VM) -> i64 {
+    vm.f(ib, Scanf.Scanning.ic_line_count).i()
+}
+
+// reset_token : in_channel -> unit
+pub fn Scanf.Scanning.reset_token(ib: V, vm: VM, sp: u64) {
+    Buffer.reset(vm.f(ib, Scanf.Scanning.ic_token_buffer), vm, sp)
+}
+
+// invalidate_current_char : in_channel -> unit
+pub fn Scanf.Scanning.invalidate_current_char(ib: V, vm: VM) {
+    vm.seti(ib, Scanf.Scanning.ic_current_char_is_valid, V.int(0))
+}
+
+// token : in_channel -> string
+@overflow(wrap) pub fn Scanf.Scanning.token(ib: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, ib)
+    let token_buffer = vm.f(ib, Scanf.Scanning.ic_token_buffer).keep(vm, sp + 1)
+    let tok = Buffer.contents(token_buffer, vm, sp + 2)?
+    Buffer.clear(token_buffer, vm)
+    vm.seti(ib, Scanf.Scanning.ic_token_count, V.int(i63(vm.f(ib, Scanf.Scanning.ic_token_count).i() + 1)))
+    tok
+}
+
+// token_count : in_channel -> int
+pub fn Scanf.Scanning.token_count(ib: V, vm: VM) -> i64 {
+    vm.f(ib, Scanf.Scanning.ic_token_count).i()
+}
+
+// skip_char : 'a -> in_channel -> 'a
+pub fn Scanf.Scanning.skip_char(width: V, ib: V, vm: VM) -> V {
+    invalidate_current_char(ib, vm)
+    width
+}
+
+// ignore_char : int -> in_channel -> int
+@overflow(wrap) pub fn Scanf.Scanning.ignore_char(width: i64, ib: V, vm: VM) -> i64 {
+    skip_char(V.int(i63(width - 1)), ib, vm).i()
+}
+
+// store_char : int -> in_channel -> char -> int
+@overflow(wrap) pub fn Scanf.Scanning.store_char(width: i64, ib: V, c: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, ib)
+    Buffer.add_char(vm.f(ib, Scanf.Scanning.ic_token_buffer), c, vm, sp + 1)?
+    ignore_char(width, ib, vm)
+}
+
+pub const Scanf.Scanning.default_token_buffer_size: i64 = 1024
+
+// create : in_channel_name -> (unit -> char) -> in_channel
+@overflow(wrap) pub fn Scanf.Scanning.create(iname: V, next: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, iname)
+    vm.root(sp + 1, next)
+    vm.new(0, [V.int(0), V.int(null_char), V.int(0), V.int(0), V.int(0), V.int(0), next, Buffer.create(default_token_buffer_size, vm, sp + 2)?, iname], sp + 2)
+}
+
+pub fn Scanf.Scanning.from_string_next(s: V, i: V, len: i64, vm: VM) -> i64 fails { Ex } {
+    if vm.f(i, 0).i() >= len { fail raise(End_of_file) }
+    let c: i64 = vm.char_at(s, vm.f(i, 0).i())?
+    vm.incr(i, 1)
+    c
+}
+// from_string : string -> in_channel
+@overflow(wrap) pub fn Scanf.Scanning.from_string(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let i = vm.new_ref(V.int(0), sp + 1)
+    let len: i64 = vm.len(s)
+    let next = vm.closure(152321, "from_string_next", [s, i, V.int(len)], sp + 1)
+    create(V.con(Scanf.Scanning.From_string), next, vm, sp + 1)?
+}
+
+// Scanning from an input channel.
+// Position of the problem:
+//
+// We cannot prevent the scanning mechanism to use one lookahead character,
+// if needed by the semantics of the format string specifications (e.g. a
+// trailing 'skip space' specification in the format string); in this case,
+// the mandatory lookahead character is indeed read from the input and not
+// used to return the token read. It is thus mandatory to be able to store
+// an unused lookahead character somewhere to get it as the first character
+// of the next scan.
+//
+// To circumvent this problem, all the scanning functions get a low level
+// input buffer argument where they store the lookahead character when
+// needed; additionally, the input buffer is the only source of character of
+// a scanner. The [scanbuf] input buffers are defined in module {!Scanning}.
+//
+// Now we understand that it is extremely important that related and
+// successive calls to scanners indeed read from the same input buffer.
+// In effect, if a scanner [scan1] is reading from [ib1] and stores an
+// unused lookahead character [c1] into its input buffer [ib1], then
+// another scanner [scan2] not reading from the same buffer [ib1] will miss
+// the character [c1], seemingly vanished in the air from the point of view
+// of [scan2].
+//
+// This mechanism works perfectly to read from strings, from files, and from
+// functions, since in those cases, allocating two buffers reading from the
+// same source is unnatural.
+//
+// Still, there is a difficulty in the case of scanning from an input
+// channel. In effect, when scanning from an input channel [ic], this channel
+// may not have been allocated from within this library. Hence, it may be
+// shared (two functions of the user's program may successively read from
+// [ic]). This is highly error prone since, one of the function may seek the
+// input channel, while the other function has still an unused lookahead
+// character in its input buffer. In conclusion, you should never mix direct
+// low level reading and high level scanning from the same input channel.
+// Perform bufferized input to improve efficiency.
+pub fn Scanf.Scanning.file_buffer_size_init(vm: VM, sp: u64) {
+    vm.set_global(244, vm.new_ref(V.int(1024), sp))
+}
+@inline(always) pub fn Scanf.Scanning.file_buffer_size(vm: VM) -> V { vm.global(244) }
+
+// The scanner does not close the input channel at end of input:
+// it just raises [End_of_file].
+// scan_raise_at_end : 'a -> 'b
+pub fn Scanf.Scanning.scan_raise_at_end(_ic: V) -> V fails { Ex } {
+    fail raise(End_of_file)
+}
+
+@overflow(wrap) pub fn Scanf.Scanning.from_ic_next(scan_close_ic: V, ic: V, len: i64, buf_: V, i: V, lim: V, eof: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, scan_close_ic)
+    vm.root(sp + 1, ic)
+    vm.root(sp + 2, buf_)
+    vm.root(sp + 3, i)
+    vm.root(sp + 4, lim)
+    vm.root(sp + 5, eof)
+    if vm.f(i, 0).i() < vm.f(lim, 0).i() {
+        let c: i64 = vm.char_at(buf_, vm.f(i, 0).i())?
+        vm.incr(i, 1)
+        c
+    } else {
+        if vm.f(eof, 0).b() { fail raise(End_of_file) }
+        vm.seti(lim, 0, V.int(Stdlib.input(ic, buf_, 0, len, vm, sp + 6)?))
+        if vm.f(lim, 0).i() == 0 {
+            vm.seti(eof, 0, V.int(1))
+            vm.apply1(scan_close_ic, ic, sp + 6)?.i()
+        } else {
+            vm.seti(i, 0, V.int(1))
+            vm.char_at(buf_, 0)?
+        }
+    }
+}
+// from_ic : (in_channel -> char) -> in_channel_name -> in_channel -> in_channel
+@overflow(wrap) pub fn Scanf.Scanning.from_ic(scan_close_ic: V, iname: V, ic: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, scan_close_ic)
+    vm.root(sp + 1, iname)
+    vm.root(sp + 2, ic)
+    let len: i64 = vm.f(file_buffer_size(vm), 0).i()
+    let buf_ = caml_create_bytes(len, vm, sp + 3)?.keep(vm, sp + 3)
+    let i = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+    let lim = vm.new_ref(V.int(0), sp + 5).keep(vm, sp + 5)
+    let eof = vm.new_ref(V.int(0), sp + 6)
+    let next = vm.closure(152833, "from_ic_next", [scan_close_ic, ic, V.int(len), buf_, i, lim, eof], sp + 6)
+    create(iname, next, vm, sp + 6)?
+}
+
+// The scanning buffer reading from [Stdlib.stdin].
+// One could try to define [stdin] as a scanning buffer reading a character
+// at a time (no bufferization at all), but unfortunately the top-level
+// interaction would be wrong. This is due to some kind of
+// 'race condition' when reading from [Stdlib.stdin],
+// since the interactive compiler and [Scanf.scanf] will simultaneously
+// read the material they need from [Stdlib.stdin]; then, confusion
+// will result from what should be read by the top-level and what should be
+// read by [Scanf.scanf].
+// This is even more complicated by the one character lookahead that
+// [Scanf.scanf] is sometimes obliged to maintain: the lookahead character
+// will be available for the next [Scanf.scanf] entry, seemingly coming from
+// nowhere.
+// Also no [End_of_file] is raised when reading from stdin: if not enough
+// characters have been read, we simply ask to read more.
+pub fn Scanf.Scanning.stdin_init(vm: VM, sp: u64) fails { Ex } {
+    vm.set_global(245, from_ic(fun(47474, "Scanf.Scanning.scan_raise_at_end"), vm.new2(Scanf.Scanning.From_file, lit(47470, "-"), Stdlib.stdin(vm), sp), Stdlib.stdin(vm), vm, sp)?)
+}
+@inline(always) pub fn Scanf.Scanning.stdin(vm: VM) -> V { vm.global(245) }
+
+// Formatted input functions.
+// type ('a, 'b, 'c, 'd) scanner =
+// ('a, Scanning.in_channel, 'b, 'c, 'a -> 'd, 'd) format6 -> 'c
+
+// type ('a, 'b, 'c, 'd) scanner_opt =
+// ('a, Scanning.in_channel, 'b, 'c, 'a -> 'd option, 'd) format6 -> 'c
+
+// Reporting errors.
+pub fn Scanf.Scan_failure_init(vm: VM) {
+    vm.define(Scanf.Scan_failure)
+}
+pub const Scanf.Scan_failure: V = V { v: 47488 }
+
+// bad_input : string -> 'a
+pub fn Scanf.bad_input(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    fail raise(vm.tuple2(Scan_failure, s, sp))
+}
+
+// bad_input_escape : char -> 'a
+pub fn Scanf.bad_input_escape(c: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    bad_input(vm.apply1(Printf.sprintf(lit(47524, "(11(\"illegal escape character \", 1(0)), \"illegal escape c..."), vm, sp)?, V.int(c), sp)?, vm, sp)?
+}
+
+// bad_token_length : string -> 'a
+@overflow(wrap) pub fn Scanf.bad_token_length(message: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, message)
+    bad_input(vm.apply1(Printf.sprintf(lit(47590, "(11(\"scanning of \", 2(0, 11(\" failed: the specified lengt..."), vm, sp + 1)?, message, sp + 1)?, vm, sp + 1)?
+}
+
+// bad_end_of_input : string -> 'a
+@overflow(wrap) pub fn Scanf.bad_end_of_input(message: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, message)
+    bad_input(vm.apply1(Printf.sprintf(lit(47654, "(11(\"scanning of \", 2(0, 11(\" failed: premature end of fi..."), vm, sp + 1)?, message, sp + 1)?, vm, sp + 1)?
+}
+
+// bad_float : unit -> 'a
+pub fn Scanf.bad_float(vm: VM, sp: u64) -> V fails { Ex } {
+    bad_input(lit(47660, "no dot or exponent part found in float token"), vm, sp)?
+}
+
+// bad_hex_float : unit -> 'a
+pub fn Scanf.bad_hex_float(vm: VM, sp: u64) -> V fails { Ex } {
+    bad_input(lit(47674, "not a valid float in hexadecimal notation"), vm, sp)?
+}
+
+// character_mismatch_err : char -> char -> string
+pub fn Scanf.character_mismatch_err(c: i64, ci: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(Printf.sprintf(lit(47726, "(11(\"looking for \", 1(11(\", found \", 1(0)))), \"looking fo..."), vm, sp)?, V.int(c), V.int(ci), sp)?
+}
+
+// character_mismatch : char -> char -> 'a
+pub fn Scanf.character_mismatch(c: i64, ci: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    bad_input(character_mismatch_err(c, ci, vm, sp)?, vm, sp)?
+}
+
+// skip_whites : Scanning.scanbuf -> unit
+@overflow(wrap) pub fn Scanf.skip_whites(ib: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (ib: V = ib) {
+        vm.root(sp, ib)
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+        if !Scanf.Scanning.eof(ib, vm) {
+            if c == '\t' || c == '\n' || c == '\r' || c == ' ' {
+                Scanf.Scanning.invalidate_current_char(ib, vm)
+                continue(ib)
+            }
+            return
+        } else { return }
+    }
+}
+
+// Checking that [c] is indeed in the input, then skips it.
+// In this case, the character [c] has been explicitly specified in the
+// format as being mandatory in the input; hence we should fail with
+// [End_of_file] in case of end_of_input.
+// (Remember that [Scan_failure] is raised only when (we can prove by
+// evidence) that the input does not match the format string given. We must
+// thus differentiate [End_of_file] as an error due to lack of input, and
+// [Scan_failure] which is due to provably wrong input. I am not sure this is
+// worth the burden: it is complex and somehow subliminal; should be clearer
+// to fail with Scan_failure "Not enough input to complete scanning"!)
+//
+// That's why, waiting for a better solution, we use checked_peek_char here.
+// We are also careful to treat "\r\n" in the input as an end of line marker:
+// it always matches a '\n' specification in the input format string.
+// check_char : Scanning.scanbuf -> char -> unit
+pub fn Scanf.check_char(ib: V, c: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if c == ' ' {
+        skip_whites(ib, vm, sp)?
+        return
+    } else if c == '\n' {
+        check_newline(ib, vm, sp)?
+        return
+    }
+    check_this_char(ib, c, vm, sp)?
+}
+
+// check_this_char : Scanning.scanbuf -> char -> unit
+@overflow(wrap) pub fn Scanf.check_this_char(ib: V, c: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let ci: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    if ci == c { Scanf.Scanning.invalidate_current_char(ib, vm) } else { let _ = character_mismatch(c, ci, vm, sp + 1)? }
+}
+
+// check_newline : Scanning.scanbuf -> unit
+@overflow(wrap) pub fn Scanf.check_newline(ib: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let ci: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    if ci == '\n' {
+        Scanf.Scanning.invalidate_current_char(ib, vm)
+        return
+    } else if ci == '\r' {
+        Scanf.Scanning.invalidate_current_char(ib, vm)
+        check_this_char(ib, '\n', vm, sp + 1)?
+        return
+    }
+    let _ = character_mismatch('\n', ci, vm, sp + 1)?
+}
+
+// Extracting tokens from the output token buffer.
+// token_char : Scanning.scanbuf -> char
+pub fn Scanf.token_char(ib: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.char_at(Scanf.Scanning.token(ib, vm, sp)?, 0)?
+}
+
+// token_bool : Scanning.scanbuf -> bool
+pub fn Scanf.token_bool(ib: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let s = Scanf.Scanning.token(ib, vm, sp)?.keep(vm, sp)
+    if vm.is(s, "true") { return true }
+    if vm.is(s, "false") { false } else {
+        bad_input(vm.apply1(Printf.sprintf(lit(47766, "(11(\"invalid boolean '\", 2(0, 12(39, 0))), \"invalid boole..."), vm, sp + 1)?, s, sp + 1)?, vm, sp + 1)?.b()
+    }
+}
+
+// The type of integer conversions.
+// type integer_conversion =
+// | B_conversion (* Unsigned binary conversion *)
+// | D_conversion (* Signed decimal conversion *)
+// | I_conversion (* Signed integer conversion *)
+// | O_conversion (* Unsigned octal conversion *)
+// | U_conversion (* Unsigned decimal conversion *)
+// | X_conversion
+pub const Scanf.B_conversion: u64 = 1
+pub const Scanf.D_conversion: u64 = 3
+pub const Scanf.I_conversion: u64 = 5
+pub const Scanf.O_conversion: u64 = 7
+pub const Scanf.U_conversion: u64 = 9
+pub const Scanf.X_conversion: u64 = 11
+
+// Unsigned hexadecimal conversion
+// integer_conversion_of_char : char -> integer_conversion
+pub fn Scanf.integer_conversion_of_char(p: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    match p {
+        'b' => { return V.con(Scanf.B_conversion) }
+        'd' => { return V.con(Scanf.D_conversion) }
+        'i' => { return V.con(Scanf.I_conversion) }
+        'o' => { return V.con(Scanf.O_conversion) }
+        'u' => { return V.con(Scanf.U_conversion) }
+        'x' | 'X' => { return V.con(Scanf.X_conversion) }
+        _ => {}
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(47778, "(\"scanf.ml\", 516, 9)"), sp))
+}
+
+// Extract an integer literal token.
+// Since the functions Stdlib.*int*_of_string do not accept a leading +,
+// we skip it if necessary.
+// token_int_literal : integer_conversion -> Scanning.scanbuf -> string
+pub fn Scanf.token_int_literal(conv: V, ib: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let tok = match conv.v {
+        Scanf.D_conversion | Scanf.I_conversion => { Scanf.Scanning.token(ib, vm, sp)? }
+        Scanf.U_conversion => { vm.concat(lit(47786, "0u"), Scanf.Scanning.token(ib, vm, sp)?, sp) }
+        Scanf.O_conversion => { vm.concat(lit(47790, "0o"), Scanf.Scanning.token(ib, vm, sp)?, sp) }
+        Scanf.X_conversion => { vm.concat(lit(47794, "0x"), Scanf.Scanning.token(ib, vm, sp)?, sp) }
+        _ => { vm.concat(lit(47798, "0b"), Scanf.Scanning.token(ib, vm, sp)?, sp) } // Scanf.B_conversion
+    }
+    let l: i64 = vm.len(tok)
+    if l == 0 || vm.char_at(tok, 0)? != '+' { tok } else { String.sub(tok, 1, l - 1, vm, sp)? }
+}
+
+// All the functions that convert a string to a number raise the exception
+// Failure when the conversion is not possible.
+// This exception is then trapped in [kscanf].
+// token_int : integer_conversion -> Scanning.scanbuf -> int
+pub fn Scanf.token_int(conv: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_int_of_string(token_int_literal(conv, ib, vm, sp)?, vm, sp)?
+}
+
+// token_float : Scanning.scanbuf -> float
+pub fn Scanf.token_float(ib: V, vm: VM, sp: u64) -> f64 needs { Os } fails { Ex } {
+    caml_float_of_string(Scanf.Scanning.token(ib, vm, sp)?, vm, sp)?
+}
+
+// To scan native ints, int32 and int64 integers.
+// We cannot access to conversions to/from strings for those types,
+// Nativeint.of_string, Int32.of_string, and Int64.of_string,
+// since those modules are not available to [Scanf].
+// However, we can bind and use the corresponding primitives that are
+// available in the runtime.
+// token_nativeint : integer_conversion -> Scanning.scanbuf -> nativeint
+pub fn Scanf.token_nativeint(conv: V, ib: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_nativeint_of_string(token_int_literal(conv, ib, vm, sp)?, vm, sp)?
+}
+
+// token_int32 : integer_conversion -> Scanning.scanbuf -> int32
+pub fn Scanf.token_int32(conv: V, ib: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_int32_of_string(token_int_literal(conv, ib, vm, sp)?, vm, sp)?
+}
+
+// token_int64 : integer_conversion -> Scanning.scanbuf -> int64
+pub fn Scanf.token_int64(conv: V, ib: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_int64_of_string(token_int_literal(conv, ib, vm, sp)?, vm, sp)?
+}
+
+// Scanning numbers.
+// Digits scanning functions suppose that one character has been checked and
+// is available, since they return at end of file with the currently found
+// token selected.
+//
+// Put it in another way, the digits scanning functions scan for a possibly
+// empty sequence of digits, (hence, a successful scanning from one of those
+// functions does not imply that the token is a well-formed number: to get a
+// true number, it is mandatory to check that at least one valid digit is
+// available before calling one of the digit scanning functions).
+// The decimal case is treated especially for optimization purposes.
+// scan_decimal_digit_star : int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_decimal_digit_star(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    loop (width: i64 = width) {
+        if width == 0 { return width } else {
+            let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+            if Scanf.Scanning.eof(ib, vm) { return width } else {
+                if c >= '0' && c <= '9' {
+                    let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+                    continue(width)
+                } else if c == '_' {
+                    let width: i64 = Scanf.Scanning.ignore_char(width, ib, vm)
+                    continue(width)
+                }
+                return width
+            }
+        }
+    }
+}
+
+// scan_decimal_digit_plus : int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_decimal_digit_plus(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if width == 0 { bad_token_length(lit(47802, "decimal digits"), vm, sp + 1)?.i() } else {
+        let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+        if c >= '0' && c <= '9' {
+            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+            return scan_decimal_digit_star(width, ib, vm, sp + 1)?
+        }
+        bad_input(vm.apply1(Printf.sprintf(lit(47850, "(11(\"character \", 1(11(\" is not a decimal digit\", 0))), \"..."), vm, sp + 1)?, V.int(c), sp + 1)?, vm, sp + 1)?.i()
+    }
+}
+
+// To scan numbers from other bases, we use a predicate argument to
+// scan digits.
+@overflow(wrap) pub fn Scanf.scan_digit_star_scan_digits(width: i64, ib: V, digitp: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    vm.root(sp + 1, digitp)
+    loop (width: i64 = width) {
+        if width == 0 { return width } else {
+            let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 2)?
+            if Scanf.Scanning.eof(ib, vm) { return width } else {
+                if vm.apply1(digitp, V.int(c), sp + 2)?.b() {
+                    let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 2)?
+                    continue(width)
+                }
+                if c == '_' {
+                    let width: i64 = Scanf.Scanning.ignore_char(width, ib, vm)
+                    continue(width)
+                }
+                return width
+            }
+        }
+    }
+}
+// scan_digit_star : (char -> bool) -> int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_digit_star(digitp: V, width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_digit_star_scan_digits(width, ib, digitp, vm, sp)?
+}
+
+// scan_digit_plus : string -> (char -> bool) -> int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_digit_plus(basis: V, digitp: V, width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, basis)
+    vm.root(sp + 1, digitp)
+    vm.root(sp + 2, ib)
+    // Ensure we have got enough width left,
+    // and read at least one digit.
+    if width == 0 { bad_token_length(lit(47856, "digits"), vm, sp + 3)?.i() } else {
+        let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 3)?
+        if vm.apply1(digitp, V.int(c), sp + 3)?.b() {
+            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 3)?
+            scan_digit_star(digitp, width, ib, vm, sp + 3)?
+        } else {
+            bad_input(vm.apply2(Printf.sprintf(lit(47912, "(11(\"character \", 1(11(\" is not a valid \", 2(0, 11(\" digi..."), vm, sp + 3)?, V.int(c), basis, sp + 3)?, vm, sp + 3)?.i()
+        }
+    }
+}
+
+// is_binary_digit : char -> bool
+pub fn Scanf.is_binary_digit(p: i64) -> bool {
+    if p == '0' || p == '1' { return true }
+    false
+}
+
+pub fn Scanf.scan_binary_int_init(vm: VM, sp: u64) {
+    vm.set_global(246, vm.partial(fun(47918, "Scanf.scan_digit_plus"), [lit(47922, "binary"), fun(47926, "Scanf.is_binary_digit")], sp))
+}
+@inline(always) pub fn Scanf.scan_binary_int(vm: VM) -> V { vm.global(246) }
+
+// is_octal_digit : char -> bool
+pub fn Scanf.is_octal_digit(p: i64) -> bool {
+    if p >= '0' && p <= '7' { return true }
+    false
+}
+
+pub fn Scanf.scan_octal_int_init(vm: VM, sp: u64) {
+    vm.set_global(247, vm.partial(fun(47918, "Scanf.scan_digit_plus"), [lit(47930, "octal"), fun(47934, "Scanf.is_octal_digit")], sp))
+}
+@inline(always) pub fn Scanf.scan_octal_int(vm: VM) -> V { vm.global(247) }
+
+// is_hexa_digit : char -> bool
+pub fn Scanf.is_hexa_digit(p: i64) -> bool {
+    if p >= '0' && p <= '9' || p >= 'A' && p <= 'F' || p >= 'a' && p <= 'f' { return true }
+    false
+}
+
+pub fn Scanf.scan_hexadecimal_int_init(vm: VM, sp: u64) {
+    vm.set_global(248, vm.partial(fun(47918, "Scanf.scan_digit_plus"), [lit(47938, "hexadecimal"), fun(47944, "Scanf.is_hexa_digit")], sp))
+}
+@inline(always) pub fn Scanf.scan_hexadecimal_int(vm: VM) -> V { vm.global(248) }
+
+// Scan a decimal integer.
+// scan_sign : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_sign(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    if c == '+' { return Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)? } else if c == '-' { return Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)? }
+    width
+}
+
+// scan_optionally_signed_decimal_int : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_optionally_signed_decimal_int(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let width: i64 = scan_sign(width, ib, vm, sp + 1)?
+    scan_decimal_digit_plus(width, ib, vm, sp + 1)?
+}
+
+// Scan an unsigned integer that could be given in any (common) basis.
+// If digits are prefixed by one of 0x, 0X, 0o, or 0b, the number is
+// assumed to be written respectively in hexadecimal, hexadecimal,
+// octal, or binary.
+// scan_unsigned_int : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_unsigned_int(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    if c == '0' {
+        let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+        if width == 0 { return width } else {
+            let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+            if Scanf.Scanning.eof(ib, vm) { return width } else {
+                match c {
+                    'x' | 'X' => {
+                        return vm.apply2(scan_hexadecimal_int(vm), V.int(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?), ib, sp + 1)?.i()
+                    }
+                    'o' => {
+                        return vm.apply2(scan_octal_int(vm), V.int(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?), ib, sp + 1)?.i()
+                    }
+                    'b' => {
+                        return vm.apply2(scan_binary_int(vm), V.int(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?), ib, sp + 1)?.i()
+                    }
+                    _ => {}
+                }
+                return scan_decimal_digit_star(width, ib, vm, sp + 1)?
+            }
+        }
+    }
+    scan_decimal_digit_plus(width, ib, vm, sp + 1)?
+}
+
+// scan_optionally_signed_int : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_optionally_signed_int(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let width: i64 = scan_sign(width, ib, vm, sp + 1)?
+    scan_unsigned_int(width, ib, vm, sp + 1)?
+}
+
+// scan_int_conversion : integer_conversion -> int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_int_conversion(conv: V, width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    match conv.v {
+        Scanf.B_conversion => { vm.apply2(scan_binary_int(vm), V.int(width), ib, sp)?.i() }
+        Scanf.D_conversion => { scan_optionally_signed_decimal_int(width, ib, vm, sp)? }
+        Scanf.I_conversion => { scan_optionally_signed_int(width, ib, vm, sp)? }
+        Scanf.O_conversion => { vm.apply2(scan_octal_int(vm), V.int(width), ib, sp)?.i() }
+        Scanf.U_conversion => { scan_decimal_digit_plus(width, ib, vm, sp)? }
+        _ => { vm.apply2(scan_hexadecimal_int(vm), V.int(width), ib, sp)?.i() } // Scanf.X_conversion
+    }
+}
+
+// Scanning floating point numbers.
+// Fractional part is optional and can be reduced to 0 digits.
+// scan_fractional_part : int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_fractional_part(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if width == 0 { width } else {
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+        if Scanf.Scanning.eof(ib, vm) { width } else {
+            if c >= '0' && c <= '9' {
+                return scan_decimal_digit_star(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?, ib, vm, sp + 1)?
+            }
+            width
+        }
+    }
+}
+
+// Exp part is optional and can be reduced to 0 digits.
+// scan_exponent_part : int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_exponent_part(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if width == 0 { width } else {
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+        if Scanf.Scanning.eof(ib, vm) { width } else {
+            if c == 'E' || c == 'e' {
+                return scan_optionally_signed_decimal_int(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?, ib, vm, sp + 1)?
+            }
+            width
+        }
+    }
+}
+
+// Scan the integer part of a floating point number, (not using the
+// OCaml lexical convention since the integer part can be empty):
+// an optional sign, followed by a possibly empty sequence of decimal
+// digits (e.g. -.1).
+// scan_integer_part : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_integer_part(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let width: i64 = scan_sign(width, ib, vm, sp + 1)?
+    scan_decimal_digit_star(width, ib, vm, sp + 1)?
+}
+
+// For the time being we have (as found in scanf.mli):
+// the field width is composed of an optional integer literal
+// indicating the maximal width of the token to read.
+// Unfortunately, the type-checker let the user write an optional precision,
+// since this is valid for printf format strings.
+//
+// Thus, the next step for Scanf is to support a full width and precision
+// indication, more or less similar to the one for printf, possibly extended
+// to the specification of a [max, min] range for the width of the token read
+// for strings. Something like the following spec for scanf.mli:
+//
+// The optional [width] is an integer indicating the maximal
+// width of the token read. For instance, [%6d] reads an integer,
+// having at most 6 characters.
+//
+// The optional [precision] is a dot [.] followed by an integer:
+//
+// - in the floating point number conversions ([%f], [%e], [%g], [%F], [%E],
+// and [%F] conversions, the [precision] indicates the maximum number of
+// digits that may follow the decimal point. For instance, [%.4f] reads a
+// [float] with at most 4 fractional digits,
+//
+// - in the string conversions ([%s], [%S], [%\[ range \]]), and in the
+// integer number conversions ([%i], [%d], [%u], [%x], [%o], and their
+// [int32], [int64], and [native_int] correspondent), the [precision]
+// indicates the required minimum width of the token read,
+//
+// - on all other conversions, the width and precision specify the [max, min]
+// range for the width of the token read.
+// scan_float : int -> int -> Scanning.scanbuf -> int * int
+@overflow(wrap) pub fn Scanf.scan_float(width: i64, precision: i64, ib: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let width: i64 = scan_integer_part(width, ib, vm, sp + 1)?
+    if width == 0 { vm.tuple2(V.int(width), V.int(precision), sp + 1) } else {
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+        if Scanf.Scanning.eof(ib, vm) { vm.tuple2(V.int(width), V.int(precision), sp + 1) } else {
+            if c == '.' {
+                let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+                let precision: i64 = Int.min(width, precision)
+                let width: i64 = i63(width - (precision - scan_fractional_part(precision, ib, vm, sp + 1)?))
+                return vm.tuple2(V.int(scan_exponent_part(width, ib, vm, sp + 1)?), V.int(precision), sp + 1)
+            }
+            vm.tuple2(V.int(scan_exponent_part(width, ib, vm, sp + 1)?), V.int(precision), sp + 1)
+        }
+    }
+}
+
+pub fn Scanf.check_case_insensitive_string_lowercase(c: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    if c >= 'A' && c <= 'Z' { return Stdlib.char_of_int(i63(c - 'A' + 'a'), vm, sp)? }
+    c
+}
+// check_case_insensitive_string : int -> Scanning.scanbuf -> (unit -> unit) -> string -> int
+@overflow(wrap) pub fn Scanf.check_case_insensitive_string(width: i64, ib: V, error: V, str_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    vm.root(sp + 1, error)
+    vm.root(sp + 2, str_)
+    let len: i64 = vm.len(str_)
+    let width: i64 = width
+    for i in 0..=len - 1 {
+        {
+            let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 3)?
+            let t1: i64 = check_case_insensitive_string_lowercase(vm.char_at(str_, i)?, vm, sp + 3)?
+            if check_case_insensitive_string_lowercase(c, vm, sp + 3)? != t1 { let _ = vm.apply1(error, V.int(0), sp + 3)? }
+            if width == 0 { let _ = vm.apply1(error, V.int(0), sp + 3)? }
+            width = Scanf.Scanning.store_char(width, ib, c, vm, sp + 3)?
+        }
+    }
+    width
+}
+
+// scan_hex_float : int -> int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_hex_float(width: i64, precision: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+    let width: i64 = scan_sign(width, ib, vm, sp + 1)?
+    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+    let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+    match c {
+        '0' => {
+            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+            let width: i64 = check_case_insensitive_string(width, ib, fun(47948, "Scanf.bad_hex_float"), lit(47952, "x"), vm, sp + 1)?
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { return width } else {
+                let width: i64 = {
+                    let x: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                    loop {
+                        if x == '.' || x == 'P' || x == 'p' { break width }
+                        break vm.apply2(scan_hexadecimal_int(vm), V.int(width), ib, sp + 1)?.i()
+                    }
+                }
+                if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { return width } else {
+                    let width: i64 = {
+                        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                        loop {
+                            if c == '.' {
+                                let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+                                if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { break width } else {
+                                    let x: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                                    if x == 'P' || x == 'p' { break width }
+                                    let precision: i64 = Int.min(width, precision)
+                                    break i63(width - (precision - vm.apply2(scan_hexadecimal_int(vm), V.int(precision), ib, sp + 1)?.i()))
+                                }
+                            }
+                            break width
+                        }
+                    }
+                    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { return width } else {
+                        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                        if c == 'P' || c == 'p' {
+                            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+                            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+                            return scan_optionally_signed_decimal_int(width, ib, vm, sp + 1)?
+                        }
+                        return width
+                    }
+                }
+            }
+        }
+        'n' | 'N' => {
+            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+            return check_case_insensitive_string(width, ib, fun(47948, "Scanf.bad_hex_float"), lit(47956, "an"), vm, sp + 1)?
+        }
+        'i' | 'I' => {
+            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+            return check_case_insensitive_string(width, ib, fun(47948, "Scanf.bad_hex_float"), lit(47960, "nfinity"), vm, sp + 1)?
+        }
+        _ => {}
+    }
+    bad_hex_float(vm, sp + 1)?.i()
+}
+
+// scan_caml_float_rest : int -> int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_caml_float_rest(width: i64, precision: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+    let width: i64 = scan_decimal_digit_star(width, ib, vm, sp + 1)?
+    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+    let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+    if c == '.' {
+        let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+        // The effective width available for scanning the fractional part is
+        // the minimum of declared precision and width left.
+        let precision: i64 = Int.min(width, precision)
+        // After scanning the fractional part with [precision] provisional width,
+        // [width_precision] is left.
+        let width_precision: i64 = scan_fractional_part(precision, ib, vm, sp + 1)?
+        // Hence, scanning the fractional part took exactly
+        // [precision - width_precision] chars.
+        let frac_width: i64 = i63(precision - width_precision)
+        // And new provisional width is [width - width_precision.
+        let width: i64 = i63(width - frac_width)
+        return scan_exponent_part(width, ib, vm, sp + 1)?
+    } else if c == 'E' || c == 'e' { return scan_exponent_part(width, ib, vm, sp + 1)? }
+    bad_float(vm, sp + 1)?.i()
+}
+
+// scan_caml_float : int -> int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_caml_float(width: i64, precision: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+    let width: i64 = scan_sign(width, ib, vm, sp + 1)?
+    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+    let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+    if c == '0' {
+        let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+        if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+        if c == 'X' || c == 'x' {
+            let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+            let width: i64 = vm.apply2(scan_hexadecimal_int(vm), V.int(width), ib, sp + 1)?.i()
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+            let width: i64 = {
+                let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                loop {
+                    if c == '.' {
+                        let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+                        if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { break width } else {
+                            let x: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                            if x == 'P' || x == 'p' { break width }
+                            let precision: i64 = Int.min(width, precision)
+                            break i63(width - (precision - vm.apply2(scan_hexadecimal_int(vm), V.int(precision), ib, sp + 1)?.i()))
+                        }
+                    } else if c == 'P' || c == 'p' { break width }
+                    break bad_float(vm, sp + 1)?.i()
+                }
+            }
+            if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { return width } else {
+                let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+                if c == 'P' || c == 'p' {
+                    let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+                    if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_hex_float(vm, sp + 1)? }
+                    return scan_optionally_signed_decimal_int(width, ib, vm, sp + 1)?
+                }
+                return width
+            }
+        }
+        return scan_caml_float_rest(width, precision, ib, vm, sp + 1)?
+    } else if c >= '1' && c <= '9' {
+        let width: i64 = Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?
+        if width == 0 || Scanf.Scanning.end_of_input(ib, vm, sp + 1)? { let _ = bad_float(vm, sp + 1)? }
+        return scan_caml_float_rest(width, precision, ib, vm, sp + 1)?
+    }
+    // Special case of nan and infinity:
+    // | 'i' ->
+    // | 'n' ->
+    bad_float(vm, sp + 1)?.i()
+}
+
+// Scan a regular string:
+// stops when encountering a space, if no scanning indication has been given;
+// otherwise, stops when encountering the characters in the scanning
+// indication [stp].
+// It also stops at end of file or when the maximum number of characters has
+// been read.
+@overflow(wrap) pub fn Scanf.scan_string_loop_(width: i64, stp: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, stp)
+    vm.root(sp + 1, ib)
+    loop (width: i64 = width) {
+        if width == 0 { return width } else {
+            let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 2)?
+            if Scanf.Scanning.eof(ib, vm) { return width } else {
+                if stp != NONE {
+                    let c_: i64 = vm.f(stp, 0).i()
+                    if c == c_ { return Scanf.Scanning.skip_char(V.int(width), ib, vm).i() }
+                    continue(Scanf.Scanning.store_char(width, ib, c, vm, sp + 2)?)
+                } else {
+                    if c == '\t' || c == '\n' || c == '\r' || c == ' ' { return width }
+                    continue(Scanf.Scanning.store_char(width, ib, c, vm, sp + 2)?)
+                }
+            }
+        }
+    }
+}
+// scan_string : char option -> int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_string(stp: V, width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_string_loop_(width, stp, ib, vm, sp)?
+}
+
+// Scan a char: peek strictly one character in the input, whatsoever.
+// scan_char : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_char(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    // The case width = 0 could not happen here, since it is tested before
+    //  calling scan_char, in the main scanning function.
+    // if width = 0 then bad_token_length "a character" else
+    Scanf.Scanning.store_char(width, ib, Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?, vm, sp + 1)?
+}
+
+// char_for_backslash : char -> char
+pub fn Scanf.char_for_backslash(c: i64) -> i64 {
+    match c {
+        'n' => { return '\n' }
+        'r' => { return '\r' }
+        'b' => { return 8 }
+        't' => { return '\t' }
+        _ => {}
+    }
+    c
+}
+
+// The integer value corresponding to the facial value of a valid
+// decimal digit character.
+// decimal_value_of_char : char -> int
+@overflow(wrap) pub fn Scanf.decimal_value_of_char(c: i64) -> i64 {
+    i63(c - '0')
+}
+
+// char_for_decimal_code : char -> char -> char -> char
+@overflow(wrap) pub fn Scanf.char_for_decimal_code(c0: i64, c1: i64, c2: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let c: i64 = i63(100 * decimal_value_of_char(c0) + 10 * decimal_value_of_char(c1) + decimal_value_of_char(c2))
+    if c < 0 || c > 255 {
+        bad_input(vm.apply3(Printf.sprintf(lit(48006, "(11(\"bad character decimal encoding \\\\\", (((0)))), \"bad c..."), vm, sp)?, V.int(c0), V.int(c1), V.int(c2), sp)?, vm, sp)?.i()
+    } else { Stdlib.char_of_int(c, vm, sp)? }
+}
+
+// The integer value corresponding to the facial value of a valid
+// hexadecimal digit character.
+// hexadecimal_value_of_char : char -> int
+pub fn Scanf.hexadecimal_value_of_char(c: i64) -> i64 {
+    let d: i64 = c
+    // Could also be:
+    // if d <= int_of_char '9' then d - int_of_char '0' else
+    // if d <= int_of_char 'F' then 10 + d - int_of_char 'A' else
+    // if d <= int_of_char 'f' then 10 + d - int_of_char 'a' else assert false
+    if d >= 'a' { i63(d - 87) } else if d >= 'A' {
+        // 10 + int_of_char c - int_of_char 'a'
+        i63(d - 55)
+    } else {
+        // 10 + int_of_char c - int_of_char 'A'
+        i63(d - '0')
+    }
+}
+
+// char_for_hexadecimal_code : char -> char -> char
+@overflow(wrap) pub fn Scanf.char_for_hexadecimal_code(c1: i64, c2: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let c: i64 = i63(16 * hexadecimal_value_of_char(c1) + hexadecimal_value_of_char(c2))
+    if c < 0 || c > 255 {
+        bad_input(vm.apply2(Printf.sprintf(lit(48044, "(11(\"bad character hexadecimal encoding \\\\\", ((0))), \"bad..."), vm, sp)?, V.int(c1), V.int(c2), sp)?, vm, sp)?.i()
+    } else { Stdlib.char_of_int(c, vm, sp)? }
+}
+
+// Called in particular when encountering '\\' as starter of a char.
+// Stops before the corresponding '\''.
+// check_next_char : string -> int -> Scanning.scanbuf -> char
+@overflow(wrap) pub fn Scanf.check_next_char(message: V, width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, message)
+    vm.root(sp + 1, ib)
+    if width == 0 { bad_token_length(message, vm, sp + 2)?.i() } else {
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 2)?
+        if Scanf.Scanning.eof(ib, vm) { bad_end_of_input(message, vm, sp + 2)?.i() } else { c }
+    }
+}
+
+pub fn Scanf.check_next_char_for_char_init(vm: VM, sp: u64) {
+    vm.set_global(249, vm.partial(fun(48050, "Scanf.check_next_char"), [lit(48054, "a Char")], sp))
+}
+@inline(always) pub fn Scanf.check_next_char_for_char(vm: VM) -> V { vm.global(249) }
+
+pub fn Scanf.check_next_char_for_string_init(vm: VM, sp: u64) {
+    vm.set_global(250, vm.partial(fun(48050, "Scanf.check_next_char"), [lit(48058, "a String")], sp))
+}
+@inline(always) pub fn Scanf.check_next_char_for_string(vm: VM) -> V { vm.global(250) }
+
+pub fn Scanf.scan_backslash_char_get_digit(ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let c: i64 = Scanf.Scanning.next_char(ib, vm, sp)?
+    if c >= '0' && c <= '9' { return c }
+    bad_input_escape(c, vm, sp)?.i()
+}
+pub fn Scanf.scan_backslash_char_get_digit2(ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let c: i64 = Scanf.Scanning.next_char(ib, vm, sp)?
+    if c >= '0' && c <= '9' || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f' { return c }
+    bad_input_escape(c, vm, sp)?.i()
+}
+// scan_backslash_char : int -> Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_backslash_char(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c = vm.apply2(check_next_char_for_char(vm), V.int(width), ib, sp + 1)?
+    let c: i64 = c.i()
+    if c == '"' || c == '\'' || c == '\\' || c == 'b' || c == 'n' || c == 'r' || c == 't' { return Scanf.Scanning.store_char(width, ib, char_for_backslash(c), vm, sp + 1)? } else if c >= '0' && c <= '9' {
+        let c0: i64 = c
+        let c1: i64 = scan_backslash_char_get_digit(ib, vm, sp + 1)?
+        let c2: i64 = scan_backslash_char_get_digit(ib, vm, sp + 1)?
+        return Scanf.Scanning.store_char(i63(width - 2), ib, char_for_decimal_code(c0, c1, c2, vm, sp + 1)?, vm, sp + 1)?
+    } else if c == 'x' {
+        let c1: i64 = scan_backslash_char_get_digit2(ib, vm, sp + 1)?
+        let c2: i64 = scan_backslash_char_get_digit2(ib, vm, sp + 1)?
+        return Scanf.Scanning.store_char(i63(width - 2), ib, char_for_hexadecimal_code(c1, c2, vm, sp + 1)?, vm, sp + 1)?
+    }
+    bad_input_escape(c, vm, sp + 1)?.i()
+}
+
+// Scan a character (an OCaml token).
+@overflow(wrap) pub fn Scanf.scan_caml_char_find_start(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    if c == '\'' { return scan_caml_char_find_char(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)? }
+    character_mismatch('\'', c, vm, sp + 1)?.i()
+}
+@overflow(wrap) pub fn Scanf.scan_caml_char_find_char(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c = vm.apply2(check_next_char_for_char(vm), V.int(width), ib, sp + 1)?
+    let c: i64 = c.i()
+    if c == '\\' {
+        return scan_caml_char_find_stop(scan_backslash_char(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)?, ib, vm, sp + 1)?
+    }
+    scan_caml_char_find_stop(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?, ib, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.scan_caml_char_find_stop(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c = vm.apply2(check_next_char_for_char(vm), V.int(width), ib, sp + 1)?
+    let c: i64 = c.i()
+    if c == '\'' { return Scanf.Scanning.ignore_char(width, ib, vm) }
+    character_mismatch('\'', c, vm, sp + 1)?.i()
+}
+// scan_caml_char : int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_caml_char(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_caml_char_find_start(width, ib, vm, sp)?
+}
+
+// Scan a delimited string (an OCaml token).
+@overflow(wrap) pub fn Scanf.scan_caml_string_find_start(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    if c == '"' { return scan_caml_string_find_stop(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)? }
+    character_mismatch('"', c, vm, sp + 1)?.i()
+}
+@overflow(wrap) pub fn Scanf.scan_caml_string_find_stop(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    loop (width: i64 = width) {
+        let c = vm.apply2(check_next_char_for_string(vm), V.int(width), ib, sp + 1)?
+        let c: i64 = c.i()
+        if c == '"' { return Scanf.Scanning.ignore_char(width, ib, vm) } else if c == '\\' { return scan_caml_string_scan_backslash(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)? }
+        continue(Scanf.Scanning.store_char(width, ib, c, vm, sp + 1)?)
+    }
+}
+@overflow(wrap) pub fn Scanf.scan_caml_string_scan_backslash(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let x = vm.apply2(check_next_char_for_string(vm), V.int(width), ib, sp + 1)?
+    let x: i64 = x.i()
+    if x == '\r' { return scan_caml_string_skip_newline(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)? } else if x == '\n' { return scan_caml_string_skip_spaces(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)? }
+    scan_caml_string_find_stop(scan_backslash_char(width, ib, vm, sp + 1)?, ib, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.scan_caml_string_skip_newline(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let x = vm.apply2(check_next_char_for_string(vm), V.int(width), ib, sp + 1)?
+    let x: i64 = x.i()
+    if x == '\n' { return scan_caml_string_skip_spaces(Scanf.Scanning.ignore_char(width, ib, vm), ib, vm, sp + 1)? }
+    scan_caml_string_find_stop(Scanf.Scanning.store_char(width, ib, '\r', vm, sp + 1)?, ib, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.scan_caml_string_skip_spaces(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    loop (width: i64 = width) {
+        let x = vm.apply2(check_next_char_for_string(vm), V.int(width), ib, sp + 1)?
+        let x: i64 = x.i()
+        if x == ' ' { continue(Scanf.Scanning.ignore_char(width, ib, vm)) }
+        return scan_caml_string_find_stop(width, ib, vm, sp + 1)?
+    }
+}
+// scan_caml_string : int -> Scanning.scanbuf -> int
+pub fn Scanf.scan_caml_string(width: i64, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_caml_string_find_start(width, ib, vm, sp)?
+}
+
+// Scan a boolean (an OCaml token).
+// scan_bool : Scanning.scanbuf -> int
+@overflow(wrap) pub fn Scanf.scan_bool(ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 1)?
+    let m: i64 = loop {
+        if c == 't' { break 4 } else if c == 'f' { break 5 }
+        break bad_input(vm.apply1(Printf.sprintf(lit(48106, "(11(\"the character \", 1(11(\" cannot start a boolean\", 0))..."), vm, sp + 1)?, V.int(c), sp + 1)?, vm, sp + 1)?.i()
+    }
+    scan_string(NONE, m, ib, vm, sp + 1)?
+}
+
+// Scan a string containing elements in char_set and terminated by scan_indic
+// if provided.
+@overflow(wrap) pub fn Scanf.scan_chars_in_char_set_scan_chars(i: i64, stp: i64, char_set: V, ib: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, char_set)
+    vm.root(sp + 1, ib)
+    loop (i: i64 = i) {
+        let c: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 2)?
+        if i > 0 && (!Scanf.Scanning.eof(ib, vm) && (CamlinternalFormat.is_in_char_set(char_set, c, vm)? && c != stp)) {
+            let _ = Scanf.Scanning.store_char(Stdlib.max_int(vm).i(), ib, c, vm, sp + 2)?
+            continue(i63(i - 1))
+        } else { return }
+    }
+}
+// scan_chars_in_char_set : CamlinternalFormatBasics.char_set -> char option -> int -> Scanning.scanbuf -> unit
+pub fn Scanf.scan_chars_in_char_set(char_set: V, scan_indic: V, width: i64, ib: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    if scan_indic == NONE { scan_chars_in_char_set_scan_chars(width, -1, char_set, ib, vm, sp + 1)? } else {
+        let c: i64 = vm.f(scan_indic, 0).i()
+        scan_chars_in_char_set_scan_chars(width, c, char_set, ib, vm, sp + 1)?
+        if !Scanf.Scanning.eof(ib, vm) {
+            let ci: i64 = Scanf.Scanning.peek_char(ib, vm, sp + 1)?
+            if c == ci { Scanf.Scanning.invalidate_current_char(ib, vm) } else { let _ = character_mismatch(c, ci, vm, sp + 1)? }
+        }
+    }
+}
+
+// The global error report function for [Scanf].
+// scanf_bad_input : Scanning.scanbuf -> exn -> 'a
+pub fn Scanf.scanf_bad_input(ib: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.f(x, 0) == Scan_failure || vm.f(x, 0) == Failure {
+        let s = vm.f(x, 1).keep(vm, sp)
+        let i: i64 = Scanf.Scanning.char_count(ib, vm)
+        bad_input(vm.apply2(Printf.sprintf(lit(48168, "(11(\"scanf: bad input at char number \", 4(3, 0, 0, 11(\": ..."), vm, sp + 1)?, V.int(i), s, sp + 1)?, vm, sp + 1)?
+    } else { fail raise(x) }
+}
+
+// Get the content of a counter from an input buffer.
+// get_counter : Scanning.scanbuf -> CamlinternalFormatBasics.counter -> int
+pub fn Scanf.get_counter(ib: V, counter: V, vm: VM) -> i64 {
+    match counter.v {
+        CamlinternalFormatBasics.Line_counter => { Scanf.Scanning.line_count(ib, vm) }
+        CamlinternalFormatBasics.Char_counter => { Scanf.Scanning.char_count(ib, vm) }
+        _ => { Scanf.Scanning.token_count(ib, vm) } // CamlinternalFormatBasics.Token_counter
+    }
+}
+
+// Compute the width of a padding option (see "%42{" and "%123(").
+// width_of_pad_opt : int option -> int
+pub fn Scanf.width_of_pad_opt(pad_opt: V, vm: VM) -> i64 {
+    if pad_opt == NONE { Stdlib.max_int(vm).i() } else {
+        let width: i64 = vm.f(pad_opt, 0).i()
+        width
+    }
+}
+
+// stopper_of_formatting_lit : CamlinternalFormatBasics.formatting_lit -> char * string
+pub fn Scanf.stopper_of_formatting_lit(fmting: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if fmting == V.con(CamlinternalFormatBasics.Escaped_percent) { lit(48178, "(37, \"\")") } else {
+        let str_ = CamlinternalFormat.string_of_formatting_lit(fmting, vm, sp)?
+        let stp: i64 = vm.char_at(str_, 1)?
+        let sub_str = String.sub(str_, 2, vm.len(str_) - 2, vm, sp)?
+        vm.tuple2(V.int(stp), sub_str, sp)
+    }
+}
+
+// ****************************************************************************
+// Reader management
+// A call to take_format_readers on a format is evaluated into functions
+// taking readers as arguments and aggregate them into an heterogeneous list
+// When all readers are taken, finally pass the list of the readers to the
+// continuation k.
+@overflow(wrap) pub fn Scanf.take_format_readers_fun_new_k(readers_rest: V, k: V, reader: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.apply1(k, vm.new2(CamlinternalFormat.Cons, reader, readers_rest, sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.take_format_readers_fun(reader: V, k: V, fmt_rest: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt_rest)
+    let new_k = vm.closure(154881, "take_format_readers_fun_new_k", [k, reader], sp + 1)
+    take_format_readers(new_k, fmt_rest, vm, sp + 1)?
+}
+// take_format_readers : 'a 'c 'd 'e 'f. (('d, 'e) CamlinternalFormat.heter_list -> 'e) -> ('a, Scanning.in_channel, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> 'd
+pub fn Scanf.take_format_readers(k: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    loop (fmt: V = fmt) {
+        match vm.con(fmt) {
+            CamlinternalFormatBasics.Reader => {
+                let fmt_rest = vm.f(fmt, 0)
+                return vm.closure(154625, "take_format_readers_fun", [k, fmt_rest], sp + 1)
+            }
+            CamlinternalFormatBasics.Char => {
+                let rest = vm.f(fmt, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Caml_char => {
+                let rest = vm.f(fmt, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.String => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Caml_string => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Int => {
+                let rest = vm.f(fmt, 3)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Int32 => {
+                let rest = vm.f(fmt, 3)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Nativeint => {
+                let rest = vm.f(fmt, 3)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Int64 => {
+                let rest = vm.f(fmt, 3)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Float => {
+                let rest = vm.f(fmt, 3)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Bool => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Alpha => {
+                let rest = vm.f(fmt, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Theta => {
+                let rest = vm.f(fmt, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Flush => {
+                let rest = vm.f(fmt, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.String_literal => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Char_literal => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Custom => {
+                let rest = vm.f(fmt, 2)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Scan_char_set => {
+                let rest = vm.f(fmt, 2)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Scan_get_counter => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Scan_next_char => {
+                let rest = vm.f(fmt, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Formatting_lit => {
+                let rest = vm.f(fmt, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Formatting_gen => {
+                let x = vm.f(fmt, 0)
+                if vm.con(x) == CamlinternalFormatBasics.Open_tag {
+                    let rest = vm.f(fmt, 1)
+                    let fmt = vm.f(vm.f(x, 0), 0)
+                    continue(CamlinternalFormatBasics.concat_fmt(fmt, rest, vm, sp + 1))
+                } else {
+                    let rest = vm.f(fmt, 1)
+                    let fmt = vm.f(vm.f(x, 0), 0)
+                    continue(CamlinternalFormatBasics.concat_fmt(fmt, rest, vm, sp + 1))
+                }
+            }
+            CamlinternalFormatBasics.Format_arg => {
+                let rest = vm.f(fmt, 2)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Format_subst => {
+                let fmtty = vm.f(fmt, 1)
+                let rest = vm.f(fmt, 2).keep(vm, sp + 1)
+                return take_fmtty_format_readers(k, CamlinternalFormatBasics.erase_rel(CamlinternalFormat.symm(fmtty, vm, sp + 2), vm, sp + 2), rest, vm, sp + 2)?
+            }
+            CamlinternalFormatBasics.Ignored_param => {
+                let ign = vm.f(fmt, 0)
+                let rest = vm.f(fmt, 1)
+                return take_ignored_format_readers(k, ign, rest, vm, sp + 1)?
+            }
+            _ => { return vm.apply1(k, V.con(CamlinternalFormat.Nil), sp + 1)? } // CamlinternalFormatBasics.End_of_format
+        }
+    }
+}
+
+// Take readers associated to an fmtty coming from a Format_subst "%(...%)".
+@overflow(wrap) pub fn Scanf.take_fmtty_format_readers_fun_new_k(readers_rest: V, k: V, reader: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.apply1(k, vm.new2(CamlinternalFormat.Cons, reader, readers_rest, sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.take_fmtty_format_readers_fun(reader: V, k: V, fmt: V, fmt_rest: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    vm.root(sp + 1, fmt_rest)
+    let new_k = vm.closure(155393, "take_fmtty_format_readers_fun_new_k", [k, reader], sp + 2)
+    take_fmtty_format_readers(new_k, fmt_rest, fmt, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Scanf.take_fmtty_format_readers_fun2_new_k(readers_rest: V, k: V, reader: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.apply1(k, vm.new2(CamlinternalFormat.Cons, reader, readers_rest, sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.take_fmtty_format_readers_fun2(reader: V, k: V, fmt: V, fmt_rest: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    vm.root(sp + 1, fmt_rest)
+    let new_k = vm.closure(155905, "take_fmtty_format_readers_fun2_new_k", [k, reader], sp + 2)
+    take_fmtty_format_readers(new_k, fmt_rest, fmt, vm, sp + 2)?
+}
+// take_fmtty_format_readers : 'x 'y 'a 'c 'd 'e 'f. (('d, 'e) CamlinternalFormat.heter_list -> 'e) -> ('a, Scanning.in_channel, 'c, 'd, 'x, 'y) CamlinternalFormatBasics.fmtty -> ('y, Scanning.in_channel, 'c, 'x, 'e, 'f) CamlinternalFormatBasics.fmt -> 'd
+@overflow(wrap) pub fn Scanf.take_fmtty_format_readers(k: V, fmtty: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.root(sp + 1, fmt)
+    loop (fmtty: V = fmtty) {
+        match vm.con(fmtty) {
+            CamlinternalFormatBasics.Reader_ty => {
+                let fmt_rest = vm.f(fmtty, 0)
+                return vm.closure(155137, "take_fmtty_format_readers_fun", [k, fmt, fmt_rest], sp + 2)
+            }
+            CamlinternalFormatBasics.Ignored_reader_ty => {
+                let fmt_rest = vm.f(fmtty, 0)
+                return vm.closure(155649, "take_fmtty_format_readers_fun2", [k, fmt, fmt_rest], sp + 2)
+            }
+            CamlinternalFormatBasics.Char_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.String_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Int_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Int32_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Nativeint_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Int64_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Float_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Bool_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Alpha_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Theta_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Any_ty => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Format_arg_ty => {
+                let rest = vm.f(fmtty, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.End_of_fmtty => { return take_format_readers(k, fmt, vm, sp + 2)? }
+            _ => {
+                let ty1 = vm.f(fmtty, 0)
+                let ty2 = vm.f(fmtty, 1).keep(vm, sp + 2)
+                let rest = vm.f(fmtty, 2).keep(vm, sp + 3)
+                let ty = CamlinternalFormat.trans(CamlinternalFormat.symm(ty1, vm, sp + 4), ty2, vm, sp + 4)?
+                continue(CamlinternalFormatBasics.concat_fmtty(ty, rest, vm, sp + 4))
+            } // CamlinternalFormatBasics.Format_subst_ty
+        }
+    }
+}
+
+// Take readers associated to an ignored parameter.
+@overflow(wrap) pub fn Scanf.take_ignored_format_readers_fun_new_k(readers_rest: V, k: V, reader: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.apply1(k, vm.new2(CamlinternalFormat.Cons, reader, readers_rest, sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Scanf.take_ignored_format_readers_fun(reader: V, k: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    let new_k = vm.closure(156417, "take_ignored_format_readers_fun_new_k", [k, reader], sp + 1)
+    take_format_readers(new_k, fmt, vm, sp + 1)?
+}
+// take_ignored_format_readers : 'x 'y 'a 'c 'd 'e 'f. (('d, 'e) CamlinternalFormat.heter_list -> 'e) -> ('a, Scanning.in_channel, 'c, 'd, 'x, 'y) CamlinternalFormatBasics.ignored -> ('y, Scanning.in_channel, 'c, 'x, 'e, 'f) CamlinternalFormatBasics.fmt -> 'd
+pub fn Scanf.take_ignored_format_readers(k: V, ign: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(ign) {
+        CamlinternalFormatBasics.Ignored_reader => { vm.closure(156161, "take_ignored_format_readers_fun", [k, fmt], sp) }
+        CamlinternalFormatBasics.Ignored_char => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_caml_char => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_string => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_caml_string => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_int => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_int32 => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_nativeint => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_int64 => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_float => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_bool => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_format_arg => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_format_subst => {
+            let fmtty = vm.f(ign, 1)
+            take_fmtty_format_readers(k, fmtty, fmt, vm, sp)?
+        }
+        CamlinternalFormatBasics.Ignored_scan_char_set => { take_format_readers(k, fmt, vm, sp)? }
+        CamlinternalFormatBasics.Ignored_scan_get_counter => { take_format_readers(k, fmt, vm, sp)? }
+        _ => { take_format_readers(k, fmt, vm, sp)? } // CamlinternalFormatBasics.Ignored_scan_next_char
+    }
+}
+
+// ****************************************************************************
+// Generic scanning
+// Make a generic scanning function.
+// Scan a stream according to a format and readers obtained by
+// take_format_readers, and aggregate scanned values into an
+// heterogeneous list.
+// Return the heterogeneous list of scanned values.
+@overflow(wrap) pub fn Scanf.make_scanf_scan(width: i64, p: V, ib: V, stp: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    scan_string(vm.some(V.int(stp), sp + 1), width, ib, vm, sp + 1)?
+}
+pub fn Scanf.make_scanf_scan2(width: i64, p: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_string(lit(48184, "(123)"), width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan3(width: i64, p: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_string(lit(48188, "(91)"), width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan4(width: i64, p: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_string(NONE, width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan5(width: i64, p: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_caml_string(width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan6(width: i64, p: V, ib: V, c: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_int_conversion(c, width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan7(width: i64, p: V, ib: V, c: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_int_conversion(c, width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan8(width: i64, p: V, ib: V, c: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_int_conversion(c, width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan9(width: i64, p: V, ib: V, c: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_int_conversion(c, width, ib, vm, sp)?
+}
+pub fn Scanf.make_scanf_scan10(p: V, p1: V, ib: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    scan_bool(ib, vm, sp)?
+}
+// make_scanf : 'a 'c 'd 'e 'f. Scanning.in_channel -> ('a, Scanning.in_channel, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> ('d, 'e) CamlinternalFormat.heter_list -> ('a, 'f) CamlinternalFormat.heter_list
+@overflow(wrap) pub fn Scanf.make_scanf(ib: V, fmt: V, readers: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    vm.root(sp + 1, readers)
+    loop (fmt: V = fmt) {
+        match vm.con(fmt) {
+            CamlinternalFormatBasics.Char => {
+                let rest = vm.f(fmt, 0).keep(vm, sp + 2)
+                let _ = scan_char(0, ib, vm, sp + 3)?
+                let c: i64 = token_char(ib, vm, sp + 3)?
+                return vm.new2(CamlinternalFormat.Cons, V.int(c), make_scanf(ib, rest, readers, vm, sp + 3)?, sp + 3)
+            }
+            CamlinternalFormatBasics.Caml_char => {
+                let rest = vm.f(fmt, 0).keep(vm, sp + 2)
+                let _ = scan_caml_char(0, ib, vm, sp + 3)?
+                let c: i64 = token_char(ib, vm, sp + 3)?
+                return vm.new2(CamlinternalFormat.Cons, V.int(c), make_scanf(ib, rest, readers, vm, sp + 3)?, sp + 3)
+            }
+            CamlinternalFormatBasics.String => {
+                let rest = vm.f(fmt, 1)
+                if vm.con(rest) == CamlinternalFormatBasics.Formatting_lit {
+                    let pad = vm.f(fmt, 0).keep(vm, sp + 2)
+                    let fmting_lit = vm.f(rest, 0)
+                    let rest = vm.f(rest, 1).keep(vm, sp + 3)
+                    let t = stopper_of_formatting_lit(fmting_lit, vm, sp + 4)?
+                    let stp: i64 = vm.f(t, 0).i()
+                    let str_ = vm.f(t, 1).keep(vm, sp + 4)
+                    let scan = vm.closure(19459, "make_scanf_scan", [V.int(stp)], sp + 5).keep(vm, sp + 5)
+                    let str_rest = vm.new2(CamlinternalFormatBasics.String_literal, str_, rest, sp + 6)
+                    return pad_prec_scanf(ib, str_rest, readers, pad, V.con(CamlinternalFormatBasics.No_precision), scan, fun(48192, "Scanf.Scanning.token"), vm, sp + 6)?
+                } else if vm.con(rest) == CamlinternalFormatBasics.Formatting_gen {
+                    let x = vm.f(rest, 0)
+                    if vm.con(x) == CamlinternalFormatBasics.Open_tag {
+                        let pad = vm.f(fmt, 0).keep(vm, sp + 2)
+                        let rest = vm.f(rest, 1)
+                        let fmt_ = vm.f(vm.f(x, 0), 0)
+                        return pad_prec_scanf(ib, CamlinternalFormatBasics.concat_fmt(fmt_, rest, vm, sp + 3), readers, pad, V.con(CamlinternalFormatBasics.No_precision), fun(48196, "Scanf.make_scanf_scan2"), fun(48192, "Scanf.Scanning.token"), vm, sp + 3)?
+                    } else {
+                        let pad = vm.f(fmt, 0).keep(vm, sp + 2)
+                        let rest = vm.f(rest, 1)
+                        let fmt_ = vm.f(vm.f(x, 0), 0)
+                        return pad_prec_scanf(ib, CamlinternalFormatBasics.concat_fmt(fmt_, rest, vm, sp + 3), readers, pad, V.con(CamlinternalFormatBasics.No_precision), fun(48200, "Scanf.make_scanf_scan3"), fun(48192, "Scanf.Scanning.token"), vm, sp + 3)?
+                    }
+                }
+                let pad = vm.f(fmt, 0)
+                return pad_prec_scanf(ib, rest, readers, pad, V.con(CamlinternalFormatBasics.No_precision), fun(48204, "Scanf.make_scanf_scan4"), fun(48192, "Scanf.Scanning.token"), vm, sp + 2)?
+            }
+            CamlinternalFormatBasics.Caml_string => {
+                let pad = vm.f(fmt, 0)
+                let rest = vm.f(fmt, 1)
+                return pad_prec_scanf(ib, rest, readers, pad, V.con(CamlinternalFormatBasics.No_precision), fun(48208, "Scanf.make_scanf_scan5"), fun(48192, "Scanf.Scanning.token"), vm, sp + 2)?
+            }
+            CamlinternalFormatBasics.Int => {
+                let iconv = vm.f(fmt, 0)
+                let pad = vm.f(fmt, 1).keep(vm, sp + 2)
+                let prec = vm.f(fmt, 2).keep(vm, sp + 3)
+                let rest = vm.f(fmt, 3).keep(vm, sp + 4)
+                let c = integer_conversion_of_char(CamlinternalFormat.char_of_iconv(iconv), vm, sp + 5)?.keep(vm, sp + 5)
+                let scan = vm.closure(20739, "make_scanf_scan6", [c], sp + 6).keep(vm, sp + 6)
+                return pad_prec_scanf(ib, rest, readers, pad, prec, scan, vm.partial(fun(48212, "Scanf.token_int"), [c], sp + 7), vm, sp + 7)?
+            }
+            CamlinternalFormatBasics.Int32 => {
+                let iconv = vm.f(fmt, 0)
+                let pad = vm.f(fmt, 1).keep(vm, sp + 2)
+                let prec = vm.f(fmt, 2).keep(vm, sp + 3)
+                let rest = vm.f(fmt, 3).keep(vm, sp + 4)
+                let c = integer_conversion_of_char(CamlinternalFormat.char_of_iconv(iconv), vm, sp + 5)?.keep(vm, sp + 5)
+                let scan = vm.closure(20995, "make_scanf_scan7", [c], sp + 6).keep(vm, sp + 6)
+                return pad_prec_scanf(ib, rest, readers, pad, prec, scan, vm.partial(fun(48216, "Scanf.token_int32"), [c], sp + 7), vm, sp + 7)?
+            }
+            CamlinternalFormatBasics.Nativeint => {
+                let iconv = vm.f(fmt, 0)
+                let pad = vm.f(fmt, 1).keep(vm, sp + 2)
+                let prec = vm.f(fmt, 2).keep(vm, sp + 3)
+                let rest = vm.f(fmt, 3).keep(vm, sp + 4)
+                let c = integer_conversion_of_char(CamlinternalFormat.char_of_iconv(iconv), vm, sp + 5)?.keep(vm, sp + 5)
+                let scan = vm.closure(21251, "make_scanf_scan8", [c], sp + 6).keep(vm, sp + 6)
+                return pad_prec_scanf(ib, rest, readers, pad, prec, scan, vm.partial(fun(48220, "Scanf.token_nativeint"), [c], sp + 7), vm, sp + 7)?
+            }
+            CamlinternalFormatBasics.Int64 => {
+                let iconv = vm.f(fmt, 0)
+                let pad = vm.f(fmt, 1).keep(vm, sp + 2)
+                let prec = vm.f(fmt, 2).keep(vm, sp + 3)
+                let rest = vm.f(fmt, 3).keep(vm, sp + 4)
+                let c = integer_conversion_of_char(CamlinternalFormat.char_of_iconv(iconv), vm, sp + 5)?.keep(vm, sp + 5)
+                let scan = vm.closure(21507, "make_scanf_scan9", [c], sp + 6).keep(vm, sp + 6)
+                return pad_prec_scanf(ib, rest, readers, pad, prec, scan, vm.partial(fun(48224, "Scanf.token_int64"), [c], sp + 7), vm, sp + 7)?
+            }
+            CamlinternalFormatBasics.Float => {
+                let x = vm.f(vm.f(fmt, 0), 1)
+                match x.v {
+                    CamlinternalFormatBasics.Float_F | CamlinternalFormatBasics.Float_CF => {
+                        let pad = vm.f(fmt, 1)
+                        let prec = vm.f(fmt, 2)
+                        let rest = vm.f(fmt, 3)
+                        return pad_prec_scanf(ib, rest, readers, pad, prec, fun(48228, "Scanf.scan_caml_float"), fun(48232, "Scanf.token_float"), vm, sp + 2)?
+                    }
+                    CamlinternalFormatBasics.Float_f | CamlinternalFormatBasics.Float_e | CamlinternalFormatBasics.Float_E | CamlinternalFormatBasics.Float_g | CamlinternalFormatBasics.Float_G => {
+                        let pad = vm.f(fmt, 1)
+                        let prec = vm.f(fmt, 2)
+                        let rest = vm.f(fmt, 3)
+                        return pad_prec_scanf(ib, rest, readers, pad, prec, fun(48236, "Scanf.scan_float"), fun(48232, "Scanf.token_float"), vm, sp + 2)?
+                    }
+                    _ => {
+                        let pad = vm.f(fmt, 1)
+                        let prec = vm.f(fmt, 2)
+                        let rest = vm.f(fmt, 3)
+                        return pad_prec_scanf(ib, rest, readers, pad, prec, fun(48240, "Scanf.scan_hex_float"), fun(48232, "Scanf.token_float"), vm, sp + 2)?
+                    } // CamlinternalFormatBasics.Float_h | CamlinternalFormatBasics.Float_H
+                }
+            }
+            CamlinternalFormatBasics.Bool => {
+                let pad = vm.f(fmt, 0)
+                let rest = vm.f(fmt, 1)
+                return pad_prec_scanf(ib, rest, readers, pad, V.con(CamlinternalFormatBasics.No_precision), fun(48244, "Scanf.make_scanf_scan10"), fun(48248, "Scanf.token_bool"), vm, sp + 2)?
+            }
+            CamlinternalFormatBasics.Alpha => { return Stdlib.invalid_arg(lit(48252, "scanf: bad conversion \"%a\""), vm, sp + 2)? }
+            CamlinternalFormatBasics.Theta => { return Stdlib.invalid_arg(lit(48262, "scanf: bad conversion \"%t\""), vm, sp + 2)? }
+            CamlinternalFormatBasics.Custom => {
+                return Stdlib.invalid_arg(lit(48272, "scanf: bad conversion \"%?\" (custom converter)"), vm, sp + 2)?
+            }
+            CamlinternalFormatBasics.Reader => {
+                let fmt_rest = vm.f(fmt, 0).keep(vm, sp + 2)
+                if vm.con(readers) == CamlinternalFormat.Cons {
+                    let reader = vm.f(readers, 0)
+                    let readers_rest = vm.f(readers, 1).keep(vm, sp + 3)
+                    let x = vm.apply1(reader, ib, sp + 4)?.keep(vm, sp + 4)
+                    return vm.new2(CamlinternalFormat.Cons, x, make_scanf(ib, fmt_rest, readers_rest, vm, sp + 5)?, sp + 5)
+                } else { return Stdlib.invalid_arg(lit(48286, "scanf: missing reader"), vm, sp + 3)? }
+            }
+            CamlinternalFormatBasics.Flush => {
+                let rest = vm.f(fmt, 0).keep(vm, sp + 2)
+                if Scanf.Scanning.end_of_input(ib, vm, sp + 3)? { continue(rest) } else { return bad_input(lit(48294, "end of input not found"), vm, sp + 3)? }
+            }
+            CamlinternalFormatBasics.String_literal => {
+                let str_ = vm.f(fmt, 0).keep(vm, sp + 2)
+                let rest = vm.f(fmt, 1).keep(vm, sp + 3)
+                String.iter(vm.partial(fun(48302, "Scanf.check_char"), [ib], sp + 4), str_, vm, sp + 4)?
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Char_literal => {
+                let chr: i64 = vm.f(fmt, 0).i()
+                let rest = vm.f(fmt, 1).keep(vm, sp + 2)
+                check_char(ib, chr, vm, sp + 3)?
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Format_arg => {
+                let pad_opt = vm.f(fmt, 0)
+                let fmtty = vm.f(fmt, 1).keep(vm, sp + 2)
+                let rest = vm.f(fmt, 2).keep(vm, sp + 3)
+                let _ = scan_caml_string(width_of_pad_opt(pad_opt, vm), ib, vm, sp + 4)?
+                let s = Scanf.Scanning.token(ib, vm, sp + 4)?
+                let fmt = try {
+                    CamlinternalFormat.format_of_string_fmtty(s, fmtty, vm, sp + 4)?
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if vm.f(exn, 0) == Failure {
+                            let msg = vm.f(exn, 1)
+                            bad_input(msg, vm, sp + 4)?
+                        } else { fail raise(exn) }
+                    }
+                }
+                vm.root(sp + 4, fmt)
+                return vm.new2(CamlinternalFormat.Cons, fmt, make_scanf(ib, rest, readers, vm, sp + 5)?, sp + 5)
+            }
+            CamlinternalFormatBasics.Format_subst => {
+                let pad_opt = vm.f(fmt, 0)
+                let fmtty = vm.f(fmt, 1).keep(vm, sp + 2)
+                let rest = vm.f(fmt, 2).keep(vm, sp + 3)
+                let _ = scan_caml_string(width_of_pad_opt(pad_opt, vm), ib, vm, sp + 4)?
+                let s = Scanf.Scanning.token(ib, vm, sp + 4)?.keep(vm, sp + 4)
+                let t = try {
+                    let x = CamlinternalFormat.fmt_ebb_of_string(NONE, s, vm, sp + 5)?
+                    let fmt = vm.f(x, 0).keep(vm, sp + 5)
+                    let x = CamlinternalFormat.fmt_ebb_of_string(NONE, s, vm, sp + 6)?
+                    let fmt_ = vm.f(x, 0).keep(vm, sp + 6)
+                    // TODO: find a way to avoid reparsing twice
+                    // TODO: these type-checks below *can* fail because of type
+                    // ambiguity in presence of ignored-readers: "%_r%d" and "%d%_r"
+                    // are typed in the same way.
+                    //
+                    // # Scanf.sscanf "\"%_r%d\"3" "%(%d%_r%)" ignore
+                    //   (fun fmt n -> string_of_format fmt, n)
+                    // Exception: CamlinternalFormat.Type_mismatch.
+                    //
+                    // We should properly catch this exception.
+                    let t1 = CamlinternalFormat.type_format(fmt_, CamlinternalFormatBasics.erase_rel(CamlinternalFormat.symm(fmtty, vm, sp + 7), vm, sp + 7), vm, sp + 7)?.keep(vm, sp + 7)
+                    vm.tuple2(CamlinternalFormat.type_format(fmt, CamlinternalFormatBasics.erase_rel(fmtty, vm, sp + 8), vm, sp + 8)?, t1, sp + 8)
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if vm.f(exn, 0) == Failure {
+                            let msg = vm.f(exn, 1)
+                            bad_input(msg, vm, sp + 5)?
+                        } else { fail raise(exn) }
+                    }
+                }
+                let fmt = vm.f(t, 0).keep(vm, sp + 5)
+                let fmt_ = vm.f(t, 1)
+                let t2 = make_scanf(ib, CamlinternalFormatBasics.concat_fmt(fmt_, rest, vm, sp + 6), readers, vm, sp + 6)?.keep(vm, sp + 6)
+                return vm.new2(CamlinternalFormat.Cons, vm.new2(CamlinternalFormatBasics.Format, fmt, s, sp + 7), t2, sp + 7)
+            }
+            CamlinternalFormatBasics.Scan_char_set => {
+                let rest = vm.f(fmt, 2).keep(vm, sp + 2)
+                if vm.con(rest) == CamlinternalFormatBasics.Formatting_lit {
+                    let width_opt = vm.f(fmt, 0).keep(vm, sp + 3)
+                    let char_set = vm.f(fmt, 1).keep(vm, sp + 4)
+                    let fmting_lit = vm.f(rest, 0)
+                    let rest = vm.f(rest, 1).keep(vm, sp + 5)
+                    let t = stopper_of_formatting_lit(fmting_lit, vm, sp + 6)?
+                    let stp: i64 = vm.f(t, 0).i()
+                    let str_ = vm.f(t, 1).keep(vm, sp + 6)
+                    let width: i64 = width_of_pad_opt(width_opt, vm)
+                    scan_chars_in_char_set(char_set, vm.some(V.int(stp), sp + 7), width, ib, vm, sp + 7)?
+                    let s = Scanf.Scanning.token(ib, vm, sp + 7)?.keep(vm, sp + 7)
+                    let str_rest = vm.new2(CamlinternalFormatBasics.String_literal, str_, rest, sp + 8)
+                    return vm.new2(CamlinternalFormat.Cons, s, make_scanf(ib, str_rest, readers, vm, sp + 8)?, sp + 8)
+                }
+                let width_opt = vm.f(fmt, 0)
+                let char_set = vm.f(fmt, 1)
+                let width: i64 = width_of_pad_opt(width_opt, vm)
+                scan_chars_in_char_set(char_set, NONE, width, ib, vm, sp + 3)?
+                let s = Scanf.Scanning.token(ib, vm, sp + 3)?.keep(vm, sp + 3)
+                return vm.new2(CamlinternalFormat.Cons, s, make_scanf(ib, rest, readers, vm, sp + 4)?, sp + 4)
+            }
+            CamlinternalFormatBasics.Scan_get_counter => {
+                let counter = vm.f(fmt, 0)
+                let rest = vm.f(fmt, 1)
+                let count: i64 = get_counter(ib, counter, vm)
+                return vm.new2(CamlinternalFormat.Cons, V.int(count), make_scanf(ib, rest, readers, vm, sp + 2)?, sp + 2)
+            }
+            CamlinternalFormatBasics.Scan_next_char => {
+                let rest = vm.f(fmt, 0).keep(vm, sp + 2)
+                let c: i64 = Scanf.Scanning.checked_peek_char(ib, vm, sp + 3)?
+                return vm.new2(CamlinternalFormat.Cons, V.int(c), make_scanf(ib, rest, readers, vm, sp + 3)?, sp + 3)
+            }
+            CamlinternalFormatBasics.Formatting_lit => {
+                let formatting_lit = vm.f(fmt, 0)
+                let rest = vm.f(fmt, 1).keep(vm, sp + 2)
+                let t1 = CamlinternalFormat.string_of_formatting_lit(formatting_lit, vm, sp + 3)?.keep(vm, sp + 3)
+                String.iter(vm.partial(fun(48302, "Scanf.check_char"), [ib], sp + 4), t1, vm, sp + 4)?
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Formatting_gen => {
+                let x = vm.f(fmt, 0)
+                if vm.con(x) == CamlinternalFormatBasics.Open_tag {
+                    let rest = vm.f(fmt, 1).keep(vm, sp + 2)
+                    let fmt_ = vm.f(vm.f(x, 0), 0).keep(vm, sp + 3)
+                    check_char(ib, '@', vm, sp + 4)?
+                    check_char(ib, '{', vm, sp + 4)?
+                    continue(CamlinternalFormatBasics.concat_fmt(fmt_, rest, vm, sp + 4))
+                } else {
+                    let rest = vm.f(fmt, 1).keep(vm, sp + 2)
+                    let fmt_ = vm.f(vm.f(x, 0), 0).keep(vm, sp + 3)
+                    check_char(ib, '@', vm, sp + 4)?
+                    check_char(ib, '[', vm, sp + 4)?
+                    continue(CamlinternalFormatBasics.concat_fmt(fmt_, rest, vm, sp + 4))
+                }
+            }
+            CamlinternalFormatBasics.Ignored_param => {
+                let ign = vm.f(fmt, 0)
+                let rest = vm.f(fmt, 1)
+                let x = CamlinternalFormat.param_format_of_ignored_format(ign, rest, vm, sp + 2)
+                let fmt_ = vm.f(x, 0)
+                let x = make_scanf(ib, fmt_, readers, vm, sp + 2)?
+                if vm.con(x) == CamlinternalFormat.Cons {
+                    let arg_rest = vm.f(x, 1)
+                    return arg_rest
+                } else { fail raise(vm.tuple2(Assert_failure, lit(48306, "(\"scanf.ml\", 1414, 13)"), sp + 2)) }
+            }
+            _ => { return V.con(CamlinternalFormat.Nil) } // CamlinternalFormatBasics.End_of_format
+        }
+    }
+}
+
+// Case analysis on padding and precision.
+// Reject formats containing "%*" or "%.*".
+// Pass padding and precision to the generic scanner `scan'.
+// pad_prec_scanf : 'a 'c 'd 'e 'f 'x 'y 'z 't. Scanning.in_channel -> ('a, Scanning.in_channel, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> ('d, 'e) CamlinternalFormat.heter_list -> ('x, 'y) CamlinternalFormatBasics.padding -> ('y, 'z -> 'a) CamlinternalFormatBasics.precision -> (int -> int -> Scanning.in_channel -> 't) -> (Scanning.in_channel -> 'z) -> ('x, 'f) CamlinternalFormat.heter_list
+@overflow(wrap) pub fn Scanf.pad_prec_scanf(ib: V, fmt: V, readers: V, pad: V, prec: V, scan: V, token: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ib)
+    vm.root(sp + 1, fmt)
+    vm.root(sp + 2, readers)
+    vm.root(sp + 3, token)
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => {
+            if prec.v == CamlinternalFormatBasics.No_precision {
+                let _ = vm.apply3(scan, Stdlib.max_int(vm), Stdlib.max_int(vm), ib, sp + 4)?
+                let x = vm.apply1(token, ib, sp + 4)?.keep(vm, sp + 4)
+                return vm.new2(CamlinternalFormat.Cons, x, make_scanf(ib, fmt, readers, vm, sp + 5)?, sp + 5)
+            } else if vm.con(prec) == CamlinternalFormatBasics.Lit_precision {
+                let p: i64 = vm.f(prec, 0).i()
+                let _ = vm.apply3(scan, Stdlib.max_int(vm), V.int(p), ib, sp + 4)?
+                let x = vm.apply1(token, ib, sp + 4)?.keep(vm, sp + 4)
+                return vm.new2(CamlinternalFormat.Cons, x, make_scanf(ib, fmt, readers, vm, sp + 5)?, sp + 5)
+            }
+        }
+        CamlinternalFormatBasics.Lit_padding => {
+            let x = vm.f(pad, 0)
+            if x.v == CamlinternalFormatBasics.Right || x.v == CamlinternalFormatBasics.Zeros {
+                if prec.v == CamlinternalFormatBasics.No_precision {
+                    let w: i64 = vm.f(pad, 1).i()
+                    let _ = vm.apply3(scan, V.int(w), Stdlib.max_int(vm), ib, sp + 4)?
+                    let x = vm.apply1(token, ib, sp + 4)?.keep(vm, sp + 4)
+                    return vm.new2(CamlinternalFormat.Cons, x, make_scanf(ib, fmt, readers, vm, sp + 5)?, sp + 5)
+                } else if vm.con(prec) == CamlinternalFormatBasics.Lit_precision {
+                    let w: i64 = vm.f(pad, 1).i()
+                    let p: i64 = vm.f(prec, 0).i()
+                    let _ = vm.apply3(scan, V.int(w), V.int(p), ib, sp + 4)?
+                    let x = vm.apply1(token, ib, sp + 4)?.keep(vm, sp + 4)
+                    return vm.new2(CamlinternalFormat.Cons, x, make_scanf(ib, fmt, readers, vm, sp + 5)?, sp + 5)
+                }
+            } else if x.v == CamlinternalFormatBasics.Left { return Stdlib.invalid_arg(lit(48314, "scanf: bad conversion \"%-\""), vm, sp + 4)? }
+            if x.v == CamlinternalFormatBasics.Right || x.v == CamlinternalFormatBasics.Zeros {
+                if prec.v == CamlinternalFormatBasics.Arg_precision { return Stdlib.invalid_arg(lit(48324, "scanf: bad conversion \"%*\""), vm, sp + 4)? }
+            }
+        }
+        CamlinternalFormatBasics.Arg_padding => { return Stdlib.invalid_arg(lit(48324, "scanf: bad conversion \"%*\""), vm, sp + 4)? }
+        _ => {}
+    }
+    Stdlib.invalid_arg(lit(48324, "scanf: bad conversion \"%*\""), vm, sp + 4)?
+}
+
+// ****************************************************************************
+// Defining [scanf] and various flavors of [scanf]
+pub fn Scanf.kscanf_gen_apply(f: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (f: V = f, args: V = args) {
+        if vm.con(args) == CamlinternalFormat.Cons {
+            let x = vm.f(args, 0)
+            let r = vm.f(args, 1).keep(vm, sp)
+            continue(vm.apply1(f, x, sp + 1)?, r)
+        } else { return f }
+    }
+}
+@overflow(wrap) pub fn Scanf.kscanf_gen_k(readers: V, f: V, ib: V, ef: V, af: V, fmt: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, readers)
+    vm.root(sp + 1, f)
+    vm.root(sp + 2, ib)
+    vm.root(sp + 3, ef)
+    vm.root(sp + 4, af)
+    vm.root(sp + 5, fmt)
+    vm.root(sp + 6, str_)
+    Scanf.Scanning.reset_token(ib, vm, sp + 7)
+    let args = try {
+        make_scanf(ib, fmt, readers, vm, sp + 7)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Scan_failure || vm.f(exn, 0) == Failure || exn == End_of_file {
+                let exc = exn
+                return vm.apply2(ef, ib, exc, sp + 7)?
+            }
+            if vm.f(exn, 0) == Invalid_argument {
+                let msg = vm.f(exn, 1).keep(vm, sp + 7)
+                return Stdlib.invalid_arg(vm.concat(msg, vm.concat(lit(48338, " in format \""), vm.concat(String.escaped(str_, vm, sp + 8)?, lit(48334, "\""), sp + 8), sp + 8), sp + 8), vm, sp + 8)?
+            }
+            fail raise(exn)
+        }
+    }
+    vm.apply1(af, kscanf_gen_apply(f, args, vm, sp + 7)?, sp + 7)?
+}
+// kscanf_gen : Scanning.scanbuf -> (Scanning.scanbuf -> exn -> 'a) -> ('b -> 'a) -> ('c, Scanning.in_channel, 'd, 'e, 'c -> 'a, 'b) CamlinternalFormatBasics.format6 -> 'e
+@overflow(wrap) pub fn Scanf.kscanf_gen(ib: V, ef: V, af: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let fmt = vm.f(p, 0).keep(vm, sp)
+    let str_ = vm.f(p, 1)
+    let k = vm.closure(75778, "kscanf_gen_k", [ib, ef, af, fmt, str_], sp + 1)
+    take_format_readers(k, fmt, vm, sp + 1)?
+}
+
+pub fn Scanf.kscanf_fun(x: V) -> V {
+    x
+}
+// kscanf : Scanning.scanbuf -> (Scanning.scanbuf -> exn -> 'a) -> ('b, Scanning.in_channel, 'c, 'd, 'b -> 'a, 'a) CamlinternalFormatBasics.format6 -> 'd
+pub fn Scanf.kscanf(ib: V, ef: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    kscanf_gen(ib, ef, fun(48344, "Scanf.kscanf_fun"), fmt, vm, sp)?
+}
+
+// sscanf : string -> ('a, Scanning.in_channel, 'b, 'c, 'a -> 'd, 'd) CamlinternalFormatBasics.format6 -> 'c
+@overflow(wrap) pub fn Scanf.sscanf(s: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    kscanf(Scanf.Scanning.from_string(s, vm, sp + 1)?, fun(48348, "Scanf.scanf_bad_input"), fmt, vm, sp + 1)?
+}
+
+// What runs when the program starts, in order.
+pub fn Scanf.start(vm: VM, sp: u64) fails { Ex } {
+    Scanf.Scanning.file_buffer_size_init(vm, sp)
+    Scanf.Scanning.stdin_init(vm, sp)?
+    Scanf.Scan_failure_init(vm)
+    Scanf.scan_binary_int_init(vm, sp)
+    Scanf.scan_octal_int_init(vm, sp)
+    Scanf.scan_hexadecimal_int_init(vm, sp)
+    Scanf.check_next_char_for_char_init(vm, sp)
+    Scanf.check_next_char_for_string_init(vm, sp)
+}

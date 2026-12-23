@@ -132,6 +132,7 @@ let apply_file () =
     let fs = List.rev (try Hashtbl.find by_arity n with Not_found -> []) in
     p "\n/// Applies a function to %d argument%s.\n" n (if n = 1 then "" else "s");
     p "@overflow(wrap) pub fn VM.apply%d(vm: VM, f: V, %s, sp: u64) -> V %s {\n" n (ps n) effects;
+    p "    if vm.ld(G_PENDING) != 0 { vm.root(sp, f); %svm.run_pending(sp + %d)? }\n" (String.concat "" (List.init n (fun i -> Printf.sprintf "vm.root(sp + %d, a%d); " (i + 1) (i + 1)))) (n + 1);
     p "    let info = vm.info(f)\n";
     p "    let takes = info & 255\n";
     p "    if takes == %d { return vm.call%d(info >> 8, %s, f, sp)? }\n" n n (xs 1 n);

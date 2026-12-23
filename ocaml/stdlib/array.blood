@@ -17,7 +17,7 @@
 // init : int -> (int -> 'a) -> 'a array
 pub fn Array.init(l: i64, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, f)
-    if l == 0 { V.ATOM } else if l < 0 { Stdlib.invalid_arg(lit(3246, "Array.init"), vm, sp + 1)? } else {
+    if l == 0 { V.ATOM } else if l < 0 { Stdlib.invalid_arg(lit(3358, "Array.init"), vm, sp + 1)? } else {
         // See #6575. We must not evaluate [f 0] when [l <= 0].
         // We could also check for maximum array size, but this depends
         // on whether we create a float array or a regular one...
@@ -29,9 +29,51 @@ pub fn Array.init(l: i64, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } 
     }
 }
 
+// sub : 'a array -> int -> int -> 'a array
+@overflow(wrap) pub fn Array.sub(a: V, ofs: i64, len: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if ofs < 0 || (len < 0 || ofs > i63(vm.size(a) - len)) { Stdlib.invalid_arg(lit(3364, "Array.sub"), vm, sp)? } else { caml_array_sub(a, ofs, len, vm, sp) }
+}
+
+// fill : 'a array -> int -> int -> 'a -> unit
+@overflow(wrap) pub fn Array.fill(a: V, ofs: i64, len: i64, v: V, vm: VM, sp: u64) fails { Ex } {
+    if ofs < 0 || (len < 0 || ofs > i63(vm.size(a) - len)) { let _ = Stdlib.invalid_arg(lit(3370, "Array.fill"), vm, sp)? } else { caml_array_fill(a, ofs, len, v, vm) }
+}
+
 // blit : 'a array -> int -> 'a array -> int -> int -> unit
 @overflow(wrap) pub fn Array.blit(a1: V, ofs1: i64, a2: V, ofs2: i64, len: i64, vm: VM, sp: u64) fails { Ex } {
-    if len < 0 || (ofs1 < 0 || (ofs1 > i63(vm.size(a1) - len) || (ofs2 < 0 || ofs2 > i63(vm.size(a2) - len)))) { let _ = Stdlib.invalid_arg(lit(3252, "Array.blit"), vm, sp)? } else { caml_array_blit(a1, ofs1, a2, ofs2, len, vm) }
+    if len < 0 || (ofs1 < 0 || (ofs1 > i63(vm.size(a1) - len) || (ofs2 < 0 || ofs2 > i63(vm.size(a2) - len)))) { let _ = Stdlib.invalid_arg(lit(3376, "Array.blit"), vm, sp)? } else { caml_array_blit(a1, ofs1, a2, ofs2, len, vm) }
+}
+
+// iter : ('a -> unit) -> 'a array -> unit
+@overflow(wrap) pub fn Array.iter(f: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    for i in 0..=vm.size(a) - 1 {
+        let _ = vm.apply1(f, vm.aget_u(a, i, sp + 2), sp + 2)?
+    }
+}
+
+// map : ('a -> 'b) -> 'a array -> 'b array
+@overflow(wrap) pub fn Array.map(f: V, a: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    let l: i64 = vm.size(a)
+    if l == 0 { V.ATOM } else {
+        let r = caml_array_make(l, vm.apply1(f, vm.aget_u(a, 0, sp + 2), sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+        for i in 1..=l - 1 {
+            vm.aset_u(r, i, vm.apply1(f, vm.aget_u(a, i, sp + 3), sp + 3)?)
+        }
+        r
+    }
+}
+
+// iteri : (int -> 'a -> unit) -> 'a array -> unit
+@overflow(wrap) pub fn Array.iteri(f: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    for i in 0..=vm.size(a) - 1 {
+        let _ = vm.apply2(f, V.int(i), vm.aget_u(a, i, sp + 2), sp + 2)?
+    }
 }
 
 @overflow(wrap) pub fn Array.to_list_tolist(i: i64, res: V, a: V, vm: VM, sp: u64) -> V {
@@ -46,4 +88,191 @@ pub fn Array.to_list(a: V, vm: VM, sp: u64) -> V {
     to_list_tolist(vm.size(a) - 1, NIL, a, vm, sp)
 }
 
+// Cannot use List.length here because the List module depends on Array.
+// list_length : int -> 'a list -> int
+pub fn Array.list_length(accu: i64, p: V, vm: VM) -> i64 {
+    loop (accu: i64 = accu, p: V = p) {
+        if p == NIL { return accu } else {
+            let t = vm.f(p, 1)
+            continue(i63(accu + 1), t)
+        }
+    }
+}
+
+pub fn Array.of_list_fill(i: i64, p: V, a: V, vm: VM) -> V {
+    loop (i: i64 = i, p: V = p) {
+        if p == NIL { return a } else {
+            let hd = vm.f(p, 0)
+            let tl = vm.f(p, 1)
+            vm.aset_u(a, i, hd)
+            continue(i63(i + 1), tl)
+        }
+    }
+}
+// of_list : 'a list -> 'a array
+pub fn Array.of_list(l: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if l == NIL { V.ATOM } else {
+        let hd = vm.f(l, 0)
+        let tl = vm.f(l, 1).keep(vm, sp)
+        let a = caml_array_make(list_length(0, l, vm), hd, vm, sp + 1)?
+        of_list_fill(1, tl, a, vm)
+    }
+}
+
+// fold_left : ('a -> 'b -> 'a) -> 'a -> 'b array -> 'a
+@overflow(wrap) pub fn Array.fold_left(f: V, x: V, a: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    let r = x.keep(vm, sp + 2)
+    for i in 0..=vm.size(a) - 1 {
+        let t1 = vm.aget_u(a, i, sp + 3)
+        r = vm.apply2(f, r, t1, sp + 3)?.keep(vm, sp + 2)
+    }
+    r
+}
+
+// fold_right : ('a -> 'b -> 'b) -> 'a array -> 'b -> 'b
+@overflow(wrap) pub fn Array.fold_right(f: V, a: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    let r = x.keep(vm, sp + 2)
+    let t1: i64 = 0
+    loop (i: i64 = vm.size(a) - 1) {
+        if i < t1 { break }
+        let t2 = r.keep(vm, sp + 3)
+        r = vm.apply2(f, vm.aget_u(a, i, sp + 4), t2, sp + 4)?.keep(vm, sp + 2)
+        continue(i - 1)
+    }
+    r
+}
+
+pub fn Array.Bottom_init(vm: VM) {
+    vm.define(Array.Bottom)
+}
+pub const Array.Bottom: V = V { v: 3390 }
+
+@overflow(wrap) pub fn Array.sort_maxson(l: i64, i: i64, cmp: V, a: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    vm.root(sp + 1, a)
+    let i31: i64 = i63(i + i + i + 1)
+    let x: i64 = i31
+    if i63(i31 + 2) < l {
+        let t1 = vm.aget(a, i63(i31 + 1), sp + 2)?.keep(vm, sp + 2)
+        if vm.apply2(cmp, vm.aget(a, i31, sp + 3)?, t1, sp + 3)?.i() < 0 { x = i63(i31 + 1) }
+        let t2 = vm.aget(a, i63(i31 + 2), sp + 2)?.keep(vm, sp + 2)
+        if vm.apply2(cmp, vm.aget(a, x, sp + 3)?, t2, sp + 3)?.i() < 0 { x = i63(i31 + 2) }
+        x
+    } else {
+        let t1 = if i63(i31 + 1) < l {
+            let t2 = vm.aget(a, i63(i31 + 1), sp + 2)?.keep(vm, sp + 2)
+            vm.apply2(cmp, vm.aget(a, i31, sp + 3)?, t2, sp + 3)?.i() < 0
+        } else { false }
+        if t1 { i63(i31 + 1) } else if i31 < l { i31 } else { fail raise(vm.tuple2(Bottom, V.int(i), sp + 2)) }
+    }
+}
+@overflow(wrap) pub fn Array.sort_trickledown(l: i64, i: i64, e: V, cmp: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, cmp)
+    vm.root(sp + 2, a)
+    loop (i: i64 = i) {
+        let j: i64 = sort_maxson(l, i, cmp, a, vm, sp + 3)?
+        if vm.apply2(cmp, vm.aget(a, j, sp + 3)?, e, sp + 3)?.i() > 0 {
+            vm.aset(a, i, vm.aget(a, j, sp + 3)?)?
+            continue(j)
+        } else {
+            vm.aset(a, i, e)?
+            return
+        }
+    }
+}
+@overflow(wrap) pub fn Array.sort_trickle(l: i64, i: i64, e: V, cmp: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, a)
+    try {
+        sort_trickledown(l, i, e, cmp, a, vm, sp + 2)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Bottom {
+                let i: i64 = vm.f(exn, 1).i()
+                vm.aset(a, i, e)?
+            } else { fail raise(exn) }
+        }
+    }
+}
+@overflow(wrap) pub fn Array.sort_bubbledown(l: i64, i: i64, cmp: V, a: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    vm.root(sp + 1, a)
+    loop (i: i64 = i) {
+        if endless() { return UNIT }
+        let j: i64 = sort_maxson(l, i, cmp, a, vm, sp + 2)?
+        vm.aset(a, i, vm.aget(a, j, sp + 2)?)?
+        continue(j)
+    }
+}
+pub fn Array.sort_bubble(l: i64, i: i64, cmp: V, a: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    try {
+        sort_bubbledown(l, i, cmp, a, vm, sp)?.i()
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Bottom {
+                let i: i64 = vm.f(exn, 1).i()
+                i
+            } else { fail raise(exn) }
+        }
+    }
+}
+@overflow(wrap) pub fn Array.sort_trickleup(i: i64, e: V, cmp: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, cmp)
+    vm.root(sp + 2, a)
+    loop (i: i64 = i) {
+        let father: i64 = V.div(i63(i - 1), 3)?
+        if i != father {} else { fail raise(vm.tuple2(Assert_failure, lit(3402, "(\"array.ml\", 385, 4)"), sp + 3)) }
+        if vm.apply2(cmp, vm.aget(a, father, sp + 3)?, e, sp + 3)?.i() < 0 {
+            vm.aset(a, i, vm.aget(a, father, sp + 3)?)?
+            if father > 0 { continue(father) } else {
+                vm.aset(a, 0, e)?
+                return
+            }
+        } else {
+            vm.aset(a, i, e)?
+            return
+        }
+    }
+}
+// sort : ('a -> 'a -> int) -> 'a array -> unit
+@overflow(wrap) pub fn Array.sort(cmp: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    vm.root(sp + 1, a)
+    let l: i64 = vm.size(a)
+    let t1: i64 = 0
+    loop (i: i64 = V.div(l + 1, 3)? - 1) {
+        if i < t1 { break }
+        sort_trickle(l, i, vm.aget(a, i, sp + 2)?, cmp, a, vm, sp + 2)?
+        continue(i - 1)
+    }
+    let t2: i64 = 2
+    loop (i: i64 = l - 1) {
+        if i < t2 { break }
+        {
+            let e = vm.aget(a, i, sp + 2)?.keep(vm, sp + 2)
+            vm.aset(a, i, vm.aget(a, 0, sp + 3)?)?
+            sort_trickleup(sort_bubble(i, 0, cmp, a, vm, sp + 3)?, e, cmp, a, vm, sp + 3)?
+        }
+        continue(i - 1)
+    }
+    if l > 1 {
+        let e = vm.aget(a, 1, sp + 2)?.keep(vm, sp + 2)
+        vm.aset(a, 1, vm.aget(a, 0, sp + 3)?)?
+        vm.aset(a, 0, e)?
+    }
+}
+
 pub const Array.cutoff: i64 = 5
+
+// What runs when the program starts, in order.
+pub fn Array.start(vm: VM, sp: u64) {
+    Array.Bottom_init(vm)
+}

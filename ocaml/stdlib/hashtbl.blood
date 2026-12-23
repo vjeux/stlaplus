@@ -1,0 +1,874 @@
+// Translated from hashtbl.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Xavier Leroy, projet Cristal, INRIA Rocquencourt
+// Copyright 1996 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// Hash tables
+// We do dynamic hashing, and resize the table and rehash the elements
+// when the load factor becomes too high.
+// type ('a, 'b) t =
+//   { mutable size: int;                        (* number of entries *)
+//     mutable data: ('a, 'b) bucketlist array;  (* the buckets *)
+//     seed: int;                        (* for randomization *)
+//     mutable initial_size: int;                (* initial array size *)
+//   }
+//
+// and ('a, 'b) bucketlist =
+//     Empty
+//   | Cons of { mutable key: 'a;
+//               mutable data: 'b;
+//               mutable next: ('a, 'b) bucketlist }
+pub const Hashtbl.size: u64 = 0
+pub const Hashtbl.data: u64 = 1
+pub const Hashtbl.seed: u64 = 2
+pub const Hashtbl.initial_size: u64 = 3
+pub const Hashtbl.Empty: u64 = 1
+pub const Hashtbl.Cons: u64 = 0
+pub const Hashtbl.key: u64 = 0
+pub const Hashtbl.bucketlist_op_dotCons.data: u64 = 1
+pub const Hashtbl.next: u64 = 2
+
+// The sign of initial_size encodes the fact that a traversal is
+// ongoing or not.
+//
+// This disables the efficient in place implementation of resizing.
+// ongoing_traversal : ('a, 'b) t -> bool
+pub fn Hashtbl.ongoing_traversal(h: V, vm: VM) -> bool {
+    vm.size(h) < 4 || vm.f(h, Hashtbl.initial_size).i() < 0
+    // compatibility with old hash tables
+}
+
+// flip_ongoing_traversal : ('a, 'b) t -> unit
+@overflow(wrap) pub fn Hashtbl.flip_ongoing_traversal(h: V, vm: VM) {
+    vm.seti(h, Hashtbl.initial_size, V.int(i63(-vm.f(h, Hashtbl.initial_size).i())))
+}
+
+// To pick random seeds if requested
+pub fn Hashtbl.randomized_default_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let params = try {
+            caml_sys_getenv(lit(20306, "OCAMLRUNPARAM"), vm, sp)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Not_found {
+                    try {
+                        caml_sys_getenv(lit(20312, "CAMLRUNPARAM"), vm, sp)?
+                    } catch {
+                        caught => {
+                            let exn = V.of(caught)
+                            if exn == Not_found { lit(20318, "") } else { fail raise(exn) }
+                        }
+                    }
+                } else { fail raise(exn) }
+            }
+        }
+        V.bool(String.contains(params, 'R', vm, sp)?)
+    }
+    vm.set_global(160, t1)
+}
+@inline(always) pub fn Hashtbl.randomized_default(vm: VM) -> V { vm.global(160) }
+
+pub fn Hashtbl.randomized_init(vm: VM, sp: u64) {
+    vm.set_global(161, Atomic.make(randomized_default(vm), vm, sp))
+}
+@inline(always) pub fn Hashtbl.randomized(vm: VM) -> V { vm.global(161) }
+
+pub fn Hashtbl.prng_key_init(vm: VM, sp: u64) {
+    vm.set_global(162, Domain.DLS.new_key(NONE, fun(12406, "Random.State.make_self_init"), vm, sp))
+}
+@inline(always) pub fn Hashtbl.prng_key(vm: VM) -> V { vm.global(162) }
+
+// Functions which appear before the functorial interface must either be
+// independent of the hash function or take it as a parameter (see #2202 and
+// code below the functor definitions.
+// Creating a fresh, empty table
+// power_2_above : int -> int -> int
+@overflow(wrap) pub fn Hashtbl.power_2_above(x: i64, n: i64) -> i64 {
+    loop (x: i64 = x) {
+        if x >= n { return x } else if i63(x * 2) > Sys.max_array_length { return x } else { continue(i63(x * 2)) }
+    }
+}
+
+// create : ?random:bool -> int -> ('a, 'b) t
+pub fn Hashtbl.create(random_opt: V, initial_size: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let random = if random_opt == NONE { Atomic.get(randomized(vm), vm).b() } else { vm.f(random_opt, 0).b() }
+    let s: i64 = power_2_above(16, initial_size)
+    let seed: i64 = if random {
+        let t1 = {
+            let t = prng_key(vm)
+            Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+        }
+        Random.State.bits(t1, vm, sp)
+    } else { 0 }
+    vm.tuple4(V.int(0), caml_array_make(s, V.con(Hashtbl.Empty), vm, sp)?, V.int(seed), V.int(s), sp)
+}
+
+// clear : ('a, 'b) t -> unit
+pub fn Hashtbl.clear(h: V, vm: VM, sp: u64) fails { Ex } {
+    if vm.f(h, Hashtbl.size).i() > 0 {
+        vm.seti(h, Hashtbl.size, V.int(0))
+        Array.fill(vm.f(h, Hashtbl.data), 0, vm.size(vm.f(h, Hashtbl.data)), V.con(Hashtbl.Empty), vm, sp)?
+    }
+}
+
+// reset : ('a, 'b) t -> unit
+pub fn Hashtbl.reset(h: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, h)
+    let len: i64 = vm.size(vm.f(h, Hashtbl.data))
+    if vm.size(h) < 4 || len == Stdlib.abs(vm.f(h, Hashtbl.initial_size).i()) {
+        // compatibility with old hash tables
+        clear(h, vm, sp + 1)?
+    } else {
+        vm.seti(h, Hashtbl.size, V.int(0))
+        vm.set(h, Hashtbl.data, caml_array_make(Stdlib.abs(vm.f(h, Hashtbl.initial_size).i()), V.con(Hashtbl.Empty), vm, sp + 1)?)
+    }
+}
+
+pub fn Hashtbl.copy_bucketlist_loop_(prec: V, p: V, vm: VM, sp: u64) fails { Ex } {
+    loop (prec: V = prec, p: V = p) {
+        vm.root(sp, prec)
+        if p.v == Hashtbl.Empty { return } else {
+            let key = vm.f(p, Hashtbl.key)
+            let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data)
+            let next = vm.f(p, Hashtbl.next).keep(vm, sp + 1)
+            let r = vm.tuple3(key, data, next, sp + 2)
+            if prec.v == Hashtbl.Empty { fail raise(vm.tuple2(Assert_failure, lit(20328, "(\"hashtbl.ml\", 104, 23)"), sp + 2)) } else { vm.set(prec, Hashtbl.next, r) }
+            continue(r, next)
+        }
+    }
+}
+// copy_bucketlist : ('a, 'b) bucketlist -> ('a, 'b) bucketlist
+pub fn Hashtbl.copy_bucketlist(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if p.v == Hashtbl.Empty { V.con(Hashtbl.Empty) } else {
+        let key = vm.f(p, Hashtbl.key)
+        let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data)
+        let next = vm.f(p, Hashtbl.next).keep(vm, sp)
+        let r = vm.tuple3(key, data, next, sp + 1).keep(vm, sp + 1)
+        copy_bucketlist_loop_(r, next, vm, sp + 2)?
+        r
+    }
+}
+
+// copy_ : ('a, 'b) t -> ('a, 'b) t
+@overflow(wrap) pub fn Hashtbl.copy_(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let t1 = vm.f(h, Hashtbl.initial_size).keep(vm, sp + 1)
+    let t2 = Array.map(fun(20336, "Hashtbl.copy_bucketlist"), vm.f(h, Hashtbl.data), vm, sp + 2)?
+    vm.tuple4(vm.f(h, Hashtbl.size), t2, vm.f(h, Hashtbl.seed), t1, sp + 2)
+}
+
+// length : ('a, 'b) t -> int
+pub fn Hashtbl.length(h: V, vm: VM) -> i64 {
+    vm.f(h, Hashtbl.size).i()
+}
+
+@overflow(wrap) pub fn Hashtbl.insert_all_buckets_insert_bucket(cell: V, indexfun: V, inplace: bool, ndata: V, ndata_tail: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, indexfun)
+    vm.root(sp + 1, ndata)
+    vm.root(sp + 2, ndata_tail)
+    loop (cell: V = cell) {
+        if cell.v == Hashtbl.Empty { return } else {
+            let key = vm.f(cell, Hashtbl.key).keep(vm, sp + 3)
+            let data = vm.f(cell, Hashtbl.bucketlist_op_dotCons.data)
+            let next = vm.f(cell, Hashtbl.next).keep(vm, sp + 4)
+            let cell = (if inplace { cell } else { vm.tuple3(key, data, V.con(Hashtbl.Empty), sp + 5) }).keep(vm, sp + 5)
+            let nidx: i64 = vm.apply1(indexfun, key, sp + 6)?.i()
+            {
+                let x = vm.at(ndata_tail, nidx)?
+                if x.v == Hashtbl.Empty { vm.set_at(ndata, nidx, cell)? } else {
+                    let tail = x
+                    vm.set(tail, Hashtbl.next, cell)
+                }
+            }
+            vm.set_at(ndata_tail, nidx, cell)?
+            continue(next)
+        }
+    }
+}
+// insert_all_buckets : ('a -> int) -> bool -> ('a, 'b) bucketlist array -> ('a, 'b) bucketlist array -> unit
+@overflow(wrap) pub fn Hashtbl.insert_all_buckets(indexfun: V, inplace: bool, odata: V, ndata: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, indexfun)
+    vm.root(sp + 1, odata)
+    vm.root(sp + 2, ndata)
+    let nsize: i64 = vm.size(ndata)
+    let ndata_tail = caml_array_make(nsize, V.con(Hashtbl.Empty), vm, sp + 3)?.keep(vm, sp + 3)
+    for i in 0..=vm.size(odata) - 1 {
+        insert_all_buckets_insert_bucket(vm.at(odata, i)?, indexfun, inplace, ndata, ndata_tail, vm, sp + 4)?
+    }
+    if inplace {
+        for i in 0..=nsize - 1 {
+            {
+                let x = vm.at(ndata_tail, i)?.keep(vm, sp + 4)
+                if x.v == Hashtbl.Empty {} else {
+                    let tail = x.keep(vm, sp + 5)
+                    vm.set(tail, Hashtbl.next, V.con(Hashtbl.Empty))
+                }
+            }
+        }
+    }
+}
+
+// resize : (('a, 'b) t -> 'a -> int) -> ('a, 'b) t -> unit
+@overflow(wrap) pub fn Hashtbl.resize(indexfun: V, h: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, indexfun)
+    vm.root(sp + 1, h)
+    let odata = vm.f(h, Hashtbl.data).keep(vm, sp + 2)
+    let osize: i64 = vm.size(odata)
+    let nsize: i64 = osize * 2
+    if nsize < Sys.max_array_length {
+        let ndata = caml_array_make(nsize, V.con(Hashtbl.Empty), vm, sp + 3)?.keep(vm, sp + 3)
+        let inplace = !ongoing_traversal(h, vm)
+        vm.set(h, Hashtbl.data, ndata)
+        // so that indexfun sees the new bucket count
+        insert_all_buckets(vm.apply1(indexfun, h, sp + 4)?, inplace, odata, ndata, vm, sp + 4)?
+    }
+}
+
+pub fn Hashtbl.iter_do_bucket(p: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (p: V = p) {
+        if p.v == Hashtbl.Empty { return } else {
+            let key = vm.f(p, Hashtbl.key)
+            let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data)
+            let next = vm.f(p, Hashtbl.next).keep(vm, sp + 1)
+            let _ = vm.apply2(f, key, data, sp + 2)?
+            continue(next)
+        }
+    }
+}
+// iter : ('a -> 'b -> unit) -> ('a, 'b) t -> unit
+@overflow(wrap) pub fn Hashtbl.iter(f: V, h: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, h)
+    let old_trav = ongoing_traversal(h, vm)
+    if !old_trav { flip_ongoing_traversal(h, vm) }
+    try {
+        let d = vm.f(h, Hashtbl.data).keep(vm, sp + 2)
+        for i in 0..=vm.size(d) - 1 {
+            iter_do_bucket(vm.at(d, i)?, f, vm, sp + 3)?
+        }
+        if !old_trav { flip_ongoing_traversal(h, vm) }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if !old_trav {
+                flip_ongoing_traversal(h, vm)
+                fail raise(exn)
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// filter_map_inplace_bucket : ('a -> 'b -> 'b option) -> ('a, 'b) t -> int -> ('a, 'b) bucketlist -> ('a, 'b) bucketlist -> unit
+@overflow(wrap) pub fn Hashtbl.filter_map_inplace_bucket(f: V, h: V, i: i64, prec: V, slot: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, h)
+    loop (prec: V = prec, slot: V = slot) {
+        vm.root(sp + 2, prec)
+        vm.root(sp + 3, slot)
+        if slot.v == Hashtbl.Empty {
+            if prec.v == Hashtbl.Empty {
+                vm.set_at(vm.f(h, Hashtbl.data), i, V.con(Hashtbl.Empty))?
+                return
+            } else {
+                let c = prec
+                vm.set(c, Hashtbl.next, V.con(Hashtbl.Empty))
+                return
+            }
+        } else {
+            let c = slot.keep(vm, sp + 4)
+            let key = vm.f(slot, Hashtbl.key)
+            let data = vm.f(slot, Hashtbl.bucketlist_op_dotCons.data)
+            let next = vm.f(slot, Hashtbl.next).keep(vm, sp + 5)
+            let x = vm.apply2(f, key, data, sp + 6)?
+            if x == NONE {
+                vm.seti(h, Hashtbl.size, V.int(i63(vm.f(h, Hashtbl.size).i() - 1)))
+                continue(prec, next)
+            } else {
+                let data = vm.f(x, 0)
+                if prec.v == Hashtbl.Empty { vm.set_at(vm.f(h, Hashtbl.data), i, slot)? } else {
+                    let c = prec
+                    vm.set(c, Hashtbl.next, slot)
+                }
+                vm.set(c, Hashtbl.bucketlist_op_dotCons.data, data)
+                continue(slot, next)
+            }
+        }
+    }
+}
+
+// filter_map_inplace : ('a -> 'b -> 'b option) -> ('a, 'b) t -> unit
+@overflow(wrap) pub fn Hashtbl.filter_map_inplace(f: V, h: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, h)
+    let d = vm.f(h, Hashtbl.data)
+    let old_trav = ongoing_traversal(h, vm)
+    if !old_trav { flip_ongoing_traversal(h, vm) }
+    try {
+        for i in 0..=vm.size(d) - 1 {
+            filter_map_inplace_bucket(f, h, i, V.con(Hashtbl.Empty), vm.at(vm.f(h, Hashtbl.data), i)?, vm, sp + 2)?
+        }
+        if !old_trav { flip_ongoing_traversal(h, vm) }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if !old_trav {
+                flip_ongoing_traversal(h, vm)
+                fail raise(exn)
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Hashtbl.fold_do_bucket(b: V, accu: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (b: V = b, accu: V = accu) {
+        if b.v == Hashtbl.Empty { return accu } else {
+            let key = vm.f(b, Hashtbl.key)
+            let data = vm.f(b, Hashtbl.bucketlist_op_dotCons.data)
+            let next = vm.f(b, Hashtbl.next).keep(vm, sp + 1)
+            continue(next, vm.apply3(f, key, data, accu, sp + 2)?)
+        }
+    }
+}
+// fold : ('a -> 'b -> 'c -> 'c) -> ('a, 'b) t -> 'c -> 'c
+@overflow(wrap) pub fn Hashtbl.fold(f: V, h: V, init: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, h)
+    let old_trav = ongoing_traversal(h, vm)
+    if !old_trav { flip_ongoing_traversal(h, vm) }
+    try {
+        let d = vm.f(h, Hashtbl.data).keep(vm, sp + 2)
+        let accu = init.keep(vm, sp + 3)
+        for i in 0..=vm.size(d) - 1 {
+            accu = fold_do_bucket(vm.at(d, i)?, accu, f, vm, sp + 4)?.keep(vm, sp + 3)
+        }
+        if !old_trav { flip_ongoing_traversal(h, vm) }
+        accu
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if !old_trav {
+                flip_ongoing_traversal(h, vm)
+                fail raise(exn)
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// type statistics = {
+//   num_bindings: int;
+//   num_buckets: int;
+//   max_bucket_length: int;
+//   bucket_histogram: int array
+// }
+pub const Hashtbl.num_bindings: u64 = 0
+pub const Hashtbl.num_buckets: u64 = 1
+pub const Hashtbl.max_bucket_length: u64 = 2
+pub const Hashtbl.bucket_histogram: u64 = 3
+
+// bucket_length : int -> ('a, 'b) bucketlist -> int
+pub fn Hashtbl.bucket_length(accu: i64, p: V, vm: VM) -> i64 {
+    loop (accu: i64 = accu, p: V = p) {
+        if p.v == Hashtbl.Empty { return accu } else {
+            let next = vm.f(p, Hashtbl.next)
+            continue(i63(accu + 1), next)
+        }
+    }
+}
+
+pub fn Hashtbl.stats_fun(m: i64, b: V, vm: VM) -> i64 {
+    Int.max(m, bucket_length(0, b, vm))
+}
+@overflow(wrap) pub fn Hashtbl.stats_fun2(b: V, histo: V, vm: VM) fails { Ex } {
+    let l: i64 = bucket_length(0, b, vm)
+    vm.set_at(histo, l, V.int(i63(vm.at(histo, l)?.i() + 1)))?
+}
+// stats : ('a, 'b) t -> statistics
+@overflow(wrap) pub fn Hashtbl.stats(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let mbl: i64 = Array.fold_left(fun(20340, "Hashtbl.stats_fun"), V.int(0), vm.f(h, Hashtbl.data), vm, sp + 1)?.i()
+    let histo = caml_array_make(i63(mbl + 1), V.int(0), vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = vm.f(h, Hashtbl.data).keep(vm, sp + 2)
+    Array.iter(vm.closure(80129, "stats_fun2", [histo], sp + 3), t1, vm, sp + 3)?
+    vm.tuple4(vm.f(h, Hashtbl.size), V.int(vm.size(vm.f(h, Hashtbl.data))), V.int(mbl), histo, sp + 2)
+}
+
+// {1 Iterators}
+@overflow(wrap) pub fn Hashtbl.to_seq_aux(i: i64, buck: V, tbl_data: V, aux: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, tbl_data)
+    vm.root(sp + 1, aux)
+    loop (i: i64 = i, buck: V = buck) {
+        if buck.v == Hashtbl.Empty {
+            if i == vm.size(tbl_data) { return V.con(Seq.Nil) } else { continue(i63(i + 1), vm.at(tbl_data, i)?) }
+        } else {
+            let key = vm.f(buck, Hashtbl.key).keep(vm, sp + 2)
+            let data = vm.f(buck, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 3)
+            let next = vm.f(buck, Hashtbl.next)
+            let t1 = vm.partial(aux, [V.int(i), next], sp + 4).keep(vm, sp + 4)
+            return vm.new2(Seq.Cons, vm.tuple2(key, data, sp + 5), t1, sp + 5)
+        }
+    }
+}
+// to_seq : ('a, 'b) t -> unit -> ('a * 'b) Seq.node
+pub fn Hashtbl.to_seq(tbl: V, vm: VM, sp: u64) -> V {
+    // capture current array, so that even if the table is resized we
+    // keep iterating on the same array
+    let tbl_data = vm.f(tbl, Hashtbl.data)
+    let aux = vm.closure(11779, "to_seq_aux", [tbl_data, UNIT], sp)
+    vm.patch(aux, 2, aux)
+    // state: index * next bucket to traverse
+    vm.partial(aux, [V.int(0), V.con(Hashtbl.Empty)], sp)
+}
+
+pub fn Hashtbl.to_seq_keys_fst(a1: V, vm: VM) -> V {
+    vm.f(a1, 0)
+}
+// to_seq_keys : ('a, 'b) t -> 'a Seq.t
+pub fn Hashtbl.to_seq_keys(m: V, vm: VM, sp: u64) -> V {
+    vm.partial(fun(3258, "Seq.map"), [fun(20344, "Hashtbl.to_seq_keys_fst"), to_seq(m, vm, sp)], sp)
+}
+
+pub fn Hashtbl.to_seq_values_snd(a1: V, vm: VM) -> V {
+    vm.f(a1, 1)
+}
+// to_seq_values : ('a, 'b) t -> 'b Seq.t
+pub fn Hashtbl.to_seq_values(m: V, vm: VM, sp: u64) -> V {
+    vm.partial(fun(3258, "Seq.map"), [fun(20348, "Hashtbl.to_seq_values_snd"), to_seq(m, vm, sp)], sp)
+}
+
+// Functorial interface
+// type key = H.t
+
+// type 'a hashtbl = (key, 'a) t
+
+// type 'a t = 'a hashtbl
+pub fn Hashtbl.MakeSeeded.key_index(h: V, key: V, h_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let t1: i64 = vm.size(vm.f(h, Hashtbl.data)) - 1
+    vm.apply2(vm.f(h_, 1), vm.f(h, Hashtbl.seed), key, sp)?.i() & t1
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.add(h: V, key: V, data: V, h_: V, key_index: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, data)
+    vm.root(sp + 3, key_index)
+    let i: i64 = Hashtbl.MakeSeeded.key_index(h, key, h_, vm, sp + 4)?
+    let bucket = vm.tuple3(key, data, vm.at(vm.f(h, Hashtbl.data), i)?, sp + 4)
+    vm.set_at(vm.f(h, Hashtbl.data), i, bucket)?
+    vm.seti(h, Hashtbl.size, V.int(i63(vm.f(h, Hashtbl.size).i() + 1)))
+    if vm.f(h, Hashtbl.size).i() > V.lsl(vm.size(vm.f(h, Hashtbl.data)), 1) { Hashtbl.resize(key_index, h, vm, sp + 4)? }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.remove_bucket(h: V, i: i64, key: V, prec: V, bucket: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    loop (prec: V = prec, bucket: V = bucket) {
+        vm.root(sp + 3, prec)
+        vm.root(sp + 4, bucket)
+        if bucket.v == Hashtbl.Empty { return bucket } else {
+            let k = vm.f(bucket, Hashtbl.key)
+            let next = vm.f(bucket, Hashtbl.next).keep(vm, sp + 5)
+            if vm.apply2(vm.f(h_, 0), k, key, sp + 6)?.b() {
+                vm.seti(h, Hashtbl.size, V.int(i63(vm.f(h, Hashtbl.size).i() - 1)))
+                if prec.v == Hashtbl.Empty { vm.set_at(vm.f(h, Hashtbl.data), i, next)? } else {
+                    let c = prec
+                    vm.set(c, Hashtbl.next, next)
+                }
+                return bucket
+            } else { continue(bucket, next) }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_and_remove(h: V, key: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    let i: i64 = key_index(h, key, h_, vm, sp + 3)?
+    let bucket = remove_bucket(h, i, key, V.con(Hashtbl.Empty), vm.at(vm.f(h, Hashtbl.data), i)?, h_, vm, sp + 3)?
+    if bucket.v == Hashtbl.Empty { NONE } else {
+        let data = vm.f(bucket, Hashtbl.bucketlist_op_dotCons.data)
+        vm.some(data, sp + 3)
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.remove(h: V, key: V, h_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    let i: i64 = key_index(h, key, h_, vm, sp + 3)?
+    let _ = remove_bucket(h, i, key, V.con(Hashtbl.Empty), vm.at(vm.f(h, Hashtbl.data), i)?, h_, vm, sp + 3)?
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_rec(key: V, p: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, key)
+    vm.root(sp + 1, h_)
+    loop (p: V = p) {
+        if p.v == Hashtbl.Empty { fail raise(Not_found) } else {
+            let k = vm.f(p, Hashtbl.key)
+            let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 2)
+            let next = vm.f(p, Hashtbl.next).keep(vm, sp + 3)
+            if vm.apply2(vm.f(h_, 0), key, k, sp + 4)?.b() { return data } else { continue(next) }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find(h: V, key: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    let t1: i64 = key_index(h, key, h_, vm, sp + 3)?
+    let x = vm.at(vm.f(h, Hashtbl.data), t1)?
+    if x.v == Hashtbl.Empty { fail raise(Not_found) } else {
+        let k1 = vm.f(x, Hashtbl.key)
+        let d1 = vm.f(x, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 3)
+        let next1 = vm.f(x, Hashtbl.next).keep(vm, sp + 4)
+        if vm.apply2(vm.f(h_, 0), key, k1, sp + 5)?.b() { d1 } else {
+            if next1.v == Hashtbl.Empty { fail raise(Not_found) } else {
+                let k2 = vm.f(next1, Hashtbl.key)
+                let d2 = vm.f(next1, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 5)
+                let next2 = vm.f(next1, Hashtbl.next).keep(vm, sp + 6)
+                if vm.apply2(vm.f(h_, 0), key, k2, sp + 7)?.b() { d2 } else {
+                    if next2.v == Hashtbl.Empty { fail raise(Not_found) } else {
+                        let k3 = vm.f(next2, Hashtbl.key)
+                        let d3 = vm.f(next2, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 7)
+                        let next3 = vm.f(next2, Hashtbl.next).keep(vm, sp + 8)
+                        if vm.apply2(vm.f(h_, 0), key, k3, sp + 9)?.b() { d3 } else { find_rec(key, next3, h_, vm, sp + 9)? }
+                    }
+                }
+            }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_rec_opt(key: V, p: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, key)
+    vm.root(sp + 1, h_)
+    loop (p: V = p) {
+        if p.v == Hashtbl.Empty { return NONE } else {
+            let k = vm.f(p, Hashtbl.key)
+            let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 2)
+            let next = vm.f(p, Hashtbl.next).keep(vm, sp + 3)
+            if vm.apply2(vm.f(h_, 0), key, k, sp + 4)?.b() { return vm.some(data, sp + 4) } else { continue(next) }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_opt(h: V, key: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    let t1: i64 = key_index(h, key, h_, vm, sp + 3)?
+    let x = vm.at(vm.f(h, Hashtbl.data), t1)?
+    if x.v == Hashtbl.Empty { NONE } else {
+        let k1 = vm.f(x, Hashtbl.key)
+        let d1 = vm.f(x, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 3)
+        let next1 = vm.f(x, Hashtbl.next).keep(vm, sp + 4)
+        if vm.apply2(vm.f(h_, 0), key, k1, sp + 5)?.b() { vm.some(d1, sp + 5) } else {
+            if next1.v == Hashtbl.Empty { NONE } else {
+                let k2 = vm.f(next1, Hashtbl.key)
+                let d2 = vm.f(next1, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 5)
+                let next2 = vm.f(next1, Hashtbl.next).keep(vm, sp + 6)
+                if vm.apply2(vm.f(h_, 0), key, k2, sp + 7)?.b() { vm.some(d2, sp + 7) } else {
+                    if next2.v == Hashtbl.Empty { NONE } else {
+                        let k3 = vm.f(next2, Hashtbl.key)
+                        let d3 = vm.f(next2, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 7)
+                        let next3 = vm.f(next2, Hashtbl.next).keep(vm, sp + 8)
+                        if vm.apply2(vm.f(h_, 0), key, k3, sp + 9)?.b() { vm.some(d3, sp + 9) } else { find_rec_opt(key, next3, h_, vm, sp + 9)? }
+                    }
+                }
+            }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_all_find_in_bucket(p: V, h_: V, key: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h_)
+    vm.root(sp + 1, key)
+    loop (p: V = p) {
+        if p.v == Hashtbl.Empty { return NIL } else {
+            let k = vm.f(p, Hashtbl.key)
+            let d = vm.f(p, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 2)
+            let next = vm.f(p, Hashtbl.next).keep(vm, sp + 3)
+            if vm.apply2(vm.f(h_, 0), k, key, sp + 4)?.b() { return vm.cons(d, find_all_find_in_bucket(next, h_, key, vm, sp + 4)?, sp + 4) } else { continue(next) }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_all(h: V, key: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    let t1: i64 = key_index(h, key, h_, vm, sp + 3)?
+    find_all_find_in_bucket(vm.at(vm.f(h, Hashtbl.data), t1)?, h_, key, vm, sp + 3)?
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.retrieve_bucket(key: V, bucket: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, key)
+    vm.root(sp + 1, h_)
+    loop (bucket: V = bucket) {
+        vm.root(sp + 2, bucket)
+        if bucket.v == Hashtbl.Empty { return bucket } else {
+            let k = vm.f(bucket, Hashtbl.key)
+            let next = vm.f(bucket, Hashtbl.next).keep(vm, sp + 3)
+            if vm.apply2(vm.f(h_, 0), k, key, sp + 4)?.b() { return bucket } else { continue(next) }
+        }
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.replace_bucket(h: V, key: V, i: i64, l: V, data: V, p: V, key_index: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key_index)
+    if p.v == Hashtbl.Empty {
+        let t1 = vm.tuple3(key, data, l, sp + 2)
+        vm.set_at(vm.f(h, Hashtbl.data), i, t1)?
+        vm.seti(h, Hashtbl.size, V.int(i63(vm.f(h, Hashtbl.size).i() + 1)))
+        if vm.f(h, Hashtbl.size).i() > V.lsl(vm.size(vm.f(h, Hashtbl.data)), 1) { Hashtbl.resize(key_index, h, vm, sp + 2)? }
+    } else {
+        let slot = p
+        vm.set(slot, Hashtbl.key, key)
+        vm.set(slot, Hashtbl.bucketlist_op_dotCons.data, data)
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.find_and_replace(h: V, key: V, data: V, h_: V, key_index: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, data)
+    vm.root(sp + 3, h_)
+    vm.root(sp + 4, key_index)
+    let i: i64 = Hashtbl.MakeSeeded.key_index(h, key, h_, vm, sp + 5)?
+    let l = vm.at(vm.f(h, Hashtbl.data), i)?.keep(vm, sp + 5)
+    let bucket = retrieve_bucket(key, l, h_, vm, sp + 6)?.keep(vm, sp + 6)
+    let old_data = if vm.con(bucket) == Hashtbl.Cons {
+        let data = vm.f(bucket, Hashtbl.bucketlist_op_dotCons.data)
+        vm.some(data, sp + 7)
+    } else { NONE }
+    vm.root(sp + 7, old_data)
+    replace_bucket(h, key, i, l, data, bucket, key_index, vm, sp + 8)?
+    old_data
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.replace(h: V, key: V, data: V, h_: V, key_index: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, data)
+    vm.root(sp + 3, h_)
+    vm.root(sp + 4, key_index)
+    let i: i64 = Hashtbl.MakeSeeded.key_index(h, key, h_, vm, sp + 5)?
+    let l = vm.at(vm.f(h, Hashtbl.data), i)?.keep(vm, sp + 5)
+    let bucket = retrieve_bucket(key, l, h_, vm, sp + 6)?
+    replace_bucket(h, key, i, l, data, bucket, key_index, vm, sp + 6)?
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.mem_in_bucket(key: V, p: V, h_: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, key)
+    vm.root(sp + 1, h_)
+    if p.v == Hashtbl.Empty { false } else {
+        let k = vm.f(p, Hashtbl.key)
+        let next = vm.f(p, Hashtbl.next).keep(vm, sp + 2)
+        vm.apply2(vm.f(h_, 0), k, key, sp + 3)?.b() || mem_in_bucket(key, next, h_, vm, sp + 3)?
+    }
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.mem(h: V, key: V, h_: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, h_)
+    let t1: i64 = key_index(h, key, h_, vm, sp + 3)?
+    mem_in_bucket(key, vm.at(vm.f(h, Hashtbl.data), t1)?, h_, vm, sp + 3)?
+}
+pub fn Hashtbl.MakeSeeded.add_seq_fun(k: V, v: V, h_: V, key_index: V, tbl: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    add(tbl, k, v, h_, key_index, vm, sp)?
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.add_seq(tbl: V, i: V, h_: V, key_index: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    Seq.iter(vm.closure(81665, "add_seq_fun", [h_, key_index, tbl], sp + 1), i, vm, sp + 1)?
+}
+pub fn Hashtbl.MakeSeeded.replace_seq_fun(k: V, v: V, h_: V, key_index: V, tbl: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    replace(tbl, k, v, h_, key_index, vm, sp)?
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.replace_seq(tbl: V, i: V, h_: V, key_index: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    Seq.iter(vm.closure(81921, "replace_seq_fun", [h_, key_index, tbl], sp + 1), i, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded.of_seq(i: V, h_: V, key_index: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    vm.root(sp + 1, h_)
+    vm.root(sp + 2, key_index)
+    let tbl = Hashtbl.create(NONE, 16, vm, sp + 3)?.keep(vm, sp + 3)
+    replace_seq(tbl, i, h_, key_index, vm, sp + 4)?
+    tbl
+}
+@overflow(wrap) pub fn Hashtbl.MakeSeeded(h_: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, h_)
+    let key_index = vm.closure(50946, "key_index", [h_], sp + 1).keep(vm, sp + 1)
+    let add = vm.closure(12035, "add", [h_, key_index], sp + 2).keep(vm, sp + 2)
+    let find_and_remove = vm.closure(51202, "find_and_remove", [h_], sp + 3).keep(vm, sp + 3)
+    let remove = vm.closure(51458, "remove", [h_], sp + 4).keep(vm, sp + 4)
+    let find = vm.closure(51714, "find", [h_], sp + 5).keep(vm, sp + 5)
+    let find_opt = vm.closure(51970, "find_opt", [h_], sp + 6).keep(vm, sp + 6)
+    let find_all = vm.closure(52226, "find_all", [h_], sp + 7).keep(vm, sp + 7)
+    let find_and_replace = vm.closure(12291, "find_and_replace", [h_, key_index], sp + 8).keep(vm, sp + 8)
+    let replace = vm.closure(12547, "replace", [h_, key_index], sp + 9).keep(vm, sp + 9)
+    let mem = vm.closure(52482, "mem", [h_], sp + 10).keep(vm, sp + 10)
+    let add_seq = vm.closure(52738, "add_seq", [h_, key_index], sp + 11).keep(vm, sp + 11)
+    let replace_seq = vm.closure(52994, "replace_seq", [h_, key_index], sp + 12).keep(vm, sp + 12)
+    let of_seq = vm.closure(82177, "of_seq", [h_, key_index], sp + 13)
+    vm.new(0, [fun(20352, "Hashtbl.create"), fun(20356, "Hashtbl.clear"), fun(20360, "Hashtbl.reset"), fun(20364, "Hashtbl.copy_"), add, remove, find_and_remove, find, find_opt, find_all, replace, find_and_replace, mem, fun(20368, "Hashtbl.iter"), fun(20372, "Hashtbl.filter_map_inplace"), fun(20376, "Hashtbl.fold"), fun(20380, "Hashtbl.length"), fun(20384, "Hashtbl.stats"), fun(20388, "Hashtbl.to_seq"), fun(20392, "Hashtbl.to_seq_keys"), fun(20396, "Hashtbl.to_seq_values"), add_seq, replace_seq, of_seq], sp + 13)
+    // Iterators
+}
+
+// type t = H.t
+pub fn Hashtbl.Make.seeded_hash(_seed: i64, x: V, h_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.apply1(vm.f(h_, 1), x, sp)?.i()
+}
+pub fn Hashtbl.Make.create(sz: i64, i_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(i_, 0), lit(20400, "(0)"), V.int(sz), sp)?
+}
+@overflow(wrap) pub fn Hashtbl.Make.of_seq(i: V, i_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    vm.root(sp + 1, i_)
+    let tbl = create(16, i_, vm, sp + 2)?.keep(vm, sp + 2)
+    let _ = vm.apply2(vm.f(i_, 22), tbl, i, sp + 3)?
+    tbl
+}
+@overflow(wrap) pub fn Hashtbl.Make(h_: V, vm: VM, sp: u64) -> V {
+    let t1 = {
+        let equal = vm.f(h_, 0).keep(vm, sp)
+        let seeded_hash = vm.closure(53250, "seeded_hash", [h_], sp + 1)
+        vm.tuple2(equal, seeded_hash, sp + 1)
+    }
+    let i_ = MakeSeeded(t1, vm, sp).keep(vm, sp)
+    let create = vm.closure(82433, "create", [i_], sp + 1).keep(vm, sp + 1)
+    let of_seq = vm.closure(82689, "of_seq", [i_], sp + 2)
+    vm.new(0, [create, vm.f(i_, 1), vm.f(i_, 2), vm.f(i_, 3), vm.f(i_, 4), vm.f(i_, 5), vm.f(i_, 6), vm.f(i_, 7), vm.f(i_, 8), vm.f(i_, 9), vm.f(i_, 10), vm.f(i_, 11), vm.f(i_, 12), vm.f(i_, 13), vm.f(i_, 14), vm.f(i_, 15), vm.f(i_, 16), vm.f(i_, 17), vm.f(i_, 18), vm.f(i_, 19), vm.f(i_, 20), vm.f(i_, 21), vm.f(i_, 22), of_seq], sp + 2)
+}
+
+// Polymorphic hash function-based tables
+// Code included below the functorial interface to guard against accidental
+// use - see #2202
+// hash : 'a -> int
+pub fn Hashtbl.hash(x: V, vm: VM) -> i64 {
+    caml_hash(10, 100, 0, x, vm)
+}
+
+// key_index : ('a, 'b) t -> 'c -> int
+pub fn Hashtbl.key_index(h: V, key: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    if vm.size(h) >= 4 { caml_hash(10, 100, vm.f(h, Hashtbl.seed).i(), key, vm) & vm.size(vm.f(h, Hashtbl.data)) - 1 } else { Stdlib.invalid_arg(lit(20404, "Hashtbl: unsupported hash table format"), vm, sp)?.i() }
+}
+
+// add : ('a, 'b) t -> 'a -> 'b -> unit
+@overflow(wrap) pub fn Hashtbl.add(h: V, key: V, data: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    vm.root(sp + 2, data)
+    let i: i64 = key_index(h, key, vm, sp + 3)?
+    let bucket = vm.tuple3(key, data, vm.at(vm.f(h, Hashtbl.data), i)?, sp + 3)
+    vm.set_at(vm.f(h, Hashtbl.data), i, bucket)?
+    vm.seti(h, Hashtbl.size, V.int(i63(vm.f(h, Hashtbl.size).i() + 1)))
+    if vm.f(h, Hashtbl.size).i() > V.lsl(vm.size(vm.f(h, Hashtbl.data)), 1) { resize(fun(20416, "Hashtbl.key_index"), h, vm, sp + 3)? }
+}
+
+// remove_bucket : ('a, 'b) t -> int -> 'a -> ('a, 'b) bucketlist -> ('a, 'b) bucketlist -> ('a, 'b) bucketlist
+pub fn Hashtbl.remove_bucket(h: V, i: i64, key: V, prec: V, bucket: V, vm: VM) -> V fails { Ex } {
+    loop (prec: V = prec, bucket: V = bucket) {
+        if bucket.v == Hashtbl.Empty { return bucket } else {
+            let k = vm.f(bucket, Hashtbl.key)
+            let next = vm.f(bucket, Hashtbl.next)
+            if vm.compare(k, key)? == 0 {
+                vm.seti(h, Hashtbl.size, V.int(i63(vm.f(h, Hashtbl.size).i() - 1)))
+                if prec.v == Hashtbl.Empty { vm.set_at(vm.f(h, Hashtbl.data), i, next)? } else {
+                    let c = prec
+                    vm.set(c, Hashtbl.next, next)
+                }
+                return bucket
+            } else { continue(bucket, next) }
+        }
+    }
+}
+
+// remove : ('a, 'b) t -> 'a -> unit
+@overflow(wrap) pub fn Hashtbl.remove(h: V, key: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    let i: i64 = key_index(h, key, vm, sp + 2)?
+    let _ = remove_bucket(h, i, key, V.con(Hashtbl.Empty), vm.at(vm.f(h, Hashtbl.data), i)?, vm)?
+}
+
+// find_rec : 'a -> ('a, 'b) bucketlist -> 'b
+pub fn Hashtbl.find_rec(key: V, p: V, vm: VM) -> V fails { Ex } {
+    loop (p: V = p) {
+        if p.v == Hashtbl.Empty { fail raise(Not_found) } else {
+            let k = vm.f(p, Hashtbl.key)
+            let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data)
+            let next = vm.f(p, Hashtbl.next)
+            if vm.compare(key, k)? == 0 { return data } else { continue(next) }
+        }
+    }
+}
+
+// find : ('a, 'b) t -> 'a -> 'b
+@overflow(wrap) pub fn Hashtbl.find(h: V, key: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    let t1: i64 = key_index(h, key, vm, sp + 2)?
+    let x = vm.at(vm.f(h, Hashtbl.data), t1)?
+    if x.v == Hashtbl.Empty { fail raise(Not_found) } else {
+        let k1 = vm.f(x, Hashtbl.key)
+        let d1 = vm.f(x, Hashtbl.bucketlist_op_dotCons.data)
+        let next1 = vm.f(x, Hashtbl.next)
+        if vm.compare(key, k1)? == 0 { d1 } else {
+            if next1.v == Hashtbl.Empty { fail raise(Not_found) } else {
+                let k2 = vm.f(next1, Hashtbl.key)
+                let d2 = vm.f(next1, Hashtbl.bucketlist_op_dotCons.data)
+                let next2 = vm.f(next1, Hashtbl.next)
+                if vm.compare(key, k2)? == 0 { d2 } else {
+                    if next2.v == Hashtbl.Empty { fail raise(Not_found) } else {
+                        let k3 = vm.f(next2, Hashtbl.key)
+                        let d3 = vm.f(next2, Hashtbl.bucketlist_op_dotCons.data)
+                        let next3 = vm.f(next2, Hashtbl.next)
+                        if vm.compare(key, k3)? == 0 { d3 } else { find_rec(key, next3, vm)? }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn Hashtbl.find_all_find_in_bucket(p: V, key: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, key)
+    loop (p: V = p) {
+        if p.v == Hashtbl.Empty { return NIL } else {
+            let k = vm.f(p, Hashtbl.key)
+            let data = vm.f(p, Hashtbl.bucketlist_op_dotCons.data).keep(vm, sp + 1)
+            let next = vm.f(p, Hashtbl.next)
+            if vm.compare(k, key)? == 0 { return vm.cons(data, find_all_find_in_bucket(next, key, vm, sp + 2)?, sp + 2) } else { continue(next) }
+        }
+    }
+}
+// find_all : ('a, 'b) t -> 'a -> 'b list
+@overflow(wrap) pub fn Hashtbl.find_all(h: V, key: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    let t1: i64 = key_index(h, key, vm, sp + 2)?
+    find_all_find_in_bucket(vm.at(vm.f(h, Hashtbl.data), t1)?, key, vm, sp + 2)?
+}
+
+// mem_in_bucket : 'a -> ('a, 'b) bucketlist -> bool
+pub fn Hashtbl.mem_in_bucket(key: V, p: V, vm: VM) -> bool fails { Ex } {
+    if p.v == Hashtbl.Empty { false } else {
+        let k = vm.f(p, Hashtbl.key)
+        let next = vm.f(p, Hashtbl.next)
+        vm.compare(k, key)? == 0 || mem_in_bucket(key, next, vm)?
+    }
+}
+
+// mem : ('a, 'b) t -> 'a -> bool
+@overflow(wrap) pub fn Hashtbl.mem(h: V, key: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, key)
+    let t1: i64 = key_index(h, key, vm, sp + 2)?
+    mem_in_bucket(key, vm.at(vm.f(h, Hashtbl.data), t1)?, vm)?
+}
+
+// What runs when the program starts, in order.
+pub fn Hashtbl.start(vm: VM, sp: u64) fails { Ex } {
+    Hashtbl.randomized_default_init(vm, sp)?
+    Hashtbl.randomized_init(vm, sp)
+    Hashtbl.prng_key_init(vm, sp)
+}

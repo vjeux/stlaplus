@@ -1,0 +1,137 @@
+namespace zenon
+
+// Translated from heap.ml
+
+// Copyright 2001 INRIA
+
+// type 'a tree =
+// | Node of 'a * 'a tree * 'a tree
+// | Leaf
+pub const Heap.Node: u64 = 0
+pub const Heap.Leaf: u64 = 1
+
+// type 'a t = {
+//   cmp : 'a -> 'a -> int;
+//   tree : 'a tree;
+//   curpath : int;
+// }
+pub const Heap.cmp: u64 = 0
+pub const Heap.tree: u64 = 1
+pub const Heap.curpath: u64 = 2
+
+// empty : ('a -> 'a -> int) -> 'a t
+pub fn Heap.empty(cmp: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(cmp, V.con(Heap.Leaf), V.int(0), sp)
+}
+
+// insert_aux : ('a -> 'a -> int) -> 'a tree -> 'a -> int -> 'a tree
+@overflow(wrap) pub fn Heap.insert_aux(cmp: V, t: V, x: V, path: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    vm.root(sp + 1, x)
+    if t.v == Heap.Leaf { vm.new3(Heap.Node, x, V.con(Heap.Leaf), V.con(Heap.Leaf), sp + 2) } else {
+        let y = vm.f(t, 0).keep(vm, sp + 2)
+        let b1 = vm.f(t, 1).keep(vm, sp + 3)
+        let b2 = vm.f(t, 2).keep(vm, sp + 4)
+        let t = if vm.apply2(cmp, x, y, sp + 5)?.i() < 0 { vm.tuple2(x, y, sp + 5) } else { vm.tuple2(y, x, sp + 5) }
+        let here = vm.f(t, 0).keep(vm, sp + 5)
+        let next = vm.f(t, 1)
+        let newpath: i64 = V.lsr(path, 1)
+        if path & 1 == 0 { vm.new3(Heap.Node, here, insert_aux(cmp, b1, next, newpath, vm, sp + 6)?, b2, sp + 6) } else { vm.new3(Heap.Node, here, b1, insert_aux(cmp, b2, next, newpath, vm, sp + 6)?, sp + 6) }
+    }
+}
+
+// insert : 'a t -> 'a -> 'a t
+@overflow(wrap) pub fn Heap.insert(hp: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, hp)
+    vm.tuple3(vm.f(hp, Heap.cmp), insert_aux(vm.f(hp, Heap.cmp), vm.f(hp, Heap.tree), x, vm.f(hp, Heap.curpath).i(), vm, sp + 1)?, V.int(i63(vm.f(hp, Heap.curpath).i() + 1)), sp + 1)
+}
+
+// remove_aux : ('a -> 'a -> int) -> 'a tree -> ('a * 'a tree) option
+pub fn Heap.remove_aux(cmp: V, t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    if t.v == Heap.Leaf { NONE } else {
+        let b1 = vm.f(t, 1).keep(vm, sp + 1)
+        if b1.v == Heap.Leaf {
+            let y = vm.f(t, 0)
+            let b2 = vm.f(t, 2)
+            return vm.some(vm.tuple2(y, b2, sp + 2), sp + 2)
+        }
+        let b2 = vm.f(t, 2).keep(vm, sp + 2)
+        if b2.v == Heap.Leaf {
+            let y = vm.f(t, 0)
+            return vm.some(vm.tuple2(y, b1, sp + 3), sp + 3)
+        }
+        let y = vm.f(t, 0).keep(vm, sp + 3)
+        let z1 = vm.f(b1, 0)
+        let z2 = vm.f(b2, 0)
+        let t = if vm.apply2(cmp, z1, z2, sp + 4)?.i() < 0 { vm.tuple2(b1, b2, sp + 4) } else { vm.tuple2(b2, b1, sp + 4) }
+        let nb1 = vm.f(t, 0)
+        let nb2 = vm.f(t, 1).keep(vm, sp + 4)
+        let x = remove_aux(cmp, nb1, vm, sp + 5)?
+        if x != NONE {
+            let nz1 = vm.f(vm.f(x, 0), 0)
+            let nnb1 = vm.f(vm.f(x, 0), 1)
+            vm.some(vm.tuple2(y, vm.new3(Heap.Node, nz1, nnb1, nb2, sp + 5), sp + 5), sp + 5)
+        } else { fail raise(vm.tuple2(Assert_failure, lit(19974, "(\"heap.ml\", 46, 15)"), sp + 5)) }
+    }
+}
+
+// remove : 'a t -> ('a * 'a t) option
+@overflow(wrap) pub fn Heap.remove(hp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, hp)
+    let x = remove_aux(vm.f(hp, Heap.cmp), vm.f(hp, Heap.tree), vm, sp + 1)?
+    if x == NONE { NONE } else {
+        let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp + 1)
+        let newtree = vm.f(vm.f(x, 0), 1)
+        vm.some(vm.tuple2(x1, vm.tuple3(vm.f(hp, Heap.cmp), newtree, vm.f(hp, Heap.curpath), sp + 2), sp + 2), sp + 2)
+    }
+}
+
+// head : 'a t -> 'a option
+pub fn Heap.head(hp: V, vm: VM, sp: u64) -> V {
+    let tree = vm.f(hp, Heap.tree)
+    if tree.v == Heap.Leaf { NONE } else {
+        let y = vm.f(tree, 0)
+        vm.some(y, sp)
+    }
+}
+
+// length_aux : 'a tree -> int
+pub fn Heap.length_aux(t: V, vm: VM) -> i64 {
+    if t.v == Heap.Leaf { 0 } else {
+        let b1 = vm.f(t, 1)
+        let b2 = vm.f(t, 2)
+        i63(1 + length_aux(b1, vm) + length_aux(b2, vm))
+    }
+}
+
+// length : 'a t -> int
+pub fn Heap.length(hp: V, vm: VM) -> i64 {
+    length_aux(vm.f(hp, Heap.tree), vm)
+}
+
+// is_empty : 'a t -> bool
+pub fn Heap.is_empty(hp: V, vm: VM) -> bool {
+    let tree = vm.f(hp, Heap.tree)
+    if tree.v == Heap.Leaf { true } else { false }
+}
+
+// iter_aux : ('a -> 'b) -> 'a tree -> unit
+pub fn Heap.iter_aux(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (p: V = p) {
+        if p.v == Heap.Leaf { return } else {
+            let x = vm.f(p, 0)
+            let b1 = vm.f(p, 1).keep(vm, sp + 1)
+            let b2 = vm.f(p, 2).keep(vm, sp + 2)
+            let _ = vm.apply1(f, x, sp + 3)?
+            iter_aux(f, b1, vm, sp + 3)?
+            continue(b2)
+        }
+    }
+}
+
+// iter : ('a -> 'b) -> 'a t -> unit
+pub fn Heap.iter(f: V, hp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    iter_aux(f, vm.f(hp, Heap.tree), vm, sp)?
+}

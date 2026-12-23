@@ -14,6 +14,50 @@
 // Tools to manipulate scanning set of chars (see %[...])
 // type mutable_char_set = bytes
 
+// Create a fresh, empty, mutable char set.
+// create_char_set : unit -> bytes
+pub fn CamlinternalFormat.create_char_set(vm: VM, sp: u64) -> V fails { Ex } {
+    Bytes.make(32, 0, vm, sp)?
+}
+
+// Add a char in a mutable char set.
+// add_in_char_set : bytes -> char -> unit
+@overflow(wrap) pub fn CamlinternalFormat.add_in_char_set(char_set: V, c: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, char_set)
+    let ind: i64 = c
+    let str_ind: i64 = V.lsr(ind, 3)
+    let mask: i64 = V.lsl(1, ind & 7)
+    vm.set_char(char_set, str_ind, Stdlib.char_of_int(vm.char_at(char_set, str_ind)? | mask, vm, sp + 1)?)?
+}
+
+// freeze_char_set : bytes -> string
+pub fn CamlinternalFormat.freeze_char_set(char_set: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Bytes.to_string(char_set, vm, sp)?
+}
+
+// Compute the complement of a char set.
+pub fn CamlinternalFormat.rev_char_set_unsafe_to_string(a1: V) -> V {
+    a1
+}
+// rev_char_set : string -> string
+@overflow(wrap) pub fn CamlinternalFormat.rev_char_set(char_set: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, char_set)
+    let char_set_ = create_char_set(vm, sp + 1)?.keep(vm, sp + 1)
+    for i: i64 in 0..=31 {
+        vm.set_char(char_set_, i, Stdlib.char_of_int(vm.char_at(char_set, i)? ^ 255, vm, sp + 2)?)?
+    }
+    rev_char_set_unsafe_to_string(char_set_)
+}
+
+// Return true if a `c' is in `char_set'.
+// is_in_char_set : string -> char -> bool
+pub fn CamlinternalFormat.is_in_char_set(char_set: V, c: i64, vm: VM) -> bool fails { Ex } {
+    let ind: i64 = c
+    let str_ind: i64 = V.lsr(ind, 3)
+    let mask: i64 = V.lsl(1, ind & 7)
+    vm.char_at(char_set, str_ind)? & mask != 0
+}
+
 // ****************************************************************************
 // Ignored param conversion
 // GADT used to abstract an existential type parameter.
@@ -22,6 +66,102 @@
 // ('x -> 'a, 'b, 'c, 'd, 'e, 'f) fmt ->
 // ('a, 'b, 'c, 'd, 'e, 'f) param_format_ebb
 pub const CamlinternalFormat.Param_format_EBB: u64 = 0
+
+// Compute a padding associated to a pad_option (see "%_42d").
+// pad_of_pad_opt : int option -> ('a, 'a) CamlinternalFormatBasics.padding
+pub fn CamlinternalFormat.pad_of_pad_opt(pad_opt: V, vm: VM, sp: u64) -> V {
+    if pad_opt == NONE { V.con(CamlinternalFormatBasics.No_padding) } else {
+        let width: i64 = vm.f(pad_opt, 0).i()
+        vm.new2(CamlinternalFormatBasics.Lit_padding, V.con(CamlinternalFormatBasics.Right), V.int(width), sp)
+    }
+}
+
+// Compute a precision associated to a prec_option (see "%_.42f").
+// prec_of_prec_opt : int option -> ('a, 'a) CamlinternalFormatBasics.precision
+pub fn CamlinternalFormat.prec_of_prec_opt(prec_opt: V, vm: VM, sp: u64) -> V {
+    if prec_opt == NONE { V.con(CamlinternalFormatBasics.No_precision) } else {
+        let ndec: i64 = vm.f(prec_opt, 0).i()
+        vm.new1(CamlinternalFormatBasics.Lit_precision, V.int(ndec), sp)
+    }
+}
+
+// Turn an ignored param into its equivalent not-ignored format node.
+// Used for format pretty-printing and Scanf.
+// param_format_of_ignored_format : 'a 'b 'c 'd 'e 'f 'x 'y. ('a, 'b, 'c, 'd, 'y, 'x) CamlinternalFormatBasics.ignored -> ('x, 'b, 'c, 'y, 'e, 'f) CamlinternalFormatBasics.fmt -> ('a, 'b, 'c, 'd, 'e, 'f) param_format_ebb
+pub fn CamlinternalFormat.param_format_of_ignored_format(ign: V, fmt: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, fmt)
+    match vm.con(ign) {
+        CamlinternalFormatBasics.Ignored_char => {
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new1(CamlinternalFormatBasics.Char, fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_caml_char => {
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new1(CamlinternalFormatBasics.Caml_char, fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_string => {
+            let pad_opt = vm.f(ign, 0)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new2(CamlinternalFormatBasics.String, pad_of_pad_opt(pad_opt, vm, sp + 1), fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_caml_string => {
+            let pad_opt = vm.f(ign, 0)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new2(CamlinternalFormatBasics.Caml_string, pad_of_pad_opt(pad_opt, vm, sp + 1), fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_int => {
+            let iconv = vm.f(ign, 0).keep(vm, sp + 1)
+            let pad_opt = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new4(CamlinternalFormatBasics.Int, iconv, pad_of_pad_opt(pad_opt, vm, sp + 2), V.con(CamlinternalFormatBasics.No_precision), fmt, sp + 2), sp + 2)
+        }
+        CamlinternalFormatBasics.Ignored_int32 => {
+            let iconv = vm.f(ign, 0).keep(vm, sp + 1)
+            let pad_opt = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new4(CamlinternalFormatBasics.Int32, iconv, pad_of_pad_opt(pad_opt, vm, sp + 2), V.con(CamlinternalFormatBasics.No_precision), fmt, sp + 2), sp + 2)
+        }
+        CamlinternalFormatBasics.Ignored_nativeint => {
+            let iconv = vm.f(ign, 0).keep(vm, sp + 1)
+            let pad_opt = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new4(CamlinternalFormatBasics.Nativeint, iconv, pad_of_pad_opt(pad_opt, vm, sp + 2), V.con(CamlinternalFormatBasics.No_precision), fmt, sp + 2), sp + 2)
+        }
+        CamlinternalFormatBasics.Ignored_int64 => {
+            let iconv = vm.f(ign, 0).keep(vm, sp + 1)
+            let pad_opt = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new4(CamlinternalFormatBasics.Int64, iconv, pad_of_pad_opt(pad_opt, vm, sp + 2), V.con(CamlinternalFormatBasics.No_precision), fmt, sp + 2), sp + 2)
+        }
+        CamlinternalFormatBasics.Ignored_float => {
+            let pad_opt = vm.f(ign, 0).keep(vm, sp + 1)
+            let prec_opt = vm.f(ign, 1)
+            let t1 = prec_of_prec_opt(prec_opt, vm, sp + 2).keep(vm, sp + 2)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new4(CamlinternalFormatBasics.Float, lit(9430, "[0]"), pad_of_pad_opt(pad_opt, vm, sp + 3), t1, fmt, sp + 3), sp + 3)
+        }
+        CamlinternalFormatBasics.Ignored_bool => {
+            let pad_opt = vm.f(ign, 0)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new2(CamlinternalFormatBasics.Bool, pad_of_pad_opt(pad_opt, vm, sp + 1), fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_format_arg => {
+            let pad_opt = vm.f(ign, 0)
+            let fmtty = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new3(CamlinternalFormatBasics.Format_arg, pad_opt, fmtty, fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_format_subst => {
+            let pad_opt = vm.f(ign, 0)
+            let fmtty = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new3(CamlinternalFormatBasics.Format_subst, pad_opt, fmtty, fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_reader => {
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new1(CamlinternalFormatBasics.Reader, fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_scan_char_set => {
+            let width_opt = vm.f(ign, 0)
+            let char_set = vm.f(ign, 1)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new3(CamlinternalFormatBasics.Scan_char_set, width_opt, char_set, fmt, sp + 1), sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_scan_get_counter => {
+            let counter = vm.f(ign, 0)
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new2(CamlinternalFormatBasics.Scan_get_counter, counter, fmt, sp + 1), sp + 1)
+        }
+        _ => {
+            vm.new1(CamlinternalFormat.Param_format_EBB, vm.new1(CamlinternalFormatBasics.Scan_next_char, fmt, sp + 1), sp + 1)
+        } // CamlinternalFormatBasics.Ignored_scan_next_char
+    }
+}
 
 // ****************************************************************************
 // Types
@@ -218,6 +358,19 @@ pub fn CamlinternalFormat.buffer_contents(buf_: V, vm: VM, sp: u64) -> V fails {
     Bytes.sub_string(vm.f(buf_, CamlinternalFormat.bytes), 0, vm.f(buf_, CamlinternalFormat.ind).i(), vm, sp)?
 }
 
+// Convert an integer conversion to char.
+// char_of_iconv : CamlinternalFormatBasics.int_conv -> char
+pub fn CamlinternalFormat.char_of_iconv(iconv: V) -> i64 {
+    match iconv.v {
+        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_pd | CamlinternalFormatBasics.Int_sd | CamlinternalFormatBasics.Int_Cd => { 'd' }
+        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_pi | CamlinternalFormatBasics.Int_si | CamlinternalFormatBasics.Int_Ci => { 'i' }
+        CamlinternalFormatBasics.Int_x | CamlinternalFormatBasics.Int_Cx => { 'x' }
+        CamlinternalFormatBasics.Int_X | CamlinternalFormatBasics.Int_CX => { 'X' }
+        CamlinternalFormatBasics.Int_o | CamlinternalFormatBasics.Int_Co => { 'o' }
+        _ => { 'u' } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
+    }
+}
+
 // Convert a float conversion to char.
 // `cF' will be 'F' for displaying format and 'g' to call libc printf
 // char_of_fconv : ?cF:char -> 'a * CamlinternalFormatBasics.float_kind_conv -> char
@@ -259,24 +412,24 @@ pub fn CamlinternalFormat.char_of_fconv(cF_opt: V, fconv: V, vm: VM) -> i64 {
 // string_of_formatting_lit : CamlinternalFormatBasics.formatting_lit -> string
 pub fn CamlinternalFormat.string_of_formatting_lit(formatting_lit: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     match vm.con(formatting_lit) {
-        CamlinternalFormatBasics.Close_box => { lit(9266, "@]") }
-        CamlinternalFormatBasics.Close_tag => { lit(9270, "@}") }
+        CamlinternalFormatBasics.Close_box => { lit(9436, "@]") }
+        CamlinternalFormatBasics.Close_tag => { lit(9440, "@}") }
         CamlinternalFormatBasics.Break => {
             let str_ = vm.f(formatting_lit, 0)
             str_
         }
-        CamlinternalFormatBasics.FFlush => { lit(9274, "@?") }
-        CamlinternalFormatBasics.Force_newline => { lit(9278, "@\n") }
-        CamlinternalFormatBasics.Flush_newline => { lit(9282, "@.") }
+        CamlinternalFormatBasics.FFlush => { lit(9444, "@?") }
+        CamlinternalFormatBasics.Force_newline => { lit(9448, "@\n") }
+        CamlinternalFormatBasics.Flush_newline => { lit(9452, "@.") }
         CamlinternalFormatBasics.Magic_size => {
             let str_ = vm.f(formatting_lit, 0)
             str_
         }
-        CamlinternalFormatBasics.Escaped_at => { lit(9286, "@@") }
-        CamlinternalFormatBasics.Escaped_percent => { lit(9290, "@%") }
+        CamlinternalFormatBasics.Escaped_at => { lit(9456, "@@") }
+        CamlinternalFormatBasics.Escaped_percent => { lit(9460, "@%") }
         _ => {
             let c: i64 = vm.f(formatting_lit, 0).i()
-            vm.concat(lit(9294, "@"), String.make(1, c, vm, sp)?, sp)
+            vm.concat(lit(9464, "@"), String.make(1, c, vm, sp)?, sp)
         } // CamlinternalFormatBasics.Scan_indic
     }
 }
@@ -291,83 +444,83 @@ pub fn CamlinternalFormat.bprint_fmtty(buf_: V, fmtty: V, vm: VM, sp: u64) fails
         match vm.con(fmtty) {
             CamlinternalFormatBasics.Char_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9298, "%c"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9468, "%c"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.String_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9302, "%s"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9472, "%s"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Int_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9306, "%i"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9476, "%i"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Int32_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9310, "%li"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9480, "%li"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Nativeint_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9314, "%ni"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9484, "%ni"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Int64_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9318, "%Li"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9488, "%Li"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Float_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9322, "%f"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9492, "%f"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Bool_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9326, "%B"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9496, "%B"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Alpha_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9330, "%a"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9500, "%a"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Theta_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9334, "%t"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9504, "%t"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Any_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9338, "%?"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9508, "%?"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Reader_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9342, "%r"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9512, "%r"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Ignored_reader_ty => {
                 let rest = vm.f(fmtty, 0).keep(vm, sp + 1)
-                buffer_add_string(buf_, lit(9346, "%_r"), vm, sp + 2)?
+                buffer_add_string(buf_, lit(9516, "%_r"), vm, sp + 2)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Format_arg_ty => {
                 let sub_fmtty = vm.f(fmtty, 0).keep(vm, sp + 1)
                 let rest = vm.f(fmtty, 1).keep(vm, sp + 2)
-                buffer_add_string(buf_, lit(9350, "%{"), vm, sp + 3)?
+                buffer_add_string(buf_, lit(9520, "%{"), vm, sp + 3)?
                 bprint_fmtty(buf_, sub_fmtty, vm, sp + 3)?
-                buffer_add_string(buf_, lit(9354, "%}"), vm, sp + 3)?
+                buffer_add_string(buf_, lit(9524, "%}"), vm, sp + 3)?
                 continue(rest)
             }
             CamlinternalFormatBasics.Format_subst_ty => {
                 let sub_fmtty = vm.f(fmtty, 0).keep(vm, sp + 1)
                 let rest = vm.f(fmtty, 2).keep(vm, sp + 2)
-                buffer_add_string(buf_, lit(9358, "%("), vm, sp + 3)?
+                buffer_add_string(buf_, lit(9528, "%("), vm, sp + 3)?
                 bprint_fmtty(buf_, sub_fmtty, vm, sp + 3)?
-                buffer_add_string(buf_, lit(9362, "%)"), vm, sp + 3)?
+                buffer_add_string(buf_, lit(9532, "%)"), vm, sp + 3)?
                 continue(rest)
             }
             _ => { return } // CamlinternalFormatBasics.End_of_fmtty
@@ -622,7 +775,7 @@ pub fn CamlinternalFormat.fmtty_rel_det_fun36(p: V, af: V, vm: VM, sp: u64) -> V
 pub fn CamlinternalFormat.fmtty_rel_det(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     match vm.con(p) {
         CamlinternalFormatBasics.End_of_fmtty => {
-            vm.tuple4(fun(9366, "CamlinternalFormat.fmtty_rel_det_fun"), fun(9370, "CamlinternalFormat.fmtty_rel_det_fun2"), fun(9374, "CamlinternalFormat.fmtty_rel_det_fun3"), fun(9378, "CamlinternalFormat.fmtty_rel_det_fun4"), sp)
+            vm.tuple4(fun(9536, "CamlinternalFormat.fmtty_rel_det_fun"), fun(9540, "CamlinternalFormat.fmtty_rel_det_fun2"), fun(9544, "CamlinternalFormat.fmtty_rel_det_fun3"), fun(9548, "CamlinternalFormat.fmtty_rel_det_fun4"), sp)
         }
         CamlinternalFormatBasics.Char_ty => {
             let rest = vm.f(p, 0)
@@ -870,47 +1023,47 @@ pub fn CamlinternalFormat.trans(ty1: V, ty2: V, vm: VM, sp: u64) -> V needs { Os
                 let rest2 = vm.f(ty2, 0)
                 return vm.new1(CamlinternalFormatBasics.Alpha_ty, trans(rest1, rest2, vm, sp)?, sp)
             }
-            fail raise(vm.tuple2(Assert_failure, lit(9390, "(\"camlinternalFormat.ml\", 814, 21)"), sp))
+            fail raise(vm.tuple2(Assert_failure, lit(9560, "(\"camlinternalFormat.ml\", 814, 21)"), sp))
         }
         _ => {}
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Alpha_ty { fail raise(vm.tuple2(Assert_failure, lit(9398, "(\"camlinternalFormat.ml\", 815, 21)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Alpha_ty { fail raise(vm.tuple2(Assert_failure, lit(9568, "(\"camlinternalFormat.ml\", 815, 21)"), sp)) }
     if vm.con(ty1) == CamlinternalFormatBasics.Theta_ty {
         if vm.con(ty2) == CamlinternalFormatBasics.Theta_ty {
             let rest1 = vm.f(ty1, 0)
             let rest2 = vm.f(ty2, 0)
             return vm.new1(CamlinternalFormatBasics.Theta_ty, trans(rest1, rest2, vm, sp)?, sp)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(9406, "(\"camlinternalFormat.ml\", 818, 21)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9576, "(\"camlinternalFormat.ml\", 818, 21)"), sp))
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Theta_ty { fail raise(vm.tuple2(Assert_failure, lit(9414, "(\"camlinternalFormat.ml\", 819, 21)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Theta_ty { fail raise(vm.tuple2(Assert_failure, lit(9584, "(\"camlinternalFormat.ml\", 819, 21)"), sp)) }
     if vm.con(ty1) == CamlinternalFormatBasics.Any_ty {
         if vm.con(ty2) == CamlinternalFormatBasics.Any_ty {
             let rest1 = vm.f(ty1, 0)
             let rest2 = vm.f(ty2, 0)
             return vm.new1(CamlinternalFormatBasics.Any_ty, trans(rest1, rest2, vm, sp)?, sp)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(9422, "(\"camlinternalFormat.ml\", 822, 19)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9592, "(\"camlinternalFormat.ml\", 822, 19)"), sp))
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Any_ty { fail raise(vm.tuple2(Assert_failure, lit(9430, "(\"camlinternalFormat.ml\", 823, 19)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Any_ty { fail raise(vm.tuple2(Assert_failure, lit(9600, "(\"camlinternalFormat.ml\", 823, 19)"), sp)) }
     if vm.con(ty1) == CamlinternalFormatBasics.Reader_ty {
         if vm.con(ty2) == CamlinternalFormatBasics.Reader_ty {
             let rest1 = vm.f(ty1, 0)
             let rest2 = vm.f(ty2, 0)
             return vm.new1(CamlinternalFormatBasics.Reader_ty, trans(rest1, rest2, vm, sp)?, sp)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(9438, "(\"camlinternalFormat.ml\", 826, 22)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9608, "(\"camlinternalFormat.ml\", 826, 22)"), sp))
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Reader_ty { fail raise(vm.tuple2(Assert_failure, lit(9446, "(\"camlinternalFormat.ml\", 827, 22)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Reader_ty { fail raise(vm.tuple2(Assert_failure, lit(9616, "(\"camlinternalFormat.ml\", 827, 22)"), sp)) }
     if vm.con(ty1) == CamlinternalFormatBasics.Ignored_reader_ty {
         if vm.con(ty2) == CamlinternalFormatBasics.Ignored_reader_ty {
             let rest1 = vm.f(ty1, 0)
             let rest2 = vm.f(ty2, 0)
             return vm.new1(CamlinternalFormatBasics.Ignored_reader_ty, trans(rest1, rest2, vm, sp)?, sp)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(9454, "(\"camlinternalFormat.ml\", 831, 30)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9624, "(\"camlinternalFormat.ml\", 831, 30)"), sp))
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Ignored_reader_ty { fail raise(vm.tuple2(Assert_failure, lit(9462, "(\"camlinternalFormat.ml\", 832, 30)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Ignored_reader_ty { fail raise(vm.tuple2(Assert_failure, lit(9632, "(\"camlinternalFormat.ml\", 832, 30)"), sp)) }
     if vm.con(ty1) == CamlinternalFormatBasics.Format_arg_ty {
         if vm.con(ty2) == CamlinternalFormatBasics.Format_arg_ty {
             let ty1_1 = vm.f(ty1, 0).keep(vm, sp)
@@ -920,9 +1073,9 @@ pub fn CamlinternalFormat.trans(ty1: V, ty2: V, vm: VM, sp: u64) -> V needs { Os
             let t1 = trans(rest1, rest2, vm, sp + 2)?.keep(vm, sp + 2)
             return vm.new2(CamlinternalFormatBasics.Format_arg_ty, trans(ty1_1, ty2_1, vm, sp + 3)?, t1, sp + 3)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(9470, "(\"camlinternalFormat.ml\", 836, 26)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9640, "(\"camlinternalFormat.ml\", 836, 26)"), sp))
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Format_arg_ty { fail raise(vm.tuple2(Assert_failure, lit(9478, "(\"camlinternalFormat.ml\", 837, 26)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Format_arg_ty { fail raise(vm.tuple2(Assert_failure, lit(9648, "(\"camlinternalFormat.ml\", 837, 26)"), sp)) }
     if vm.con(ty1) == CamlinternalFormatBasics.Format_subst_ty {
         if vm.con(ty2) == CamlinternalFormatBasics.Format_subst_ty {
             let ty11 = vm.f(ty1, 0).keep(vm, sp)
@@ -939,14 +1092,219 @@ pub fn CamlinternalFormat.trans(ty1: V, ty2: V, vm: VM, sp: u64) -> V needs { Os
             let _ = vm.apply1(f4, V.con(CamlinternalFormat.Refl), sp + 6)?
             return vm.new3(CamlinternalFormatBasics.Format_subst_ty, ty11, ty22, trans(rest1, rest2, vm, sp + 6)?, sp + 6)
         }
-        fail raise(vm.tuple2(Assert_failure, lit(9486, "(\"camlinternalFormat.ml\", 846, 28)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9656, "(\"camlinternalFormat.ml\", 846, 28)"), sp))
     }
-    if vm.con(ty2) == CamlinternalFormatBasics.Format_subst_ty { fail raise(vm.tuple2(Assert_failure, lit(9494, "(\"camlinternalFormat.ml\", 847, 28)"), sp)) }
+    if vm.con(ty2) == CamlinternalFormatBasics.Format_subst_ty { fail raise(vm.tuple2(Assert_failure, lit(9664, "(\"camlinternalFormat.ml\", 847, 28)"), sp)) }
     if ty1.v == CamlinternalFormatBasics.End_of_fmtty {
         if ty2.v == CamlinternalFormatBasics.End_of_fmtty { return V.con(CamlinternalFormatBasics.End_of_fmtty) }
-        fail raise(vm.tuple2(Assert_failure, lit(9502, "(\"camlinternalFormat.ml\", 850, 23)"), sp))
+        fail raise(vm.tuple2(Assert_failure, lit(9672, "(\"camlinternalFormat.ml\", 850, 23)"), sp))
     }
-    fail raise(vm.tuple2(Assert_failure, lit(9510, "(\"camlinternalFormat.ml\", 851, 23)"), sp))
+    fail raise(vm.tuple2(Assert_failure, lit(9680, "(\"camlinternalFormat.ml\", 851, 23)"), sp))
+}
+
+// fmtty_of_formatting_gen : 'a 'b 'c 'd 'e 'f. ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.formatting_gen -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty
+pub fn CamlinternalFormat.fmtty_of_formatting_gen(formatting_gen: V, vm: VM, sp: u64) -> V {
+    if vm.con(formatting_gen) == CamlinternalFormatBasics.Open_tag {
+        let fmt = vm.f(vm.f(formatting_gen, 0), 0)
+        fmtty_of_fmt(fmt, vm, sp)
+    } else {
+        let fmt = vm.f(vm.f(formatting_gen, 0), 0)
+        fmtty_of_fmt(fmt, vm, sp)
+    }
+}
+
+// Extract the type representation (an fmtty) of a format.
+// fmtty_of_fmt : 'a 'b 'c 'd 'e 'f. ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty
+pub fn CamlinternalFormat.fmtty_of_fmt(fmtty: V, vm: VM, sp: u64) -> V {
+    loop (fmtty: V = fmtty) {
+        match vm.con(fmtty) {
+            CamlinternalFormatBasics.String => {
+                let pad = vm.f(fmtty, 0).keep(vm, sp)
+                let rest = vm.f(fmtty, 1)
+                return fmtty_of_padding_fmtty(pad, vm.new1(CamlinternalFormatBasics.String_ty, fmtty_of_fmt(rest, vm, sp + 1), sp + 1), vm, sp + 1)
+            }
+            CamlinternalFormatBasics.Caml_string => {
+                let pad = vm.f(fmtty, 0).keep(vm, sp)
+                let rest = vm.f(fmtty, 1)
+                return fmtty_of_padding_fmtty(pad, vm.new1(CamlinternalFormatBasics.String_ty, fmtty_of_fmt(rest, vm, sp + 1), sp + 1), vm, sp + 1)
+            }
+            CamlinternalFormatBasics.Int => {
+                let pad = vm.f(fmtty, 1).keep(vm, sp)
+                let prec = vm.f(fmtty, 2).keep(vm, sp + 1)
+                let rest = vm.f(fmtty, 3)
+                let ty_rest = fmtty_of_fmt(rest, vm, sp + 2)
+                let prec_ty = fmtty_of_precision_fmtty(prec, vm.new1(CamlinternalFormatBasics.Int_ty, ty_rest, sp + 2), vm, sp + 2)
+                return fmtty_of_padding_fmtty(pad, prec_ty, vm, sp + 2)
+            }
+            CamlinternalFormatBasics.Int32 => {
+                let pad = vm.f(fmtty, 1).keep(vm, sp)
+                let prec = vm.f(fmtty, 2).keep(vm, sp + 1)
+                let rest = vm.f(fmtty, 3)
+                let ty_rest = fmtty_of_fmt(rest, vm, sp + 2)
+                let prec_ty = fmtty_of_precision_fmtty(prec, vm.new1(CamlinternalFormatBasics.Int32_ty, ty_rest, sp + 2), vm, sp + 2)
+                return fmtty_of_padding_fmtty(pad, prec_ty, vm, sp + 2)
+            }
+            CamlinternalFormatBasics.Nativeint => {
+                let pad = vm.f(fmtty, 1).keep(vm, sp)
+                let prec = vm.f(fmtty, 2).keep(vm, sp + 1)
+                let rest = vm.f(fmtty, 3)
+                let ty_rest = fmtty_of_fmt(rest, vm, sp + 2)
+                let prec_ty = fmtty_of_precision_fmtty(prec, vm.new1(CamlinternalFormatBasics.Nativeint_ty, ty_rest, sp + 2), vm, sp + 2)
+                return fmtty_of_padding_fmtty(pad, prec_ty, vm, sp + 2)
+            }
+            CamlinternalFormatBasics.Int64 => {
+                let pad = vm.f(fmtty, 1).keep(vm, sp)
+                let prec = vm.f(fmtty, 2).keep(vm, sp + 1)
+                let rest = vm.f(fmtty, 3)
+                let ty_rest = fmtty_of_fmt(rest, vm, sp + 2)
+                let prec_ty = fmtty_of_precision_fmtty(prec, vm.new1(CamlinternalFormatBasics.Int64_ty, ty_rest, sp + 2), vm, sp + 2)
+                return fmtty_of_padding_fmtty(pad, prec_ty, vm, sp + 2)
+            }
+            CamlinternalFormatBasics.Float => {
+                let pad = vm.f(fmtty, 1).keep(vm, sp)
+                let prec = vm.f(fmtty, 2).keep(vm, sp + 1)
+                let rest = vm.f(fmtty, 3)
+                let ty_rest = fmtty_of_fmt(rest, vm, sp + 2)
+                let prec_ty = fmtty_of_precision_fmtty(prec, vm.new1(CamlinternalFormatBasics.Float_ty, ty_rest, sp + 2), vm, sp + 2)
+                return fmtty_of_padding_fmtty(pad, prec_ty, vm, sp + 2)
+            }
+            CamlinternalFormatBasics.Char => {
+                let rest = vm.f(fmtty, 0)
+                return vm.new1(CamlinternalFormatBasics.Char_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Caml_char => {
+                let rest = vm.f(fmtty, 0)
+                return vm.new1(CamlinternalFormatBasics.Char_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Bool => {
+                let pad = vm.f(fmtty, 0).keep(vm, sp)
+                let rest = vm.f(fmtty, 1)
+                return fmtty_of_padding_fmtty(pad, vm.new1(CamlinternalFormatBasics.Bool_ty, fmtty_of_fmt(rest, vm, sp + 1), sp + 1), vm, sp + 1)
+            }
+            CamlinternalFormatBasics.Alpha => {
+                let rest = vm.f(fmtty, 0)
+                return vm.new1(CamlinternalFormatBasics.Alpha_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Theta => {
+                let rest = vm.f(fmtty, 0)
+                return vm.new1(CamlinternalFormatBasics.Theta_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Custom => {
+                let arity = vm.f(fmtty, 0).keep(vm, sp)
+                let rest = vm.f(fmtty, 2)
+                return fmtty_of_custom(arity, fmtty_of_fmt(rest, vm, sp + 1), vm, sp + 1)
+            }
+            CamlinternalFormatBasics.Reader => {
+                let rest = vm.f(fmtty, 0)
+                return vm.new1(CamlinternalFormatBasics.Reader_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Format_arg => {
+                let ty = vm.f(fmtty, 1).keep(vm, sp)
+                let rest = vm.f(fmtty, 2)
+                return vm.new2(CamlinternalFormatBasics.Format_arg_ty, ty, fmtty_of_fmt(rest, vm, sp + 1), sp + 1)
+            }
+            CamlinternalFormatBasics.Format_subst => {
+                let ty = vm.f(fmtty, 1).keep(vm, sp)
+                let rest = vm.f(fmtty, 2)
+                return vm.new3(CamlinternalFormatBasics.Format_subst_ty, ty, ty, fmtty_of_fmt(rest, vm, sp + 1), sp + 1)
+            }
+            CamlinternalFormatBasics.Flush => {
+                let rest = vm.f(fmtty, 0)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.String_literal => {
+                let rest = vm.f(fmtty, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Char_literal => {
+                let rest = vm.f(fmtty, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Scan_char_set => {
+                let rest = vm.f(fmtty, 2)
+                return vm.new1(CamlinternalFormatBasics.String_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Scan_get_counter => {
+                let rest = vm.f(fmtty, 1)
+                return vm.new1(CamlinternalFormatBasics.Int_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Scan_next_char => {
+                let rest = vm.f(fmtty, 0)
+                return vm.new1(CamlinternalFormatBasics.Char_ty, fmtty_of_fmt(rest, vm, sp), sp)
+            }
+            CamlinternalFormatBasics.Ignored_param => {
+                let ign = vm.f(fmtty, 0)
+                let rest = vm.f(fmtty, 1)
+                return fmtty_of_ignored_format(ign, rest, vm, sp)
+            }
+            CamlinternalFormatBasics.Formatting_lit => {
+                let rest = vm.f(fmtty, 1)
+                continue(rest)
+            }
+            CamlinternalFormatBasics.Formatting_gen => {
+                let fmting_gen = vm.f(fmtty, 0).keep(vm, sp)
+                let rest = vm.f(fmtty, 1)
+                let t1 = fmtty_of_fmt(rest, vm, sp + 1).keep(vm, sp + 1)
+                return CamlinternalFormatBasics.concat_fmtty(fmtty_of_formatting_gen(fmting_gen, vm, sp + 2), t1, vm, sp + 2)
+            }
+            _ => { return V.con(CamlinternalFormatBasics.End_of_fmtty) } // CamlinternalFormatBasics.End_of_format
+        }
+    }
+}
+
+// fmtty_of_custom : 'x 'y 'a 'b 'c 'd 'e 'f. ('a, 'x, 'y) CamlinternalFormatBasics.custom_arity -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty -> ('y, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty
+pub fn CamlinternalFormat.fmtty_of_custom(arity: V, fmtty: V, vm: VM, sp: u64) -> V {
+    if arity.v == CamlinternalFormatBasics.Custom_zero { fmtty } else {
+        let arity = vm.f(arity, 0)
+        vm.new1(CamlinternalFormatBasics.Any_ty, fmtty_of_custom(arity, fmtty, vm, sp), sp)
+    }
+}
+
+// Extract the fmtty of an ignored parameter followed by the rest of
+// the format.
+// fmtty_of_ignored_format : 'x 'y 'a 'b 'c 'd 'e 'f. ('a, 'b, 'c, 'd, 'y, 'x) CamlinternalFormatBasics.ignored -> ('x, 'b, 'c, 'y, 'e, 'f) CamlinternalFormatBasics.fmt -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty
+pub fn CamlinternalFormat.fmtty_of_ignored_format(ign: V, fmt: V, vm: VM, sp: u64) -> V {
+    match vm.con(ign) {
+        CamlinternalFormatBasics.Ignored_char => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_caml_char => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_string => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_caml_string => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_int => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_int32 => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_nativeint => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_int64 => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_float => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_bool => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_format_arg => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_format_subst => {
+            let fmtty = vm.f(ign, 1).keep(vm, sp)
+            CamlinternalFormatBasics.concat_fmtty(fmtty, fmtty_of_fmt(fmt, vm, sp + 1), vm, sp + 1)
+        }
+        CamlinternalFormatBasics.Ignored_reader => { vm.new1(CamlinternalFormatBasics.Ignored_reader_ty, fmtty_of_fmt(fmt, vm, sp), sp) }
+        CamlinternalFormatBasics.Ignored_scan_char_set => { fmtty_of_fmt(fmt, vm, sp) }
+        CamlinternalFormatBasics.Ignored_scan_get_counter => { fmtty_of_fmt(fmt, vm, sp) }
+        _ => { fmtty_of_fmt(fmt, vm, sp) } // CamlinternalFormatBasics.Ignored_scan_next_char
+    }
+}
+
+// Add an Int_ty node if padding is taken as an extra argument (ex: "%*s").
+// fmtty_of_padding_fmtty : 'x 'a 'b 'c 'd 'e 'f. ('x, 'a) CamlinternalFormatBasics.padding -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty -> ('x, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty
+pub fn CamlinternalFormat.fmtty_of_padding_fmtty(pad: V, fmtty: V, vm: VM, sp: u64) -> V {
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => { fmtty }
+        CamlinternalFormatBasics.Lit_padding => { fmtty }
+        _ => { vm.new1(CamlinternalFormatBasics.Int_ty, fmtty, sp) } // CamlinternalFormatBasics.Arg_padding
+    }
+}
+
+// Add an Int_ty node if precision is taken as an extra argument (ex: "%.*f").
+// fmtty_of_precision_fmtty : 'x 'a 'b 'c 'd 'e 'f. ('x, 'a) CamlinternalFormatBasics.precision -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty -> ('x, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty
+pub fn CamlinternalFormat.fmtty_of_precision_fmtty(prec: V, fmtty: V, vm: VM, sp: u64) -> V {
+    match vm.con(prec) {
+        CamlinternalFormatBasics.No_precision => { fmtty }
+        CamlinternalFormatBasics.Lit_precision => { fmtty }
+        _ => { vm.new1(CamlinternalFormatBasics.Int_ty, fmtty, sp) } // CamlinternalFormatBasics.Arg_precision
+    }
 }
 
 // ****************************************************************************
@@ -955,7 +1313,7 @@ pub fn CamlinternalFormat.trans(ty1: V, ty2: V, vm: VM, sp: u64) -> V needs { Os
 pub fn CamlinternalFormat.Type_mismatch_init(vm: VM) {
     vm.define(CamlinternalFormat.Type_mismatch)
 }
-pub const CamlinternalFormat.Type_mismatch: V = V { v: 9530 }
+pub const CamlinternalFormat.Type_mismatch: V = V { v: 9700 }
 
 // Type a padding.
 // Take an Int_ty from the fmtty if the integer should be kept as argument.
@@ -1751,76 +2109,76 @@ pub fn CamlinternalFormat.string_to_caml_string_unsafe_to_string(a1: V) -> V {
 // format_of_iconv : CamlinternalFormatBasics.int_conv -> string
 pub fn CamlinternalFormat.format_of_iconv(p: V) -> V {
     match p.v {
-        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9536, "%d") }
-        CamlinternalFormatBasics.Int_pd => { lit(9540, "%+d") }
-        CamlinternalFormatBasics.Int_sd => { lit(9544, "% d") }
-        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9306, "%i") }
-        CamlinternalFormatBasics.Int_pi => { lit(9548, "%+i") }
-        CamlinternalFormatBasics.Int_si => { lit(9552, "% i") }
-        CamlinternalFormatBasics.Int_x => { lit(9556, "%x") }
-        CamlinternalFormatBasics.Int_Cx => { lit(9560, "%#x") }
-        CamlinternalFormatBasics.Int_X => { lit(9564, "%X") }
-        CamlinternalFormatBasics.Int_CX => { lit(9568, "%#X") }
-        CamlinternalFormatBasics.Int_o => { lit(9572, "%o") }
-        CamlinternalFormatBasics.Int_Co => { lit(9576, "%#o") }
-        _ => { lit(9580, "%u") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
+        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9706, "%d") }
+        CamlinternalFormatBasics.Int_pd => { lit(9710, "%+d") }
+        CamlinternalFormatBasics.Int_sd => { lit(9714, "% d") }
+        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9476, "%i") }
+        CamlinternalFormatBasics.Int_pi => { lit(9718, "%+i") }
+        CamlinternalFormatBasics.Int_si => { lit(9722, "% i") }
+        CamlinternalFormatBasics.Int_x => { lit(9726, "%x") }
+        CamlinternalFormatBasics.Int_Cx => { lit(9730, "%#x") }
+        CamlinternalFormatBasics.Int_X => { lit(9734, "%X") }
+        CamlinternalFormatBasics.Int_CX => { lit(9738, "%#X") }
+        CamlinternalFormatBasics.Int_o => { lit(9742, "%o") }
+        CamlinternalFormatBasics.Int_Co => { lit(9746, "%#o") }
+        _ => { lit(9750, "%u") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
     }
 }
 
 // format_of_iconvL : CamlinternalFormatBasics.int_conv -> string
 pub fn CamlinternalFormat.format_of_iconvL(p: V) -> V {
     match p.v {
-        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9584, "%Ld") }
-        CamlinternalFormatBasics.Int_pd => { lit(9588, "%+Ld") }
-        CamlinternalFormatBasics.Int_sd => { lit(9592, "% Ld") }
-        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9318, "%Li") }
-        CamlinternalFormatBasics.Int_pi => { lit(9596, "%+Li") }
-        CamlinternalFormatBasics.Int_si => { lit(9600, "% Li") }
-        CamlinternalFormatBasics.Int_x => { lit(9604, "%Lx") }
-        CamlinternalFormatBasics.Int_Cx => { lit(9608, "%#Lx") }
-        CamlinternalFormatBasics.Int_X => { lit(9612, "%LX") }
-        CamlinternalFormatBasics.Int_CX => { lit(9616, "%#LX") }
-        CamlinternalFormatBasics.Int_o => { lit(9620, "%Lo") }
-        CamlinternalFormatBasics.Int_Co => { lit(9624, "%#Lo") }
-        _ => { lit(9628, "%Lu") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
+        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9754, "%Ld") }
+        CamlinternalFormatBasics.Int_pd => { lit(9758, "%+Ld") }
+        CamlinternalFormatBasics.Int_sd => { lit(9762, "% Ld") }
+        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9488, "%Li") }
+        CamlinternalFormatBasics.Int_pi => { lit(9766, "%+Li") }
+        CamlinternalFormatBasics.Int_si => { lit(9770, "% Li") }
+        CamlinternalFormatBasics.Int_x => { lit(9774, "%Lx") }
+        CamlinternalFormatBasics.Int_Cx => { lit(9778, "%#Lx") }
+        CamlinternalFormatBasics.Int_X => { lit(9782, "%LX") }
+        CamlinternalFormatBasics.Int_CX => { lit(9786, "%#LX") }
+        CamlinternalFormatBasics.Int_o => { lit(9790, "%Lo") }
+        CamlinternalFormatBasics.Int_Co => { lit(9794, "%#Lo") }
+        _ => { lit(9798, "%Lu") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
     }
 }
 
 // format_of_iconvl : CamlinternalFormatBasics.int_conv -> string
 pub fn CamlinternalFormat.format_of_iconvl(p: V) -> V {
     match p.v {
-        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9632, "%ld") }
-        CamlinternalFormatBasics.Int_pd => { lit(9636, "%+ld") }
-        CamlinternalFormatBasics.Int_sd => { lit(9640, "% ld") }
-        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9310, "%li") }
-        CamlinternalFormatBasics.Int_pi => { lit(9644, "%+li") }
-        CamlinternalFormatBasics.Int_si => { lit(9648, "% li") }
-        CamlinternalFormatBasics.Int_x => { lit(9652, "%lx") }
-        CamlinternalFormatBasics.Int_Cx => { lit(9656, "%#lx") }
-        CamlinternalFormatBasics.Int_X => { lit(9660, "%lX") }
-        CamlinternalFormatBasics.Int_CX => { lit(9664, "%#lX") }
-        CamlinternalFormatBasics.Int_o => { lit(9668, "%lo") }
-        CamlinternalFormatBasics.Int_Co => { lit(9672, "%#lo") }
-        _ => { lit(9676, "%lu") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
+        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9802, "%ld") }
+        CamlinternalFormatBasics.Int_pd => { lit(9806, "%+ld") }
+        CamlinternalFormatBasics.Int_sd => { lit(9810, "% ld") }
+        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9480, "%li") }
+        CamlinternalFormatBasics.Int_pi => { lit(9814, "%+li") }
+        CamlinternalFormatBasics.Int_si => { lit(9818, "% li") }
+        CamlinternalFormatBasics.Int_x => { lit(9822, "%lx") }
+        CamlinternalFormatBasics.Int_Cx => { lit(9826, "%#lx") }
+        CamlinternalFormatBasics.Int_X => { lit(9830, "%lX") }
+        CamlinternalFormatBasics.Int_CX => { lit(9834, "%#lX") }
+        CamlinternalFormatBasics.Int_o => { lit(9838, "%lo") }
+        CamlinternalFormatBasics.Int_Co => { lit(9842, "%#lo") }
+        _ => { lit(9846, "%lu") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
     }
 }
 
 // format_of_iconvn : CamlinternalFormatBasics.int_conv -> string
 pub fn CamlinternalFormat.format_of_iconvn(p: V) -> V {
     match p.v {
-        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9680, "%nd") }
-        CamlinternalFormatBasics.Int_pd => { lit(9684, "%+nd") }
-        CamlinternalFormatBasics.Int_sd => { lit(9688, "% nd") }
-        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9314, "%ni") }
-        CamlinternalFormatBasics.Int_pi => { lit(9692, "%+ni") }
-        CamlinternalFormatBasics.Int_si => { lit(9696, "% ni") }
-        CamlinternalFormatBasics.Int_x => { lit(9700, "%nx") }
-        CamlinternalFormatBasics.Int_Cx => { lit(9704, "%#nx") }
-        CamlinternalFormatBasics.Int_X => { lit(9708, "%nX") }
-        CamlinternalFormatBasics.Int_CX => { lit(9712, "%#nX") }
-        CamlinternalFormatBasics.Int_o => { lit(9716, "%no") }
-        CamlinternalFormatBasics.Int_Co => { lit(9720, "%#no") }
-        _ => { lit(9724, "%nu") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
+        CamlinternalFormatBasics.Int_d | CamlinternalFormatBasics.Int_Cd => { lit(9850, "%nd") }
+        CamlinternalFormatBasics.Int_pd => { lit(9854, "%+nd") }
+        CamlinternalFormatBasics.Int_sd => { lit(9858, "% nd") }
+        CamlinternalFormatBasics.Int_i | CamlinternalFormatBasics.Int_Ci => { lit(9484, "%ni") }
+        CamlinternalFormatBasics.Int_pi => { lit(9862, "%+ni") }
+        CamlinternalFormatBasics.Int_si => { lit(9866, "% ni") }
+        CamlinternalFormatBasics.Int_x => { lit(9870, "%nx") }
+        CamlinternalFormatBasics.Int_Cx => { lit(9874, "%#nx") }
+        CamlinternalFormatBasics.Int_X => { lit(9878, "%nX") }
+        CamlinternalFormatBasics.Int_CX => { lit(9882, "%#nX") }
+        CamlinternalFormatBasics.Int_o => { lit(9886, "%no") }
+        CamlinternalFormatBasics.Int_Co => { lit(9890, "%#no") }
+        _ => { lit(9894, "%nu") } // CamlinternalFormatBasics.Int_u | CamlinternalFormatBasics.Int_Cu
     }
 }
 
@@ -1829,7 +2187,7 @@ pub fn CamlinternalFormat.format_of_iconvn(p: V) -> V {
 @overflow(wrap) pub fn CamlinternalFormat.format_of_fconv(fconv: V, prec: i64, vm: VM, sp: u64) -> V fails { Ex } {
     vm.root(sp, fconv)
     let prec: i64 = Stdlib.abs(prec)
-    let symb: i64 = char_of_fconv(lit(9728, "(103)"), fconv, vm)
+    let symb: i64 = char_of_fconv(lit(9898, "(103)"), fconv, vm)
     let buf_ = buffer_create(16, vm, sp + 1)?.keep(vm, sp + 1)
     buffer_add_char(buf_, '%', vm, sp + 2)?
     bprint_fconv_flag(buf_, fconv, vm, sp + 2)?
@@ -1940,15 +2298,15 @@ pub fn CamlinternalFormat.convert_float_add_dot_if_needed_is_valid(i: i64, str_:
 }
 pub fn CamlinternalFormat.convert_float_add_dot_if_needed(str_: V, vm: VM, sp: u64) -> V fails { Ex } {
     let len: i64 = vm.len(str_)
-    if convert_float_add_dot_if_needed_is_valid(0, str_, len, vm)? { str_ } else { vm.concat(str_, lit(9732, "."), sp) }
+    if convert_float_add_dot_if_needed_is_valid(0, str_, len, vm)? { str_ } else { vm.concat(str_, lit(9902, "."), sp) }
 }
 pub fn CamlinternalFormat.convert_float_caml_special_val(str_: V, x: f64) -> V {
     let x1: i64 = caml_classify_float(x)
     let x1 = V.int(x1)
     match x1.v {
         Stdlib.FP_normal | Stdlib.FP_subnormal | Stdlib.FP_zero => { str_ }
-        Stdlib.FP_infinite => { if x < 0.0 { lit(9736, "neg_infinity") } else { lit(9742, "infinity") } }
-        _ => { lit(9748, "nan") } // Stdlib.FP_nan
+        Stdlib.FP_infinite => { if x < 0.0 { lit(9906, "neg_infinity") } else { lit(9912, "infinity") } }
+        _ => { lit(9918, "nan") } // Stdlib.FP_nan
     }
 }
 // convert_float : CamlinternalFormatBasics.float_flag_conv * CamlinternalFormatBasics.float_kind_conv -> int -> float -> string
@@ -2046,7 +2404,7 @@ pub fn CamlinternalFormat.make_printf_fun8(p: V, k: V, rest: V, new_acc: V, vm: 
     vm.root(sp, k)
     vm.root(sp + 1, acc)
     vm.root(sp + 2, rest)
-    let new_acc = vm.new2(CamlinternalFormat.Acc_data_string, acc, caml_format_int(lit(9580, "%u"), n, vm, sp + 3), sp + 3)
+    let new_acc = vm.new2(CamlinternalFormat.Acc_data_string, acc, caml_format_int(lit(9750, "%u"), n, vm, sp + 3), sp + 3)
     make_printf(k, new_acc, rest, vm, sp + 3)?
 }
 @overflow(wrap) pub fn CamlinternalFormat.make_printf_fun10(c: i64, k: V, acc: V, rest: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
@@ -2084,40 +2442,40 @@ pub fn CamlinternalFormat.make_printf_fun8(p: V, k: V, rest: V, new_acc: V, vm: 
             CamlinternalFormatBasics.String => {
                 let pad = vm.f(fmt, 0)
                 let rest = vm.f(fmt, 1)
-                return make_padding(k, acc, rest, pad, fun(9752, "CamlinternalFormat.make_printf_fun3"), vm, sp + 2)
+                return make_padding(k, acc, rest, pad, fun(9922, "CamlinternalFormat.make_printf_fun3"), vm, sp + 2)
             }
             CamlinternalFormatBasics.Caml_string => {
                 let pad = vm.f(fmt, 0)
                 let rest = vm.f(fmt, 1)
-                return make_padding(k, acc, rest, pad, fun(9756, "CamlinternalFormat.string_to_caml_string"), vm, sp + 2)
+                return make_padding(k, acc, rest, pad, fun(9926, "CamlinternalFormat.string_to_caml_string"), vm, sp + 2)
             }
             CamlinternalFormatBasics.Int => {
                 let iconv = vm.f(fmt, 0)
                 let pad = vm.f(fmt, 1)
                 let prec = vm.f(fmt, 2)
                 let rest = vm.f(fmt, 3)
-                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9760, "CamlinternalFormat.convert_int"), iconv, vm, sp + 2)
+                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9930, "CamlinternalFormat.convert_int"), iconv, vm, sp + 2)
             }
             CamlinternalFormatBasics.Int32 => {
                 let iconv = vm.f(fmt, 0)
                 let pad = vm.f(fmt, 1)
                 let prec = vm.f(fmt, 2)
                 let rest = vm.f(fmt, 3)
-                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9764, "CamlinternalFormat.convert_int32"), iconv, vm, sp + 2)
+                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9934, "CamlinternalFormat.convert_int32"), iconv, vm, sp + 2)
             }
             CamlinternalFormatBasics.Nativeint => {
                 let iconv = vm.f(fmt, 0)
                 let pad = vm.f(fmt, 1)
                 let prec = vm.f(fmt, 2)
                 let rest = vm.f(fmt, 3)
-                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9768, "CamlinternalFormat.convert_nativeint"), iconv, vm, sp + 2)
+                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9938, "CamlinternalFormat.convert_nativeint"), iconv, vm, sp + 2)
             }
             CamlinternalFormatBasics.Int64 => {
                 let iconv = vm.f(fmt, 0)
                 let pad = vm.f(fmt, 1)
                 let prec = vm.f(fmt, 2)
                 let rest = vm.f(fmt, 3)
-                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9772, "CamlinternalFormat.convert_int64"), iconv, vm, sp + 2)
+                return make_int_padding_precision(k, acc, rest, pad, prec, fun(9942, "CamlinternalFormat.convert_int64"), iconv, vm, sp + 2)
             }
             CamlinternalFormatBasics.Float => {
                 let fconv = vm.f(fmt, 0)
@@ -2129,11 +2487,11 @@ pub fn CamlinternalFormat.make_printf_fun8(p: V, k: V, rest: V, new_acc: V, vm: 
             CamlinternalFormatBasics.Bool => {
                 let pad = vm.f(fmt, 0)
                 let rest = vm.f(fmt, 1)
-                return make_padding(k, acc, rest, pad, fun(9776, "Stdlib.string_of_bool"), vm, sp + 2)
+                return make_padding(k, acc, rest, pad, fun(9946, "Stdlib.string_of_bool"), vm, sp + 2)
             }
             CamlinternalFormatBasics.Alpha => {
                 let rest = vm.f(fmt, 0)
-                return vm.closure(2818, "make_printf_fun4", [k, acc, rest], sp + 2)
+                return vm.closure(3074, "make_printf_fun4", [k, acc, rest], sp + 2)
             }
             CamlinternalFormatBasics.Theta => {
                 let rest = vm.f(fmt, 0)
@@ -2154,7 +2512,7 @@ pub fn CamlinternalFormat.make_printf_fun8(p: V, k: V, rest: V, new_acc: V, vm: 
                 // cannot contain a Reader node, except in the sub-format associated to
                 // an %{...%}. It's not a problem because make_printf do not call
                 // itself recursively on the sub-format associated to %{...%}.
-                fail raise(vm.tuple2(Assert_failure, lit(9780, "(\"camlinternalFormat.ml\", 1558, 4)"), sp + 2))
+                fail raise(vm.tuple2(Assert_failure, lit(9950, "(\"camlinternalFormat.ml\", 1558, 4)"), sp + 2))
             }
             CamlinternalFormatBasics.Flush => {
                 let rest = vm.f(fmt, 0).keep(vm, sp + 2)
@@ -2183,7 +2541,7 @@ pub fn CamlinternalFormat.make_printf_fun8(p: V, k: V, rest: V, new_acc: V, vm: 
             }
             CamlinternalFormatBasics.Scan_char_set => {
                 let rest = vm.f(fmt, 2).keep(vm, sp + 2)
-                let new_acc = vm.new2(CamlinternalFormat.Acc_invalid_arg, acc, lit(9788, "Printf: bad conversion %["), sp + 3)
+                let new_acc = vm.new2(CamlinternalFormat.Acc_invalid_arg, acc, lit(9958, "Printf: bad conversion %["), sp + 3)
                 return vm.closure(26369, "make_printf_fun8", [k, rest, new_acc], sp + 3)
             }
             CamlinternalFormatBasics.Scan_get_counter => {
@@ -2246,7 +2604,7 @@ pub fn CamlinternalFormat.make_ignored_param(k: V, acc: V, ign: V, fmt: V, vm: V
             let fmtty = vm.f(ign, 1)
             make_from_fmtty(k, acc, fmtty, fmt, vm, sp)?
         }
-        CamlinternalFormatBasics.Ignored_reader => { fail raise(vm.tuple2(Assert_failure, lit(9798, "(\"camlinternalFormat.ml\", 1626, 39)"), sp)) }
+        CamlinternalFormatBasics.Ignored_reader => { fail raise(vm.tuple2(Assert_failure, lit(9968, "(\"camlinternalFormat.ml\", 1626, 39)"), sp)) }
         CamlinternalFormatBasics.Ignored_scan_char_set => { make_invalid_arg(k, acc, fmt, vm, sp)? }
         CamlinternalFormatBasics.Ignored_scan_get_counter => { make_invalid_arg(k, acc, fmt, vm, sp)? }
         _ => { make_invalid_arg(k, acc, fmt, vm, sp)? } // CamlinternalFormatBasics.Ignored_scan_next_char
@@ -2336,7 +2694,7 @@ pub fn CamlinternalFormat.make_from_fmtty_fun12(p: V, k: V, acc: V, fmt: V, rest
         }
         CamlinternalFormatBasics.Alpha_ty => {
             let rest = vm.f(fmtty, 0)
-            vm.closure(3074, "make_from_fmtty_fun9", [k, acc, fmt, rest], sp + 3)
+            vm.closure(3330, "make_from_fmtty_fun9", [k, acc, fmt, rest], sp + 3)
         }
         CamlinternalFormatBasics.Theta_ty => {
             let rest = vm.f(fmtty, 0)
@@ -2346,8 +2704,8 @@ pub fn CamlinternalFormat.make_from_fmtty_fun12(p: V, k: V, acc: V, fmt: V, rest
             let rest = vm.f(fmtty, 0)
             vm.closure(29953, "make_from_fmtty_fun11", [k, acc, fmt, rest], sp + 3)
         }
-        CamlinternalFormatBasics.Reader_ty => { fail raise(vm.tuple2(Assert_failure, lit(9806, "(\"camlinternalFormat.ml\", 1649, 31)"), sp + 3)) }
-        CamlinternalFormatBasics.Ignored_reader_ty => { fail raise(vm.tuple2(Assert_failure, lit(9814, "(\"camlinternalFormat.ml\", 1650, 31)"), sp + 3)) }
+        CamlinternalFormatBasics.Reader_ty => { fail raise(vm.tuple2(Assert_failure, lit(9976, "(\"camlinternalFormat.ml\", 1649, 31)"), sp + 3)) }
+        CamlinternalFormatBasics.Ignored_reader_ty => { fail raise(vm.tuple2(Assert_failure, lit(9984, "(\"camlinternalFormat.ml\", 1650, 31)"), sp + 3)) }
         CamlinternalFormatBasics.Format_arg_ty => {
             let rest = vm.f(fmtty, 1)
             vm.closure(30209, "make_from_fmtty_fun12", [k, acc, fmt, rest], sp + 3)
@@ -2369,7 +2727,7 @@ pub fn CamlinternalFormat.make_from_fmtty_fun12(p: V, k: V, acc: V, fmt: V, rest
 @overflow(wrap) pub fn CamlinternalFormat.make_invalid_arg(k: V, acc: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, k)
     vm.root(sp + 1, fmt)
-    make_printf(k, vm.new2(CamlinternalFormat.Acc_invalid_arg, acc, lit(9822, "Printf: bad conversion %_"), sp + 2), fmt, vm, sp + 2)?
+    make_printf(k, vm.new2(CamlinternalFormat.Acc_invalid_arg, acc, lit(9992, "Printf: bad conversion %_"), sp + 2), fmt, vm, sp + 2)?
 }
 
 // Fix padding, take it as an extra integer argument if needed.
@@ -2407,7 +2765,7 @@ pub fn CamlinternalFormat.make_padding(k: V, acc: V, fmt: V, pad: V, trans: V, v
         }
         _ => {
             let padty = vm.f(pad, 0)
-            vm.closure(3330, "make_padding_fun3", [k, acc, fmt, trans, padty], sp)
+            vm.closure(3586, "make_padding_fun3", [k, acc, fmt, trans, padty], sp)
         } // CamlinternalFormatBasics.Arg_padding
     }
 }
@@ -2493,7 +2851,7 @@ pub fn CamlinternalFormat.make_int_padding_precision(k: V, acc: V, fmt: V, pad: 
                     let p: i64 = vm.f(prec, 0).i()
                     vm.closure(31489, "make_int_padding_precision_fun2", [k, acc, fmt, trans, iconv, V.int(p)], sp)
                 }
-                _ => { vm.closure(3586, "make_int_padding_precision_fun3", [k, acc, fmt, trans, iconv], sp) } // CamlinternalFormatBasics.Arg_precision
+                _ => { vm.closure(3842, "make_int_padding_precision_fun3", [k, acc, fmt, trans, iconv], sp) } // CamlinternalFormatBasics.Arg_precision
             }
         }
         CamlinternalFormatBasics.Lit_padding => {
@@ -2512,7 +2870,7 @@ pub fn CamlinternalFormat.make_int_padding_precision(k: V, acc: V, fmt: V, pad: 
                 _ => {
                     let padty = vm.f(pad, 0)
                     let w: i64 = vm.f(pad, 1).i()
-                    vm.closure(3842, "make_int_padding_precision_fun6", [k, acc, fmt, trans, iconv, padty, V.int(w)], sp)
+                    vm.closure(4098, "make_int_padding_precision_fun6", [k, acc, fmt, trans, iconv, padty, V.int(w)], sp)
                 } // CamlinternalFormatBasics.Arg_precision
             }
         }
@@ -2520,16 +2878,16 @@ pub fn CamlinternalFormat.make_int_padding_precision(k: V, acc: V, fmt: V, pad: 
             match vm.con(prec) {
                 CamlinternalFormatBasics.No_precision => {
                     let padty = vm.f(pad, 0)
-                    vm.closure(4098, "make_int_padding_precision_fun7", [k, acc, fmt, trans, iconv, padty], sp)
+                    vm.closure(4354, "make_int_padding_precision_fun7", [k, acc, fmt, trans, iconv, padty], sp)
                 }
                 CamlinternalFormatBasics.Lit_precision => {
                     let padty = vm.f(pad, 0)
                     let p: i64 = vm.f(prec, 0).i()
-                    vm.closure(4354, "make_int_padding_precision_fun8", [k, acc, fmt, trans, iconv, padty, V.int(p)], sp)
+                    vm.closure(4610, "make_int_padding_precision_fun8", [k, acc, fmt, trans, iconv, padty, V.int(p)], sp)
                 }
                 _ => {
                     let padty = vm.f(pad, 0)
-                    vm.closure(515, "make_int_padding_precision_fun9", [k, acc, fmt, trans, iconv, padty], sp)
+                    vm.closure(771, "make_int_padding_precision_fun9", [k, acc, fmt, trans, iconv, padty], sp)
                 } // CamlinternalFormatBasics.Arg_precision
             }
         } // CamlinternalFormatBasics.Arg_padding
@@ -2619,7 +2977,7 @@ pub fn CamlinternalFormat.make_float_padding_precision(k: V, acc: V, fmt: V, pad
                     let p: i64 = vm.f(prec, 0).i()
                     vm.closure(32513, "make_float_padding_precision_fun2", [k, acc, fmt, fconv, V.int(p)], sp)
                 }
-                _ => { vm.closure(4610, "make_float_padding_precision_fun3", [k, acc, fmt, fconv], sp) } // CamlinternalFormatBasics.Arg_precision
+                _ => { vm.closure(4866, "make_float_padding_precision_fun3", [k, acc, fmt, fconv], sp) } // CamlinternalFormatBasics.Arg_precision
             }
         }
         CamlinternalFormatBasics.Lit_padding => {
@@ -2638,7 +2996,7 @@ pub fn CamlinternalFormat.make_float_padding_precision(k: V, acc: V, fmt: V, pad
                 _ => {
                     let padty = vm.f(pad, 0)
                     let w: i64 = vm.f(pad, 1).i()
-                    vm.closure(4866, "make_float_padding_precision_fun6", [k, acc, fmt, fconv, padty, V.int(w)], sp)
+                    vm.closure(5122, "make_float_padding_precision_fun6", [k, acc, fmt, fconv, padty, V.int(w)], sp)
                 } // CamlinternalFormatBasics.Arg_precision
             }
         }
@@ -2646,16 +3004,16 @@ pub fn CamlinternalFormat.make_float_padding_precision(k: V, acc: V, fmt: V, pad
             match vm.con(prec) {
                 CamlinternalFormatBasics.No_precision => {
                     let padty = vm.f(pad, 0)
-                    vm.closure(5122, "make_float_padding_precision_fun7", [k, acc, fmt, fconv, padty], sp)
+                    vm.closure(5378, "make_float_padding_precision_fun7", [k, acc, fmt, fconv, padty], sp)
                 }
                 CamlinternalFormatBasics.Lit_precision => {
                     let padty = vm.f(pad, 0)
                     let p: i64 = vm.f(prec, 0).i()
-                    vm.closure(5378, "make_float_padding_precision_fun8", [k, acc, fmt, fconv, padty, V.int(p)], sp)
+                    vm.closure(5634, "make_float_padding_precision_fun8", [k, acc, fmt, fconv, padty, V.int(p)], sp)
                 }
                 _ => {
                     let padty = vm.f(pad, 0)
-                    vm.closure(771, "make_float_padding_precision_fun9", [k, acc, fmt, fconv, padty], sp)
+                    vm.closure(1027, "make_float_padding_precision_fun9", [k, acc, fmt, fconv, padty], sp)
                 } // CamlinternalFormatBasics.Arg_precision
             }
         } // CamlinternalFormatBasics.Arg_padding
@@ -2707,13 +3065,13 @@ pub fn CamlinternalFormat.output_acc(o: V, acc: V, vm: VM, sp: u64) needs { Os }
                 let p = vm.f(acc, 0)
                 let acc_ = vm.f(x, 0).keep(vm, sp + 1)
                 output_acc(o, p, vm, sp + 2)?
-                Stdlib.output_string(o, lit(9832, "@{"), vm, sp + 2)?
+                Stdlib.output_string(o, lit(10002, "@{"), vm, sp + 2)?
                 continue(acc_)
             } else {
                 let p = vm.f(acc, 0)
                 let acc_ = vm.f(x, 0).keep(vm, sp + 1)
                 output_acc(o, p, vm, sp + 2)?
-                Stdlib.output_string(o, lit(9836, "@["), vm, sp + 2)?
+                Stdlib.output_string(o, lit(10006, "@["), vm, sp + 2)?
                 continue(acc_)
             }
         }
@@ -2777,13 +3135,13 @@ pub fn CamlinternalFormat.bufput_acc(b: V, acc: V, vm: VM, sp: u64) needs { Os }
                 let p = vm.f(acc, 0)
                 let acc_ = vm.f(x, 0).keep(vm, sp + 1)
                 bufput_acc(b, p, vm, sp + 2)?
-                Buffer.add_string(b, lit(9832, "@{"), vm, sp + 2)?
+                Buffer.add_string(b, lit(10002, "@{"), vm, sp + 2)?
                 continue(acc_)
             } else {
                 let p = vm.f(acc, 0)
                 let acc_ = vm.f(x, 0).keep(vm, sp + 1)
                 bufput_acc(b, p, vm, sp + 2)?
-                Buffer.add_string(b, lit(9836, "@["), vm, sp + 2)?
+                Buffer.add_string(b, lit(10006, "@["), vm, sp + 2)?
                 continue(acc_)
             }
         }
@@ -2846,13 +3204,13 @@ pub fn CamlinternalFormat.strput_acc(b: V, acc: V, vm: VM, sp: u64) needs { Os }
                 let p = vm.f(acc, 0)
                 let acc_ = vm.f(x, 0).keep(vm, sp + 1)
                 strput_acc(b, p, vm, sp + 2)?
-                Buffer.add_string(b, lit(9832, "@{"), vm, sp + 2)?
+                Buffer.add_string(b, lit(10002, "@{"), vm, sp + 2)?
                 continue(acc_)
             } else {
                 let p = vm.f(acc, 0)
                 let acc_ = vm.f(x, 0).keep(vm, sp + 1)
                 strput_acc(b, p, vm, sp + 2)?
-                Buffer.add_string(b, lit(9836, "@["), vm, sp + 2)?
+                Buffer.add_string(b, lit(10006, "@["), vm, sp + 2)?
                 continue(acc_)
             }
         }
@@ -2926,7 +3284,7 @@ pub const CamlinternalFormat.Args.op_colon_colon: u64 = 0
 // Convert a string to an open block description (indent, block_type)
 @overflow(wrap) pub fn CamlinternalFormat.open_box_of_string_invalid_box(str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, str_)
-    vm.apply1(failwith_message(lit(9872, "(11(\"invalid box description \", 3(0, 0)), \"invalid box de..."), vm, sp + 1)?, str_, sp + 1)?
+    vm.apply1(failwith_message(lit(10042, "(11(\"invalid box description \", 3(0, 0)), \"invalid box de..."), vm, sp + 1)?, str_, sp + 1)?
 }
 pub fn CamlinternalFormat.open_box_of_string_parse_spaces(i: i64, str_: V, len: i64, vm: VM) -> i64 fails { Ex } {
     loop (i: i64 = i) {
@@ -2958,7 +3316,7 @@ pub fn CamlinternalFormat.open_box_of_string_parse_int(i: V, j: i64, str_: V, le
 // open_box_of_string : string -> int * CamlinternalFormatBasics.block_type
 pub fn CamlinternalFormat.open_box_of_string(str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, str_)
-    if vm.is(str_, "") { lit(9878, "(0, 4)") } else {
+    if vm.is(str_, "") { lit(10048, "(0, 4)") } else {
         let len: i64 = vm.len(str_)
         let wstart: i64 = open_box_of_string_parse_spaces(0, str_, len, vm)?
         let wend: i64 = open_box_of_string_parse_lword(V.int(wstart), wstart, str_, len, vm)?
@@ -2969,8 +3327,8 @@ pub fn CamlinternalFormat.open_box_of_string(str_: V, vm: VM, sp: u64) -> V need
             try {
                 caml_int_of_string(String.sub(str_, nstart, i63(nend - nstart), vm, sp + 2)?, vm, sp + 2)?
             } catch {
-                e => {
-                    let exn = V.of(e)
+                caught => {
+                    let exn = V.of(caught)
                     if vm.f(exn, 0) == Failure { open_box_of_string_invalid_box(str_, vm, sp + 2)?.i() } else { fail raise(exn) }
                 }
             }
@@ -2979,6 +3337,1388 @@ pub fn CamlinternalFormat.open_box_of_string(str_: V, vm: VM, sp: u64) -> V need
         if exp_end != len { let _ = open_box_of_string_invalid_box(str_, vm, sp + 2)? }
         let box_type = if vm.is(box_name, "") || vm.is(box_name, "b") { V.con(CamlinternalFormatBasics.Pp_box) } else if vm.is(box_name, "h") { V.con(CamlinternalFormatBasics.Pp_hbox) } else if vm.is(box_name, "v") { V.con(CamlinternalFormatBasics.Pp_vbox) } else if vm.is(box_name, "hv") { V.con(CamlinternalFormatBasics.Pp_hvbox) } else if vm.is(box_name, "hov") { V.con(CamlinternalFormatBasics.Pp_hovbox) } else { open_box_of_string_invalid_box(str_, vm, sp + 2)? }
         vm.tuple2(V.int(indent), box_type, sp + 2)
+    }
+}
+
+// ****************************************************************************
+// Parsing tools
+// Create a padding_fmt_ebb from a padding and a format.
+// Copy the padding to disjoin the type parameters of argument and result.
+// make_padding_fmt_ebb : 'x 'y. ('x, 'y) CamlinternalFormatBasics.padding -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> ('g, 'b, 'c, 'e, 'f) padding_fmt_ebb
+pub fn CamlinternalFormat.make_padding_fmt_ebb(pad: V, fmt: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, fmt)
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => {
+            vm.new2(CamlinternalFormat.Padding_fmt_EBB, V.con(CamlinternalFormatBasics.No_padding), fmt, sp + 1)
+        }
+        CamlinternalFormatBasics.Lit_padding => {
+            let s = vm.f(pad, 0)
+            let w: i64 = vm.f(pad, 1).i()
+            vm.new2(CamlinternalFormat.Padding_fmt_EBB, vm.new2(CamlinternalFormatBasics.Lit_padding, s, V.int(w), sp + 1), fmt, sp + 1)
+        }
+        _ => {
+            let s = vm.f(pad, 0)
+            vm.new2(CamlinternalFormat.Padding_fmt_EBB, vm.new1(CamlinternalFormatBasics.Arg_padding, s, sp + 1), fmt, sp + 1)
+        } // CamlinternalFormatBasics.Arg_padding
+    }
+}
+
+// Create a precision_fmt_ebb from a precision and a format.
+// Copy the precision to disjoin the type parameters of argument and result.
+// make_precision_fmt_ebb : 'x 'y. ('x, 'y) CamlinternalFormatBasics.precision -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> ('g, 'b, 'c, 'e, 'f) precision_fmt_ebb
+pub fn CamlinternalFormat.make_precision_fmt_ebb(prec: V, fmt: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, fmt)
+    match vm.con(prec) {
+        CamlinternalFormatBasics.No_precision => {
+            vm.new2(CamlinternalFormat.Precision_fmt_EBB, V.con(CamlinternalFormatBasics.No_precision), fmt, sp + 1)
+        }
+        CamlinternalFormatBasics.Lit_precision => {
+            let p: i64 = vm.f(prec, 0).i()
+            vm.new2(CamlinternalFormat.Precision_fmt_EBB, vm.new1(CamlinternalFormatBasics.Lit_precision, V.int(p), sp + 1), fmt, sp + 1)
+        }
+        _ => {
+            vm.new2(CamlinternalFormat.Precision_fmt_EBB, V.con(CamlinternalFormatBasics.Arg_precision), fmt, sp + 1)
+        } // CamlinternalFormatBasics.Arg_precision
+    }
+}
+
+// Create a padprec_fmt_ebb from a padding, a precision and a format.
+// Copy the padding and the precision to disjoin type parameters of arguments
+// and result.
+// make_padprec_fmt_ebb : 'x 'y 'z 't. ('x, 'y) CamlinternalFormatBasics.padding -> ('z, 't) CamlinternalFormatBasics.precision -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmt -> ('g, 'b, 'c, 'e, 'f) padprec_fmt_ebb
+@overflow(wrap) pub fn CamlinternalFormat.make_padprec_fmt_ebb(pad: V, prec: V, fmt: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, pad)
+    let x = make_precision_fmt_ebb(prec, fmt, vm, sp + 1)
+    let prec = vm.f(x, 0).keep(vm, sp + 1)
+    let fmt_ = vm.f(x, 1).keep(vm, sp + 2)
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => {
+            vm.new3(CamlinternalFormat.Padprec_fmt_EBB, V.con(CamlinternalFormatBasics.No_padding), prec, fmt_, sp + 3)
+        }
+        CamlinternalFormatBasics.Lit_padding => {
+            let s = vm.f(pad, 0)
+            let w: i64 = vm.f(pad, 1).i()
+            vm.new3(CamlinternalFormat.Padprec_fmt_EBB, vm.new2(CamlinternalFormatBasics.Lit_padding, s, V.int(w), sp + 3), prec, fmt_, sp + 3)
+        }
+        _ => {
+            let s = vm.f(pad, 0)
+            vm.new3(CamlinternalFormat.Padprec_fmt_EBB, vm.new1(CamlinternalFormatBasics.Arg_padding, s, sp + 3), prec, fmt_, sp + 3)
+        } // CamlinternalFormatBasics.Arg_padding
+    }
+}
+
+// ****************************************************************************
+// Format parsing
+// Parse a string representing a format and create a fmt_ebb.
+// Raise [Failure] in case of invalid format.
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_invalid_format_message(str_ind: i64, msg: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, msg)
+    vm.root(sp + 1, str_)
+    vm.apply3(failwith_message(lit(10126, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 2)?, str_, V.int(str_ind), msg, sp + 2)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_unexpected_end_of_format(end_ind: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_invalid_format_message(end_ind, lit(10132, "unexpected end of format"), str_, vm, sp)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_invalid_nonnull_char_width(str_ind: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_invalid_format_message(str_ind, lit(10142, "non-zero widths are unsupported for %c conversions"), str_, vm, sp)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_invalid_format_without(str_ind: i64, c: i64, s: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, str_)
+    vm.apply4(failwith_message(lit(10230, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 2)?, str_, V.int(str_ind), V.int(c), s, sp + 2)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_expected_character(str_ind: i64, expected: V, read: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expected)
+    vm.root(sp + 1, str_)
+    vm.apply4(failwith_message(lit(10312, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 2)?, str_, V.int(str_ind), expected, V.int(read), sp + 2)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse(beg_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_parse_literal(beg_ind, beg_ind, end_ind, str_, legacy_behavior, vm, sp)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_literal(lit_start: i64, str_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    loop (str_ind: i64 = str_ind) {
+        if str_ind == end_ind {
+            return fmt_ebb_of_string_add_literal(lit_start, str_ind, V.con(CamlinternalFormatBasics.End_of_format), str_, vm, sp + 1)?
+        } else {
+            let x: i64 = vm.char_at(str_, str_ind)?
+            if x == '%' {
+                let x = fmt_ebb_of_string_parse_format(str_ind, end_ind, str_, legacy_behavior, vm, sp + 1)?
+                let fmt_rest = vm.f(x, 0)
+                return fmt_ebb_of_string_add_literal(lit_start, str_ind, fmt_rest, str_, vm, sp + 1)?
+            } else if x == '@' {
+                let x = fmt_ebb_of_string_parse_after_at(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp + 1)?
+                let fmt_rest = vm.f(x, 0)
+                return fmt_ebb_of_string_add_literal(lit_start, str_ind, fmt_rest, str_, vm, sp + 1)?
+            }
+            continue(i63(str_ind + 1))
+        }
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_format(pct_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_parse_ign(pct_ind, i63(pct_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_ign(pct_ind: i64, str_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+    let x: i64 = vm.char_at(str_, str_ind)?
+    if x == '_' {
+        return fmt_ebb_of_string_parse_flags(pct_ind, i63(str_ind + 1), end_ind, true, str_, legacy_behavior, vm, sp + 1)?
+    }
+    fmt_ebb_of_string_parse_flags(pct_ind, str_ind, end_ind, false, str_, legacy_behavior, vm, sp + 1)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_flags_set_flag(str_ind: i64, flag: V, str_: V, legacy_behavior: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, flag)
+    vm.root(sp + 1, str_)
+    // in legacy mode, duplicate flags are accepted
+    if vm.f(flag, 0).b() && !legacy_behavior {
+        let t: i64 = vm.char_at(str_, str_ind)?
+        let _ = vm.apply3(failwith_message(lit(10378, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 2)?, str_, V.int(str_ind), V.int(t), sp + 2)?
+    }
+    vm.seti(flag, 0, V.int(1))
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_flags_read_flags(str_ind: i64, str_: V, legacy_behavior: bool, pct_ind: i64, end_ind: i64, ign: bool, zero: V, minus: V, plus: V, space: V, hash: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, zero)
+    vm.root(sp + 2, minus)
+    vm.root(sp + 3, plus)
+    vm.root(sp + 4, space)
+    vm.root(sp + 5, hash)
+    loop (str_ind: i64 = str_ind) {
+        if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 6)? }
+        let x: i64 = vm.char_at(str_, str_ind)?
+        match x {
+            '0' => {
+                fmt_ebb_of_string_parse_flags_set_flag(str_ind, zero, str_, legacy_behavior, vm, sp + 6)?
+                continue(i63(str_ind + 1))
+            }
+            '-' => {
+                fmt_ebb_of_string_parse_flags_set_flag(str_ind, minus, str_, legacy_behavior, vm, sp + 6)?
+                continue(i63(str_ind + 1))
+            }
+            '+' => {
+                fmt_ebb_of_string_parse_flags_set_flag(str_ind, plus, str_, legacy_behavior, vm, sp + 6)?
+                continue(i63(str_ind + 1))
+            }
+            '#' => {
+                fmt_ebb_of_string_parse_flags_set_flag(str_ind, hash, str_, legacy_behavior, vm, sp + 6)?
+                continue(i63(str_ind + 1))
+            }
+            ' ' => {
+                fmt_ebb_of_string_parse_flags_set_flag(str_ind, space, str_, legacy_behavior, vm, sp + 6)?
+                continue(i63(str_ind + 1))
+            }
+            _ => {}
+        }
+        return fmt_ebb_of_string_parse_padding(pct_ind, str_ind, end_ind, vm.f(zero, 0).b(), vm.f(minus, 0).b(), vm.f(plus, 0).b(), vm.f(hash, 0).b(), vm.f(space, 0).b(), ign, str_, legacy_behavior, vm, sp + 6)?
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_flags(pct_ind: i64, str_ind: i64, end_ind: i64, ign: bool, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    let zero = vm.new_ref(V.int(0), sp + 1).keep(vm, sp + 1)
+    let minus = vm.new_ref(V.int(0), sp + 2).keep(vm, sp + 2)
+    let plus = vm.new_ref(V.int(0), sp + 3).keep(vm, sp + 3)
+    let space = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+    let hash = vm.new_ref(V.int(0), sp + 5)
+    fmt_ebb_of_string_parse_flags_read_flags(str_ind, str_, legacy_behavior, pct_ind, end_ind, ign, zero, minus, plus, space, hash, vm, sp + 5)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_padding(pct_ind: i64, str_ind: i64, end_ind: i64, zero: bool, minus: bool, plus: bool, hash: bool, space: bool, ign: bool, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+    let padty = if !zero { if !minus { V.con(CamlinternalFormatBasics.Right) } else { V.con(CamlinternalFormatBasics.Left) } } else {
+        if !minus { V.con(CamlinternalFormatBasics.Zeros) } else {
+            if legacy_behavior { V.con(CamlinternalFormatBasics.Left) } else { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, '-', lit(10384, "0"), str_, vm, sp + 1)? }
+        }
+    }
+    vm.root(sp + 1, padty)
+    let x: i64 = vm.char_at(str_, str_ind)?
+    if x >= '0' && x <= '9' {
+        let t = fmt_ebb_of_string_parse_positive(str_ind, end_ind, 0, str_, vm, sp + 2)?
+        let new_ind: i64 = vm.f(t, 0).i()
+        let width: i64 = vm.f(t, 1).i()
+        return fmt_ebb_of_string_parse_after_padding(pct_ind, new_ind, end_ind, minus, plus, hash, space, ign, vm.new2(CamlinternalFormatBasics.Lit_padding, padty, V.int(width), sp + 2), str_, legacy_behavior, vm, sp + 2)?
+    } else if x == '*' {
+        return fmt_ebb_of_string_parse_after_padding(pct_ind, i63(str_ind + 1), end_ind, minus, plus, hash, space, ign, vm.new1(CamlinternalFormatBasics.Arg_padding, padty, sp + 2), str_, legacy_behavior, vm, sp + 2)?
+    }
+    match padty.v {
+        CamlinternalFormatBasics.Left => {
+            if !legacy_behavior {
+                let _ = fmt_ebb_of_string_invalid_format_without(i63(str_ind - 1), '-', lit(10388, "padding"), str_, vm, sp + 2)?
+            }
+            fmt_ebb_of_string_parse_after_padding(pct_ind, str_ind, end_ind, minus, plus, hash, space, ign, V.con(CamlinternalFormatBasics.No_padding), str_, legacy_behavior, vm, sp + 2)?
+        }
+        CamlinternalFormatBasics.Zeros => {
+            // a '0' padding indication not followed by anything should
+            // be interpreted as a Right padding of width 0. This is used
+            // by scanning conversions %0s and %0c
+            fmt_ebb_of_string_parse_after_padding(pct_ind, str_ind, end_ind, minus, plus, hash, space, ign, lit(10392, "[1]"), str_, legacy_behavior, vm, sp + 2)?
+        }
+        _ => {
+            fmt_ebb_of_string_parse_after_padding(pct_ind, str_ind, end_ind, minus, plus, hash, space, ign, V.con(CamlinternalFormatBasics.No_padding), str_, legacy_behavior, vm, sp + 2)?
+        } // CamlinternalFormatBasics.Right
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_after_padding(pct_ind: i64, str_ind: i64, end_ind: i64, minus: bool, plus: bool, hash: bool, space: bool, ign: bool, pad: V, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pad)
+    vm.root(sp + 1, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+    let symb: i64 = vm.char_at(str_, str_ind)?
+    if symb == '.' {
+        return fmt_ebb_of_string_parse_precision(pct_ind, i63(str_ind + 1), end_ind, minus, plus, hash, space, ign, pad, str_, legacy_behavior, vm, sp + 2)?
+    }
+    fmt_ebb_of_string_parse_conversion(pct_ind, i63(str_ind + 1), end_ind, plus, hash, space, ign, pad, V.con(CamlinternalFormatBasics.No_precision), pad, symb, str_, legacy_behavior, vm, sp + 2)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_precision_parse_literal(minus: bool, str_ind: i64, str_: V, legacy_behavior: bool, pct_ind: i64, end_ind: i64, plus: bool, hash: bool, space: bool, ign: bool, pad: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, pad)
+    let t = fmt_ebb_of_string_parse_positive(str_ind, end_ind, 0, str_, vm, sp + 2)?
+    let new_ind: i64 = vm.f(t, 0).i()
+    let prec: i64 = vm.f(t, 1).i()
+    fmt_ebb_of_string_parse_after_precision(pct_ind, new_ind, end_ind, minus, plus, hash, space, ign, pad, vm.new1(CamlinternalFormatBasics.Lit_precision, V.int(prec), sp + 2), str_, legacy_behavior, vm, sp + 2)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_precision(pct_ind: i64, str_ind: i64, end_ind: i64, minus: bool, plus: bool, hash: bool, space: bool, ign: bool, pad: V, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pad)
+    vm.root(sp + 1, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+    let symb: i64 = vm.char_at(str_, str_ind)?
+    if symb >= '0' && symb <= '9' {
+        return fmt_ebb_of_string_parse_precision_parse_literal(minus, str_ind, str_, legacy_behavior, pct_ind, end_ind, plus, hash, space, ign, pad, vm, sp + 2)?
+    } else if symb == '+' || symb == '-' {
+        if legacy_behavior {
+            // Legacy mode would accept and ignore '+' or '-' before the
+            // integer describing the desired precision; note that this
+            // cannot happen for padding width, as '+' and '-' already have
+            // a semantics there.
+            //
+            // That said, the idea (supported by this tweak) that width and
+            // precision literals are "integer literals" in the OCaml sense is
+            // still blatantly wrong, as 123_456 or 0xFF are rejected.
+            return fmt_ebb_of_string_parse_precision_parse_literal(minus || symb == '-', i63(str_ind + 1), str_, legacy_behavior, pct_ind, end_ind, plus, hash, space, ign, pad, vm, sp + 2)?
+        }
+    } else if symb == '*' {
+        return fmt_ebb_of_string_parse_after_precision(pct_ind, i63(str_ind + 1), end_ind, minus, plus, hash, space, ign, pad, V.con(CamlinternalFormatBasics.Arg_precision), str_, legacy_behavior, vm, sp + 2)?
+    }
+    if legacy_behavior {
+        // note that legacy implementation did not ignore '.' without
+        // a number (as it does for padding indications), but
+        // interprets it as '.0'
+        fmt_ebb_of_string_parse_after_precision(pct_ind, str_ind, end_ind, minus, plus, hash, space, ign, pad, lit(10398, "(0)"), str_, legacy_behavior, vm, sp + 2)?
+    } else {
+        fmt_ebb_of_string_invalid_format_without(i63(str_ind - 1), '.', lit(10402, "precision"), str_, vm, sp + 2)?
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_after_precision_parse_conv(padprec: V, str_: V, legacy_behavior: bool, pct_ind: i64, str_ind: i64, end_ind: i64, plus: bool, hash: bool, space: bool, ign: bool, pad: V, prec: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_parse_conversion(pct_ind, i63(str_ind + 1), end_ind, plus, hash, space, ign, pad, prec, padprec, vm.char_at(str_, str_ind)?, str_, legacy_behavior, vm, sp)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_after_precision(pct_ind: i64, str_ind: i64, end_ind: i64, minus: bool, plus: bool, hash: bool, space: bool, ign: bool, pad: V, prec: V, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pad)
+    vm.root(sp + 1, prec)
+    vm.root(sp + 2, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 3)? }
+    // in legacy mode, some formats (%s and %S) accept a weird mix of
+    // padding and precision, which is merged as a single padding
+    // information. For example, in %.10s the precision is implicitly
+    // understood as padding %10s, but the left-padding component may
+    // be specified either as a left padding or a negative precision:
+    // %-.3s and %.-3s are equivalent to %-3s
+    if pad.v == CamlinternalFormatBasics.No_padding {
+        if prec.v == CamlinternalFormatBasics.No_precision {
+            return fmt_ebb_of_string_parse_after_precision_parse_conv(V.con(CamlinternalFormatBasics.No_padding), str_, legacy_behavior, pct_ind, str_ind, end_ind, plus, hash, space, ign, pad, prec, vm, sp + 3)?
+        }
+        if !minus {
+            if vm.con(prec) == CamlinternalFormatBasics.Lit_precision {
+                let n: i64 = vm.f(prec, 0).i()
+                return fmt_ebb_of_string_parse_after_precision_parse_conv(vm.new2(CamlinternalFormatBasics.Lit_padding, V.con(CamlinternalFormatBasics.Right), V.int(n), sp + 3), str_, legacy_behavior, pct_ind, str_ind, end_ind, plus, hash, space, ign, pad, prec, vm, sp + 3)?
+            }
+        } else if minus {
+            if vm.con(prec) == CamlinternalFormatBasics.Lit_precision {
+                let n: i64 = vm.f(prec, 0).i()
+                return fmt_ebb_of_string_parse_after_precision_parse_conv(vm.new2(CamlinternalFormatBasics.Lit_padding, V.con(CamlinternalFormatBasics.Left), V.int(n), sp + 3), str_, legacy_behavior, pct_ind, str_ind, end_ind, plus, hash, space, ign, pad, prec, vm, sp + 3)?
+            }
+        }
+        if !minus {
+            return fmt_ebb_of_string_parse_after_precision_parse_conv(lit(10408, "1(1)"), str_, legacy_behavior, pct_ind, str_ind, end_ind, plus, hash, space, ign, pad, prec, vm, sp + 3)?
+        } else {
+            return fmt_ebb_of_string_parse_after_precision_parse_conv(lit(10244, "1(0)"), str_, legacy_behavior, pct_ind, str_ind, end_ind, plus, hash, space, ign, pad, prec, vm, sp + 3)?
+        }
+    }
+    fmt_ebb_of_string_parse_after_precision_parse_conv(pad, str_, legacy_behavior, pct_ind, str_ind, end_ind, plus, hash, space, ign, pad, prec, vm, sp + 3)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_plus(plus: bool, plus_used: V, vm: VM) -> bool {
+    vm.seti(plus_used, 0, V.int(1))
+    plus
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_hash(hash: bool, hash_used: V, vm: VM) -> bool {
+    vm.seti(hash_used, 0, V.int(1))
+    hash
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_space(space: bool, space_used: V, vm: VM) -> bool {
+    vm.seti(space_used, 0, V.int(1))
+    space
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_ign(ign: bool, ign_used: V, vm: VM) -> bool {
+    vm.seti(ign_used, 0, V.int(1))
+    ign
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_pad(pad: V, pad_used: V, vm: VM) -> V {
+    vm.seti(pad_used, 0, V.int(1))
+    pad
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_prec(prec: V, prec_used: V, vm: VM) -> V {
+    vm.seti(prec_used, 0, V.int(1))
+    prec
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_padprec(padprec: V, pad_used: V, vm: VM) -> V {
+    vm.seti(pad_used, 0, V.int(1))
+    padprec
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_int_pad(str_: V, legacy_behavior: bool, pct_ind: i64, str_ind: i64, pad: V, prec: V, pad_used: V, prec_used: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // %5.3d is accepted and meaningful: pad to length 5 with
+    // spaces, but first pad with zeros upto length 3 (0-padding
+    // is the interpretation of "precision" for integer formats).
+    //
+    // %05.3d is redundant: pad to length 5 *with zeros*, but
+    // first pad with zeros... To add insult to the injury, the
+    // legacy implementation ignores the 0-padding indication and
+    // does the 5 padding with spaces instead. We reuse this
+    // interpretation for compatibility, but statically reject this
+    // format when the legacy mode is disabled, to protect strict
+    // users from this corner case.
+    let t = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm)
+    let pad = fmt_ebb_of_string_parse_conversion_get_pad(pad, pad_used, vm)
+    if t.v == CamlinternalFormatBasics.No_precision { return pad }
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => { return V.con(CamlinternalFormatBasics.No_padding) }
+        CamlinternalFormatBasics.Lit_padding => {
+            let x = vm.f(pad, 0)
+            if x.v == CamlinternalFormatBasics.Zeros {
+                let n: i64 = vm.f(pad, 1).i()
+                if legacy_behavior {
+                    return vm.new2(CamlinternalFormatBasics.Lit_padding, V.con(CamlinternalFormatBasics.Right), V.int(n), sp)
+                } else {
+                    return fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, '0', lit(10402, "precision"), str_, vm, sp)?
+                }
+            }
+        }
+        CamlinternalFormatBasics.Arg_padding => {
+            let x = vm.f(pad, 0)
+            if x.v == CamlinternalFormatBasics.Zeros {
+                if legacy_behavior { return lit(10408, "1(1)") } else {
+                    return fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, '0', lit(10402, "precision"), str_, vm, sp)?
+                }
+            }
+        }
+        _ => {}
+    }
+    if vm.con(pad) == CamlinternalFormatBasics.Lit_padding { pad } else { pad }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_check_no_0(symb: i64, pad: V, str_: V, legacy_behavior: bool, pct_ind: i64, str_ind: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => { return pad }
+        CamlinternalFormatBasics.Lit_padding => {
+            let x = vm.f(pad, 0)
+            if x.v == CamlinternalFormatBasics.Left || x.v == CamlinternalFormatBasics.Right { return pad }
+        }
+        CamlinternalFormatBasics.Arg_padding => {
+            let x = vm.f(pad, 0)
+            if x.v == CamlinternalFormatBasics.Left || x.v == CamlinternalFormatBasics.Right { return pad }
+        }
+        _ => {}
+    }
+    if vm.con(pad) == CamlinternalFormatBasics.Lit_padding {
+        let x = vm.f(pad, 0)
+        let width: i64 = vm.f(pad, 1).i()
+        if legacy_behavior {
+            vm.new2(CamlinternalFormatBasics.Lit_padding, V.con(CamlinternalFormatBasics.Right), V.int(width), sp)
+        } else { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10384, "0"), str_, vm, sp)? }
+    } else {
+        let x = vm.f(pad, 0)
+        if legacy_behavior { lit(10408, "1(1)") } else { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10384, "0"), str_, vm, sp)? }
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_opt_of_pad(c: i64, pad: V, str_: V, legacy_behavior: bool, pct_ind: i64, str_ind: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(pad) {
+        CamlinternalFormatBasics.No_padding => { NONE }
+        CamlinternalFormatBasics.Lit_padding => {
+            let x = vm.f(pad, 0)
+            match x.v {
+                CamlinternalFormatBasics.Right => {
+                    let width: i64 = vm.f(pad, 1).i()
+                    vm.some(V.int(width), sp)
+                }
+                CamlinternalFormatBasics.Zeros => {
+                    let width: i64 = vm.f(pad, 1).i()
+                    if legacy_behavior { vm.some(V.int(width), sp) } else { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, c, lit(10412, "'0'"), str_, vm, sp)? }
+                }
+                _ => {
+                    let width: i64 = vm.f(pad, 1).i()
+                    if legacy_behavior { vm.some(V.int(width), sp) } else { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, c, lit(10416, "'-'"), str_, vm, sp)? }
+                } // CamlinternalFormatBasics.Left
+            }
+        }
+        _ => { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, c, lit(10420, "'*'"), str_, vm, sp)? } // CamlinternalFormatBasics.Arg_padding
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_pad_opt(c: i64, str_: V, legacy_behavior: bool, pct_ind: i64, str_ind: i64, pad: V, pad_used: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_parse_conversion_opt_of_pad(c, fmt_ebb_of_string_parse_conversion_get_pad(pad, pad_used, vm), str_, legacy_behavior, pct_ind, str_ind, vm, sp)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_padprec_opt(c: i64, str_: V, legacy_behavior: bool, pct_ind: i64, str_ind: i64, padprec: V, pad_used: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fmt_ebb_of_string_parse_conversion_opt_of_pad(c, fmt_ebb_of_string_parse_conversion_get_padprec(padprec, pad_used, vm), str_, legacy_behavior, pct_ind, str_ind, vm, sp)?
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_get_prec_opt(str_: V, pct_ind: i64, str_ind: i64, prec: V, prec_used: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm)
+    match vm.con(x) {
+        CamlinternalFormatBasics.No_precision => { NONE }
+        CamlinternalFormatBasics.Lit_precision => {
+            let ndec: i64 = vm.f(x, 0).i()
+            vm.some(V.int(ndec), sp)
+        }
+        _ => { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, '_', lit(10420, "'*'"), str_, vm, sp)? } // CamlinternalFormatBasics.Arg_precision
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_char_format(fmt_rest: V, ign: bool, ign_used: V, vm: VM, sp: u64) -> V {
+    // %c
+    if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+        vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, V.con(CamlinternalFormatBasics.Ignored_char), fmt_rest, sp), sp)
+    } else { vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Char, fmt_rest, sp), sp) }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion_scan_format(fmt_rest: V, ign: bool, ign_used: V, vm: VM, sp: u64) -> V {
+    // %0c
+    if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+        vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, V.con(CamlinternalFormatBasics.Ignored_scan_next_char), fmt_rest, sp), sp)
+    } else {
+        vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Scan_next_char, fmt_rest, sp), sp)
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_conversion(pct_ind: i64, str_ind: i64, end_ind: i64, plus: bool, hash: bool, space: bool, ign: bool, pad: V, prec: V, padprec: V, symb: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pad)
+    vm.root(sp + 1, prec)
+    vm.root(sp + 2, padprec)
+    vm.root(sp + 3, str_)
+    // Flags used to check option usages/compatibilities.
+    let plus_used = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+    let hash_used = vm.new_ref(V.int(0), sp + 5).keep(vm, sp + 5)
+    let space_used = vm.new_ref(V.int(0), sp + 6).keep(vm, sp + 6)
+    let ign_used = vm.new_ref(V.int(0), sp + 7).keep(vm, sp + 7)
+    let pad_used = vm.new_ref(V.int(0), sp + 8).keep(vm, sp + 8)
+    let prec_used = vm.new_ref(V.int(0), sp + 9).keep(vm, sp + 9)
+    // Access to options, update flags.
+    // Check that padty <> Zeros.
+    // Get padding as a pad_option (see "%_", "%{", "%(" and "%[").
+    // (no need for legacy mode tweaking, those were rejected by the
+    // legacy parser as well)
+    // Get precision as a prec_option (see "%_f").
+    // (no need for legacy mode tweaking, those were rejected by the
+    // legacy parser as well)
+    let fmt_result = loop {
+        match symb {
+            ',' => { break fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)? }
+            'c' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse_conversion_get_pad_opt('c', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 11)?
+                if x == NONE { break fmt_ebb_of_string_parse_conversion_char_format(fmt_rest, ign, ign_used, vm, sp + 11) } else {
+                    let _n: i64 = vm.f(x, 0).i()
+                    if _n == 0 { break fmt_ebb_of_string_parse_conversion_scan_format(fmt_rest, ign, ign_used, vm, sp + 11) }
+                    if !legacy_behavior { break fmt_ebb_of_string_invalid_nonnull_char_width(str_ind, str_, vm, sp + 11)? } else {
+                        // legacy ignores %c widths
+                        break fmt_ebb_of_string_parse_conversion_char_format(fmt_rest, ign, ign_used, vm, sp + 11)
+                    }
+                }
+            }
+            'C' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, V.con(CamlinternalFormatBasics.Ignored_caml_char), fmt_rest, sp + 10), sp + 10)
+                } else {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Caml_char, fmt_rest, sp + 10), sp + 10)
+                }
+            }
+            's' => {
+                let pad = fmt_ebb_of_string_parse_conversion_check_no_0(symb, fmt_ebb_of_string_parse_conversion_get_padprec(padprec, pad_used, vm), str_, legacy_behavior, pct_ind, str_ind, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new1(CamlinternalFormatBasics.Ignored_string, fmt_ebb_of_string_parse_conversion_get_padprec_opt('_', str_, legacy_behavior, pct_ind, str_ind, padprec, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let x = make_padding_fmt_ebb(pad, fmt_rest, vm, sp + 12)
+                    let pad_ = vm.f(x, 0)
+                    let fmt_rest_ = vm.f(x, 1)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.String, pad_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'S' => {
+                let pad = fmt_ebb_of_string_parse_conversion_check_no_0(symb, fmt_ebb_of_string_parse_conversion_get_padprec(padprec, pad_used, vm), str_, legacy_behavior, pct_ind, str_ind, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new1(CamlinternalFormatBasics.Ignored_caml_string, fmt_ebb_of_string_parse_conversion_get_padprec_opt('_', str_, legacy_behavior, pct_ind, str_ind, padprec, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let x = make_padding_fmt_ebb(pad, fmt_rest, vm, sp + 12)
+                    let pad_ = vm.f(x, 0)
+                    let fmt_rest_ = vm.f(x, 1)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Caml_string, pad_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'd' | 'i' | 'x' | 'X' | 'o' | 'u' => {
+                let t1 = fmt_ebb_of_string_parse_conversion_get_space(space, space_used, vm)
+                let t2 = fmt_ebb_of_string_parse_conversion_get_hash(hash, hash_used, vm)
+                let iconv = fmt_ebb_of_string_compute_int_conv(pct_ind, str_ind, fmt_ebb_of_string_parse_conversion_get_plus(plus, plus_used, vm), t2, t1, symb, str_, legacy_behavior, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_int, iconv, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let t3 = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm).keep(vm, sp + 12)
+                    let x = make_padprec_fmt_ebb(fmt_ebb_of_string_parse_conversion_get_int_pad(str_, legacy_behavior, pct_ind, str_ind, pad, prec, pad_used, prec_used, vm, sp + 13)?, t3, fmt_rest, vm, sp + 13)
+                    let pad_ = vm.f(x, 0)
+                    let prec_ = vm.f(x, 1)
+                    let fmt_rest_ = vm.f(x, 2)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new4(CamlinternalFormatBasics.Int, iconv, pad_, prec_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'N' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 10)
+                let counter = V.con(CamlinternalFormatBasics.Token_counter)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new1(CamlinternalFormatBasics.Ignored_scan_get_counter, counter, sp + 11)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 11), sp + 11)
+                } else {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Scan_get_counter, counter, fmt_rest, sp + 11), sp + 11)
+                }
+            }
+            'l' | 'n' | 'L' => {
+                if str_ind == end_ind || !fmt_ebb_of_string_is_int_base(vm.char_at(str_, str_ind)?) {
+                    let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                    let fmt_rest = vm.f(x, 0).keep(vm, sp + 10)
+                    let counter = fmt_ebb_of_string_counter_of_char(symb, vm, sp + 11)?
+                    if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                        let ignored = vm.new1(CamlinternalFormatBasics.Ignored_scan_get_counter, counter, sp + 11)
+                        break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 11), sp + 11)
+                    } else {
+                        break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Scan_get_counter, counter, fmt_rest, sp + 11), sp + 11)
+                    }
+                }
+            }
+            _ => {}
+        }
+        match symb {
+            'l' => {
+                let t1: i64 = vm.char_at(str_, str_ind)?
+                let t2 = fmt_ebb_of_string_parse_conversion_get_space(space, space_used, vm)
+                let t3 = fmt_ebb_of_string_parse_conversion_get_hash(hash, hash_used, vm)
+                let iconv = fmt_ebb_of_string_compute_int_conv(pct_ind, i63(str_ind + 1), fmt_ebb_of_string_parse_conversion_get_plus(plus, plus_used, vm), t3, t2, t1, str_, legacy_behavior, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_int32, iconv, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let t4 = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm).keep(vm, sp + 12)
+                    let x = make_padprec_fmt_ebb(fmt_ebb_of_string_parse_conversion_get_int_pad(str_, legacy_behavior, pct_ind, str_ind, pad, prec, pad_used, prec_used, vm, sp + 13)?, t4, fmt_rest, vm, sp + 13)
+                    let pad_ = vm.f(x, 0)
+                    let prec_ = vm.f(x, 1)
+                    let fmt_rest_ = vm.f(x, 2)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new4(CamlinternalFormatBasics.Int32, iconv, pad_, prec_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'n' => {
+                let t1: i64 = vm.char_at(str_, str_ind)?
+                let t2 = fmt_ebb_of_string_parse_conversion_get_space(space, space_used, vm)
+                let t3 = fmt_ebb_of_string_parse_conversion_get_hash(hash, hash_used, vm)
+                let iconv = fmt_ebb_of_string_compute_int_conv(pct_ind, i63(str_ind + 1), fmt_ebb_of_string_parse_conversion_get_plus(plus, plus_used, vm), t3, t2, t1, str_, legacy_behavior, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_nativeint, iconv, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let t4 = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm).keep(vm, sp + 12)
+                    let x = make_padprec_fmt_ebb(fmt_ebb_of_string_parse_conversion_get_int_pad(str_, legacy_behavior, pct_ind, str_ind, pad, prec, pad_used, prec_used, vm, sp + 13)?, t4, fmt_rest, vm, sp + 13)
+                    let pad_ = vm.f(x, 0)
+                    let prec_ = vm.f(x, 1)
+                    let fmt_rest_ = vm.f(x, 2)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new4(CamlinternalFormatBasics.Nativeint, iconv, pad_, prec_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'L' => {
+                let t1: i64 = vm.char_at(str_, str_ind)?
+                let t2 = fmt_ebb_of_string_parse_conversion_get_space(space, space_used, vm)
+                let t3 = fmt_ebb_of_string_parse_conversion_get_hash(hash, hash_used, vm)
+                let iconv = fmt_ebb_of_string_compute_int_conv(pct_ind, i63(str_ind + 1), fmt_ebb_of_string_parse_conversion_get_plus(plus, plus_used, vm), t3, t2, t1, str_, legacy_behavior, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_int64, iconv, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let t4 = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm).keep(vm, sp + 12)
+                    let x = make_padprec_fmt_ebb(fmt_ebb_of_string_parse_conversion_get_int_pad(str_, legacy_behavior, pct_ind, str_ind, pad, prec, pad_used, prec_used, vm, sp + 13)?, t4, fmt_rest, vm, sp + 13)
+                    let pad_ = vm.f(x, 0)
+                    let prec_ = vm.f(x, 1)
+                    let fmt_rest_ = vm.f(x, 2)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new4(CamlinternalFormatBasics.Int64, iconv, pad_, prec_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'f' | 'e' | 'E' | 'g' | 'G' | 'F' | 'h' | 'H' => {
+                let t1 = fmt_ebb_of_string_parse_conversion_get_space(space, space_used, vm)
+                let t2 = fmt_ebb_of_string_parse_conversion_get_hash(hash, hash_used, vm)
+                let fconv = fmt_ebb_of_string_compute_float_conv(pct_ind, str_ind, fmt_ebb_of_string_parse_conversion_get_plus(plus, plus_used, vm), t2, t1, symb, str_, legacy_behavior, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let t3 = fmt_ebb_of_string_parse_conversion_get_prec_opt(str_, pct_ind, str_ind, prec, prec_used, vm, sp + 12)?.keep(vm, sp + 12)
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_float, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 13)?, t3, sp + 13)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let t3 = fmt_ebb_of_string_parse_conversion_get_prec(prec, prec_used, vm)
+                    let x = make_padprec_fmt_ebb(fmt_ebb_of_string_parse_conversion_get_pad(pad, pad_used, vm), t3, fmt_rest, vm, sp + 12)
+                    let pad_ = vm.f(x, 0)
+                    let prec_ = vm.f(x, 1)
+                    let fmt_rest_ = vm.f(x, 2)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new4(CamlinternalFormatBasics.Float, fconv, pad_, prec_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'b' | 'B' => {
+                let pad = fmt_ebb_of_string_parse_conversion_check_no_0(symb, fmt_ebb_of_string_parse_conversion_get_padprec(padprec, pad_used, vm), str_, legacy_behavior, pct_ind, str_ind, vm, sp + 10)?.keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new1(CamlinternalFormatBasics.Ignored_bool, fmt_ebb_of_string_parse_conversion_get_padprec_opt('_', str_, legacy_behavior, pct_ind, str_ind, padprec, pad_used, vm, sp + 12)?, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    let x = make_padding_fmt_ebb(pad, fmt_rest, vm, sp + 12)
+                    let pad_ = vm.f(x, 0)
+                    let fmt_rest_ = vm.f(x, 1)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Bool, pad_, fmt_rest_, sp + 12), sp + 12)
+                }
+            }
+            'a' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0)
+                break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Alpha, fmt_rest, sp + 10), sp + 10)
+            }
+            't' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0)
+                break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Theta, fmt_rest, sp + 10), sp + 10)
+            }
+            'r' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, V.con(CamlinternalFormatBasics.Ignored_reader), fmt_rest, sp + 10), sp + 10)
+                } else {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Reader, fmt_rest, sp + 10), sp + 10)
+                }
+            }
+            '!' => {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0)
+                break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new1(CamlinternalFormatBasics.Flush, fmt_rest, sp + 10), sp + 10)
+            }
+            '%' | '@' => {
+                let c: i64 = symb
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0)
+                break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Char_literal, V.int(c), fmt_rest, sp + 10), sp + 10)
+            }
+            '{' => {
+                let sub_end: i64 = fmt_ebb_of_string_search_subformat_end(str_ind, end_ind, '}', str_, vm, sp + 10)?
+                let x = fmt_ebb_of_string_parse(str_ind, sub_end, str_, legacy_behavior, vm, sp + 10)?
+                let sub_fmt = vm.f(x, 0).keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(i63(sub_end + 2), end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                let sub_fmtty = fmtty_of_fmt(sub_fmt, vm, sp + 12).keep(vm, sp + 12)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_format_arg, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 13)?, sub_fmtty, sp + 13)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 13), sp + 13)
+                } else {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new3(CamlinternalFormatBasics.Format_arg, fmt_ebb_of_string_parse_conversion_get_pad_opt('{', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 13)?, sub_fmtty, fmt_rest, sp + 13), sp + 13)
+                }
+            }
+            '(' => {
+                let sub_end: i64 = fmt_ebb_of_string_search_subformat_end(str_ind, end_ind, ')', str_, vm, sp + 10)?
+                let x = fmt_ebb_of_string_parse(i63(sub_end + 2), end_ind, str_, legacy_behavior, vm, sp + 10)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(str_ind, sub_end, str_, legacy_behavior, vm, sp + 11)?
+                let sub_fmt = vm.f(x, 0)
+                let sub_fmtty = fmtty_of_fmt(sub_fmt, vm, sp + 11).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_format_subst, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, sub_fmtty, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new3(CamlinternalFormatBasics.Format_subst, fmt_ebb_of_string_parse_conversion_get_pad_opt('(', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, sub_fmtty, fmt_rest, sp + 12), sp + 12)
+                }
+            }
+            '[' => {
+                let t = fmt_ebb_of_string_parse_char_set(str_ind, end_ind, str_, vm, sp + 10)?
+                let next_ind: i64 = vm.f(t, 0).i()
+                let char_set = vm.f(t, 1).keep(vm, sp + 10)
+                let x = fmt_ebb_of_string_parse(next_ind, end_ind, str_, legacy_behavior, vm, sp + 11)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 11)
+                if fmt_ebb_of_string_parse_conversion_get_ign(ign, ign_used, vm) {
+                    let ignored = vm.new2(CamlinternalFormatBasics.Ignored_scan_char_set, fmt_ebb_of_string_parse_conversion_get_pad_opt('_', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, char_set, sp + 12)
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Ignored_param, ignored, fmt_rest, sp + 12), sp + 12)
+                } else {
+                    break vm.new1(CamlinternalFormat.Fmt_EBB, vm.new3(CamlinternalFormatBasics.Scan_char_set, fmt_ebb_of_string_parse_conversion_get_pad_opt('[', str_, legacy_behavior, pct_ind, str_ind, pad, pad_used, vm, sp + 12)?, char_set, fmt_rest, sp + 12), sp + 12)
+                }
+            }
+            '-' | '+' | '#' | ' ' | '_' => {
+                break vm.apply3(failwith_message(lit(10534, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 10)?, str_, V.int(pct_ind), V.int(symb), sp + 10)?
+            }
+            _ => {}
+        }
+        let t: i64 = i63(str_ind - 1)
+        break vm.apply3(failwith_message(lit(10618, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 10)?, str_, V.int(t), V.int(symb), sp + 10)?
+    }
+    vm.root(sp + 10, fmt_result)
+    // Check for unused options, and reject them as incompatible.
+    //
+    // Such checks need to be disabled in legacy mode, as the legacy
+    // parser silently ignored incompatible flags.
+    if !legacy_behavior {
+        if !vm.f(plus_used, 0).b() && plus {
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10624, "'+'"), str_, vm, sp + 11)?
+        }
+        if !vm.f(hash_used, 0).b() && hash {
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10628, "'#'"), str_, vm, sp + 11)?
+        }
+        if !vm.f(space_used, 0).b() && space {
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10632, "' '"), str_, vm, sp + 11)?
+        }
+        if !vm.f(pad_used, 0).b() && !vm.equal(vm.new1(CamlinternalFormat.Padding_EBB, pad, sp + 11), lit(10398, "(0)"))? {
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10636, "`padding'"), str_, vm, sp + 11)?
+        }
+        if !vm.f(prec_used, 0).b() && !vm.equal(vm.new1(CamlinternalFormat.Precision_EBB, prec, sp + 11), lit(10398, "(0)"))? {
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, if ign { '_' } else { symb }, lit(10642, "`precision'"), str_, vm, sp + 11)?
+        }
+        if ign && plus {
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, '_', lit(10624, "'+'"), str_, vm, sp + 11)?
+        }
+    }
+    // this last test must not be disabled in legacy mode,
+    // as ignoring it would typically result in a different typing
+    // than what the legacy parser used
+    if !vm.f(ign_used, 0).b() && ign {
+        loop {
+            if symb == '!' || symb == '%' || symb == ',' || symb == '@' {
+                // argument-less formats can safely be ignored in legacy mode
+                if legacy_behavior { break }
+            }
+            let _ = fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10648, "'_'"), str_, vm, sp + 11)?
+            break
+        }
+    }
+    fmt_result
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_after_at(str_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if str_ind == end_ind { lit(10658, "(12(64, 0))") } else {
+        let c: i64 = vm.char_at(str_, str_ind)?
+        match c {
+            '[' => {
+                return fmt_ebb_of_string_parse_tag(false, i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+            }
+            ']' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.Close_box), fmt_rest, sp), sp)
+            }
+            '{' => { return fmt_ebb_of_string_parse_tag(true, i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)? }
+            '}' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.Close_tag), fmt_rest, sp), sp)
+            }
+            ',' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, lit(10666, "(\"@,\", 0, 0)"), fmt_rest, sp), sp)
+            }
+            ' ' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, lit(10678, "(\"@ \", 1, 0)"), fmt_rest, sp), sp)
+            }
+            ';' => {
+                return fmt_ebb_of_string_parse_good_break(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+            }
+            '?' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.FFlush), fmt_rest, sp), sp)
+            }
+            '\n' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.Force_newline), fmt_rest, sp), sp)
+            }
+            '.' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.Flush_newline), fmt_rest, sp), sp)
+            }
+            '<' => {
+                return fmt_ebb_of_string_parse_magic_size(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+            }
+            '@' => {
+                let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.Escaped_at), fmt_rest, sp), sp)
+            }
+            '%' => {
+                if i63(str_ind + 1) < end_ind && vm.char_at(str_, i63(str_ind + 1))? == '%' {
+                    let x = fmt_ebb_of_string_parse(i63(str_ind + 2), end_ind, str_, legacy_behavior, vm, sp)?
+                    let fmt_rest = vm.f(x, 0)
+                    return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, V.con(CamlinternalFormatBasics.Escaped_percent), fmt_rest, sp), sp)
+                }
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp)?
+                let fmt_rest = vm.f(x, 0)
+                return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Char_literal, V.int('@'), fmt_rest, sp), sp)
+            }
+            _ => {}
+        }
+        let x = fmt_ebb_of_string_parse(i63(str_ind + 1), end_ind, str_, legacy_behavior, vm, sp)?
+        let fmt_rest = vm.f(x, 0).keep(vm, sp)
+        vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, vm.new1(CamlinternalFormatBasics.Scan_indic, V.int(c), sp + 1), fmt_rest, sp + 1), sp + 1)
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_tag(is_open_tag: bool, str_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    try {
+        if str_ind == end_ind { fail raise(Not_found) }
+        let x: i64 = vm.char_at(str_, str_ind)?
+        if x == '<' {
+            let ind: i64 = String.index_from(str_, i63(str_ind + 1), '>', vm, sp + 1)?
+            if ind >= end_ind { fail raise(Not_found) }
+            let sub_str = String.sub(str_, str_ind, i63(ind - str_ind + 1), vm, sp + 1)?.keep(vm, sp + 1)
+            let x = fmt_ebb_of_string_parse(i63(ind + 1), end_ind, str_, legacy_behavior, vm, sp + 2)?
+            let fmt_rest = vm.f(x, 0).keep(vm, sp + 2)
+            let x = fmt_ebb_of_string_parse(str_ind, i63(ind + 1), str_, legacy_behavior, vm, sp + 3)?
+            let sub_fmt = vm.f(x, 0)
+            let sub_format = vm.new2(CamlinternalFormatBasics.Format, sub_fmt, sub_str, sp + 3)
+            let formatting = if is_open_tag { vm.new1(CamlinternalFormatBasics.Open_tag, sub_format, sp + 3) } else { vm.new1(CamlinternalFormatBasics.Open_box, sub_format, sp + 3) }
+            return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_gen, formatting, fmt_rest, sp + 3), sp + 3)
+        }
+        fail raise(Not_found)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {
+                let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 1)?
+                let fmt_rest = vm.f(x, 0).keep(vm, sp + 1)
+                let sub_format = lit(10690, "(0, \"\")")
+                let formatting = if is_open_tag { vm.new1(CamlinternalFormatBasics.Open_tag, sub_format, sp + 2) } else { vm.new1(CamlinternalFormatBasics.Open_box, sub_format, sp + 2) }
+                vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_gen, formatting, fmt_rest, sp + 2), sp + 2)
+            } else { fail raise(exn) }
+        }
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_good_break(str_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    let t = try {
+        if str_ind == end_ind || vm.char_at(str_, str_ind)? != '<' { fail raise(Not_found) }
+        let str_ind_1: i64 = fmt_ebb_of_string_parse_spaces(i63(str_ind + 1), end_ind, str_, vm, sp + 1)?
+        let x: i64 = vm.char_at(str_, str_ind_1)?
+        loop {
+            if x == '-' || x >= '0' && x <= '9' {
+                let t = fmt_ebb_of_string_parse_integer(str_ind_1, end_ind, str_, vm, sp + 1)?
+                let str_ind_2: i64 = vm.f(t, 0).i()
+                let width: i64 = vm.f(t, 1).i()
+                let str_ind_3: i64 = fmt_ebb_of_string_parse_spaces(str_ind_2, end_ind, str_, vm, sp + 1)?
+                let x: i64 = vm.char_at(str_, str_ind_3)?
+                if x == '>' {
+                    let s = String.sub(str_, i63(str_ind - 2), i63(str_ind_3 - str_ind + 3), vm, sp + 1)?
+                    break vm.tuple2(V.int(i63(str_ind_3 + 1)), vm.new3(CamlinternalFormatBasics.Break, s, V.int(width), V.int(0), sp + 1), sp + 1)
+                } else if x == '-' || x >= '0' && x <= '9' {
+                    let t = fmt_ebb_of_string_parse_integer(str_ind_3, end_ind, str_, vm, sp + 1)?
+                    let str_ind_4: i64 = vm.f(t, 0).i()
+                    let offset: i64 = vm.f(t, 1).i()
+                    let str_ind_5: i64 = fmt_ebb_of_string_parse_spaces(str_ind_4, end_ind, str_, vm, sp + 1)?
+                    if vm.char_at(str_, str_ind_5)? != '>' { fail raise(Not_found) }
+                    let s = String.sub(str_, i63(str_ind - 2), i63(str_ind_5 - str_ind + 3), vm, sp + 1)?
+                    break vm.tuple2(V.int(i63(str_ind_5 + 1)), vm.new3(CamlinternalFormatBasics.Break, s, V.int(width), V.int(offset), sp + 1), sp + 1)
+                }
+                fail raise(Not_found)
+            }
+            fail raise(Not_found)
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found || vm.f(exn, 0) == Failure { vm.tuple2(V.int(str_ind), lit(10700, "(\"@;\", 1, 0)"), sp + 1) } else { fail raise(exn) }
+        }
+    }
+    let next_ind: i64 = vm.f(t, 0).i()
+    let formatting_lit = vm.f(t, 1).keep(vm, sp + 1)
+    let x = fmt_ebb_of_string_parse(next_ind, end_ind, str_, legacy_behavior, vm, sp + 2)?
+    let fmt_rest = vm.f(x, 0)
+    vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, formatting_lit, fmt_rest, sp + 2), sp + 2)
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_magic_size(str_ind: i64, end_ind: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    let x = try {
+        let str_ind_1: i64 = fmt_ebb_of_string_parse_spaces(str_ind, end_ind, str_, vm, sp + 1)?
+        let x: i64 = vm.char_at(str_, str_ind_1)?
+        loop {
+            if x == '-' || x >= '0' && x <= '9' {
+                let t = fmt_ebb_of_string_parse_integer(str_ind_1, end_ind, str_, vm, sp + 1)?
+                let str_ind_2: i64 = vm.f(t, 0).i()
+                let size: i64 = vm.f(t, 1).i()
+                let str_ind_3: i64 = fmt_ebb_of_string_parse_spaces(str_ind_2, end_ind, str_, vm, sp + 1)?
+                if vm.char_at(str_, str_ind_3)? != '>' { fail raise(Not_found) }
+                let s = String.sub(str_, i63(str_ind - 2), i63(str_ind_3 - str_ind + 3), vm, sp + 1)?
+                break vm.some(vm.tuple2(V.int(i63(str_ind_3 + 1)), vm.new2(CamlinternalFormatBasics.Magic_size, s, V.int(size), sp + 1), sp + 1), sp + 1)
+            }
+            break NONE
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found || vm.f(exn, 0) == Failure { NONE } else { fail raise(exn) }
+        }
+    }
+    if x != NONE {
+        let next_ind: i64 = vm.f(vm.f(x, 0), 0).i()
+        let formatting_lit = vm.f(vm.f(x, 0), 1).keep(vm, sp + 1)
+        let x = fmt_ebb_of_string_parse(next_ind, end_ind, str_, legacy_behavior, vm, sp + 2)?
+        let fmt_rest = vm.f(x, 0)
+        vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, formatting_lit, fmt_rest, sp + 2), sp + 2)
+    } else {
+        let x = fmt_ebb_of_string_parse(str_ind, end_ind, str_, legacy_behavior, vm, sp + 1)?
+        let fmt_rest = vm.f(x, 0)
+        vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Formatting_lit, lit(10708, "2(60)"), fmt_rest, sp + 1), sp + 1)
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_add_char(c: i64, char_set: V, vm: VM, sp: u64) fails { Ex } {
+    add_in_char_set(char_set, c, vm, sp)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_add_range(c: i64, c_: i64, char_set: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, char_set)
+    for i in c..=c_ {
+        add_in_char_set(char_set, Stdlib.char_of_int(i, vm, sp + 1)?, vm, sp + 1)?
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_fail_single_percent(str_ind: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.apply2(failwith_message(lit(10830, "(11(\"invalid format \", 3(0, 11(\": '\", 12(37, 11(\"' alone ..."), vm, sp + 1)?, str_, V.int(str_ind), sp + 1)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_parse_char_set_start(str_ind: i64, end_ind: i64, str_: V, char_set: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, char_set)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+    let c: i64 = vm.char_at(str_, str_ind)?
+    fmt_ebb_of_string_parse_char_set_parse_char_set_after_char(i63(str_ind + 1), end_ind, c, str_, char_set, vm, sp + 2)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_parse_char_set_content(str_ind: i64, end_ind: i64, str_: V, char_set: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, char_set)
+    loop (str_ind: i64 = str_ind) {
+        if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+        let c: i64 = vm.char_at(str_, str_ind)?
+        if c == ']' { return i63(str_ind + 1) } else if c == '-' {
+            fmt_ebb_of_string_parse_char_set_add_char('-', char_set, vm, sp + 2)?
+            continue(i63(str_ind + 1))
+        }
+        return fmt_ebb_of_string_parse_char_set_parse_char_set_after_char(i63(str_ind + 1), end_ind, c, str_, char_set, vm, sp + 2)?
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_parse_char_set_after_char(str_ind: i64, end_ind: i64, c: i64, str_: V, char_set: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, char_set)
+    loop (str_ind: i64 = str_ind, c: i64 = c) {
+        if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+        let c_: i64 = vm.char_at(str_, str_ind)?
+        match c_ {
+            ']' => {
+                fmt_ebb_of_string_parse_char_set_add_char(c, char_set, vm, sp + 2)?
+                return i63(str_ind + 1)
+            }
+            '-' => {
+                return fmt_ebb_of_string_parse_char_set_parse_char_set_after_minus(i63(str_ind + 1), end_ind, c, str_, char_set, vm, sp + 2)?
+            }
+            '%' | '@' => {
+                if c == '%' {
+                    fmt_ebb_of_string_parse_char_set_add_char(c_, char_set, vm, sp + 2)?
+                    return fmt_ebb_of_string_parse_char_set_parse_char_set_content(i63(str_ind + 1), end_ind, str_, char_set, vm, sp + 2)?
+                }
+            }
+            _ => {}
+        }
+        if c == '%' { let _ = fmt_ebb_of_string_parse_char_set_fail_single_percent(str_ind, str_, vm, sp + 2)? }
+        // note that '@' alone is accepted, as done by the legacy
+        // implementation; the documentation specifically requires %@
+        // so we could warn on that
+        fmt_ebb_of_string_parse_char_set_add_char(c, char_set, vm, sp + 2)?
+        continue(i63(str_ind + 1), c_)
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set_parse_char_set_after_minus(str_ind: i64, end_ind: i64, c: i64, str_: V, char_set: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, char_set)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+    let c_: i64 = vm.char_at(str_, str_ind)?
+    if c_ == ']' {
+        fmt_ebb_of_string_parse_char_set_add_char(c, char_set, vm, sp + 2)?
+        fmt_ebb_of_string_parse_char_set_add_char('-', char_set, vm, sp + 2)?
+        return i63(str_ind + 1)
+    } else if c_ == '%' {
+        if i63(str_ind + 1) == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+        let c_: i64 = vm.char_at(str_, i63(str_ind + 1))?
+        if c_ == '%' || c_ == '@' {
+            fmt_ebb_of_string_parse_char_set_add_range(c, c_, char_set, vm, sp + 2)?
+            return fmt_ebb_of_string_parse_char_set_parse_char_set_content(i63(str_ind + 2), end_ind, str_, char_set, vm, sp + 2)?
+        }
+        return fmt_ebb_of_string_parse_char_set_fail_single_percent(str_ind, str_, vm, sp + 2)?.i()
+    }
+    fmt_ebb_of_string_parse_char_set_add_range(c, c_, char_set, vm, sp + 2)?
+    fmt_ebb_of_string_parse_char_set_parse_char_set_content(i63(str_ind + 1), end_ind, str_, char_set, vm, sp + 2)?
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_char_set(str_ind: i64, end_ind: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+    let char_set = create_char_set(vm, sp + 1)?.keep(vm, sp + 1)
+    // Parse the first character of a char set.
+    // Parse the content of a char set until the first ']'.
+    // Test for range in char set.
+    // Manage range in char set (except if the '-' the last char before ']')
+    let t = {
+        if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 2)? }
+        let x: i64 = vm.char_at(str_, str_ind)?
+        loop {
+            if x == '^' { break vm.tuple2(V.int(i63(str_ind + 1)), V.int(1), sp + 2) }
+            break vm.tuple2(V.int(str_ind), V.int(0), sp + 2)
+        }
+    }
+    let str_ind: i64 = vm.f(t, 0).i()
+    let reverse = vm.f(t, 1).b()
+    let next_ind: i64 = fmt_ebb_of_string_parse_char_set_parse_char_set_start(str_ind, end_ind, str_, char_set, vm, sp + 2)?
+    let char_set = freeze_char_set(char_set, vm, sp + 2)?
+    vm.tuple2(V.int(next_ind), if reverse { rev_char_set(char_set, vm, sp + 2)? } else { char_set }, sp + 2)
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_parse_spaces(str_ind: i64, end_ind: i64, str_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    loop (str_ind: i64 = str_ind) {
+        if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+        if vm.char_at(str_, str_ind)? == ' ' { continue(i63(str_ind + 1)) } else { return str_ind }
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_positive(str_ind: i64, end_ind: i64, acc: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    loop (str_ind: i64 = str_ind, acc: i64 = acc) {
+        if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+        let c: i64 = vm.char_at(str_, str_ind)?
+        if c >= '0' && c <= '9' {
+            let new_acc: i64 = i63(acc * 10 + (c - '0'))
+            if new_acc > Sys.max_string_length(vm).i() {
+                let t = Sys.max_string_length(vm).keep(vm, sp + 1)
+                return vm.apply3(failwith_message(lit(10914, "(11(\"invalid format \", 3(0, 11(\": integer \", 4(0, 0, 0, 1..."), vm, sp + 2)?, str_, V.int(new_acc), t, sp + 2)?
+            } else { continue(i63(str_ind + 1), new_acc) }
+        }
+        return vm.tuple2(V.int(str_ind), V.int(acc), sp + 1)
+    }
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_parse_integer(str_ind: i64, end_ind: i64, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    if str_ind == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+    let x: i64 = vm.char_at(str_, str_ind)?
+    if x >= '0' && x <= '9' { return fmt_ebb_of_string_parse_positive(str_ind, end_ind, 0, str_, vm, sp + 1)? } else if x == '-' {
+        if i63(str_ind + 1) == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+        let c: i64 = vm.char_at(str_, i63(str_ind + 1))?
+        if c >= '0' && c <= '9' {
+            let t = fmt_ebb_of_string_parse_positive(i63(str_ind + 1), end_ind, 0, str_, vm, sp + 1)?
+            let next_ind: i64 = vm.f(t, 0).i()
+            let n: i64 = vm.f(t, 1).i()
+            return vm.tuple2(V.int(next_ind), V.int(i63(-n)), sp + 1)
+        }
+        return fmt_ebb_of_string_expected_character(i63(str_ind + 1), lit(10920, "digit"), c, str_, vm, sp + 1)?
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(10924, "(\"camlinternalFormat.ml\", 2866, 11)"), sp + 1))
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_add_literal(lit_start: i64, str_ind: i64, fmt: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    let size: i64 = i63(str_ind - lit_start)
+    if size == 0 { return vm.new1(CamlinternalFormat.Fmt_EBB, fmt, sp + 1) } else if size == 1 {
+        return vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.Char_literal, V.int(vm.char_at(str_, lit_start)?), fmt, sp + 1), sp + 1)
+    }
+    vm.new1(CamlinternalFormat.Fmt_EBB, vm.new2(CamlinternalFormatBasics.String_literal, String.sub(str_, lit_start, size, vm, sp + 1)?, fmt, sp + 1), sp + 1)
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_search_subformat_end(str_ind: i64, end_ind: i64, c: i64, str_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    loop (str_ind: i64 = str_ind) {
+        if str_ind == end_ind {
+            let _ = vm.apply3(failwith_message(lit(11008, "(11(\"invalid format \", 3(0, 11(\": unclosed sub-format, ex..."), vm, sp + 1)?, str_, V.int(c), V.int(end_ind), sp + 1)?
+        }
+        let x: i64 = vm.char_at(str_, str_ind)?
+        if x == '%' {
+            if i63(str_ind + 1) == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+            if vm.char_at(str_, i63(str_ind + 1))? == c {
+                // End of format found
+                return str_ind
+            } else {
+                let x: i64 = vm.char_at(str_, i63(str_ind + 1))?
+                match x {
+                    '_' => {
+                        // Search for "%_(" or "%_{".
+                        if i63(str_ind + 2) == end_ind { let _ = fmt_ebb_of_string_unexpected_end_of_format(end_ind, str_, vm, sp + 1)? }
+                        let x: i64 = vm.char_at(str_, i63(str_ind + 2))?
+                        if (x == '{') {
+                            let sub_end: i64 = fmt_ebb_of_string_search_subformat_end(i63(str_ind + 3), end_ind, '}', str_, vm, sp + 1)?
+                            continue(i63(sub_end + 2))
+                        } else if x == '(' {
+                            let sub_end: i64 = fmt_ebb_of_string_search_subformat_end(i63(str_ind + 3), end_ind, ')', str_, vm, sp + 1)?
+                            continue(i63(sub_end + 2))
+                        }
+                        continue(i63(str_ind + 3))
+                    }
+                    '{' => {
+                        // %{...%} sub-format found.
+                        let sub_end: i64 = fmt_ebb_of_string_search_subformat_end(i63(str_ind + 2), end_ind, '}', str_, vm, sp + 1)?
+                        continue(i63(sub_end + 2))
+                    }
+                    '(' => {
+                        // %(...%) sub-format found.
+                        let sub_end: i64 = fmt_ebb_of_string_search_subformat_end(i63(str_ind + 2), end_ind, ')', str_, vm, sp + 1)?
+                        continue(i63(sub_end + 2))
+                    }
+                    '}' => {
+                        // Error: %(...%}.
+                        return fmt_ebb_of_string_expected_character(i63(str_ind + 1), lit(11014, "character ')'"), '}', str_, vm, sp + 1)?.i()
+                    }
+                    ')' => {
+                        // Error: %{...%).
+                        return fmt_ebb_of_string_expected_character(i63(str_ind + 1), lit(11020, "character '}'"), ')', str_, vm, sp + 1)?.i()
+                    }
+                    _ => {}
+                }
+                continue(i63(str_ind + 2))
+            }
+        }
+        continue(i63(str_ind + 1))
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_is_int_base(symb: i64) -> bool {
+    if symb == 'X' || symb == 'd' || symb == 'i' || symb == 'o' || symb == 'u' || symb == 'x' { return true }
+    false
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_counter_of_char(symb: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    match symb {
+        'l' => { return V.con(CamlinternalFormatBasics.Line_counter) }
+        'n' => { return V.con(CamlinternalFormatBasics.Char_counter) }
+        'L' => { return V.con(CamlinternalFormatBasics.Token_counter) }
+        _ => {}
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(11026, "(\"camlinternalFormat.ml\", 2928, 34)"), sp))
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_compute_int_conv(pct_ind: i64, str_ind: i64, plus: bool, hash: bool, space: bool, symb: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    loop (plus: bool = plus, hash: bool = hash, space: bool = space) {
+        if !plus {
+            if !hash {
+                if !space {
+                    if symb == 'd' { return V.con(CamlinternalFormatBasics.Int_d) } else if symb == 'i' { return V.con(CamlinternalFormatBasics.Int_i) }
+                } else {
+                    if symb == 'd' { return V.con(CamlinternalFormatBasics.Int_sd) } else if symb == 'i' { return V.con(CamlinternalFormatBasics.Int_si) }
+                }
+            }
+        } else if plus {
+            if !hash {
+                if !space {
+                    if symb == 'd' { return V.con(CamlinternalFormatBasics.Int_pd) } else if symb == 'i' { return V.con(CamlinternalFormatBasics.Int_pi) }
+                }
+            }
+        }
+        if !plus {
+            if !hash {
+                if !space {
+                    if symb == 'x' { return V.con(CamlinternalFormatBasics.Int_x) } else if symb == 'X' { return V.con(CamlinternalFormatBasics.Int_X) }
+                }
+            } else if hash {
+                if !space {
+                    if symb == 'x' { return V.con(CamlinternalFormatBasics.Int_Cx) } else if symb == 'X' { return V.con(CamlinternalFormatBasics.Int_CX) }
+                }
+            }
+            if !hash { if !space { if symb == 'o' { return V.con(CamlinternalFormatBasics.Int_o) } } } else if hash { if !space { if symb == 'o' { return V.con(CamlinternalFormatBasics.Int_Co) } } }
+            if !hash { if !space { if symb == 'u' { return V.con(CamlinternalFormatBasics.Int_u) } } } else {
+                if !space {
+                    match symb {
+                        'd' => { return V.con(CamlinternalFormatBasics.Int_Cd) }
+                        'i' => { return V.con(CamlinternalFormatBasics.Int_Ci) }
+                        'u' => { return V.con(CamlinternalFormatBasics.Int_Cu) }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if hash {
+            match symb {
+                'x' => { if legacy_behavior { return V.con(CamlinternalFormatBasics.Int_Cx) } }
+                'X' => { if legacy_behavior { return V.con(CamlinternalFormatBasics.Int_CX) } }
+                'o' => { if legacy_behavior { return V.con(CamlinternalFormatBasics.Int_Co) } }
+                'd' | 'i' | 'u' => {
+                    if legacy_behavior {
+                        // ignore
+                        continue(plus, false, space)
+                    } else {
+                        return fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10628, "'#'"), str_, vm, sp + 1)?
+                    }
+                }
+                _ => {}
+            }
+        }
+        if plus {
+            if space {
+                if legacy_behavior {
+                    // plus and space: legacy implementation prefers plus
+                    continue(plus, hash, false)
+                } else {
+                    return fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, ' ', lit(10624, "'+'"), str_, vm, sp + 1)?
+                }
+            }
+        } else if !plus {
+            if space {
+                if legacy_behavior {
+                    // ignore
+                    continue(plus, hash, false)
+                } else {
+                    return fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10632, "' '"), str_, vm, sp + 1)?
+                }
+            }
+        }
+        if plus {
+            if legacy_behavior {
+                // ignore
+                continue(false, hash, space)
+            } else {
+                return fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, symb, lit(10624, "'+'"), str_, vm, sp + 1)?
+            }
+        } else { fail raise(vm.tuple2(Assert_failure, lit(11034, "(\"camlinternalFormat.ml\", 2964, 28)"), sp + 1)) }
+    }
+}
+pub fn CamlinternalFormat.fmt_ebb_of_string_compute_float_conv(pct_ind: i64, str_ind: i64, plus: bool, hash: bool, space: bool, symb: i64, str_: V, legacy_behavior: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let flag = if !plus {
+        if !space { V.con(CamlinternalFormatBasics.Float_flag_) } else { V.con(CamlinternalFormatBasics.Float_flag_s) }
+    } else {
+        if !space { V.con(CamlinternalFormatBasics.Float_flag_p) } else {
+            // plus and space: legacy implementation prefers plus
+            if legacy_behavior { V.con(CamlinternalFormatBasics.Float_flag_p) } else { fmt_ebb_of_string_incompatible_flag(pct_ind, str_ind, ' ', lit(10624, "'+'"), str_, vm, sp)? }
+        }
+    }
+    let kind = loop {
+        match symb {
+            'f' => { break V.con(CamlinternalFormatBasics.Float_f) }
+            'e' => { break V.con(CamlinternalFormatBasics.Float_e) }
+            'E' => { break V.con(CamlinternalFormatBasics.Float_E) }
+            'g' => { break V.con(CamlinternalFormatBasics.Float_g) }
+            'G' => { break V.con(CamlinternalFormatBasics.Float_G) }
+            'h' => { break V.con(CamlinternalFormatBasics.Float_h) }
+            'H' => { break V.con(CamlinternalFormatBasics.Float_H) }
+            _ => {}
+        }
+        if !hash { if symb == 'F' { break V.con(CamlinternalFormatBasics.Float_F) } } else if hash { if symb == 'F' { break V.con(CamlinternalFormatBasics.Float_CF) } }
+        fail raise(vm.tuple2(Assert_failure, lit(11042, "(\"camlinternalFormat.ml\", 2986, 11)"), sp))
+    }
+    vm.tuple2(flag, kind, sp)
+}
+@overflow(wrap) pub fn CamlinternalFormat.fmt_ebb_of_string_incompatible_flag(pct_ind: i64, str_ind: i64, symb: i64, option: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, option)
+    vm.root(sp + 1, str_)
+    let subfmt = String.sub(str_, pct_ind, i63(str_ind - pct_ind), vm, sp + 2)?.keep(vm, sp + 2)
+    vm.apply5(failwith_message(lit(11148, "(11(\"invalid format \", 3(0, 11(\": at character number \", ..."), vm, sp + 3)?, str_, V.int(pct_ind), option, V.int(symb), subfmt, sp + 3)?
+}
+// fmt_ebb_of_string : ?legacy_behavior:bool -> string -> ('a, 'b, 'c, 'd) fmt_ebb
+pub fn CamlinternalFormat.fmt_ebb_of_string(legacy_behavior: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Parameters naming convention:
+    // - lit_start: start of the literal sequence.
+    // - str_ind: current index in the string.
+    // - end_ind: end of the current (sub-)format.
+    // - pct_ind: index of the '%' in the current micro-format.
+    // - zero:  is the '0' flag defined in the current micro-format.
+    // - minus: is the '-' flag defined in the current micro-format.
+    // - plus:  is the '+' flag defined in the current micro-format.
+    // - hash:  is the '#' flag defined in the current micro-format.
+    // - space: is the ' ' flag defined in the current micro-format.
+    // - ign:   is the '_' flag defined in the current micro-format.
+    // - pad: padding of the current micro-format.
+    // - prec: precision of the current micro-format.
+    // - symb: char representing the conversion ('c', 's', 'd', ...).
+    // - char_set: set of characters as bitmap (see scanf %[...]).
+    let legacy_behavior = if legacy_behavior != NONE {
+        let flag = vm.f(legacy_behavior, 0).b()
+        flag
+    } else { true }
+    // When this flag is enabled, the format parser tries to behave as
+    // the <4.02 implementations, in particular it ignores most benign
+    // nonsensical formats. When the flag is disabled, it will reject any
+    // format that is not accepted by the specification.
+    //
+    // A typical example would be "%+ d": specifying both '+' (if the
+    // number is positive, pad with a '+' to get the same width as
+    // negative numbers) and ' ' (if the number is positive, pad with
+    // a space) does not make sense, but the legacy (< 4.02)
+    // implementation was happy to just ignore the space.
+    // Raise [Failure] with a friendly error message.
+    // Used when the end of the format (or the current sub-format) was encountered
+    // unexpectedly.
+    // Used for %0c: no other widths are implemented
+    // Raise [Failure] with a friendly error message about an option dependency
+    // problem.
+    // Raise [Failure] with a friendly error message about an unexpected
+    // character.
+    // Parse the string from beg_ind (included) to end_ind (excluded).
+    // Read literal characters up to '%' or '@' special characters.
+    // Parse a format after '%'
+    // Try to read a digital or a '*' padding.
+    // Is precision defined?
+    // Read the digital or '*' precision.
+    // Try to read the conversion.
+    // Case analysis on conversion.
+    // Parse formatting information (after '@').
+    // Try to read the optional <name> after "@{" or "@[".
+    // Try to read the optional <width offset> after "@;".
+    // Parse the size in a <n>.
+    // Parse and construct a char set.
+    // Consume all next spaces, raise an Failure if end_ind is reached.
+    // Read a positive integer from the string, raise a Failure if end_ind is
+    // reached.
+    // Read a positive or negative integer from the string, raise a Failure
+    // if end_ind is reached.
+    // Add a literal to a format from a literal character sub-sequence.
+    // Search the end of the current sub-format
+    // (i.e. the corresponding "%}" or "%)")
+    // Check if symb is a valid int conversion after "%l", "%n" or "%L"
+    // Convert a char (l, n or L) to its associated counter.
+    // Convert (plus, symb) to its associated int_conv.
+    // Convert (plus, space, symb) to its associated float_conv.
+    // Raise [Failure] with a friendly error message about incompatible options.
+    fmt_ebb_of_string_parse(0, vm.len(str_), str_, legacy_behavior, vm, sp)?
+}
+
+// ****************************************************************************
+// Guarded string to format conversions
+// Convert a string to a format according to an fmtty.
+// Raise [Failure] with an error message in case of type mismatch.
+// format_of_string_fmtty : string -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.fmtty -> ('a, 'b, 'c, 'd, 'e, 'f) CamlinternalFormatBasics.format6
+@overflow(wrap) pub fn CamlinternalFormat.format_of_string_fmtty(str_: V, fmtty: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, str_)
+    vm.root(sp + 1, fmtty)
+    let x = fmt_ebb_of_string(NONE, str_, vm, sp + 2)?
+    let fmt = vm.f(x, 0)
+    try {
+        vm.new2(CamlinternalFormatBasics.Format, type_format(fmt, fmtty, vm, sp + 2)?, str_, sp + 2)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Type_mismatch {
+                let t = string_of_fmtty(fmtty, vm, sp + 2)?.keep(vm, sp + 2)
+                vm.apply2(failwith_message(lit(11206, "(11(\"bad input: format type mismatch between \", 3(0, 11(\"..."), vm, sp + 3)?, str_, t, sp + 3)?
+            } else { fail raise(exn) }
+        }
     }
 }
 

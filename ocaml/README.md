@@ -5,10 +5,11 @@ The TLA+ proof manager and the programs it comes with are written in OCaml. This
 | Directory | What | From |
 |---|---|---|
 | `translate` | `ptl_to_trp`, which turns temporal formulas into the input of LS4 | `translate` in tlapm |
+| `zenon` | the prover Zenon | `zenon` in tlapm |
 | `stdlib` | the part of OCaml's standard library that they use | OCaml 5.5.2 |
 | `cmdliner` | the command line | cmdliner 2.1.2 |
 
-Zenon, tlapm itself and its language server follow.
+tlapm itself and its language server follow.
 
 There is one Blood file for each `.ml` file, with the same names, the same order and the comments. They are made by the
 translator in `translator`, which is written in OCaml: it reads the typed trees that the OCaml compiler writes (`.cmt`

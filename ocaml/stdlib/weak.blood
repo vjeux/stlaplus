@@ -1,0 +1,444 @@
+// Translated from weak.ml of the standard library of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Damien Doligez, projet Para, INRIA Rocquencourt
+// Copyright 1997 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// Weak array operations
+// type !'a t
+
+// number of additional values in a weak pointer
+// *    - Link
+// *    - Data
+pub const Weak.additional_values: i64 = 2
+
+// CAML_EPHE_FIRST_KEY in weak.h
+// create : int -> 'a t
+pub fn Weak.create(l: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if !(0 <= l && l <= Obj.Ephemeron.max_ephe_length(vm).i()) { let _ = Stdlib.invalid_arg(lit(20420, "Weak.create"), vm, sp)? }
+    caml_weak_create(l, vm, sp)?
+}
+
+// length : 'a -> int
+pub fn Weak.length(x: V, vm: VM) -> i64 {
+    vm.size(x) - additional_values
+}
+
+// raise_if_invalid_offset : 'a -> int -> string -> unit
+pub fn Weak.raise_if_invalid_offset(e: V, o: i64, msg: V, vm: VM, sp: u64) fails { Ex } {
+    if !(0 <= o && o < length(e, vm)) { let _ = Stdlib.invalid_arg(msg, vm, sp)? }
+}
+
+// set : 'a t -> int -> 'a option -> unit
+@overflow(wrap) pub fn Weak.set(e: V, o: i64, x: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, x)
+    raise_if_invalid_offset(e, o, lit(20426, "Weak.set"), vm, sp + 2)?
+    if x == NONE { caml_ephe_unset_key(e, o, vm, sp + 2)? } else {
+        let x = vm.f(x, 0)
+        caml_ephe_set_key(e, o, x, vm, sp + 2)?
+    }
+}
+
+// get : 'a t -> int -> 'a option
+@overflow(wrap) pub fn Weak.get(e: V, o: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, e)
+    raise_if_invalid_offset(e, o, lit(20432, "Weak.get"), vm, sp + 1)?
+    caml_weak_get(e, o, vm, sp + 1)?
+}
+
+// check : 'a t -> int -> bool
+@overflow(wrap) pub fn Weak.check(e: V, o: i64, vm: VM, sp: u64) -> bool fails { Ex } {
+    vm.root(sp, e)
+    raise_if_invalid_offset(e, o, lit(20438, "Weak.check"), vm, sp + 1)?
+    caml_weak_check(e, o, vm, sp + 1)?
+}
+
+// blit: src srcoff dst dstoff len
+// blit : 'a t -> int -> 'a t -> int -> int -> unit
+@overflow(wrap) pub fn Weak.blit(e1: V, o1: i64, e2: V, o2: i64, l: i64, vm: VM, sp: u64) fails { Ex } {
+    if l < 0 || (o1 < 0 || (o1 > i63(length(e1, vm) - l) || (o2 < 0 || o2 > i63(length(e2, vm) - l)))) { let _ = Stdlib.invalid_arg(lit(20444, "Weak.blit"), vm, sp)? } else if l != 0 { caml_weak_blit(e1, o1, e2, o2, l, vm) }
+}
+
+// Weak hash tables
+// type 'a weak_t = 'a t
+
+// type data = H.t
+
+// type t = {
+//   mutable table : data weak_t array;
+//   mutable hashes : int array array;
+//   mutable limit : int;               (* bucket size limit *)
+//   mutable oversize : int;            (* number of oversize buckets *)
+//   mutable rover : int;               (* for internal bookkeeping *)
+// }
+pub const Weak.Make.table: u64 = 0
+pub const Weak.Make.hashes: u64 = 1
+pub const Weak.Make.limit: u64 = 2
+pub const Weak.Make.oversize: u64 = 3
+pub const Weak.Make.rover: u64 = 4
+pub fn Weak.Make.get_index(t: V, h: i64, vm: VM) -> i64 fails { Ex } {
+    V.rem(h & Stdlib.max_int(vm).i(), vm.size(vm.f(t, Weak.Make.table)))?
+}
+@overflow(wrap) pub fn Weak.Make.create(sz: i64, emptybucket: V, limit: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, emptybucket)
+    let sz: i64 = if sz < 7 { 7 } else { sz }
+    let sz: i64 = if sz > Sys.max_array_length { Sys.max_array_length } else { sz }
+    let t1 = caml_array_make(sz, V.ATOM, vm, sp + 1)?.keep(vm, sp + 1)
+    vm.tuple5(caml_array_make(sz, emptybucket, vm, sp + 2)?, t1, V.int(limit), V.int(0), V.int(0), sp + 2)
+}
+pub fn Weak.Make.clear(t: V, emptybucket: V, limit: i64, vm: VM) fails { Ex } {
+    for i in 0..=vm.size(vm.f(t, Weak.Make.table)) - 1 {
+        vm.aset(vm.f(t, Weak.Make.table), i, emptybucket)?
+        vm.set_at(vm.f(t, Weak.Make.hashes), i, V.ATOM)?
+    }
+    vm.seti(t, Weak.Make.limit, V.int(limit))
+    vm.seti(t, Weak.Make.oversize, V.int(0))
+}
+@overflow(wrap) pub fn Weak.Make.fold_fold_bucket(i: i64, b: V, accu: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, b)
+    vm.root(sp + 1, f)
+    loop (i: i64 = i, accu: V = accu) {
+        vm.root(sp + 2, accu)
+        if i >= Weak.length(b, vm) { return accu } else {
+            let x = Weak.get(b, i, vm, sp + 3)?
+            if x != NONE {
+                let v = vm.f(x, 0)
+                continue(i63(i + 1), vm.apply2(f, v, accu, sp + 3)?)
+            } else { continue(i63(i + 1), accu) }
+        }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.fold(f: V, t: V, init: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, init)
+    let fold_bucket = vm.closure(13571, "fold_fold_bucket", [f], sp + 2)
+    let t1 = vm.f(t, Weak.Make.table).keep(vm, sp + 2)
+    Array.fold_right(vm.partial(fold_bucket, [V.int(0)], sp + 3), t1, init, vm, sp + 3)?
+}
+@overflow(wrap) pub fn Weak.Make.iter_iter_bucket(i: i64, b: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, b)
+    vm.root(sp + 1, f)
+    loop (i: i64 = i) {
+        if i >= Weak.length(b, vm) { return } else {
+            let x = Weak.get(b, i, vm, sp + 2)?
+            if x != NONE {
+                let v = vm.f(x, 0)
+                let _ = vm.apply1(f, v, sp + 2)?
+                continue(i63(i + 1))
+            } else { continue(i63(i + 1)) }
+        }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.iter(f: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let iter_bucket = vm.closure(54018, "iter_iter_bucket", [f], sp + 1)
+    let t1 = vm.f(t, Weak.Make.table).keep(vm, sp + 1)
+    Array.iter(vm.partial(iter_bucket, [V.int(0)], sp + 2), t1, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Weak.Make.iter_weak_iter_bucket(i: i64, j: i64, b: V, f: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, b)
+    vm.root(sp + 1, f)
+    vm.root(sp + 2, t)
+    loop (i: i64 = i) {
+        if i >= Weak.length(b, vm) { return } else {
+            let x = Weak.check(b, i, vm, sp + 3)?
+            if x {
+                let _ = vm.apply3(f, b, vm.at(vm.f(t, Weak.Make.hashes), j)?, V.int(i), sp + 3)?
+                continue(i63(i + 1))
+            } else { continue(i63(i + 1)) }
+        }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.iter_weak(f: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let iter_bucket = vm.closure(13827, "iter_weak_iter_bucket", [f, t], sp + 1)
+    let t1 = vm.f(t, Weak.Make.table).keep(vm, sp + 1)
+    Array.iteri(vm.partial(iter_bucket, [V.int(0)], sp + 2), t1, vm, sp + 2)?
+}
+pub fn Weak.Make.count_bucket(i: i64, b: V, accu: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, b)
+    loop (i: i64 = i, accu: i64 = accu) {
+        if i >= Weak.length(b, vm) { return accu } else { continue(i63(i + 1), i63(accu + (if Weak.check(b, i, vm, sp + 1)? { 1 } else { 0 }))) }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.count(t: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let t1 = vm.f(t, Weak.Make.table).keep(vm, sp)
+    Array.fold_right(vm.partial(fun(20450, "Weak.Make.count_bucket"), [V.int(0)], sp + 1), t1, V.int(0), vm, sp + 1)?.i()
+}
+@overflow(wrap) pub fn Weak.Make.next_sz(n: i64) -> i64 fails { Ex } {
+    Int.min(i63(V.div(i63(3 * n), 2)? + 3), Sys.max_array_length)
+}
+@overflow(wrap) pub fn Weak.Make.prev_sz(n: i64) -> i64 fails { Ex } {
+    V.div(i63((n - 3) * 2 + 2), 3)?
+}
+@overflow(wrap) pub fn Weak.Make.test_shrink_bucket_loop_(i: i64, j: i64, bucket: V, hbucket: V, prev_len: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, bucket)
+    vm.root(sp + 1, hbucket)
+    loop (i: i64 = i, j: i64 = j) {
+        if j >= prev_len {
+            if Weak.check(bucket, i, vm, sp + 2)? { continue(i63(i + 1), j) } else if Weak.check(bucket, j, vm, sp + 2)? {
+                Weak.blit(bucket, j, bucket, i, 1, vm, sp + 2)?
+                vm.set_at(hbucket, i, vm.at(hbucket, j)?)?
+                continue(i63(i + 1), i63(j - 1))
+            } else { continue(i, i63(j - 1)) }
+        } else { return }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.test_shrink_bucket(t: V, emptybucket: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, emptybucket)
+    let bucket = vm.aget(vm.f(t, Weak.Make.table), vm.f(t, Weak.Make.rover).i(), sp + 2)?.keep(vm, sp + 2)
+    let hbucket = vm.at(vm.f(t, Weak.Make.hashes), vm.f(t, Weak.Make.rover).i())?.keep(vm, sp + 3)
+    let len: i64 = Weak.length(bucket, vm)
+    let prev_len: i64 = prev_sz(len)?
+    let live: i64 = count_bucket(0, bucket, 0, vm, sp + 4)?
+    if live <= prev_len {
+        test_shrink_bucket_loop_(0, i63(Weak.length(bucket, vm) - 1), bucket, hbucket, prev_len, vm, sp + 4)?
+        if prev_len == 0 {
+            vm.aset(vm.f(t, Weak.Make.table), vm.f(t, Weak.Make.rover).i(), emptybucket)?
+            vm.set_at(vm.f(t, Weak.Make.hashes), vm.f(t, Weak.Make.rover).i(), V.ATOM)?
+        } else {
+            let newbucket = Weak.create(prev_len, vm, sp + 4)?.keep(vm, sp + 4)
+            Weak.blit(bucket, 0, newbucket, 0, prev_len, vm, sp + 5)?
+            vm.aset(vm.f(t, Weak.Make.table), vm.f(t, Weak.Make.rover).i(), newbucket)?
+            let t1 = Array.sub(hbucket, 0, prev_len, vm, sp + 5)?
+            let t2: i64 = vm.f(t, Weak.Make.rover).i()
+            vm.set_at(vm.f(t, Weak.Make.hashes), t2, t1)?
+        }
+        if len > vm.f(t, Weak.Make.limit).i() && prev_len <= vm.f(t, Weak.Make.limit).i() { vm.seti(t, Weak.Make.oversize, V.int(i63(vm.f(t, Weak.Make.oversize).i() - 1))) }
+    }
+    vm.seti(t, Weak.Make.rover, V.int(V.rem(i63(vm.f(t, Weak.Make.rover).i() + 1), vm.size(vm.f(t, Weak.Make.table)))?))
+}
+pub fn Weak.Make.resize_add_weak_setter(nb: V, ni: i64, p: V, ob: V, oi: i64, vm: VM, sp: u64) fails { Ex } {
+    Weak.blit(ob, oi, nb, ni, 1, vm, sp)?
+}
+@overflow(wrap) pub fn Weak.Make.resize_add_weak(ob: V, oh: V, oi: i64, emptybucket: V, limit: i64, over_limit: i64, newt: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, oh)
+    vm.root(sp + 1, emptybucket)
+    vm.root(sp + 2, newt)
+    let setter = vm.closure(14595, "resize_add_weak_setter", [ob, V.int(oi)], sp + 3)
+    let h: i64 = vm.at(oh, oi)?.i()
+    add_aux(newt, setter, NONE, h, get_index(newt, h, vm)?, emptybucket, limit, over_limit, vm, sp + 3)?
+}
+@overflow(wrap) pub fn Weak.Make.resize(t: V, emptybucket: V, limit: i64, over_limit: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, emptybucket)
+    let oldlen: i64 = vm.size(vm.f(t, Weak.Make.table))
+    let newlen: i64 = next_sz(oldlen)?
+    if newlen > oldlen {
+        let newt = create(newlen, emptybucket, limit, vm, sp + 2)?.keep(vm, sp + 2)
+        let add_weak = vm.closure(14339, "resize_add_weak", [emptybucket, V.int(limit), V.int(over_limit), newt], sp + 3)
+        iter_weak(add_weak, t, vm, sp + 3)?
+        vm.set(t, Weak.Make.table, vm.f(newt, Weak.Make.table))
+        vm.set(t, Weak.Make.hashes, vm.f(newt, Weak.Make.hashes))
+        vm.set(t, Weak.Make.limit, V.int(vm.f(newt, Weak.Make.limit).i()))
+        vm.set(t, Weak.Make.oversize, V.int(vm.f(newt, Weak.Make.oversize).i()))
+        vm.seti(t, Weak.Make.rover, V.int(V.rem(vm.f(t, Weak.Make.rover).i(), vm.size(vm.f(newt, Weak.Make.table)))?))
+    } else {
+        vm.set(t, Weak.Make.limit, V.int(Stdlib.max_int(vm).i()))
+        // maximum size already reached
+        vm.seti(t, Weak.Make.oversize, V.int(0))
+    }
+}
+@overflow(wrap) pub fn Weak.Make.add_aux(t: V, setter: V, d: V, h: i64, index: i64, emptybucket: V, limit: i64, over_limit: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, setter)
+    vm.root(sp + 2, d)
+    vm.root(sp + 3, emptybucket)
+    let bucket = vm.aget(vm.f(t, Weak.Make.table), index, sp + 4)?.keep(vm, sp + 4)
+    let hashes = vm.at(vm.f(t, Weak.Make.hashes), index)?.keep(vm, sp + 5)
+    let sz: i64 = Weak.length(bucket, vm)
+    let i: i64 = 0
+    while i < sz && Weak.check(bucket, i, vm, sp + 6)? {
+        i = i63(i + 1)
+    }
+    if i < sz {
+        let _ = vm.apply3(setter, bucket, V.int(i), d, sp + 6)?
+        vm.set_at(hashes, i, V.int(h))?
+    } else {
+        let newsz: i64 = Int.min(i63(V.div(i63(3 * sz), 2)? + 3), Sys.max_array_length - Weak.additional_values)
+        if newsz <= sz { let _ = Stdlib.failwith(lit(20454, "Weak.Make: hash bucket cannot grow more"), vm, sp + 6)? }
+        let newbucket = Weak.create(newsz, vm, sp + 6)?.keep(vm, sp + 6)
+        let newhashes = caml_array_make(newsz, V.int(0), vm, sp + 7)?.keep(vm, sp + 7)
+        Weak.blit(bucket, 0, newbucket, 0, sz, vm, sp + 8)?
+        Array.blit(hashes, 0, newhashes, 0, sz, vm, sp + 8)?
+        let _ = vm.apply3(setter, newbucket, V.int(sz), d, sp + 8)?
+        vm.set_at(newhashes, sz, V.int(h))?
+        vm.aset(vm.f(t, Weak.Make.table), index, newbucket)?
+        vm.set_at(vm.f(t, Weak.Make.hashes), index, newhashes)?
+        if sz <= vm.f(t, Weak.Make.limit).i() && newsz > vm.f(t, Weak.Make.limit).i() {
+            vm.seti(t, Weak.Make.oversize, V.int(i63(vm.f(t, Weak.Make.oversize).i() + 1)))
+            for _i in 0..=over_limit {
+                test_shrink_bucket(t, emptybucket, vm, sp + 8)?
+            }
+        }
+        if vm.f(t, Weak.Make.oversize).i() > V.div(vm.size(vm.f(t, Weak.Make.table)), over_limit)? { resize(t, emptybucket, limit, over_limit, vm, sp + 8)? }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.add(t: V, d: V, h_: V, emptybucket: V, limit: i64, over_limit: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, d)
+    vm.root(sp + 2, emptybucket)
+    let h: i64 = vm.apply1(vm.f(h_, 1), d, sp + 3)?.i()
+    let t1: i64 = get_index(t, h, vm)?
+    add_aux(t, fun(20466, "Weak.set"), vm.some(d, sp + 3), h, t1, emptybucket, limit, over_limit, vm, sp + 3)?
+}
+@overflow(wrap) pub fn Weak.Make.find_aux(t: V, d: V, k_found: V, k_notfound: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, d)
+    vm.root(sp + 2, k_found)
+    vm.root(sp + 3, k_notfound)
+    vm.root(sp + 4, h_)
+    let h: i64 = vm.apply1(vm.f(h_, 1), d, sp + 5)?.i()
+    let index: i64 = get_index(t, h, vm)?
+    let bucket = vm.aget(vm.f(t, Weak.Make.table), index, sp + 5)?.keep(vm, sp + 5)
+    let hashes = vm.at(vm.f(t, Weak.Make.hashes), index)?.keep(vm, sp + 6)
+    let sz: i64 = Weak.length(bucket, vm)
+    let found = NONE.keep(vm, sp + 7)
+    let i: i64 = 0
+    while i < sz && Option.is_none(found, vm) {
+        if h == vm.at(hashes, i)?.i() {
+            let opt = Weak.get(bucket, i, vm, sp + 8)?.keep(vm, sp + 8)
+            loop {
+                if opt != NONE {
+                    let v = vm.f(opt, 0).keep(vm, sp + 9)
+                    if vm.apply2(vm.f(h_, 0), v, d, sp + 10)?.b() {
+                        found = opt.keep(vm, sp + 7)
+                        break
+                    } else {
+                        i = i63(i + 1)
+                        break
+                    }
+                }
+                i = i63(i + 1)
+                break
+            }
+        } else { i = i63(i + 1) }
+    }
+    let opt = found
+    if opt != NONE {
+        let v = vm.f(opt, 0)
+        vm.apply4(k_found, bucket, V.int(i), opt, v, sp + 8)?
+    } else { vm.apply2(k_notfound, V.int(h), V.int(index), sp + 8)? }
+}
+pub fn Weak.Make.find_opt_fun(_b: V, _i: i64, o: V, _v: V) -> V {
+    o
+}
+pub fn Weak.Make.find_opt_fun2(_h: i64, _i: i64) -> V {
+    NONE
+}
+pub fn Weak.Make.find_opt(t: V, d: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    find_aux(t, d, fun(20470, "Weak.Make.find_opt_fun"), fun(20474, "Weak.Make.find_opt_fun2"), h_, vm, sp)?
+}
+pub fn Weak.Make.merge_fun(_b: V, _i: i64, _o: V, v: V) -> V {
+    v
+}
+@overflow(wrap) pub fn Weak.Make.merge_fun2(h: i64, i: i64, emptybucket: V, limit: i64, over_limit: i64, t: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, emptybucket)
+    vm.root(sp + 1, t)
+    vm.root(sp + 2, d)
+    add_aux(t, fun(20466, "Weak.set"), vm.some(d, sp + 3), h, i, emptybucket, limit, over_limit, vm, sp + 3)?
+    d
+}
+@overflow(wrap) pub fn Weak.Make.merge(t: V, d: V, h_: V, emptybucket: V, limit: i64, over_limit: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, d)
+    vm.root(sp + 2, h_)
+    find_aux(t, d, fun(20478, "Weak.Make.merge_fun"), vm.closure(55298, "merge_fun2", [emptybucket, V.int(limit), V.int(over_limit), t, d], sp + 3), h_, vm, sp + 3)?
+}
+pub fn Weak.Make.find_fun(_b: V, _i: i64, _o: V, v: V) -> V {
+    v
+}
+pub fn Weak.Make.find_fun2(_h: i64, _i: i64) -> V fails { Ex } {
+    fail raise(Not_found)
+}
+pub fn Weak.Make.find(t: V, d: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    find_aux(t, d, fun(20482, "Weak.Make.find_fun"), fun(20486, "Weak.Make.find_fun2"), h_, vm, sp)?
+}
+pub fn Weak.Make.remove_fun(b: V, i: i64, _o: V, _v: V, vm: VM, sp: u64) fails { Ex } {
+    Weak.set(b, i, NONE, vm, sp)?
+}
+pub fn Weak.Make.remove_fun2(_h: i64, _i: i64) {
+}
+pub fn Weak.Make.remove(t: V, d: V, h_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = find_aux(t, d, fun(20490, "Weak.Make.remove_fun"), fun(20494, "Weak.Make.remove_fun2"), h_, vm, sp)?
+}
+pub fn Weak.Make.mem_fun(_b: V, _i: i64, _o: V, _v: V) -> bool {
+    true
+}
+pub fn Weak.Make.mem_fun2(_h: i64, _i: i64) -> bool {
+    false
+}
+pub fn Weak.Make.mem(t: V, d: V, h_: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    find_aux(t, d, fun(20498, "Weak.Make.mem_fun"), fun(20502, "Weak.Make.mem_fun2"), h_, vm, sp)?.b()
+}
+@overflow(wrap) pub fn Weak.Make.find_all_loop_(i: i64, accu: V, h_: V, d: V, h: i64, bucket: V, hashes: V, sz: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h_)
+    vm.root(sp + 1, d)
+    vm.root(sp + 2, bucket)
+    vm.root(sp + 3, hashes)
+    loop (i: i64 = i, accu: V = accu) {
+        vm.root(sp + 4, accu)
+        if i >= sz { return accu } else if h == vm.at(hashes, i)?.i() {
+            let x = Weak.get(bucket, i, vm, sp + 5)?
+            if x != NONE {
+                let v = vm.f(x, 0).keep(vm, sp + 5)
+                if vm.apply2(vm.f(h_, 0), v, d, sp + 6)?.b() { continue(i63(i + 1), vm.cons(v, accu, sp + 6)) }
+            }
+            continue(i63(i + 1), accu)
+        } else { continue(i63(i + 1), accu) }
+    }
+}
+@overflow(wrap) pub fn Weak.Make.find_all(t: V, d: V, h_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, d)
+    vm.root(sp + 2, h_)
+    let h: i64 = vm.apply1(vm.f(h_, 1), d, sp + 3)?.i()
+    let index: i64 = get_index(t, h, vm)?
+    let bucket = vm.aget(vm.f(t, Weak.Make.table), index, sp + 3)?
+    let hashes = vm.at(vm.f(t, Weak.Make.hashes), index)?
+    let sz: i64 = Weak.length(bucket, vm)
+    find_all_loop_(0, NIL, h_, d, h, bucket, hashes, sz, vm, sp + 3)?
+}
+pub fn Weak.Make.stats_compare(a1: i64, a2: i64) -> i64 {
+    V.cmp(a1, a2)
+}
+@overflow(wrap) pub fn Weak.Make.stats_op_plus(a1: i64, a2: i64) -> i64 {
+    i63(a1 + a2)
+}
+@overflow(wrap) pub fn Weak.Make.stats(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let len: i64 = vm.size(vm.f(t, Weak.Make.table))
+    let lens = Array.map(fun(20506, "Weak.length"), vm.f(t, Weak.Make.table), vm, sp + 1)?.keep(vm, sp + 1)
+    Array.sort(fun(20510, "Weak.Make.stats_compare"), lens, vm, sp + 2)?
+    let totlen: i64 = Array.fold_left(fun(20514, "Weak.Make.stats_op_plus"), V.int(0), lens, vm, sp + 2)?.i()
+    let t1 = vm.at(lens, len - 1)?.keep(vm, sp + 2)
+    let t2 = vm.at(lens, V.div(len, 2)?)?.keep(vm, sp + 3)
+    let t3 = vm.at(lens, 0)?.keep(vm, sp + 4)
+    vm.tuple6(V.int(len), V.int(count(t, vm, sp + 5)?), V.int(totlen), t3, t2, t1, sp + 5)
+}
+@overflow(wrap) pub fn Weak.Make(h_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, h_)
+    let emptybucket = create(0, vm, sp + 1)?.keep(vm, sp + 1)
+    let limit: i64 = 7
+    let over_limit: i64 = 2
+    let create = vm.closure(83201, "create", [emptybucket, V.int(limit)], sp + 2).keep(vm, sp + 2)
+    let clear = vm.closure(83457, "clear", [emptybucket, V.int(limit)], sp + 3).keep(vm, sp + 3)
+    let add = vm.closure(54274, "add", [h_, emptybucket, V.int(limit), V.int(over_limit)], sp + 4).keep(vm, sp + 4)
+    let find_opt = vm.closure(54530, "find_opt", [h_], sp + 5).keep(vm, sp + 5)
+    let merge = vm.closure(55042, "merge", [h_, emptybucket, V.int(limit), V.int(over_limit)], sp + 6).keep(vm, sp + 6)
+    let find = vm.closure(55554, "find", [h_], sp + 7).keep(vm, sp + 7)
+    let remove = vm.closure(56066, "remove", [h_], sp + 8).keep(vm, sp + 8)
+    let mem = vm.closure(56578, "mem", [h_], sp + 9).keep(vm, sp + 9)
+    let find_all = vm.closure(57090, "find_all", [h_], sp + 10)
+    vm.new(0, [create, clear, merge, add, remove, find, find_opt, find_all, mem, fun(20518, "Weak.Make.iter"), fun(20522, "Weak.Make.fold"), fun(20526, "Weak.Make.count"), fun(20530, "Weak.Make.stats")], sp + 10)
+    // General auxiliary function for searching for a particular value
+    // * in a hash-set, and acting according to whether or not it's found
+}

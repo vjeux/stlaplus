@@ -7,7 +7,11 @@ let keywords =
   |> String.split_on_char ' '
 
 (** Names that generated code uses for the runtime. A name of the source gives way. *)
-let runtime = [ "vm"; "sp"; "lit"; "i63"; "raise"; "caught"; "dbg" ]
+let runtime =
+  [ "vm"; "sp"; "lit"; "i63"; "raise"; "endless"; "caught"; "dbg"; "V"; "VM"; "Ex"; "Os"; "M"; "Q"; "UNIT"; "NIL"; "NONE"; "TRUE"; "FALSE"; "G_DLS";
+    (* OCaml's own exceptions *)
+    "Out_of_memory"; "Sys_error"; "Failure"; "Invalid_argument"; "End_of_file"; "Division_by_zero"; "Not_found"; "Match_failure"; "Stack_overflow";
+    "Sys_blocked_io"; "Assert_failure"; "Undefined_recursive_module" ]
 
 let reserved = Hashtbl.create 100
 let () = List.iter (fun s -> Hashtbl.replace reserved s ()) (keywords @ runtime)

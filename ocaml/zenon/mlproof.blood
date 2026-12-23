@@ -1,0 +1,599 @@
+namespace zenon
+
+// Translated from mlproof.ml
+
+// Copyright 2004 INRIA
+
+// type rule =
+// | Close of expr
+// | Close_refl of string * expr
+// | Close_sym of string * expr * expr
+// | False                       (* false  /             *)
+// | NotTrue                     (* -true  /             *)
+// | NotNot of expr              (* --p    /  p          *)
+// | And of expr * expr          (* p/\q   /  p, q       *)
+// | NotOr of expr * expr        (* -(p\/q)  /  -p, -q   *)
+// | NotImpl of expr * expr      (* -(p=>q)  /  p, -q    *)
+// | NotAll of expr              (* -A.p  /  -p(t(-p))   *)
+// | NotAllEx of expr            (* -A.p  /  -p(t(-p)), E.(-p) *)
+// | Ex of expr                  (* E.p  /  p(t(p))      *)
+// | All of expr * expr          (* A.p  /  p(e)         *)
+// | NotEx of expr * expr        (* -E.p  /  -p(e)       *)
+// | Or of expr * expr           (* p\/q  /  p | q       *)
+// | Impl of expr * expr         (* p=>q  /  -p | q      *)
+// | NotAnd of expr * expr       (* -(p/\q)  /  -p | -q  *)
+// | Equiv of expr * expr        (* p<=>q  /  -p, -q | p, q *)
+// | NotEquiv of expr * expr     (* -(p<=>q)  /  -p, q | p, -q *)
+// | P_NotP of expr * expr
+// | P_NotP_sym of string * expr * expr
+// | NotEqual of expr * expr
+// | Definition of definition * expr * expr
+//
+// | ConjTree of expr            (* p1/\p2/\...  /  p1, p2, ... *)
+// | DisjTree of expr            (* p1\/p2\/...  /  p1 | p2 | ... *)
+// | AllPartial of expr * string * int
+//                               (* Ax.p(x)  /  Axyz.p(s(xyz)) *)
+// | NotExPartial of expr * string * int
+//                               (* -Ex.p(x)  /  -Exyz.p(s(xyz)) *)
+// | Refl of string * expr * expr
+// | Trans of expr * expr
+// | Trans_sym of expr * expr
+// | TransEq of expr * expr * expr
+// | TransEq2 of expr * expr * expr
+// | TransEq_sym of expr * expr * expr
+//
+// | Cut of expr
+// | CongruenceLR of expr * expr * expr
+// | CongruenceRL of expr * expr * expr
+// | Miniscope of expr * expr * expr list
+//
+// | Ext of string * string * expr list
+pub const Mlproof.Close: u64 = 0
+pub const Mlproof.Close_refl: u64 = 2
+pub const Mlproof.Close_sym: u64 = 4
+pub const Mlproof.False: u64 = 1
+pub const Mlproof.NotTrue: u64 = 3
+pub const Mlproof.NotNot: u64 = 6
+pub const Mlproof.And: u64 = 8
+pub const Mlproof.NotOr: u64 = 10
+pub const Mlproof.NotImpl: u64 = 12
+pub const Mlproof.NotAll: u64 = 14
+pub const Mlproof.NotAllEx: u64 = 16
+pub const Mlproof.Ex_: u64 = 18
+pub const Mlproof.All: u64 = 20
+pub const Mlproof.NotEx: u64 = 22
+pub const Mlproof.Or: u64 = 24
+pub const Mlproof.Impl: u64 = 26
+pub const Mlproof.NotAnd: u64 = 28
+pub const Mlproof.Equiv: u64 = 30
+pub const Mlproof.NotEquiv: u64 = 32
+pub const Mlproof.P_NotP: u64 = 34
+pub const Mlproof.P_NotP_sym: u64 = 36
+pub const Mlproof.NotEqual: u64 = 38
+pub const Mlproof.Definition: u64 = 40
+pub const Mlproof.ConjTree: u64 = 42
+pub const Mlproof.DisjTree: u64 = 44
+pub const Mlproof.AllPartial: u64 = 46
+pub const Mlproof.NotExPartial: u64 = 48
+pub const Mlproof.Refl: u64 = 50
+pub const Mlproof.Trans: u64 = 52
+pub const Mlproof.Trans_sym: u64 = 54
+pub const Mlproof.TransEq: u64 = 56
+pub const Mlproof.TransEq2: u64 = 58
+pub const Mlproof.TransEq_sym: u64 = 60
+pub const Mlproof.Cut: u64 = 62
+pub const Mlproof.CongruenceLR: u64 = 64
+pub const Mlproof.CongruenceRL: u64 = 66
+pub const Mlproof.Miniscope: u64 = 68
+pub const Mlproof.Ext: u64 = 70
+
+// type proof = {
+//   mlconc : expr list;      (* conclusion *)
+//   mlrule : rule;           (* rule *)
+//   mlhyps : proof array;    (* proof branches *)
+//   mutable mlrefc : int;    (* reference count *)
+// }
+pub const Mlproof.mlconc: u64 = 0
+pub const Mlproof.mlrule: u64 = 1
+pub const Mlproof.mlhyps: u64 = 2
+pub const Mlproof.mlrefc: u64 = 3
+
+@overflow(wrap) pub fn Mlproof.size_fun(accu: i64, pr: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    i63(accu + size(pr, vm, sp)?)
+}
+// size : proof -> int
+pub fn Mlproof.size(p: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    if vm.f(p, Mlproof.mlrefc).i() < 0 { 0 } else {
+        vm.seti(p, Mlproof.mlrefc, V.int(i63(-vm.f(p, Mlproof.mlrefc).i())))
+        i63(1 + Array.fold_left(fun(20990, "Mlproof.size_fun"), V.int(0), vm.f(p, Mlproof.mlhyps), vm, sp)?.i())
+    }
+}
+
+// iter : (proof -> 'a) -> proof -> unit
+@overflow(wrap) pub fn Mlproof.iter(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, p)
+    let _ = vm.apply1(f, p, sp + 2)?
+    Array.iter(vm.partial(fun(20994, "Mlproof.iter"), [f], sp + 2), vm.f(p, Mlproof.mlhyps), vm, sp + 2)?
+}
+
+pub fn Mlproof.make_node_remove_hyp(hyp: V, sub: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.diff(vm.f(sub, Mlproof.mlconc), hyp, vm, sp)?
+}
+// make_node : Expr.expr list -> rule -> Expr.expr list list -> proof list -> proof
+@overflow(wrap) pub fn Mlproof.make_node(conc: V, rule: V, hyps: V, subs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, conc)
+    vm.root(sp + 1, rule)
+    vm.root(sp + 2, subs)
+    let extras = List.map2(fun(20998, "Mlproof.make_node_remove_hyp"), hyps, subs, vm, sp + 3)?
+    let extra = List.fold_left(fun(21002, "Expr.union"), NIL, extras, vm, sp + 3)?.keep(vm, sp + 3)
+    let t1 = Array.of_list(subs, vm, sp + 4)?.keep(vm, sp + 4)
+    vm.tuple4(Expr.union(conc, extra, vm, sp + 5)?, rule, t1, V.int(1), sp + 5)
+}
+
+// make_cl : Expr.expr -> proof
+@overflow(wrap) pub fn Mlproof.make_cl(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    let t1 = vm.new1(Mlproof.Close, p, sp + 1).keep(vm, sp + 1)
+    make_node(vm.list([p, Expr.enot(p, vm, sp + 2)?], NIL, sp + 2), t1, NIL, NIL, vm, sp + 2)?
+}
+
+// make_clr : string -> Expr.expr -> proof
+@overflow(wrap) pub fn Mlproof.make_clr(r: V, a: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    vm.root(sp + 1, a)
+    let t1 = vm.new2(Mlproof.Close_refl, r, a, sp + 2).keep(vm, sp + 2)
+    make_node(vm.cons(Expr.enot(Expr.eapp(r, vm.list([a, a], NIL, sp + 3), vm, sp + 3)?, vm, sp + 3)?, NIL, sp + 3), t1, NIL, NIL, vm, sp + 3)?
+}
+
+// make_cls : string -> Expr.expr -> Expr.expr -> proof
+@overflow(wrap) pub fn Mlproof.make_cls(r: V, a: V, b: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, b)
+    let rab = Expr.eapp(r, vm.list([a, b], NIL, sp + 3), vm, sp + 3)?.keep(vm, sp + 3)
+    let nrba = Expr.enot(Expr.eapp(r, vm.list([b, a], NIL, sp + 4), vm, sp + 4)?, vm, sp + 4)?.keep(vm, sp + 4)
+    let t1 = vm.new3(Mlproof.Close_sym, r, a, b, sp + 5).keep(vm, sp + 5)
+    make_node(vm.list([rab, nrba], NIL, sp + 6), t1, NIL, NIL, vm, sp + 6)?
+}
+
+pub fn Mlproof.make_f_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(171, make_node(lit(21006, "[1]"), V.con(Mlproof.False), NIL, NIL, vm, sp)?)
+}
+@inline(always) pub fn Mlproof.make_f(vm: VM) -> V { vm.global(171) }
+
+pub fn Mlproof.make_nt_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(172, make_node(vm.cons(Expr.enot(V.con(Expr.Etrue), vm, sp)?, NIL, sp), V.con(Mlproof.NotTrue), NIL, NIL, vm, sp)?)
+}
+@inline(always) pub fn Mlproof.make_nt(vm: VM) -> V { vm.global(172) }
+
+// make_nn : Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_nn(p: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    let t1 = vm.cons(n0, NIL, sp + 1).keep(vm, sp + 1)
+    let t2 = vm.cons(vm.cons(p, NIL, sp + 2), NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = vm.new1(Mlproof.NotNot, p, sp + 3).keep(vm, sp + 3)
+    make_node(vm.cons(Expr.enot(Expr.enot(p, vm, sp + 4)?, vm, sp + 4)?, NIL, sp + 4), t3, t2, t1, vm, sp + 4)?
+}
+
+// make_and : Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_and(p: V, q: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.cons(n0, NIL, sp + 2).keep(vm, sp + 2)
+    let t2 = vm.cons(vm.list([p, q], NIL, sp + 3), NIL, sp + 3).keep(vm, sp + 3)
+    let t3 = vm.new2(Mlproof.And, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.eand(p, q, vm, sp + 5)?, NIL, sp + 5), t3, t2, t1, vm, sp + 5)?
+}
+
+// make_nor : Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_nor(p: V, q: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.cons(n0, NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = Expr.enot(q, vm, sp + 3)?.keep(vm, sp + 3)
+    let t2 = vm.cons(vm.list([Expr.enot(p, vm, sp + 4)?, t3], NIL, sp + 4), NIL, sp + 4).keep(vm, sp + 3)
+    let t4 = vm.new2(Mlproof.NotOr, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.enot(Expr.eor(p, q, vm, sp + 5)?, vm, sp + 5)?, NIL, sp + 5), t4, t2, t1, vm, sp + 5)?
+}
+
+// make_nimpl : Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_nimpl(p: V, q: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.cons(n0, NIL, sp + 2).keep(vm, sp + 2)
+    let t2 = vm.cons(vm.list([p, Expr.enot(q, vm, sp + 3)?], NIL, sp + 3), NIL, sp + 3).keep(vm, sp + 3)
+    let t3 = vm.new2(Mlproof.NotImpl, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.enot(Expr.eimply(p, q, vm, sp + 5)?, vm, sp + 5)?, NIL, sp + 5), t3, t2, t1, vm, sp + 5)?
+}
+
+// make_nall : Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_nall(nap: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, nap)
+    vm.root(sp + 1, n0)
+    let t = loop {
+        if vm.con(nap) == Expr.Enot {
+            let x = vm.f(nap, 0)
+            if vm.con(x) == Expr.Eall {
+                let v = vm.f(x, 0)
+                let t = vm.f(x, 1)
+                let body = vm.f(x, 2)
+                break vm.tuple3(v, t, body, sp + 2)
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21018, "(\"mlproof.ml\", 120, 11)"), sp + 2))
+    }
+    let v = vm.f(t, 0).keep(vm, sp + 2)
+    let t1 = vm.f(t, 1).keep(vm, sp + 3)
+    let p = vm.f(t, 2).keep(vm, sp + 4)
+    let tnp = Expr.etau(v, t1, Expr.enot(p, vm, sp + 5)?, vm, sp + 5)?
+    let nptnp = Expr.enot(Expr.substitute(vm.cons(vm.tuple2(v, tnp, sp + 5), NIL, sp + 5), p, vm, sp + 5)?, vm, sp + 5)?.keep(vm, sp + 5)
+    let t2 = vm.cons(n0, NIL, sp + 6).keep(vm, sp + 6)
+    let t3 = vm.cons(vm.cons(nptnp, NIL, sp + 7), NIL, sp + 7).keep(vm, sp + 7)
+    let t4 = vm.new1(Mlproof.NotAll, nap, sp + 8).keep(vm, sp + 8)
+    make_node(vm.cons(nap, NIL, sp + 9), t4, t3, t2, vm, sp + 9)?
+}
+
+// make_ex : Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_ex(ep: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ep)
+    vm.root(sp + 1, n0)
+    let t = loop {
+        if vm.con(ep) == Expr.Eex {
+            let v = vm.f(ep, 0)
+            let t = vm.f(ep, 1)
+            let body = vm.f(ep, 2)
+            break vm.tuple3(v, t, body, sp + 2)
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21026, "(\"mlproof.ml\", 131, 11)"), sp + 2))
+    }
+    let v = vm.f(t, 0).keep(vm, sp + 2)
+    let t1 = vm.f(t, 1)
+    let p = vm.f(t, 2).keep(vm, sp + 3)
+    let tp = Expr.etau(v, t1, p, vm, sp + 4)?
+    let ptp = Expr.substitute(vm.cons(vm.tuple2(v, tp, sp + 4), NIL, sp + 4), p, vm, sp + 4)?.keep(vm, sp + 4)
+    let t2 = vm.cons(n0, NIL, sp + 5).keep(vm, sp + 5)
+    let t3 = vm.cons(vm.cons(ptp, NIL, sp + 6), NIL, sp + 6).keep(vm, sp + 6)
+    let t4 = vm.new1(Mlproof.Ex_, ep, sp + 7).keep(vm, sp + 7)
+    make_node(vm.cons(ep, NIL, sp + 8), t4, t3, t2, vm, sp + 8)?
+}
+
+// make_all : Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_all(ap: V, a: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ap)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, n0)
+    let t = loop {
+        if vm.con(ap) == Expr.Eall {
+            let v = vm.f(ap, 0)
+            let body = vm.f(ap, 2)
+            break vm.tuple2(v, body, sp + 3)
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21034, "(\"mlproof.ml\", 142, 11)"), sp + 3))
+    }
+    let v = vm.f(t, 0)
+    let p = vm.f(t, 1).keep(vm, sp + 3)
+    let pa = Expr.substitute(vm.cons(vm.tuple2(v, a, sp + 4), NIL, sp + 4), p, vm, sp + 4)?.keep(vm, sp + 4)
+    let t1 = vm.cons(n0, NIL, sp + 5).keep(vm, sp + 5)
+    let t2 = vm.cons(vm.cons(pa, NIL, sp + 6), NIL, sp + 6).keep(vm, sp + 6)
+    let t3 = vm.new2(Mlproof.All, ap, a, sp + 7).keep(vm, sp + 7)
+    make_node(vm.cons(ap, NIL, sp + 8), t3, t2, t1, vm, sp + 8)?
+}
+
+// make_nex : Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_nex(nep: V, a: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, nep)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, n0)
+    let t = loop {
+        if vm.con(nep) == Expr.Enot {
+            let x = vm.f(nep, 0)
+            if vm.con(x) == Expr.Eall {
+                let v = vm.f(x, 0)
+                let body = vm.f(x, 2)
+                break vm.tuple2(v, body, sp + 3)
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21042, "(\"mlproof.ml\", 152, 11)"), sp + 3))
+    }
+    let v = vm.f(t, 0)
+    let p = vm.f(t, 1).keep(vm, sp + 3)
+    let npa = Expr.enot(Expr.substitute(vm.cons(vm.tuple2(v, a, sp + 4), NIL, sp + 4), p, vm, sp + 4)?, vm, sp + 4)?.keep(vm, sp + 4)
+    let t1 = vm.cons(n0, NIL, sp + 5).keep(vm, sp + 5)
+    let t2 = vm.cons(vm.cons(npa, NIL, sp + 6), NIL, sp + 6).keep(vm, sp + 6)
+    let t3 = vm.new2(Mlproof.All, nep, a, sp + 7).keep(vm, sp + 7)
+    make_node(vm.cons(nep, NIL, sp + 8), t3, t2, t1, vm, sp + 8)?
+}
+
+// make_or : Expr.expr -> Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_or(p: V, q: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.list([n0, n1], NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = vm.cons(q, NIL, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.list([vm.cons(p, NIL, sp + 4), t3], NIL, sp + 4).keep(vm, sp + 3)
+    let t4 = vm.new2(Mlproof.Or, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.eor(p, q, vm, sp + 5)?, NIL, sp + 5), t4, t2, t1, vm, sp + 5)?
+}
+
+// make_impl : Expr.expr -> Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_impl(p: V, q: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.list([n0, n1], NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = vm.cons(q, NIL, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.list([vm.cons(Expr.enot(p, vm, sp + 4)?, NIL, sp + 4), t3], NIL, sp + 4).keep(vm, sp + 3)
+    let t4 = vm.new2(Mlproof.Impl, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.eimply(p, q, vm, sp + 5)?, NIL, sp + 5), t4, t2, t1, vm, sp + 5)?
+}
+
+// make_nand : Expr.expr -> Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_nand(p: V, q: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.list([n0, n1], NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = vm.cons(Expr.enot(q, vm, sp + 3)?, NIL, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.list([vm.cons(Expr.enot(p, vm, sp + 4)?, NIL, sp + 4), t3], NIL, sp + 4).keep(vm, sp + 3)
+    let t4 = vm.new2(Mlproof.NotAnd, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.enot(Expr.eand(p, q, vm, sp + 5)?, vm, sp + 5)?, NIL, sp + 5), t4, t2, t1, vm, sp + 5)?
+}
+
+// make_eqv : Expr.expr -> Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_eqv(p: V, q: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.list([n0, n1], NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = vm.list([p, q], NIL, sp + 3).keep(vm, sp + 3)
+    let t4 = Expr.enot(q, vm, sp + 4)?.keep(vm, sp + 4)
+    let t2 = vm.list([vm.list([Expr.enot(p, vm, sp + 5)?, t4], NIL, sp + 5), t3], NIL, sp + 5).keep(vm, sp + 3)
+    let t5 = vm.new2(Mlproof.Equiv, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.eequiv(p, q, vm, sp + 5)?, NIL, sp + 5), t5, t2, t1, vm, sp + 5)?
+}
+
+// make_neqv : Expr.expr -> Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_neqv(p: V, q: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, q)
+    let t1 = vm.list([n0, n1], NIL, sp + 2).keep(vm, sp + 2)
+    let t3 = vm.list([p, q], NIL, sp + 3).keep(vm, sp + 3)
+    let t4 = Expr.enot(q, vm, sp + 4)?.keep(vm, sp + 4)
+    let t2 = vm.list([vm.list([Expr.enot(p, vm, sp + 5)?, t4], NIL, sp + 5), t3], NIL, sp + 5).keep(vm, sp + 3)
+    let t5 = vm.new2(Mlproof.NotEquiv, p, q, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.enot(Expr.eequiv(p, q, vm, sp + 5)?, vm, sp + 5)?, NIL, sp + 5), t5, t2, t1, vm, sp + 5)?
+}
+
+pub fn Mlproof.mk_neqs_fun(x: V, y: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.cons(Expr.enot(Expr.eapp(lit(21050, "="), vm.list([x, y], NIL, sp), vm, sp)?, vm, sp)?, NIL, sp)
+}
+// mk_neqs : Expr.expr list -> Expr.expr list -> Expr.expr list list
+pub fn Mlproof.mk_neqs(l1: V, l2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        List.map2(fun(21054, "Mlproof.mk_neqs_fun"), l1, l2, vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Invalid_argument { fail raise(vm.tuple2(Assert_failure, lit(21058, "(\"mlproof.ml\", 181, 29)"), sp)) } else { fail raise(exn) }
+        }
+    }
+}
+
+// make_pnp : Expr.expr -> Expr.expr -> proof list -> proof
+@overflow(wrap) pub fn Mlproof.make_pnp(pa: V, npb: V, ns: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pa)
+    vm.root(sp + 1, npb)
+    vm.root(sp + 2, ns)
+    let t = loop {
+        if vm.con(pa) == Expr.Eapp {
+            let p = vm.f(pa, 0)
+            let aa = vm.f(pa, 1)
+            break vm.tuple2(p, aa, sp + 3)
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21066, "(\"mlproof.ml\", 188, 11)"), sp + 3))
+    }
+    let p = vm.f(t, 0)
+    let aa = vm.f(t, 1)
+    let bb = loop {
+        if vm.con(npb) == Expr.Enot {
+            let x = vm.f(npb, 0)
+            if vm.con(x) == Expr.Eapp {
+                let q = vm.f(x, 0)
+                let bb = vm.f(x, 1)
+                if vm.str_equal(q, p) {} else { fail raise(vm.tuple2(Assert_failure, lit(21074, "(\"mlproof.ml\", 192, 35)"), sp + 3)) }
+                break bb
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21082, "(\"mlproof.ml\", 193, 11)"), sp + 3))
+    }
+    let t1 = mk_neqs(aa, bb, vm, sp + 3)?.keep(vm, sp + 3)
+    let t2 = vm.new2(Mlproof.P_NotP, pa, npb, sp + 4).keep(vm, sp + 4)
+    make_node(vm.list([pa, npb], NIL, sp + 5), t2, t1, ns, vm, sp + 5)?
+}
+
+// make_pnps : 'a -> Expr.expr -> Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_pnps(r: V, rab: V, nrcd: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, rab)
+    vm.root(sp + 1, nrcd)
+    vm.root(sp + 2, n0)
+    vm.root(sp + 3, n1)
+    let t = loop {
+        if vm.con(rab) == Expr.Eapp {
+            let x = vm.f(rab, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        let r = vm.f(rab, 0)
+                        let a = vm.f(x, 0)
+                        let b = vm.f(x1, 0)
+                        break vm.tuple3(r, a, b, sp + 4)
+                    }
+                }
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21090, "(\"mlproof.ml\", 202, 11)"), sp + 4))
+    }
+    let r = vm.f(t, 0).keep(vm, sp + 4)
+    let a = vm.f(t, 1).keep(vm, sp + 5)
+    let b = vm.f(t, 2).keep(vm, sp + 6)
+    let t = loop {
+        if vm.con(nrcd) == Expr.Enot {
+            let x = vm.f(nrcd, 0)
+            if vm.con(x) == Expr.Eapp {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 != NIL {
+                        let x3 = vm.f(x2, 1)
+                        if x3 == NIL {
+                            let s = vm.f(x, 0)
+                            let c = vm.f(x1, 0)
+                            let d = vm.f(x2, 0)
+                            if vm.str_equal(s, r) {} else { fail raise(vm.tuple2(Assert_failure, lit(21098, "(\"mlproof.ml\", 206, 39)"), sp + 7)) }
+                            break vm.tuple2(c, d, sp + 7)
+                        }
+                    }
+                }
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21106, "(\"mlproof.ml\", 207, 11)"), sp + 7))
+    }
+    let c = vm.f(t, 0).keep(vm, sp + 7)
+    let d = vm.f(t, 1).keep(vm, sp + 8)
+    let t1 = vm.list([n0, n1], NIL, sp + 9).keep(vm, sp + 9)
+    let t3 = vm.cons(Expr.enot(Expr.eapp(lit(21050, "="), vm.list([a, d], NIL, sp + 10), vm, sp + 10)?, vm, sp + 10)?, NIL, sp + 10).keep(vm, sp + 10)
+    let t2 = vm.list([vm.cons(Expr.enot(Expr.eapp(lit(21050, "="), vm.list([b, c], NIL, sp + 11), vm, sp + 11)?, vm, sp + 11)?, NIL, sp + 11), t3], NIL, sp + 11).keep(vm, sp + 10)
+    let t4 = vm.new3(Mlproof.P_NotP_sym, r, rab, nrcd, sp + 11).keep(vm, sp + 11)
+    make_node(vm.list([rab, nrcd], NIL, sp + 12), t4, t2, t1, vm, sp + 12)?
+}
+
+// make_neql : Expr.expr -> Expr.expr -> proof list -> proof
+@overflow(wrap) pub fn Mlproof.make_neql(fa: V, fb: V, ns: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fa)
+    vm.root(sp + 1, fb)
+    vm.root(sp + 2, ns)
+    let t = loop {
+        if vm.con(fa) == Expr.Eapp {
+            let f = vm.f(fa, 0)
+            let aa = vm.f(fa, 1)
+            break vm.tuple2(f, aa, sp + 3)
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21114, "(\"mlproof.ml\", 217, 11)"), sp + 3))
+    }
+    let f = vm.f(t, 0)
+    let aa = vm.f(t, 1)
+    let bb = loop {
+        if vm.con(fb) == Expr.Eapp {
+            let g = vm.f(fb, 0)
+            let bb = vm.f(fb, 1)
+            if vm.str_equal(g, f) {} else { fail raise(vm.tuple2(Assert_failure, lit(21122, "(\"mlproof.ml\", 221, 25)"), sp + 3)) }
+            break bb
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(21130, "(\"mlproof.ml\", 222, 11)"), sp + 3))
+    }
+    let t1 = mk_neqs(aa, bb, vm, sp + 3)?.keep(vm, sp + 3)
+    let t2 = vm.new2(Mlproof.NotEqual, fa, fb, sp + 4).keep(vm, sp + 4)
+    make_node(vm.cons(Expr.enot(Expr.eapp(lit(21050, "="), vm.list([fa, fb], NIL, sp + 5), vm, sp + 5)?, vm, sp + 5)?, NIL, sp + 5), t2, t1, ns, vm, sp + 5)?
+}
+
+// make_def : Expr.definition -> Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_def(d: V, folded: V, unfolded: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, d)
+    vm.root(sp + 1, folded)
+    vm.root(sp + 2, unfolded)
+    let t1 = vm.cons(n0, NIL, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.cons(vm.cons(unfolded, NIL, sp + 4), NIL, sp + 4).keep(vm, sp + 4)
+    let t3 = vm.new3(Mlproof.Definition, d, folded, unfolded, sp + 5).keep(vm, sp + 5)
+    make_node(vm.cons(folded, NIL, sp + 6), t3, t2, t1, vm, sp + 6)?
+}
+
+// make_conglr : Expr.expr -> Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_conglr(p: V, a: V, b: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, b)
+    let t1 = vm.cons(n0, NIL, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.cons(vm.cons(Expr.apply(p, b, vm, sp + 4)?, NIL, sp + 4), NIL, sp + 4).keep(vm, sp + 4)
+    let t3 = vm.new3(Mlproof.CongruenceLR, p, a, b, sp + 5).keep(vm, sp + 5)
+    let t4 = Expr.eapp(lit(21050, "="), vm.list([a, b], NIL, sp + 6), vm, sp + 6)?.keep(vm, sp + 6)
+    make_node(vm.list([Expr.apply(p, a, vm, sp + 7)?, t4], NIL, sp + 7), t3, t2, t1, vm, sp + 7)?
+}
+
+// make_congrl : Expr.expr -> Expr.expr -> Expr.expr -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_congrl(p: V, a: V, b: V, n0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, b)
+    let t1 = vm.cons(n0, NIL, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.cons(vm.cons(Expr.apply(p, b, vm, sp + 4)?, NIL, sp + 4), NIL, sp + 4).keep(vm, sp + 4)
+    let t3 = vm.new3(Mlproof.CongruenceRL, p, a, b, sp + 5).keep(vm, sp + 5)
+    let t4 = Expr.eapp(lit(21050, "="), vm.list([b, a], NIL, sp + 6), vm, sp + 6)?.keep(vm, sp + 6)
+    make_node(vm.list([Expr.apply(p, a, vm, sp + 7)?, t4], NIL, sp + 7), t3, t2, t1, vm, sp + 7)?
+}
+
+// make_cut : Expr.expr -> proof -> proof -> proof
+@overflow(wrap) pub fn Mlproof.make_cut(p: V, n0: V, n1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    let t1 = vm.list([n0, n1], NIL, sp + 1).keep(vm, sp + 1)
+    let t3 = vm.cons(Expr.enot(p, vm, sp + 2)?, NIL, sp + 2).keep(vm, sp + 2)
+    let t2 = vm.list([vm.cons(p, NIL, sp + 3), t3], NIL, sp + 3).keep(vm, sp + 2)
+    make_node(NIL, vm.new1(Mlproof.Cut, p, sp + 3), t2, t1, vm, sp + 3)?
+}
+
+// let make_ctree p ps n0 = assert false;;
+// let make_dtree p ps ns = assert false;;
+// let make_allp ap s arity n0 = assert false;;
+// let make_nexp nep s arity n0 = assert false;;
+//
+// let make_refl r a b n0 =
+//   make_node [enot (eapp (r, [a; b]))] (Refl (r, a, b))
+//             [[enot (eapp ("=", [a; b]))]] [n0]
+// ;;
+//
+// let make_trans r a b c d n0 n1 =
+//   let rab = eapp (r, [a; b]) in
+//   let nrcd = enot (eapp (r, [c; d])) in
+//   make_node [rab; nrcd] (Trans (rab, nrcd))
+//             [[enot (eapp ("=", [c; a])); enot (eapp (r, [c; a]))];
+//              [enot (eapp ("=", [b; d])); enot (eapp (r, [b; d]))]]
+//             [n0; n1]
+// ;;
+//
+// let make_transs r a b c d n0 n1 =
+//   let rab = eapp (r, [a; b]) in
+//   let nrcd = enot (eapp (r, [c; d])) in
+//   make_node [rab; nrcd] (Trans_sym (rab, nrcd))
+//             [[enot (eapp ("=", [d; a])); enot (eapp (r, [d; a]))];
+//              [enot (eapp ("=", [b; c])); enot (eapp (r, [b; c]))]]
+//             [n0; n1]
+// ;;
+//
+// let make_transeq r a b c d n0 n1 =
+//   let aeb = eapp ("=", [a; b]) in
+//   let nrcd = enot (eapp (r, [c; d])) in
+//   let nrca = enot (eapp (r, [c; a])) in
+//   let nrbd = enot (eapp (r, [b; d])) in
+//   make_node [aeb; nrcd] (Trans (aeb, nrcd))
+//             [[enot (eapp ("=", [c; a])); nrca];
+//              [nrca; nrbd];
+//              [enot (eapp ("=", [b; d])); nrbd]]
+//             [n0; n1]
+// ;;
+//
+// let make_transeqs r a b c d n0 n1 =
+//   let aeb = eapp ("=", [a; b]) in
+//   let nrcd = enot (eapp (r, [c; d])) in
+//   let nrda = enot (eapp (r, [d; a])) in
+//   let nrbc = enot (eapp (r, [b; c])) in
+//   make_node [aeb; nrcd] (Trans (aeb, nrcd))
+//             [[enot (eapp ("=", [d; a])); nrda];
+//              [nrda; nrbc];
+//              [enot (eapp ("=", [b; c])); nrbc]]
+//             [n0; n1]
+// ;;
+
+// What runs when the program starts, in order.
+pub fn Mlproof.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Mlproof.make_f_init(vm, sp)?
+    Mlproof.make_nt_init(vm, sp)?
+}

@@ -1,0 +1,1341 @@
+namespace zenon
+
+// Translated from index.ml
+
+// Copyright 2004 INRIA
+
+pub fn Index.op_eq_eq_eq_op_eq(a1: V, a2: V, vm: VM) -> bool fails { Ex } {
+    vm.equal(a1, a2)?
+}
+pub fn Index.op_eq_eq_eq_init(vm: VM) {
+    vm.set_global(183, fun(21620, "Index.op_eq_eq_eq_op_eq"))
+}
+@inline(always) pub fn Index.op_eq_eq_eq(vm: VM) -> V { vm.global(183) }
+
+// string_equal : String.t -> String.t -> bool
+pub fn Index.string_equal(x: V, y: V, vm: VM) -> bool {
+    String.compare(x, y, vm) == 0
+}
+
+pub const Index.tblsize: i64 = 997
+
+// reduce to 17 for debugging
+pub fn Index.HE_init(vm: VM, sp: u64) {
+    vm.set_global(184, Hashtbl.Make(vm.tuple2(Expr.equal(vm), fun(20616, "Expr.get_hash"), sp), vm, sp))
+}
+@inline(always) pub fn Index.HE(vm: VM) -> V { vm.global(184) }
+
+pub fn Index.allforms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(185, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.allforms(vm: VM) -> V { vm.global(185) }
+
+// type sym_table = (string, expr list ref) Hashtbl.t
+
+pub fn Index.posforms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(186, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.posforms(vm: VM) -> V { vm.global(186) }
+
+pub fn Index.negforms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(187, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.negforms(vm: VM) -> V { vm.global(187) }
+
+// type formula_rec = {
+//   mutable present : bool;
+//   mutable proofs : (Mlproof.proof * int ref * formula_rec array) list;
+// }
+pub const Index.present: u64 = 0
+pub const Index.formula_rec.proofs: u64 = 1
+
+pub fn Index.proofs_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(188, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.proofs(vm: VM) -> V { vm.global(188) }
+
+pub fn Index.new_forms_init(vm: VM, sp: u64) {
+    vm.set_global(189, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Index.new_forms(vm: VM) -> V { vm.global(189) }
+
+pub fn Index.No_head_init(vm: VM) {
+    vm.define(Index.No_head)
+}
+pub const Index.No_head: V = V { v: 21630 }
+
+// type head = Sym of string | Tau of expr | Meta of expr
+pub const Index.Sym: u64 = 0
+pub const Index.Tau: u64 = 2
+pub const Index.Meta: u64 = 4
+
+// get_head : Expr.expr -> head
+pub fn Index.get_head(e: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(e) == Expr.Eapp || vm.con(e) == Expr.Evar {
+        let s = vm.f(e, 0)
+        return vm.new1(Index.Sym, s, sp)
+    }
+    match vm.con(e) {
+        Expr.Emeta => { return vm.new1(Index.Meta, e, sp) }
+        Expr.Etau => { return vm.new1(Index.Tau, e, sp) }
+        Expr.Etrue => { return lit(21640, "(\"$$true\")") }
+        Expr.Efalse => { return lit(21648, "(\"$$false\")") }
+        Expr.Eall => { return lit(21656, "(\"A.\")") }
+        Expr.Eex => { return lit(21664, "(\"E.\")") }
+        _ => {}
+    }
+    fail raise(No_head)
+}
+
+// add_element : ('a, 'b list ref) Hashtbl.t -> 'a -> 'b -> unit
+@overflow(wrap) pub fn Index.add_element(tbl: V, k: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, tbl)
+    vm.root(sp + 1, k)
+    vm.root(sp + 2, v)
+    try {
+        let lr = Hashtbl.find(tbl, k, vm, sp + 3)?.keep(vm, sp + 3)
+        vm.set(lr, 0, vm.cons(v, vm.f(lr, 0), sp + 4))
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { Hashtbl.add(tbl, k, vm.new_ref(vm.cons(v, NIL, sp + 3), sp + 3), vm, sp + 3)? } else { fail raise(exn) }
+        }
+    }
+}
+
+// remove_element : ('a, Expr.t list ref) Hashtbl.t -> 'a -> Expr.t -> unit
+@overflow(wrap) pub fn Index.remove_element(tbl: V, k: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, tbl)
+    vm.root(sp + 1, k)
+    vm.root(sp + 2, v)
+    let lr = Hashtbl.find(tbl, k, vm, sp + 3)?.keep(vm, sp + 3)
+    let x = vm.f(lr, 0)
+    if x == NIL { fail raise(vm.tuple2(Assert_failure, lit(21674, "(\"index.ml\", 58, 10)"), sp + 4)) } else if x != NIL {
+        let t = vm.f(x, 1).keep(vm, sp + 4)
+        if t == NIL {
+            Hashtbl.remove(tbl, k, vm, sp + 5)?
+            return
+        }
+        let h = vm.f(x, 0)
+        if vm.apply2(Expr.equal(vm), h, v, sp + 5)?.b() {
+            vm.set(lr, 0, t)
+            return
+        }
+    }
+}
+
+// ====
+// act_head : ('a -> string -> 'b -> unit) -> 'a -> Expr.expr -> 'b -> unit
+@overflow(wrap) pub fn Index.act_head(action: V, tbl: V, key: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, action)
+    vm.root(sp + 1, tbl)
+    vm.root(sp + 2, v)
+    try {
+        let x = get_head(key, vm, sp + 3)?
+        match vm.con(x) {
+            Index.Sym => {
+                let s = vm.f(x, 0)
+                let _ = vm.apply3(action, tbl, s, v, sp + 3)?
+            }
+            Index.Tau => { let _ = vm.apply3(action, tbl, lit(21682, "t."), v, sp + 3)? }
+            _ => { let _ = vm.apply3(action, tbl, lit(21686, ""), v, sp + 3)? } // Index.Meta
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == No_head {} else { fail raise(exn) }
+        }
+    }
+}
+
+// negpos : (sym_table -> string -> Expr.expr -> unit) -> Expr.expr -> unit
+pub fn Index.negpos(action: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(e) == Expr.Enot {
+        let f = vm.f(e, 0)
+        act_head(action, negforms(vm), f, e, vm, sp)?
+        return
+    }
+    let f = e
+    act_head(action, posforms(vm), f, e, vm, sp)?
+}
+
+pub fn Index.cur_num_forms_init(vm: VM, sp: u64) {
+    vm.set_global(190, vm.new_ref(V.int(0), sp))
+}
+@inline(always) pub fn Index.cur_num_forms(vm: VM) -> V { vm.global(190) }
+
+@overflow(wrap) pub fn Index.get_all_fun(e: V, g: i64, l: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, l)
+    vm.cons(vm.tuple2(e, V.int(g), sp + 1), l, sp + 1)
+}
+// get_all : unit -> (HE.key * int) list
+pub fn Index.get_all(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply3(vm.f(HE(vm), 15), fun(21690, "Index.get_all_fun"), allforms(vm), NIL, sp)?
+}
+
+// member : HE.key -> bool
+pub fn Index.member(e: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 12), allforms(vm), e, sp)?.b()
+}
+
+// get_goalness : HE.key -> int
+pub fn Index.get_goalness(e: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 7), allforms(vm), e, sp)?.i()
+}
+
+// add_g : HE.key -> HE.key * int
+@overflow(wrap) pub fn Index.add_g(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.tuple2(e, V.int(get_goalness(e, vm, sp + 1)?), sp + 1)
+}
+
+// find_pos : string -> (HE.key * int) list
+pub fn Index.find_pos(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        List.map(fun(21694, "Index.add_g"), vm.f(Hashtbl.find(posforms(vm), s, vm, sp)?, 0), vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { NIL } else { fail raise(exn) }
+        }
+    }
+}
+
+// find_neg : string -> (HE.key * int) list
+pub fn Index.find_neg(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        List.map(fun(21694, "Index.add_g"), vm.f(Hashtbl.find(negforms(vm), s, vm, sp)?, 0), vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { NIL } else { fail raise(exn) }
+        }
+    }
+}
+
+// ====
+// type direction = Left | Right | Both
+pub const Index.Left: u64 = 1
+pub const Index.Right: u64 = 3
+pub const Index.Both: u64 = 5
+
+// type trans_table = (string * head, expr list ref) Hashtbl.t
+
+pub fn Index.pos_trans_left_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(191, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.pos_trans_left(vm: VM) -> V { vm.global(191) }
+
+pub fn Index.pos_trans_right_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(192, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.pos_trans_right(vm: VM) -> V { vm.global(192) }
+
+// do_trans : (trans_table -> string * head -> Expr.expr -> 'a) -> Expr.expr -> 'a
+@overflow(wrap) pub fn Index.do_trans(action: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, action)
+    vm.root(sp + 1, e)
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 1)
+        if x != NIL {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x2 = vm.f(x1, 1)
+                if x2 == NIL {
+                    let r = vm.f(e, 0).keep(vm, sp + 2)
+                    let e1 = vm.f(x, 0)
+                    let e2 = vm.f(x1, 0).keep(vm, sp + 3)
+                    let _ = vm.apply3(action, pos_trans_left(vm), vm.tuple2(r, get_head(e1, vm, sp + 4)?, sp + 4), e, sp + 4)?
+                    return vm.apply3(action, pos_trans_right(vm), vm.tuple2(r, get_head(e2, vm, sp + 4)?, sp + 4), e, sp + 4)?
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(21698, "(\"index.ml\", 114, 9)"), sp + 2))
+}
+
+// add_trans : Expr.expr -> unit
+pub fn Index.add_trans(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = do_trans(fun(21706, "Index.add_element"), e, vm, sp)?
+}
+
+// try_find : ('a, 'b list ref) Hashtbl.t -> 'a -> 'b list
+pub fn Index.try_find(tbl: V, k: V, vm: VM, sp: u64) -> V fails { Ex } {
+    try {
+        vm.f(Hashtbl.find(tbl, k, vm, sp)?, 0)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { NIL } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Index.find_all_rel_f(p: V, elr: V, accu: V, rel: V, vm: VM, sp: u64) -> V {
+    let r = vm.f(p, 0)
+    if string_equal(r, rel, vm) { List.rev_append(vm.f(elr, 0), accu, vm, sp) } else { accu }
+}
+// find_all_rel : (String.t * 'a, 'b list ref) Hashtbl.t -> String.t -> 'b list
+@overflow(wrap) pub fn Index.find_all_rel(tbl: V, rel: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, tbl)
+    let f = vm.closure(17155, "find_all_rel_f", [rel], sp + 1)
+    Hashtbl.fold(f, tbl, NIL, vm, sp + 1)?
+}
+
+// find_trans_left : string -> head -> (HE.key * int) list
+pub fn Index.find_trans_left(rel: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.map(fun(21694, "Index.add_g"), try_find(pos_trans_left(vm), vm.tuple2(rel, head, sp), vm, sp)?, vm, sp)?
+}
+
+// find_trans_right : string -> head -> (HE.key * int) list
+pub fn Index.find_trans_right(rel: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.map(fun(21694, "Index.add_g"), try_find(pos_trans_right(vm), vm.tuple2(rel, head, sp), vm, sp)?, vm, sp)?
+}
+
+@overflow(wrap) pub fn Index.find_all_head_f(p: V, elr: V, accu: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, elr)
+    vm.root(sp + 1, accu)
+    let h = vm.f(p, 1)
+    match vm.con(head) {
+        Index.Meta => {
+            if vm.con(h) == Index.Meta {
+                let e1 = vm.f(head, 0)
+                let e2 = vm.f(h, 0)
+                if e1 == e2 { return List.rev_append(vm.f(elr, 0), accu, vm, sp + 2) }
+            }
+        }
+        Index.Sym => {
+            if vm.con(h) == Index.Sym {
+                let s1 = vm.f(head, 0)
+                let s2 = vm.f(h, 0)
+                if vm.apply2(op_eq_eq_eq(vm), s1, s2, sp + 2)?.b() { return List.rev_append(vm.f(elr, 0), accu, vm, sp + 2) }
+            }
+        }
+        Index.Tau => {
+            if vm.con(h) == Index.Tau {
+                let t1 = vm.f(head, 0)
+                let t2 = vm.f(h, 0)
+                if vm.apply2(op_eq_eq_eq(vm), t1, t2, sp + 2)?.b() { return List.rev_append(vm.f(elr, 0), accu, vm, sp + 2) }
+            }
+        }
+        _ => {}
+    }
+    accu
+}
+// find_all_head : ('a * head, 'b list ref) Hashtbl.t -> head -> 'b list
+@overflow(wrap) pub fn Index.find_all_head(tbl: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, tbl)
+    let f = vm.closure(17411, "find_all_head_f", [head], sp + 1)
+    Hashtbl.fold(f, tbl, NIL, vm, sp + 1)?
+}
+
+// remove_trans : Expr.t -> unit
+pub fn Index.remove_trans(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 1)
+        if x != NIL {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x2 = vm.f(x1, 1)
+                if x2 == NIL {
+                    let r = vm.f(e, 0).keep(vm, sp + 1)
+                    let e1 = vm.f(x, 0)
+                    let e2 = vm.f(x1, 0).keep(vm, sp + 2)
+                    try {
+                        remove_element(pos_trans_left(vm), vm.tuple2(r, get_head(e1, vm, sp + 3)?, sp + 3), e, vm, sp + 3)?
+                    } catch {
+                        caught => {
+                            let exn = V.of(caught)
+                            if exn == No_head || exn == Not_found {} else { fail raise(exn) }
+                        }
+                    }
+                    try {
+                        remove_element(pos_trans_right(vm), vm.tuple2(r, get_head(e2, vm, sp + 3)?, sp + 3), e, vm, sp + 3)?
+                        return
+                    } catch {
+                        caught => {
+                            let exn = V.of(caught)
+                            if exn == No_head || exn == Not_found { return } else { fail raise(exn) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn Index.neg_trans_left_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(193, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.neg_trans_left(vm: VM) -> V { vm.global(193) }
+
+pub fn Index.neg_trans_right_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(194, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.neg_trans_right(vm: VM) -> V { vm.global(194) }
+
+// type head_table = (head, expr list ref) Hashtbl.t
+
+pub fn Index.all_neg_trans_left_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(195, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.all_neg_trans_left(vm: VM) -> V { vm.global(195) }
+
+pub fn Index.all_neg_trans_right_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(196, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.all_neg_trans_right(vm: VM) -> V { vm.global(196) }
+
+// add_negtrans : Expr.expr -> unit
+@overflow(wrap) pub fn Index.add_negtrans(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    if vm.con(e) == Expr.Enot {
+        let x = vm.f(e, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x2 = vm.f(x1, 1)
+                if x2 != NIL {
+                    let x3 = vm.f(x2, 1)
+                    if x3 == NIL {
+                        let r = vm.f(x, 0).keep(vm, sp + 1)
+                        let e1 = vm.f(x1, 0).keep(vm, sp + 2)
+                        let e2 = vm.f(x2, 0).keep(vm, sp + 3)
+                        try {
+                            add_element(neg_trans_left(vm), vm.tuple2(r, get_head(e1, vm, sp + 4)?, sp + 4), e, vm, sp + 4)?
+                            add_element(all_neg_trans_left(vm), get_head(e1, vm, sp + 4)?, e, vm, sp + 4)?
+                        } catch {
+                            caught => {
+                                let exn = V.of(caught)
+                                if exn == No_head {} else { fail raise(exn) }
+                            }
+                        }
+                        try {
+                            add_element(neg_trans_right(vm), vm.tuple2(r, get_head(e2, vm, sp + 4)?, sp + 4), e, vm, sp + 4)?
+                            add_element(all_neg_trans_right(vm), get_head(e2, vm, sp + 4)?, e, vm, sp + 4)?
+                            return
+                        } catch {
+                            caught => {
+                                let exn = V.of(caught)
+                                if exn == No_head { return } else { fail raise(exn) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(21710, "(\"index.ml\", 187, 9)"), sp + 1))
+}
+
+// remove_negtrans : Expr.t -> unit
+pub fn Index.remove_negtrans(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    if vm.con(e) == Expr.Enot {
+        let x = vm.f(e, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 1)
+            if x1 != NIL {
+                let x2 = vm.f(x1, 1)
+                if x2 != NIL {
+                    let x3 = vm.f(x2, 1)
+                    if x3 == NIL {
+                        let r = vm.f(x, 0).keep(vm, sp + 1)
+                        let e1 = vm.f(x1, 0).keep(vm, sp + 2)
+                        let e2 = vm.f(x2, 0).keep(vm, sp + 3)
+                        try {
+                            remove_element(neg_trans_left(vm), vm.tuple2(r, get_head(e1, vm, sp + 4)?, sp + 4), e, vm, sp + 4)?
+                            remove_element(all_neg_trans_left(vm), get_head(e1, vm, sp + 4)?, e, vm, sp + 4)?
+                        } catch {
+                            caught => {
+                                let exn = V.of(caught)
+                                if exn == No_head || exn == Not_found {} else { fail raise(exn) }
+                            }
+                        }
+                        try {
+                            remove_element(neg_trans_right(vm), vm.tuple2(r, get_head(e2, vm, sp + 4)?, sp + 4), e, vm, sp + 4)?
+                            remove_element(all_neg_trans_right(vm), get_head(e2, vm, sp + 4)?, e, vm, sp + 4)?
+                            return
+                        } catch {
+                            caught => {
+                                let exn = V.of(caught)
+                                if exn == No_head || exn == Not_found { return } else { fail raise(exn) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// find_negtrans_left : string -> head -> (HE.key * int) list
+pub fn Index.find_negtrans_left(rel: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.map(fun(21694, "Index.add_g"), try_find(neg_trans_left(vm), vm.tuple2(rel, head, sp), vm, sp)?, vm, sp)?
+}
+
+// find_negtrans_right : string -> head -> (HE.key * int) list
+pub fn Index.find_negtrans_right(rel: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.map(fun(21694, "Index.add_g"), try_find(neg_trans_right(vm), vm.tuple2(rel, head, sp), vm, sp)?, vm, sp)?
+}
+
+// find_all_negtrans_left : head -> (HE.key * int) list
+pub fn Index.find_all_negtrans_left(head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.map(fun(21694, "Index.add_g"), try_find(all_neg_trans_left(vm), head, vm, sp)?, vm, sp)?
+}
+
+// find_all_negtrans_right : head -> (HE.key * int) list
+pub fn Index.find_all_negtrans_right(head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.map(fun(21694, "Index.add_g"), try_find(all_neg_trans_right(vm), head, vm, sp)?, vm, sp)?
+}
+
+// ====
+pub fn Index.eq_lr_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(197, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.eq_lr(vm: VM) -> V { vm.global(197) }
+
+pub fn Index.eq_rl_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(198, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.eq_rl(vm: VM) -> V { vm.global(198) }
+
+pub fn Index.neq_lr_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(199, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.neq_lr(vm: VM) -> V { vm.global(199) }
+
+pub fn Index.neq_rl_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(200, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.neq_rl(vm: VM) -> V { vm.global(200) }
+
+// add_eq : Expr.expr -> unit
+pub fn Index.add_eq(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        let e1 = vm.f(x, 0).keep(vm, sp)
+                        let e2 = vm.f(x1, 0).keep(vm, sp + 1)
+                        let _ = vm.apply3(vm.f(HE(vm), 4), eq_lr(vm), e1, e2, sp + 2)?
+                        let _ = vm.apply3(vm.f(HE(vm), 4), eq_rl(vm), e2, e1, sp + 2)?
+                        return
+                    }
+                }
+            }
+        }
+    } else if vm.con(e) == Expr.Enot {
+        let x = vm.f(e, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 0)
+            if vm.is(x1, "=") {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            let e1 = vm.f(x, 0).keep(vm, sp)
+                            let e2 = vm.f(x1, 0).keep(vm, sp + 1)
+                            let _ = vm.apply3(vm.f(HE(vm), 4), neq_lr(vm), e1, e2, sp + 2)?
+                            let _ = vm.apply3(vm.f(HE(vm), 4), neq_rl(vm), e2, e1, sp + 2)?
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// remove_eq : Expr.expr -> unit
+pub fn Index.remove_eq(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 1)
+                    if x2 == NIL {
+                        let e1 = vm.f(x, 0)
+                        let e2 = vm.f(x1, 0).keep(vm, sp)
+                        let _ = vm.apply2(vm.f(HE(vm), 5), eq_lr(vm), e1, sp + 1)?
+                        let _ = vm.apply2(vm.f(HE(vm), 5), eq_rl(vm), e2, sp + 1)?
+                        return
+                    }
+                }
+            }
+        }
+    } else if vm.con(e) == Expr.Enot {
+        let x = vm.f(e, 0)
+        if vm.con(x) == Expr.Eapp {
+            let x1 = vm.f(x, 0)
+            if vm.is(x1, "=") {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 1)
+                    if x1 != NIL {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            let e1 = vm.f(x, 0)
+                            let e2 = vm.f(x1, 0).keep(vm, sp)
+                            let _ = vm.apply2(vm.f(HE(vm), 5), neq_lr(vm), e1, sp + 1)?
+                            let _ = vm.apply2(vm.f(HE(vm), 5), neq_rl(vm), e2, sp + 1)?
+                            return
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// find_eq_lr : HE.key -> Expr.t list
+pub fn Index.find_eq_lr(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 9), eq_lr(vm), e, sp)?
+}
+
+// find_eq_rl : HE.key -> Expr.t list
+pub fn Index.find_eq_rl(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 9), eq_rl(vm), e, sp)?
+}
+
+// find_neq_lr : HE.key -> Expr.t list
+pub fn Index.find_neq_lr(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 9), neq_lr(vm), e, sp)?
+}
+
+// find_neq_rl : HE.key -> Expr.t list
+pub fn Index.find_neq_rl(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 9), neq_rl(vm), e, sp)?
+}
+
+pub fn Index.find_eq_fun(x: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.eapp(lit(21718, "="), vm.list([e, x], NIL, sp), vm, sp)?
+}
+pub fn Index.find_eq_fun2(x: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.eapp(lit(21718, "="), vm.list([x, e], NIL, sp), vm, sp)?
+}
+// find_eq : HE.key -> Expr.expr list
+@overflow(wrap) pub fn Index.find_eq(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    let t2 = find_eq_rl(e, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = List.map(vm.closure(91649, "find_eq_fun2", [e], sp + 2), t2, vm, sp + 2)?.keep(vm, sp + 1)
+    let t3 = find_eq_lr(e, vm, sp + 2)?.keep(vm, sp + 2)
+    Stdlib.op_at(List.map(vm.closure(91393, "find_eq_fun", [e], sp + 3), t3, vm, sp + 3)?, t1, vm, sp + 3)
+}
+
+pub fn Index.find_neq_fun(x: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.enot(Expr.eapp(lit(21718, "="), vm.list([e, x], NIL, sp), vm, sp)?, vm, sp)?
+}
+pub fn Index.find_neq_fun2(x: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Expr.enot(Expr.eapp(lit(21718, "="), vm.list([x, e], NIL, sp), vm, sp)?, vm, sp)?
+}
+// find_neq : HE.key -> Expr.expr list
+@overflow(wrap) pub fn Index.find_neq(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    let t2 = find_neq_rl(e, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = List.map(vm.closure(92161, "find_neq_fun2", [e], sp + 2), t2, vm, sp + 2)?.keep(vm, sp + 1)
+    let t3 = find_neq_lr(e, vm, sp + 2)?.keep(vm, sp + 2)
+    Stdlib.op_at(List.map(vm.closure(91905, "find_neq_fun", [e], sp + 3), t3, vm, sp + 3)?, t1, vm, sp + 3)
+}
+
+// ====
+pub fn Index.meta_set_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(201, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.meta_set(vm: VM) -> V { vm.global(201) }
+
+// add_meta_set : Expr.expr -> unit
+pub fn Index.add_meta_set(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(e) == Expr.Eapp && vm.is(vm.f(e, 0), "TLA.in") && vm.f(e, 1) != NIL && vm.con(vm.f(vm.f(e, 1), 0)) == Expr.Emeta && vm.f(vm.f(e, 1), 1) != NIL && vm.f(vm.f(vm.f(e, 1), 1), 1) == NIL || vm.con(e) == Expr.Enot && vm.con(vm.f(e, 0)) == Expr.Eapp && vm.is(vm.f(vm.f(e, 0), 0), "TLA.in") && vm.f(vm.f(e, 0), 1) != NIL && vm.con(vm.f(vm.f(vm.f(e, 0), 1), 0)) == Expr.Emeta && vm.f(vm.f(vm.f(e, 0), 1), 1) != NIL && vm.f(vm.f(vm.f(vm.f(e, 0), 1), 1), 1) == NIL {
+        let e1 = if vm.con(e) == Expr.Eapp && vm.is(vm.f(e, 0), "TLA.in") && vm.f(e, 1) != NIL && vm.con(vm.f(vm.f(e, 1), 0)) == Expr.Emeta && vm.f(vm.f(e, 1), 1) != NIL && vm.f(vm.f(vm.f(e, 1), 1), 1) == NIL { vm.f(vm.f(vm.f(e, 1), 1), 0) } else { vm.f(vm.f(vm.f(vm.f(e, 0), 1), 1), 0) }
+        let _ = vm.apply3(vm.f(HE(vm), 4), meta_set(vm), e1, V.int(0), sp)?
+    }
+}
+
+// remove_meta_set : Expr.expr -> unit
+pub fn Index.remove_meta_set(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(e) == Expr.Eapp && vm.is(vm.f(e, 0), "TLA.in") && vm.f(e, 1) != NIL && vm.con(vm.f(vm.f(e, 1), 0)) == Expr.Emeta && vm.f(vm.f(e, 1), 1) != NIL && vm.f(vm.f(vm.f(e, 1), 1), 1) == NIL || vm.con(e) == Expr.Enot && vm.con(vm.f(e, 0)) == Expr.Eapp && vm.is(vm.f(vm.f(e, 0), 0), "TLA.in") && vm.f(vm.f(e, 0), 1) != NIL && vm.con(vm.f(vm.f(vm.f(e, 0), 1), 0)) == Expr.Emeta && vm.f(vm.f(vm.f(e, 0), 1), 1) != NIL && vm.f(vm.f(vm.f(vm.f(e, 0), 1), 1), 1) == NIL {
+        let e1 = if vm.con(e) == Expr.Eapp && vm.is(vm.f(e, 0), "TLA.in") && vm.f(e, 1) != NIL && vm.con(vm.f(vm.f(e, 1), 0)) == Expr.Emeta && vm.f(vm.f(e, 1), 1) != NIL && vm.f(vm.f(vm.f(e, 1), 1), 1) == NIL { vm.f(vm.f(vm.f(e, 1), 1), 0) } else { vm.f(vm.f(vm.f(vm.f(e, 0), 1), 1), 0) }
+        let _ = vm.apply2(vm.f(HE(vm), 5), meta_set(vm), e1, sp)?
+    }
+}
+
+// is_meta_set : HE.key -> bool
+pub fn Index.is_meta_set(e: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 12), meta_set(vm), e, sp)?.b()
+}
+
+// ====
+pub fn Index.eq_str_init(vm: VM, sp: u64) {
+    vm.set_global(202, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Index.eq_str(vm: VM) -> V { vm.global(202) }
+
+pub fn Index.str_eq_init(vm: VM, sp: u64) {
+    vm.set_global(203, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Index.str_eq(vm: VM) -> V { vm.global(203) }
+
+// add_str : Expr.expr -> unit
+pub fn Index.add_str(e: V, vm: VM, sp: u64) {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 0)
+                    if vm.con(x2) == Expr.Eapp {
+                        let x3 = vm.f(x2, 0)
+                        if vm.is(x3, "$$string") {
+                            let x2 = vm.f(x2, 1)
+                            if x2 != NIL {
+                                let x3 = vm.f(x2, 0)
+                                if vm.con(x3) == Expr.Evar {
+                                    let x2 = vm.f(x2, 1)
+                                    if x2 == NIL {
+                                        let x1 = vm.f(x1, 1)
+                                        if x1 == NIL {
+                                            let e1 = vm.f(x, 0)
+                                            let str_ = vm.f(x3, 0)
+                                            let t1 = vm.f(eq_str(vm), 0).keep(vm, sp)
+                                            vm.set(eq_str(vm), 0, vm.cons(vm.tuple2(e1, str_, sp + 1), t1, sp + 1))
+                                            return
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 0)
+                if vm.con(x1) == Expr.Eapp {
+                    let x2 = vm.f(x1, 0)
+                    if vm.is(x2, "$$string") {
+                        let x1 = vm.f(x1, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 0)
+                            if vm.con(x2) == Expr.Evar {
+                                let x1 = vm.f(x1, 1)
+                                if x1 == NIL {
+                                    let x = vm.f(x, 1)
+                                    if x != NIL {
+                                        let x1 = vm.f(x, 1)
+                                        if x1 == NIL {
+                                            let str_ = vm.f(x2, 0)
+                                            let e2 = vm.f(x, 0)
+                                            let t1 = vm.f(str_eq(vm), 0).keep(vm, sp)
+                                            vm.set(str_eq(vm), 0, vm.cons(vm.tuple2(e2, str_, sp + 1), t1, sp + 1))
+                                            return
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// remove_str : Expr.expr -> unit
+pub fn Index.remove_str(e: V, vm: VM, sp: u64) fails { Ex } {
+    if vm.con(e) == Expr.Eapp {
+        let x = vm.f(e, 0)
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL {
+                let x = vm.f(x, 1)
+                if x != NIL {
+                    let x1 = vm.f(x, 0)
+                    if vm.con(x1) == Expr.Eapp {
+                        let x2 = vm.f(x1, 0)
+                        if vm.is(x2, "$$string") {
+                            let x1 = vm.f(x1, 1)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 0)
+                                if vm.con(x2) == Expr.Evar {
+                                    let x1 = vm.f(x1, 1)
+                                    if x1 == NIL {
+                                        let x = vm.f(x, 1)
+                                        if x == NIL {
+                                            let t1 = {
+                                                let x = vm.f(eq_str(vm), 0)
+                                                loop {
+                                                    if x != NIL {
+                                                        let t = vm.f(x, 1)
+                                                        break t
+                                                    }
+                                                    fail raise(vm.tuple2(Assert_failure, lit(21722, "(\"index.ml\", 302, 54)"), sp))
+                                                }
+                                            }
+                                            vm.set(eq_str(vm), 0, t1)
+                                            return
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if vm.is(x, "=") {
+            let x = vm.f(e, 1)
+            if x != NIL {
+                let x1 = vm.f(x, 0)
+                if vm.con(x1) == Expr.Eapp {
+                    let x2 = vm.f(x1, 0)
+                    if vm.is(x2, "$$string") {
+                        let x1 = vm.f(x1, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 0)
+                            if vm.con(x2) == Expr.Evar {
+                                let x1 = vm.f(x1, 1)
+                                if x1 == NIL {
+                                    let x = vm.f(x, 1)
+                                    if x != NIL {
+                                        let x = vm.f(x, 1)
+                                        if x == NIL {
+                                            let t1 = {
+                                                let x = vm.f(str_eq(vm), 0)
+                                                loop {
+                                                    if x != NIL {
+                                                        let t = vm.f(x, 1)
+                                                        break t
+                                                    }
+                                                    fail raise(vm.tuple2(Assert_failure, lit(21730, "(\"index.ml\", 304, 54)"), sp))
+                                                }
+                                            }
+                                            vm.set(str_eq(vm), 0, t1)
+                                            return
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// find_eq_str : unit -> (Expr.expr * string) list
+pub fn Index.find_eq_str(vm: VM) -> V {
+    vm.f(eq_str(vm), 0)
+}
+
+// find_str_eq : unit -> (Expr.expr * string) list
+pub fn Index.find_str_eq(vm: VM) -> V {
+    vm.f(str_eq(vm), 0)
+}
+
+// ====
+// add : HE.key -> int -> unit
+@overflow(wrap) pub fn Index.add(e: V, g: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    let _ = vm.apply3(vm.f(HE(vm), 4), allforms(vm), e, V.int(g), sp + 1)?
+    add_eq(e, vm, sp + 1)?
+    add_str(e, vm, sp + 1)
+    vm.incr(cur_num_forms(vm), 1)
+    if vm.f(cur_num_forms(vm), 0).i() > vm.f(Globals.top_num_forms(vm), 0).i() { vm.set(Globals.top_num_forms(vm), 0, V.int(vm.f(cur_num_forms(vm), 0).i())) }
+    negpos(fun(21706, "Index.add_element"), e, vm, sp + 1)?
+    try {
+        vm.seti(vm.apply2(vm.f(HE(vm), 7), proofs(vm), e, sp + 1)?, Index.present, V.int(1))
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {} else { fail raise(exn) }
+        }
+    }
+    vm.set(new_forms(vm), 0, vm.cons(e, vm.f(new_forms(vm), 0), sp + 1))
+}
+
+// remove : Expr.t -> unit
+@overflow(wrap) pub fn Index.remove(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.incr(cur_num_forms(vm), -1)
+    remove_trans(e, vm, sp + 1)?
+    remove_negtrans(e, vm, sp + 1)?
+    negpos(fun(21738, "Index.remove_element"), e, vm, sp + 1)?
+    remove_str(e, vm, sp + 1)?
+    remove_eq(e, vm, sp + 1)?
+    let _ = vm.apply2(vm.f(HE(vm), 5), allforms(vm), e, sp + 1)?
+    try {
+        vm.seti(vm.apply2(vm.f(HE(vm), 7), proofs(vm), e, sp + 1)?, Index.present, V.int(0))
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {} else { fail raise(exn) }
+        }
+    }
+}
+
+// ====
+pub fn Index.suspects_init(vm: VM, sp: u64) {
+    vm.set_global(204, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Index.suspects(vm: VM) -> V { vm.global(204) }
+
+@overflow(wrap) pub fn Index.add_proof_get_record(f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    try {
+        vm.apply2(vm.f(HE(vm), 7), proofs(vm), f, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {
+                let r = vm.tuple2(vm.apply2(vm.f(HE(vm), 12), allforms(vm), f, sp + 1)?, NIL, sp + 1).keep(vm, sp + 1)
+                let _ = vm.apply3(vm.f(HE(vm), 4), proofs(vm), f, r, sp + 2)?
+                r
+            } else { fail raise(exn) }
+        }
+    }
+}
+// add_proof : Mlproof.proof -> unit
+@overflow(wrap) pub fn Index.add_proof(p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.incr(Globals.stored_lemmas(vm), 1)
+    let recs = Array.of_list(List.map(fun(21742, "Index.add_proof_get_record"), vm.f(p, Mlproof.mlconc), vm, sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = vm.f(suspects(vm), 0).keep(vm, sp + 2)
+    vm.set(suspects(vm), 0, vm.cons(vm.cons(vm.tuple3(p, vm.new_ref(V.int(0), sp + 3), recs, sp + 3), NIL, sp + 3), t1, sp + 3))
+}
+
+// FIXME essayer:
+// changer la structure de donnees pour utiliser des refcounts
+pub fn Index.search_proof_do_form(f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    try {
+        let r = vm.apply2(vm.f(HE(vm), 7), proofs(vm), f, sp)?.keep(vm, sp)
+        if vm.f(r, Index.present).b() {
+            vm.set(suspects(vm), 0, vm.cons(vm.f(r, Index.formula_rec.proofs), vm.f(suspects(vm), 0), sp + 1))
+            vm.set(r, Index.formula_rec.proofs, NIL)
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {} else { fail raise(exn) }
+        }
+    }
+}
+pub fn Index.search_proof_loop_(vm: VM, sp: u64) -> V fails { Ex } {
+    loop () {
+        let x = vm.f(suspects(vm), 0)
+        if x == NIL { return NONE } else {
+            let x1 = vm.f(x, 0)
+            if x1 == NIL {
+                let t2 = vm.f(x, 1)
+                vm.set(suspects(vm), 0, t2)
+                continue()
+            } else {
+                let t2 = vm.f(x, 1).keep(vm, sp)
+                let lem = vm.f(x1, 0).keep(vm, sp + 1)
+                let p = vm.f(vm.f(x1, 0), 0).keep(vm, sp + 2)
+                let cur = vm.f(vm.f(x1, 0), 1).keep(vm, sp + 3)
+                let recs = vm.f(vm.f(x1, 0), 2).keep(vm, sp + 4)
+                let t1 = vm.f(x1, 1).keep(vm, sp + 5)
+                try {
+                    for i in vm.f(cur, 0).i()..=vm.size(recs) - 1 {
+                        if !vm.f(vm.at(recs, i)?, Index.present).b() {
+                            vm.set(suspects(vm), 0, vm.cons(t1, t2, sp + 6))
+                            let t3 = vm.cons(lem, vm.f(vm.at(recs, i)?, Index.formula_rec.proofs), sp + 6)
+                            vm.set(vm.at(recs, i)?, Index.formula_rec.proofs, t3)
+                            vm.seti(cur, 0, V.int(i63(i + 1)))
+                            fail raise(Stdlib.Exit)
+                        }
+                    }
+                    for i in 0..=i63(vm.f(cur, 0).i() - 1) {
+                        if !vm.f(vm.at(recs, i)?, Index.present).b() {
+                            vm.set(suspects(vm), 0, vm.cons(t1, t2, sp + 6))
+                            let t3 = vm.cons(lem, vm.f(vm.at(recs, i)?, Index.formula_rec.proofs), sp + 6)
+                            vm.set(vm.at(recs, i)?, Index.formula_rec.proofs, t3)
+                            vm.seti(cur, 0, V.int(i63(i + 1)))
+                            fail raise(Stdlib.Exit)
+                        }
+                    }
+                    return vm.some(p, sp + 6)
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if exn == Stdlib.Exit { continue() } else { fail raise(exn) }
+                    }
+                }
+            }
+        }
+    }
+}
+// search_proof : unit -> Mlproof.proof option
+pub fn Index.search_proof(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let fs = vm.f(new_forms(vm), 0)
+    vm.set(new_forms(vm), 0, NIL)
+    List.iter(fun(21746, "Index.search_proof_do_form"), fs, vm, sp)?
+    search_proof_loop_(vm, sp)?
+}
+
+// ====
+pub fn Index.defs_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(205, Hashtbl.create(NONE, tblsize, vm, sp)?)
+}
+@inline(always) pub fn Index.defs(vm: VM) -> V { vm.global(205) }
+
+// add_def : Expr.definition -> unit
+pub fn Index.add_def(d: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    match vm.con(d) {
+        Expr.DefReal => {
+            let s = vm.f(d, 1)
+            Hashtbl.add(defs(vm), s, d, vm, sp)?
+        }
+        Expr.DefPseudo => {
+            let s = vm.f(d, 1)
+            Hashtbl.add(defs(vm), s, d, vm, sp)?
+        }
+        _ => {
+            let s = vm.f(d, 1)
+            Hashtbl.add(defs(vm), s, d, vm, sp)?
+        } // Expr.DefRec
+    }
+}
+
+// has_def : string -> bool
+pub fn Index.has_def(s: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    Hashtbl.mem(defs(vm), s, vm, sp)?
+}
+
+// get_def : string -> Expr.definition * Expr.expr list * Expr.expr
+pub fn Index.get_def(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let d = Hashtbl.find(defs(vm), s, vm, sp)?
+    match vm.con(d) {
+        Expr.DefReal => {
+            let params = vm.f(d, 2)
+            let body = vm.f(d, 3)
+            vm.tuple3(d, params, body, sp)
+        }
+        Expr.DefPseudo => {
+            let params = vm.f(d, 2)
+            let body = vm.f(d, 3)
+            vm.tuple3(d, params, body, sp)
+        }
+        _ => {
+            let params = vm.f(d, 2)
+            let body = vm.f(d, 3)
+            vm.tuple3(d, params, body, sp)
+        } // Expr.DefRec
+    }
+}
+
+// ====
+pub fn Index.metas_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(206, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.metas(vm: VM) -> V { vm.global(206) }
+
+// add_meta : HE.key -> int -> unit
+pub fn Index.add_meta(e: V, i: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply3(vm.f(HE(vm), 4), metas(vm), e, V.int(i), sp)?
+}
+
+// remove_meta : HE.key -> unit
+pub fn Index.remove_meta(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply2(vm.f(HE(vm), 5), metas(vm), e, sp)?
+}
+
+// get_meta : HE.key -> int
+pub fn Index.get_meta(e: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.apply2(vm.f(HE(vm), 7), metas(vm), e, sp)?.i()
+}
+
+// ====
+pub fn Index.cur_num_init(vm: VM, sp: u64) {
+    vm.set_global(207, vm.new_ref(V.int(-1), sp))
+}
+@inline(always) pub fn Index.cur_num(vm: VM) -> V { vm.global(207) }
+
+pub fn Index.numforms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(208, vm.apply1(vm.f(HE(vm), 0), V.int(tblsize), sp)?)
+}
+@inline(always) pub fn Index.numforms(vm: VM) -> V { vm.global(208) }
+
+pub fn Index.formnums_init(vm: VM, sp: u64) {
+    vm.set_global(209, vm.new_ref(V.ATOM, sp))
+}
+@inline(always) pub fn Index.formnums(vm: VM) -> V { vm.global(209) }
+
+pub fn Index.dummy_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(210, Expr.evar(lit(21750, " *** Index.dummy *** "), vm, sp)?)
+}
+@inline(always) pub fn Index.dummy(vm: VM) -> V { vm.global(210) }
+
+// ext_set : Expr.expr array ref -> int -> Expr.expr -> unit
+@overflow(wrap) pub fn Index.ext_set(tbl: V, i: i64, x: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, tbl)
+    vm.root(sp + 1, x)
+    while i >= vm.size(vm.f(tbl, 0)) {
+        {
+            let len: i64 = vm.size(vm.f(tbl, 0))
+            let new_len: i64 = 2 * len + 1
+            let new_tbl = caml_array_make(new_len, dummy(vm), vm, sp + 2)?.keep(vm, sp + 2)
+            Array.blit(vm.f(tbl, 0), 0, new_tbl, 0, len, vm, sp + 3)?
+            vm.set(tbl, 0, new_tbl)
+        }
+    }
+    vm.set_at(vm.f(tbl, 0), i, x)?
+}
+
+pub fn Index.expr_print_var(b: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(v) == Expr.Evar {
+        let s = vm.f(v, 0).keep(vm, sp)
+        let _ = vm.apply1(Printf.eprintf(lit(21768, "(2(0, 0), \"%s\")"), vm, sp + 1)?, s, sp + 1)?
+        return
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(21774, "(\"index.ml\", 450, 11)"), sp))
+}
+@overflow(wrap) pub fn Index.expr_fun(x: V, o: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, x)
+    vm.root(sp + 1, o)
+    let _ = Printf.eprintf(lit(21792, "(12(32, 0), \" \")"), vm, sp + 2)?
+    expr(o, x, vm, sp + 2)?
+}
+// expr : 'a -> Expr.expr -> unit
+@overflow(wrap) pub fn Index.expr(o: V, ex: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, o)
+    vm.root(sp + 1, ex)
+    match vm.con(ex) {
+        Expr.Evar => {
+            let v = vm.f(ex, 0).keep(vm, sp + 2)
+            let _ = vm.apply1(Printf.eprintf(lit(21768, "(2(0, 0), \"%s\")"), vm, sp + 3)?, v, sp + 3)?
+        }
+        Expr.Emeta => {
+            let t = Namespace.meta_prefix(vm).keep(vm, sp + 2)
+            let _ = vm.apply1(Printf.eprintf(lit(21814, "(2(0, 12(35, 0)), \"%s#\")"), vm, sp + 3)?, t, sp + 3)?
+        }
+        Expr.Eapp => {
+            let s = vm.f(ex, 0).keep(vm, sp + 2)
+            let es = vm.f(ex, 1).keep(vm, sp + 3)
+            let _ = vm.apply1(Printf.eprintf(lit(21830, "(12(40, 2(0, 0)), \"(%s\")"), vm, sp + 4)?, s, sp + 4)?
+            List.iter(vm.closure(93185, "expr_fun", [o], sp + 4), es, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 4)?
+        }
+        Expr.Enot => {
+            let e = vm.f(ex, 0).keep(vm, sp + 2)
+            let _ = Printf.eprintf(lit(21862, "(11(\"(-. \", 0), \"(-. \")"), vm, sp + 3)?
+            expr(o, e, vm, sp + 3)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 3)?
+        }
+        Expr.Eand => {
+            let e1 = vm.f(ex, 0).keep(vm, sp + 2)
+            let e2 = vm.f(ex, 1).keep(vm, sp + 3)
+            let _ = Printf.eprintf(lit(21878, "(11(\"(/\\\\ \", 0), \"(/\\\\ \")"), vm, sp + 4)?
+            expr(o, e1, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21792, "(12(32, 0), \" \")"), vm, sp + 4)?
+            expr(o, e2, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 4)?
+        }
+        Expr.Eor => {
+            let e1 = vm.f(ex, 0).keep(vm, sp + 2)
+            let e2 = vm.f(ex, 1).keep(vm, sp + 3)
+            let _ = Printf.eprintf(lit(21894, "(11(\"(\\\\/ \", 0), \"(\\\\/ \")"), vm, sp + 4)?
+            expr(o, e1, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21792, "(12(32, 0), \" \")"), vm, sp + 4)?
+            expr(o, e2, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 4)?
+        }
+        Expr.Eimply => {
+            let e1 = vm.f(ex, 0).keep(vm, sp + 2)
+            let e2 = vm.f(ex, 1).keep(vm, sp + 3)
+            let _ = Printf.eprintf(lit(21910, "(11(\"(=> \", 0), \"(=> \")"), vm, sp + 4)?
+            expr(o, e1, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21792, "(12(32, 0), \" \")"), vm, sp + 4)?
+            expr(o, e2, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 4)?
+        }
+        Expr.Eequiv => {
+            let e1 = vm.f(ex, 0).keep(vm, sp + 2)
+            let e2 = vm.f(ex, 1).keep(vm, sp + 3)
+            let _ = Printf.eprintf(lit(21926, "(11(\"(<=> \", 0), \"(<=> \")"), vm, sp + 4)?
+            expr(o, e1, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21792, "(12(32, 0), \" \")"), vm, sp + 4)?
+            expr(o, e2, vm, sp + 4)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 4)?
+        }
+        Expr.Etrue => { let _ = Printf.eprintf(lit(21942, "(11(\"(True)\", 0), \"(True)\")"), vm, sp + 2)? }
+        Expr.Efalse => { let _ = Printf.eprintf(lit(21958, "(11(\"(False)\", 0), \"(False)\")"), vm, sp + 2)? }
+        Expr.Eall => {
+            let v = vm.f(ex, 0).keep(vm, sp + 2)
+            let t = vm.f(ex, 1)
+            let e = vm.f(ex, 2).keep(vm, sp + 3)
+            if vm.apply2(op_eq_eq_eq(vm), t, Namespace.univ_name(vm), sp + 4)?.b() {
+                let _ = vm.apply2(Printf.eprintf(lit(21994, "(11(\"(A. ((\", 15(11(\") \", 0))), \"(A. ((%a) \")"), vm, sp + 4)?, fun(22000, "Index.expr_print_var"), v, sp + 4)?
+                expr(o, e, vm, sp + 4)?
+                let _ = Printf.eprintf(lit(22014, "(11(\"))\", 0), \"))\")"), vm, sp + 4)?
+                return
+            }
+            let v = vm.f(ex, 0).keep(vm, sp + 4)
+            let t = vm.f(ex, 1).keep(vm, sp + 5)
+            let e = vm.f(ex, 2).keep(vm, sp + 6)
+            let _ = vm.apply3(Printf.eprintf(lit(22062, "(11(\"(A. ((\", 15(11(\" \\\"\", 2(0, 11(\"\\\") \", 0))))), \"(A. (..."), vm, sp + 7)?, fun(22000, "Index.expr_print_var"), v, t, sp + 7)?
+            expr(o, e, vm, sp + 7)?
+            let _ = Printf.eprintf(lit(22014, "(11(\"))\", 0), \"))\")"), vm, sp + 7)?
+        }
+        Expr.Eex => {
+            let v = vm.f(ex, 0).keep(vm, sp + 2)
+            let t = vm.f(ex, 1)
+            let e = vm.f(ex, 2).keep(vm, sp + 3)
+            if vm.apply2(op_eq_eq_eq(vm), t, Namespace.univ_name(vm), sp + 4)?.b() {
+                let _ = vm.apply2(Printf.eprintf(lit(22084, "(11(\"(E. ((\", 15(11(\") \", 0))), \"(E. ((%a) \")"), vm, sp + 4)?, fun(22000, "Index.expr_print_var"), v, sp + 4)?
+                expr(o, e, vm, sp + 4)?
+                let _ = Printf.eprintf(lit(22014, "(11(\"))\", 0), \"))\")"), vm, sp + 4)?
+                return
+            }
+            let v = vm.f(ex, 0).keep(vm, sp + 4)
+            let t = vm.f(ex, 1).keep(vm, sp + 5)
+            let e = vm.f(ex, 2).keep(vm, sp + 6)
+            let _ = vm.apply3(Printf.eprintf(lit(22102, "(11(\"(E. ((\", 15(11(\" \\\"\", 2(0, 11(\"\\\") \", 0))))), \"(E. (..."), vm, sp + 7)?, fun(22000, "Index.expr_print_var"), v, t, sp + 7)?
+            expr(o, e, vm, sp + 7)?
+            let _ = Printf.eprintf(lit(22014, "(11(\"))\", 0), \"))\")"), vm, sp + 7)?
+        }
+        Expr.Etau => {
+            let v = vm.f(ex, 0).keep(vm, sp + 2)
+            let t = vm.f(ex, 1)
+            let e = vm.f(ex, 2).keep(vm, sp + 3)
+            if vm.apply2(op_eq_eq_eq(vm), t, Namespace.univ_name(vm), sp + 4)?.b() {
+                let _ = vm.apply2(Printf.eprintf(lit(22124, "(11(\"(t. ((\", 15(11(\") \", 0))), \"(t. ((%a) \")"), vm, sp + 4)?, fun(22000, "Index.expr_print_var"), v, sp + 4)?
+                expr(o, e, vm, sp + 4)?
+                let _ = Printf.eprintf(lit(22014, "(11(\"))\", 0), \"))\")"), vm, sp + 4)?
+                return
+            }
+            let v = vm.f(ex, 0).keep(vm, sp + 4)
+            let t = vm.f(ex, 1).keep(vm, sp + 5)
+            let e = vm.f(ex, 2).keep(vm, sp + 6)
+            let _ = vm.apply3(Printf.eprintf(lit(22142, "(11(\"(t. ((\", 15(11(\" \\\"\", 2(0, 11(\"\\\") \", 0))))), \"(t. (..."), vm, sp + 7)?, fun(22000, "Index.expr_print_var"), v, t, sp + 7)?
+            expr(o, e, vm, sp + 7)?
+            let _ = Printf.eprintf(lit(22014, "(11(\"))\", 0), \"))\")"), vm, sp + 7)?
+        }
+        _ => {
+            let v = vm.f(ex, 0).keep(vm, sp + 2)
+            let t = vm.f(ex, 1)
+            let e = vm.f(ex, 2).keep(vm, sp + 3)
+            if vm.apply2(op_eq_eq_eq(vm), t, Namespace.univ_name(vm), sp + 4)?.b() {
+                let _ = vm.apply2(Printf.eprintf(lit(22162, "(11(\"((\", 15(11(\") \", 0))), \"((%a) \")"), vm, sp + 4)?, fun(22000, "Index.expr_print_var"), v, sp + 4)?
+                expr(o, e, vm, sp + 4)?
+                let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 4)?
+                return
+            }
+            let v = vm.f(ex, 0).keep(vm, sp + 4)
+            let t = vm.f(ex, 1).keep(vm, sp + 5)
+            let e = vm.f(ex, 2).keep(vm, sp + 6)
+            let _ = vm.apply3(Printf.eprintf(lit(22180, "(11(\"((\", 15(11(\" \\\"\", 2(0, 11(\"\\\") \", 0))))), \"((%a \\\"%s..."), vm, sp + 7)?, fun(22000, "Index.expr_print_var"), v, t, sp + 7)?
+            expr(o, e, vm, sp + 7)?
+            let _ = Printf.eprintf(lit(21846, "(12(41, 0), \")\")"), vm, sp + 7)?
+        } // Expr.Elam
+    }
+}
+
+// dprint_expr : Expr.expr -> unit
+pub fn Index.dprint_expr(e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    expr(V.int(0), e, vm, sp)?
+}
+
+// get_number : HE.key -> int
+@overflow(wrap) pub fn Index.get_number(e: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    try {
+        vm.apply2(vm.f(HE(vm), 7), numforms(vm), e, sp + 1)?.i()
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {
+                vm.incr(cur_num(vm), 1)
+                let _ = vm.apply3(vm.f(HE(vm), 4), numforms(vm), e, vm.f(cur_num(vm), 0), sp + 1)?
+                ext_set(formnums(vm), vm.f(cur_num(vm), 0).i(), e, vm, sp + 1)?
+                if vm.f(Globals.debug_flag(vm), 0).b() {
+                    {
+                        let t = vm.f(cur_num(vm), 0).keep(vm, sp + 1)
+                        let _ = vm.apply1(Printf.eprintf(lit(22210, "(4(6, 0, 0, 11(\" --> \", 0)), \"%x --> \")"), vm, sp + 2)?, t, sp + 2)?
+                    }
+                    dprint_expr(e, vm, sp + 1)?
+                    let _ = Printf.eprintf(lit(22226, "(12(10, 0), \"\\n\")"), vm, sp + 1)?
+                }
+                vm.f(cur_num(vm), 0).i()
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// get_formula : int -> Expr.expr
+pub fn Index.get_formula(i: i64, vm: VM) -> V fails { Ex } {
+    if i < 0 || i >= vm.size(vm.f(formnums(vm), 0)) { fail raise(Not_found) }
+    if vm.at(vm.f(formnums(vm), 0), i)? == dummy(vm) { fail raise(Not_found) }
+    vm.at(vm.f(formnums(vm), 0), i)?
+}
+
+// make_tau_name : HE.key -> string
+@overflow(wrap) pub fn Index.make_tau_name(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    if vm.con(p) == Expr.Etau {
+        let x = vm.f(p, 0).keep(vm, sp + 1)
+        if vm.con(x) == Expr.Evar {
+            let v = vm.f(x, 0)
+            if Misc.is_prefix(lit(22232, "zenon_"), v, vm, sp + 2)? {
+                let t = Misc.base26(get_number(p, vm, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+                let t1 = Namespace.tau_prefix(vm).keep(vm, sp + 3)
+                return vm.apply2(Printf.sprintf(lit(22252, "(2(0, 12(95, 2(0, 0))), \"%s_%s\")"), vm, sp + 4)?, t1, t, sp + 4)?
+            }
+            let v = vm.f(x, 0).keep(vm, sp + 2)
+            let t = Misc.base26(get_number(p, vm, sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+            let t1 = Namespace.tau_prefix(vm).keep(vm, sp + 4)
+            return vm.apply3(Printf.sprintf(lit(22268, "(2(0, 2(0, 12(95, 2(0, 0)))), \"%s%s_%s\")"), vm, sp + 5)?, t1, v, t, sp + 5)?
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(22274, "(\"index.ml\", 516, 9)"), sp + 1))
+}
+
+// What runs when the program starts, in order.
+pub fn Index.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Index.op_eq_eq_eq_init(vm)
+    Index.HE_init(vm, sp)
+    Index.allforms_init(vm, sp)?
+    Index.posforms_init(vm, sp)?
+    Index.negforms_init(vm, sp)?
+    Index.proofs_init(vm, sp)?
+    Index.new_forms_init(vm, sp)
+    Index.No_head_init(vm)
+    Index.cur_num_forms_init(vm, sp)
+    Index.pos_trans_left_init(vm, sp)?
+    Index.pos_trans_right_init(vm, sp)?
+    Index.neg_trans_left_init(vm, sp)?
+    Index.neg_trans_right_init(vm, sp)?
+    Index.all_neg_trans_left_init(vm, sp)?
+    Index.all_neg_trans_right_init(vm, sp)?
+    Index.eq_lr_init(vm, sp)?
+    Index.eq_rl_init(vm, sp)?
+    Index.neq_lr_init(vm, sp)?
+    Index.neq_rl_init(vm, sp)?
+    Index.meta_set_init(vm, sp)?
+    Index.eq_str_init(vm, sp)
+    Index.str_eq_init(vm, sp)
+    Index.suspects_init(vm, sp)
+    Index.defs_init(vm, sp)?
+    Index.metas_init(vm, sp)?
+    Index.cur_num_init(vm, sp)
+    Index.numforms_init(vm, sp)?
+    Index.formnums_init(vm, sp)
+    Index.dummy_init(vm, sp)?
+}

@@ -19,43 +19,60 @@ pub struct VM {
 }
 
 // The first words of the memory.
-/// The gap that is filled at the moment.
+/// The gap that is filled at the moment: its next free word, and where to stop.
 pub const G_CUR: u64 = 1
 pub const G_END: u64 = 2
-/// Color bits of new and of live blocks.
-pub const G_COLOR: u64 = 3
+/// Where the program was in the gap when the words were counted last, and the end of the gap.
+pub const G_START: u64 = 3
+pub const G_GAP_END: u64 = 4
+/// Words left until the next collection, and how many there are after one.
+pub const G_LEFT: u64 = 5
+pub const G_NURSERY: u64 = 6
+/// Color bits of old blocks.
+pub const G_COLOR: u64 = 7
 /// Lines of the current memory block that were not looked at yet.
-pub const G_LINE: u64 = 4
-pub const G_LINE_END: u64 = 5
-/// A free memory block for things that are longer than a line.
-pub const G_BIG: u64 = 6
-pub const G_BIG_END: u64 = 7
+pub const G_LINE: u64 = 8
+pub const G_LINE_END: u64 = 9
+/// A memory block for things that are longer than a line.
+pub const G_BIG: u64 = 10
+pub const G_BIG_END: u64 = 11
 /// The first memory block that was never used.
-pub const G_TOP: u64 = 8
+pub const G_TOP: u64 = 12
 /// Which entries of `part` and `free` are not taken yet.
-pub const G_PART_AT: u64 = 9
-pub const G_PART_END: u64 = 10
-pub const G_FREE_AT: u64 = 11
-pub const G_FREE_END: u64 = 12
-/// Lines handed out since the last collection, and how many may be before the next one.
-pub const G_SPENT: u64 = 13
-pub const G_BUDGET: u64 = 14
-/// Number of collections.
-pub const G_ROUNDS: u64 = 15
+pub const G_PART_AT: u64 = 13
+pub const G_PART_END: u64 = 14
+pub const G_FREE_AT: u64 = 15
+pub const G_FREE_END: u64 = 16
+/// Entries of the logs.
+pub const G_LOG: u64 = 17
+pub const G_WEAK_LOG: u64 = 18
+/// Number of collections, and of those that look at everything.
+pub const G_ROUNDS: u64 = 19
+pub const G_ROUNDS_ALL: u64 = 20
 /// Where to look for free memory blocks for the next large object.
-pub const G_LARGE_AT: u64 = 16
-/// Lines with live objects at the last collection.
-pub const G_ALIVE: u64 = 17
+pub const G_LARGE_AT: u64 = 21
+/// Lines with old objects.
+pub const G_ALIVE: u64 = 22
+/// Set if the next collection has to look at everything, how many old lines ask for it, and how many do so at least.
+pub const G_WANT_ALL: u64 = 23
+pub const G_NEXT_ALL: u64 = 24
+pub const G_FIRST_ALL: u64 = 25
+/// Words of longer objects since the last collection.
+pub const G_DIRECT: u64 = 26
 /// Collect at every so many allocations, to find references that the collector does not see. 0: only when it is time.
-pub const G_STRESS: u64 = 18
-pub const G_COUNT: u64 = 19
+pub const G_STRESS: u64 = 27
+pub const G_COUNT: u64 = 28
 /// The next number for an object or an exception (`caml_fresh_oo_id`).
-pub const G_OO_ID: u64 = 20
-pub const G_TRACE: u64 = 21
-pub const G_CHANNEL_ID: u64 = 22
-/// How often a collection starts at the earliest, in lines.
-pub const G_MINIMUM: u64 = 23
-pub const G_EXITING: u64 = 24
+pub const G_OO_ID: u64 = 29
+pub const G_TRACE: u64 = 30
+pub const G_CHANNEL_ID: u64 = 31
+/// Lists of the collector, see `weak.blood`.
+pub const G_EPHEMERONS: u64 = 32
+/// The newest one at the last collection.
+pub const G_OLD_EPHEMERON: u64 = 33
+pub const G_FINAL: u64 = 34
+/// Functions that wait to run, 0 if there are none.
+pub const G_PENDING: u64 = 35
 /// Values of the runtime itself that the collector looks at.
 pub const G_ROOTS: u64 = 64
 pub const G_CHANNELS: u64 = 64
@@ -145,12 +162,16 @@ pub const FALSE: V = V { v: 1 }
 @inline(always) pub fn VM.tag(vm: VM, x: V) -> u64 { vm.header(x) & 255 }
 @inline(always) pub fn VM.words(vm: VM, x: V) -> u64 { vm.header(x) >> 10 }
 @inline(always) @overflow(wrap) pub fn VM.f(vm: VM, x: V, i: u64) -> V { V { v: vm.ld((x.v >> 1) + i) } }
-@inline(always) @overflow(wrap) pub fn VM.set(vm: VM, x: V, i: u64, v: V) { vm.st((x.v >> 1) + i, v.v) }
+@inline(always) @overflow(wrap) pub fn VM.set(vm: VM, x: V, i: u64, v: V) {
+    let p = x.v >> 1
+    vm.st(p + i, v.v)
+    if (v.v & 1) == 0 && (vm.ld(p - 1) & COLOR) != 0 { vm.remember(p + i, v) }
+}
 /// The same for numbers.
 @inline(always) @overflow(wrap) pub fn VM.seti(vm: VM, x: V, i: u64, v: V) { vm.st((x.v >> 1) + i, v.v) }
 @inline(always) @overflow(wrap) pub fn VM.incr(vm: VM, x: V, d: i64) { let p = x.v >> 1; vm.st(p, vm.ld(p) + (d * 2).to_u64()) }
-@inline(always) @overflow(wrap) pub fn VM.exchange(vm: VM, x: V, i: i64, v: V) -> V { let p = (x.v >> 1) + i.to_u64(); let old = vm.ld(p); vm.st(p, v.v); V { v: old } }
-@inline(always) @overflow(wrap) pub fn VM.cas(vm: VM, x: V, i: i64, old: V, new: V) -> bool { let p = (x.v >> 1) + i.to_u64(); if vm.ld(p) == old.v { vm.st(p, new.v); true } else { false } }
+@inline(always) @overflow(wrap) pub fn VM.exchange(vm: VM, x: V, i: i64, v: V) -> V { let p = (x.v >> 1) + i.to_u64(); let old = vm.ld(p); vm.set(x, i.to_u64(), v); V { v: old } }
+@inline(always) @overflow(wrap) pub fn VM.cas(vm: VM, x: V, i: i64, old: V, new: V) -> bool { let p = (x.v >> 1) + i.to_u64(); if vm.ld(p) == old.v { vm.set(x, i.to_u64(), new); true } else { false } }
 @inline(always) @overflow(wrap) pub fn VM.fetch_add(vm: VM, x: V, i: i64, d: i64) -> i64 { let p = (x.v >> 1) + i.to_u64(); let old = vm.ld(p); vm.st(p, old + (d * 2).to_u64()); V { v: old }.i() }
 /// Number of a constructor: for a constant one the word itself, otherwise twice the tag.
 @inline(always) pub fn VM.con(vm: VM, x: V) -> u64 { if (x.v & 1) != 0 { x.v } else { (vm.header(x) & 255) * 2 } }
@@ -183,7 +204,7 @@ pub const FALSE: V = V { v: 1 }
     let e = p + n + 1
     if e > vm.ld(G_END) { return vm.alloc_slow(n, tag, sp) }
     vm.st(G_CUR, e)
-    vm.st(p, (n << 10) | vm.ld(G_COLOR) | tag)
+    vm.st(p, (n << 10) | tag)
     p + 1
 }
 // Blocks with given fields. `con` is twice the tag. If there is no room, the fields have to be seen by the collector.
@@ -191,7 +212,7 @@ pub const FALSE: V = V { v: 1 }
     let p = vm.ld(G_CUR)
     if p + 2 > vm.ld(G_END) { return vm.slow1(con, a, sp) }
     vm.st(G_CUR, p + 2)
-    vm.st(p, (1 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p, (1 << 10) | (con >> 1))
     vm.st(p + 1, a.v)
     V.block(p + 1)
 }
@@ -200,7 +221,7 @@ pub const FALSE: V = V { v: 1 }
     let p = vm.ld(G_CUR)
     if p + 3 > vm.ld(G_END) { return vm.slow2(con, a, b, sp) }
     vm.st(G_CUR, p + 3)
-    vm.st(p, (2 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p, (2 << 10) | (con >> 1))
     vm.st(p + 1, a.v)
     vm.st(p + 2, b.v)
     V.block(p + 1)
@@ -210,7 +231,7 @@ pub const FALSE: V = V { v: 1 }
     let p = vm.ld(G_CUR)
     if p + 4 > vm.ld(G_END) { return vm.new(con, [a, b, c], sp) }
     vm.st(G_CUR, p + 4)
-    vm.st(p, (3 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p, (3 << 10) | (con >> 1))
     vm.st(p + 1, a.v)
     vm.st(p + 2, b.v)
     vm.st(p + 3, c.v)
@@ -220,7 +241,7 @@ pub const FALSE: V = V { v: 1 }
     let p = vm.ld(G_CUR)
     if p + 5 > vm.ld(G_END) { return vm.new(con, [a, b, c, d], sp) }
     vm.st(G_CUR, p + 5)
-    vm.st(p, (4 << 10) | vm.ld(G_COLOR) | (con >> 1))
+    vm.st(p, (4 << 10) | (con >> 1))
     vm.st(p + 1, a.v)
     vm.st(p + 2, b.v)
     vm.st(p + 3, c.v)
@@ -240,7 +261,7 @@ pub const FALSE: V = V { v: 1 }
         p = vm.alloc_slow(n, con >> 1, sp + n)
     } else {
         vm.st(G_CUR, p + n + 1)
-        vm.st(p, (n << 10) | vm.ld(G_COLOR) | (con >> 1))
+        vm.st(p, (n << 10) | (con >> 1))
         p += 1
     }
     let i: u64 = 0
@@ -277,7 +298,7 @@ pub const FALSE: V = V { v: 1 }
         p = vm.alloc_slow(n + 1, TAG_CLOSURE, sp + n)
     } else {
         vm.st(G_CUR, p + n + 2)
-        vm.st(p, ((n + 1) << 10) | vm.ld(G_COLOR) | TAG_CLOSURE)
+        vm.st(p, ((n + 1) << 10) | TAG_CLOSURE)
         p += 1
     }
     vm.st(p, (code << 1) | 1)
