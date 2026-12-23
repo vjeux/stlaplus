@@ -272,7 +272,9 @@ std::string Unit::where(SourceLocation L, uint32_t *offset) {
   if (auto FE = SM.getFileEntryRefForID(SM.getFileID(L))) if (!FE->getFileEntry().tryGetRealPathName().empty()) n = FE->getFileEntry().tryGetRealPathName().str();
   if (!root.empty() && n.compare(0, root.size(), root) == 0) return n.substr(root.size());
   for (auto &d : dirs) if (n.compare(0, d.first.size(), d.first) == 0) return d.second + n.substr(d.first.size());
-  return n;
+  // Headers of the system.
+  size_t at = n.rfind("/include/");
+  return "sys/" + (at == std::string::npos ? n.substr(n.rfind('/') + 1) : n.substr(at + 9));
 }
 
 std::string Unit::mangled(GlobalDecl GD) {

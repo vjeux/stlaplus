@@ -1,0 +1,64 @@
+#pragma once
+#include <iterator>
+#include <new>
+#include <vector>
+namespace std {
+/// Pieces of 512 bytes, so that references stay valid when it grows at the ends.
+template <class T> class deque {
+  static constexpr size_t per = sizeof(T) < 512 ? 512 / sizeof(T) : 1;
+  vector<T *> m_map;
+  size_t m_first = 0, m_size = 0;    // place of the first element, counted from the start of the first piece
+  T *at_(size_t i) const { i += m_first; return m_map[i / per] + i % per; }
+public:
+  template <bool Const> class iter {
+  public:
+    const deque *m_d;
+    size_t m_i;
+    using value_type = T;
+    using reference = conditional_t<Const, const T &, T &>;
+    using pointer = conditional_t<Const, const T *, T *>;
+    using difference_type = ptrdiff_t;
+    using iterator_category = random_access_iterator_tag;
+    iter(const deque *d, size_t i) : m_d(d), m_i(i) {}
+    reference operator*() const { return *m_d->at_(m_i); }
+    pointer operator->() const { return m_d->at_(m_i); }
+    iter &operator++() { ++m_i; return *this; }
+    iter &operator--() { --m_i; return *this; }
+    iter operator+(ptrdiff_t n) const { return iter(m_d, m_i + n); }
+    ptrdiff_t operator-(const iter &o) const { return m_i - o.m_i; }
+    bool operator==(const iter &o) const { return m_i == o.m_i; }
+    bool operator!=(const iter &o) const { return m_i != o.m_i; }
+  };
+  using value_type = T;
+  using size_type = size_t;
+  using reference = T &;
+  using const_reference = const T &;
+  using iterator = iter<false>;
+  using const_iterator = iter<true>;
+  deque() {}
+  deque(const deque &o) { for (const T &x : o) push_back(x); }
+  deque(deque &&o) noexcept : m_map(std::move(o.m_map)), m_first(o.m_first), m_size(o.m_size) { o.m_first = o.m_size = 0; }
+  ~deque() { clear(); }
+  deque &operator=(deque &&o) noexcept { if (this != &o) { clear(); m_map = std::move(o.m_map); m_first = o.m_first; m_size = o.m_size; o.m_first = o.m_size = 0; } return *this; }
+  deque &operator=(const deque &o) { if (this != &o) { clear(); for (const T &x : o) push_back(x); } return *this; }
+  iterator begin() { return iterator(this, 0); }
+  iterator end() { return iterator(this, m_size); }
+  const_iterator begin() const { return const_iterator(this, 0); }
+  const_iterator end() const { return const_iterator(this, m_size); }
+  size_t size() const { return m_size; }
+  bool empty() const { return m_size == 0; }
+  T &operator[](size_t i) { return *at_(i); }
+  const T &operator[](size_t i) const { return *at_(i); }
+  T &front() { return *at_(0); }
+  const T &front() const { return *at_(0); }
+  T &back() { return *at_(m_size - 1); }
+  const T &back() const { return *at_(m_size - 1); }
+  template <class... A> T &emplace_back(A &&...a) { if (m_first + m_size == m_map.size() * per) m_map.push_back(static_cast<T *>(::operator new(per * sizeof(T)))); T *p = at_(m_size); ::new (static_cast<void *>(p)) T(std::forward<A>(a)...); ++m_size; return *p; }
+  void push_back(const T &v) { emplace_back(v); }
+  void push_back(T &&v) { emplace_back(std::move(v)); }
+  void push_front(const T &v) { if (m_first == 0) { m_map.insert(m_map.begin(), static_cast<T *>(::operator new(per * sizeof(T)))); m_first = per; } --m_first; ++m_size; ::new (static_cast<void *>(at_(0))) T(v); }
+  void pop_front() { at_(0)->~T(); ++m_first; --m_size; if (m_first == per) { ::operator delete(m_map[0]); m_map.erase(m_map.begin()); m_first = 0; } }
+  void pop_back() { at_(m_size - 1)->~T(); --m_size; }
+  void clear() { while (m_size) pop_back(); for (T *p : m_map) ::operator delete(p); m_map.clear(); m_first = 0; }
+};
+} // namespace std

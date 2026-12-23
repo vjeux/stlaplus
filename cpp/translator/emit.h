@@ -211,7 +211,7 @@ public:
   // ---- values
   Val atom(const std::string &s, const std::string &ty) { Val v; v.s = s; v.ty = ty; return v; }
   Val number(const llvm::APSInt &v, QualType T);
-  Val number(uint64_t v) { Val r = atom(std::to_string(v), "u64"); r.lit = true; return r; }
+  Val number(uint64_t v) { Val r = atom(std::to_string(v), "u64"); r.lit = true; r.n = v; return r; }
   std::string typed(const Val &v);
   Val add(Val a, Val b);
   Val add(Val a, uint64_t k) { return k ? add(std::move(a), number(k)) : a; }

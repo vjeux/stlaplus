@@ -182,7 +182,20 @@ Val Body::rv(const Expr *E) {
       return loadAt(atom(t, "u64"), T);
     }
     case Stmt::LambdaExprClass: return atom(tmp(E), "u64");
-    case Stmt::CXXStdInitializerListExprClass: return atom(tmp(E), "u64");
+    case Stmt::CXXStdInitializerListExprClass: {
+      if (u.isMem(T)) return atom(tmp(E), "u64");
+      // The elements lie in memory, their address and number are the value.
+      auto *S = cast<CXXStdInitializerListExpr>(E)->getSubExpr();
+      Val v = lv(S).a;
+      std::string s = u.anyClass(T->getAsRecordDecl()) + " { ";
+      unsigned i = 0;
+      for (auto *F : T->getAsRecordDecl()->getDefinition()->fields()) { s += (i ? ", " : "") + u.ident(F->getNameAsString()) + ": " + (i == 0 ? v.s : std::to_string(C.getAsConstantArrayType(S->getType())->getSize().getZExtValue())); i++; }
+      v.s = s + " }";
+      v.ty = u.bty(T);
+      v.p = P_ATOM;
+      v.lit = false;
+      return v;
+    }
     case Stmt::CXXTypeidExprClass: { LV l = lv(E); return l.a; }
     default: break;
   }

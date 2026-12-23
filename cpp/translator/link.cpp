@@ -220,7 +220,7 @@ struct Linker {
   /// The runtime's function for a C function without a body here.
   const Runtime *external(int s, string &name) {
     if (funcOf.count(s)) return nullptr;
-    name = "c." + syms[s].key;
+    name = "c." + (syms[s].key.compare(0, 10, "__builtin_") == 0 ? syms[s].key.substr(10) : syms[s].key);
     auto it = runtime.find(name);
     return it == runtime.end() ? nullptr : &it->second;
   }

@@ -1,0 +1,90 @@
+#pragma once
+#include <iterator>
+#include <new>
+namespace std {
+struct stla_link { stla_link *next, *prev; };
+template <class T> struct stla_list_node : stla_link { union { T value; }; stla_list_node() {} ~stla_list_node() {} };
+template <class T> class list {
+  stla_link m_head;
+  size_t m_size;
+  using node = stla_list_node<T>;
+  void reset() { m_head.next = m_head.prev = &m_head; m_size = 0; }
+  template <class... A> stla_link *link(stla_link *at, A &&...a) { node *n = new node(); ::new (static_cast<void *>(&n->value)) T(std::forward<A>(a)...); n->next = at; n->prev = at->prev; at->prev->next = n; at->prev = n; ++m_size; return n; }
+  stla_link *unlink(stla_link *n) { stla_link *r = n->next; n->prev->next = r; r->prev = n->prev; static_cast<node *>(n)->value.~T(); delete static_cast<node *>(n); --m_size; return r; }
+  void take(list &o) { if (o.m_size == 0) { reset(); return; } m_head = o.m_head; m_head.next->prev = &m_head; m_head.prev->next = &m_head; m_size = o.m_size; o.reset(); }
+public:
+  template <bool Const> class iter {
+  public:
+    stla_link *m_n;
+    using value_type = T;
+    using reference = conditional_t<Const, const T &, T &>;
+    using pointer = conditional_t<Const, const T *, T *>;
+    using difference_type = ptrdiff_t;
+    using iterator_category = bidirectional_iterator_tag;
+    iter() : m_n(nullptr) {}
+    explicit iter(stla_link *n) : m_n(n) {}
+    iter(const iter<!Const> &o) requires Const : m_n(o.m_n) {}
+    reference operator*() const { return static_cast<node *>(m_n)->value; }
+    pointer operator->() const { return &static_cast<node *>(m_n)->value; }
+    iter &operator++() { m_n = m_n->next; return *this; }
+    iter operator++(int) { iter t = *this; m_n = m_n->next; return t; }
+    iter &operator--() { m_n = m_n->prev; return *this; }
+    iter operator--(int) { iter t = *this; m_n = m_n->prev; return t; }
+    template <bool C2> bool operator==(const iter<C2> &o) const { return m_n == o.m_n; }
+    template <bool C2> bool operator!=(const iter<C2> &o) const { return m_n != o.m_n; }
+  };
+  using value_type = T;
+  using size_type = size_t;
+  using iterator = iter<false>;
+  using const_iterator = iter<true>;
+  list() { reset(); }
+  list(const list &o) { reset(); for (const T &x : o) push_back(x); }
+  list(list &&o) noexcept { take(o); }
+  list(initializer_list<T> l) { reset(); for (const T &x : l) push_back(x); }
+  template <class I> list(I a, I b) { reset(); for (; a != b; ++a) push_back(*a); }
+  ~list() { clear(); }
+  list &operator=(const list &o) { if (this != &o) { clear(); for (const T &x : o) push_back(x); } return *this; }
+  list &operator=(list &&o) noexcept { if (this != &o) { clear(); take(o); } return *this; }
+  iterator begin() { return iterator(m_head.next); }
+  iterator end() { return iterator(&m_head); }
+  const_iterator begin() const { return const_iterator(m_head.next); }
+  const_iterator end() const { return const_iterator(const_cast<stla_link *>(&m_head)); }
+  size_t size() const { return m_size; }
+  bool empty() const { return m_size == 0; }
+  T &front() { return static_cast<node *>(m_head.next)->value; }
+  const T &front() const { return static_cast<node *>(m_head.next)->value; }
+  T &back() { return static_cast<node *>(m_head.prev)->value; }
+  const T &back() const { return static_cast<node *>(m_head.prev)->value; }
+  void push_back(const T &v) { link(&m_head, v); }
+  void push_back(T &&v) { link(&m_head, std::move(v)); }
+  void push_front(const T &v) { link(m_head.next, v); }
+  template <class... A> T &emplace_back(A &&...a) { link(&m_head, std::forward<A>(a)...); return back(); }
+  void pop_back() { unlink(m_head.prev); }
+  void pop_front() { unlink(m_head.next); }
+  iterator insert(const_iterator i, const T &v) { return iterator(link(i.m_n, v)); }
+  iterator erase(const_iterator i) { return iterator(unlink(i.m_n)); }
+  iterator erase(iterator i) { return iterator(unlink(i.m_n)); }
+  void remove(const T &v) { T t(v); for (stla_link *n = m_head.next; n != &m_head;) { if (static_cast<node *>(n)->value == t) n = unlink(n); else n = n->next; } }
+  void clear() { while (m_size) unlink(m_head.next); }
+  void resize(size_t n) { while (m_size > n) pop_back(); while (m_size < n) emplace_back(); }
+  /// Moves one element of another list in front of `at`.
+  void splice(const_iterator at, list &o, const_iterator i) { stla_link *n = i.m_n; n->prev->next = n->next; n->next->prev = n->prev; --o.m_size; n->next = at.m_n; n->prev = at.m_n->prev; at.m_n->prev->next = n; at.m_n->prev = n; ++m_size; }
+  template <class C> void merge(list &o, C less) { if (this == &o) return; iterator a = begin(), b = o.begin(); while (a != end() && b != o.end()) { if (less(*b, *a)) { iterator n = std::next(b); splice(a, o, b); b = n; } else ++a; } while (b != o.end()) { iterator n = std::next(b); splice(end(), o, b); b = n; } }
+  /// Merges runs of 1, 2, 4 ... elements.
+  template <class C> void sort(C less) {
+    if (m_size < 2) return;
+    list carry, runs[64];
+    int top = 0, k;
+    while (!empty()) {
+      carry.splice(carry.begin(), *this, begin());
+      for (k = 0; k != top && !runs[k].empty(); ++k) { runs[k].merge(carry, less); carry.swap(runs[k]); }
+      carry.swap(runs[k]);
+      if (k == top) ++top;
+    }
+    for (k = 1; k != top; ++k) runs[k].merge(runs[k - 1], less);
+    swap(runs[top - 1]);
+  }
+  void sort() { sort([](const T &a, const T &b) { return a < b; }); }
+  void swap(list &o) { list t(std::move(o)); o = std::move(*this); *this = std::move(t); }
+};
+} // namespace std

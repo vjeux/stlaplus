@@ -102,6 +102,7 @@ static int translate(const char *self, const std::vector<std::string> &a) {
     if (!(w >> k) || k[0] == '#') continue;
     std::getline(w >> std::ws, v);
     if (k == "file") files.push_back(v);
+    else if (k == "extra") files.push_back("/" + fs::canonical(here / v).string());
     else if (k == "files") { std::ifstream f(here / v); while (std::getline(f, v)) if (!v.empty() && v[0] != '#') files.push_back(v); }
     else if (k == "flag") flags.push_back(v);
     else if (k == "include") flags.push_back("-I" + (src / v).string());
@@ -118,15 +119,19 @@ static int translate(const char *self, const std::vector<std::string> &a) {
   while (next < files.size() || running) {
     if (next < files.size() && running < jobs) {
       std::string f = files[next++], u = f;
+      // Files of our own that belong to every program.
+      std::string dir;
+      if (f[0] == '/') { f = f.substr(1); u = "lib_" + fs::path(f).filename().string(); dir = fs::path(f).parent_path().string() + "/"; }
       for (char &c : u) if (c == '/') c = '_';
       u = (tmp / (u + ".unit")).string();
       units.push_back(u);
       std::vector<std::string> c = {self, "unit", "-o", u, "--root", src.string() + "/"};
       c.insert(c.end(), unit.begin(), unit.end());
+      if (!dir.empty()) { c.push_back("--dir"); c.push_back(dir + "=cxx/lib/"); last.insert(last.begin(), {"--source", "cxx/lib/=" + dir}); }
       for (const char *x : {"--", "-nostdinc++", "-Wno-everything"}) c.push_back(x);
       c.push_back("-fmacro-prefix-map=" + src.string() + "/=");
       c.insert(c.end(), flags.begin(), flags.end());
-      c.push_back((src / f).string());
+      c.push_back(dir.empty() ? (src / f).string() : f);
       std::vector<char *> v;
       for (auto &x : c) v.push_back(const_cast<char *>(x.c_str()));
       v.push_back(nullptr);
