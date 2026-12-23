@@ -72,15 +72,18 @@ axioms and theorems, `--threads` checks the functions for threads, `--options FR
   kept that it wrote for Isabelle: 1,059 different ones, from a single obligation to a whole module of 7 MB. Isabelle came to
   an end for 941 of them, most within the time that `tlapm` gives it and some with more. All 941 end in the same way here: 532
   are proved, 409 fail, with the same exit code. What is written is the same, apart from times and the order of the lines, for
-  938 to 940 of them, from run to run. In the others, a line that announces a proof comes or does not come. Several proofs run
-  at the same time, and whether such a line is still written when another proof fails is a matter of luck: with 12 at a time on
-  one machine, the original leaves it out in 76 of 600 runs of one of these theories, this program in 41 of 600. The remaining
-  118 were stopped in the original after a minute, so there is nothing to compare.
+  938 to 940 of them, from run to run. The others fail while several proofs run at the same time, and which lines are still
+  written then is a matter of luck, in the original too. Seven such theories ran 100 to 1,000 times in both programs, by turns,
+  with 2 or 8 threads. The lines that come in some runs only are the same in both, apart from a few that only the original
+  wrote, in one of 100 runs or fewer. They are not always equally frequent: one of them comes in 7 of 100 runs of the original
+  and in 41 of 100 here. With one thread, four of these theories were run, and both programs wrote the same every time. The
+  remaining 118 were stopped in the original after a minute, so there is nothing to compare.
 - **One thread and several.** The facts are identical with `-o threads=1` and with 8 threads, build after build. `--threads`
   runs 17 checks of locks, waiting, timeouts, interrupts, cancelled proofs and deep or endless recursion; the original prints
   the same.
-- **Memory.** `SML_STRESS=N` in the environment collects at every Nth occasion and overwrites what is free. The answers stay the
-  same, with one thread and with several.
+- **Memory.** `SML_STRESS=N` in the environment collects at every Nth occasion and overwrites what is free. In 551 runs of
+  theories that take less than 0.4 seconds, with random N and 1, 2 or 8 threads, a program with more checks (`CHECKS`) wrote
+  nothing that the original does not write, too. Another 61 runs were stopped after 150 seconds.
 
 ## Speed
 
