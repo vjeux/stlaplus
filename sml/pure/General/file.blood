@@ -1,0 +1,225 @@
+// Title:      Pure/General/file.ML
+//     Author:     Makarius
+//
+// File-system operations.
+namespace isabelle
+
+// signature FILE =
+// sig
+//   val standard_path: Path.T -> string
+//   val platform_path: Path.T -> string
+//   val bash_path: Path.T -> string
+//   val bash_paths: Path.T list -> string
+//   val bash_platform_path: Path.T -> string
+//   val symbolic_path: Path.T -> string
+//   val absolute_path: Path.T -> Path.T
+//   val full_path: Path.T -> Path.T -> Path.T
+//   val tmp_path: Path.T -> Path.T
+//   val exists: Path.T -> bool
+//   val rm: Path.T -> unit
+//   val is_dir: Path.T -> bool
+//   val is_file: Path.T -> bool
+//   val check_dir: Path.T -> Path.T
+//   val check_file: Path.T -> Path.T
+//   val fold_dir: (string -> 'a -> 'a) -> Path.T -> 'a -> 'a
+//   val read_dir: Path.T -> string list
+//   val read: Path.T -> string
+//   val read_lines: Path.T -> string list
+//   val write: Path.T -> string -> unit
+//   val append: Path.T -> string -> unit
+//   val write_list: Path.T -> string list -> unit
+//   val append_list: Path.T -> string list -> unit
+//   val eq: Path.T * Path.T -> bool
+// end;
+
+// system path representations
+pub const File.standard_path_c: u32 = 0x801006ff
+pub const File.standard_path_f: V = V { r: 7284 }
+/// Path.T -> string
+pub fn File.standard_path(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Path.implode_path(ap_1(vm.g(Path.expand), t, mut vm)?, mut vm)?
+}
+
+/// Path.T -> string
+pub fn File.platform_path(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(vm.g(ML_System.platform_path), Path.implode_path(ap_1(vm.g(Path.expand), t, mut vm)?, mut vm)?, mut vm)?
+}
+
+pub const Init.file_ML_o_c: u32 = 0x80100cbe
+pub fn Init.file_ML_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(vm.g(Bash.strings), ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+pub const File.bash_paths: u32 = 1367
+
+// symbolic path representation, e.g. "~~/src/Pure/ROOT.ML"
+pub const File.symbolic_path_fold_path_c: u32 = 0x80100700
+pub fn File.symbolic_path_fold_path(full_name: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(a, full_name, mut vm)
+    let t = Basics.try_(File.symbolic_path_o_f, a, mut vm)?
+    if t.ptr() {
+        let b = t.a(0, vm)
+        if str_eq(full_name, b, vm) {
+            leave(some(a, mut vm), sf, mut vm)
+        } else {
+            let t2 = Basics.try_(closure1(Library.unprefix_c1, hat(b, S_2F, mut vm)?, mut vm), full_name, mut vm)?
+            if t2.ptr() {
+                let name = t2.a(0, vm)
+                let t3 = hat(hat(a, S_2F, mut vm)?, name, mut vm)?
+                leave(some(t3, mut vm), sf, mut vm)
+            } else {
+                leave(NONE, sf, mut vm)
+            }
+        }
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub const File.symbolic_path_o_c: u32 = 0x80100701
+pub const File.symbolic_path_o_f: V = V { r: 7286 }
+pub fn File.symbolic_path_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Path.explode_path(t, mut vm)?
+    Path.implode_path(ap_1(vm.g(Path.expand), t2, mut vm)?, mut vm)?
+}
+
+/// Path.T -> string
+pub fn File.symbolic_path(path: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    let t = Library.space_explode(S_3A, Library.getenv(S_ISABELLE_DIRECTORIES, mut vm)?, mut vm)?
+    let directories = keep(List.revAppend(t, nil, mut vm), sf + 1, mut vm)
+    let full_name = Path.implode_path(ap_1(vm.g(Path.expand), path, mut vm)?, mut vm)?
+    let t2 = Library.get_first(closure1(File.symbolic_path_fold_path_c, full_name, mut vm), directories, mut vm)?
+    if t2.ptr() {
+        let name = t2.a(0, vm)
+        leave(name, sf, mut vm)
+    } else {
+        vm.sp = sf
+        Path.implode_path(path, mut vm)?
+    }
+}
+
+// full_path
+/// Path.T -> Path.T
+pub fn File.absolute_path(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Path.expand), t, mut vm)?
+    let sf = enter1(t2, mut vm)
+    if Path.is_absolute(t2, mut vm)? {
+        leave(t2, sf, mut vm)
+    } else {
+        let t3 = Path.explode_path(
+            ap_1(vm.g(ML_System.standard_path), Rts.PolyBasicIOGeneral(num(54), unit, unit, mut vm)?, mut vm)?,
+            mut vm
+        )?
+        vm.sp = sf
+        Path.append(t3, t2, mut vm)?
+    }
+}
+
+/// Path.T -> Path.T -> Path.T
+pub fn File.full_path_(dir: V, path: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(dir, path, mut vm)
+    let path_ = ap_1(vm.g(Path.expand), path, mut vm)?
+    let t = Path.append(dir, path_, mut vm)?
+    vm.sp = sf
+    File.absolute_path(t, mut vm)?
+}
+
+// tmp_path
+/// Path.T -> Path.T
+pub fn File.tmp_path(path: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    let t = keep(Path.variable_(S_ISABELLE_TMP, mut vm)?, sf + 1, mut vm)
+    let t2 = Path.base(path, mut vm)?
+    vm.sp = sf
+    Path.append(t, t2, mut vm)?
+}
+
+pub const Init.file_ML_o_2_c: u32 = 0x80100cbf
+pub fn Init.file_ML_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = File.platform_path(t2, mut vm)?
+    vm.sp = sf
+    ap_1(t, t3, mut vm)?
+}
+
+pub const File.exists: u32 = 1368
+
+// directory entries
+/// Path.T -> bool
+pub fn File.test_dir(path: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    leave(
+        Basics.the_default(
+            vfalse,
+            Basics.try_(OS.FileSys.isDir_f, File.platform_path(path, mut vm)?, mut vm)?,
+            mut vm
+        ).b(),
+        sf,
+        mut vm
+    )
+}
+
+/// Path.T -> bool
+pub fn File.is_dir(path: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    leave(ap_1(vm.g(File.exists), path, mut vm)?.b() && File.test_dir(path, mut vm)?, sf, mut vm)
+}
+
+/// Path.T -> bool
+pub fn File.is_file(path: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    leave(ap_1(vm.g(File.exists), path, mut vm)?.b() && !File.test_dir(path, mut vm)?, sf, mut vm)
+}
+
+pub const File.check_dir_c: u32 = 0x801006fd
+pub const File.check_dir_f: V = V { r: 7280 }
+/// Path.T -> Path.T
+pub fn File.check_dir(path: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    if File.is_dir(path, mut vm)? {
+        leave(path, sf, mut vm)
+    } else {
+        let t = hat(S_No_such_directory, Path.print(ap_1(vm.g(Path.expand), path, mut vm)?, mut vm)?, mut vm)?
+        vm.sp = sf
+        Exn.error(t, mut vm)?
+    }
+}
+
+pub const File.check_file_c: u32 = 0x801006fe
+pub const File.check_file_f: V = V { r: 7282 }
+/// Path.T -> Path.T
+pub fn File.check_file(path: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(path, mut vm)
+    if File.is_file(path, mut vm)? {
+        leave(path, sf, mut vm)
+    } else {
+        let t = hat(S_No_such_file, Path.print(ap_1(vm.g(Path.expand), path, mut vm)?, mut vm)?, mut vm)?
+        vm.sp = sf
+        Exn.error(t, mut vm)?
+    }
+}
+
+pub const File.read: u32 = 1369
+
+// directory content
+// read
+// write
+pub const File.write_list_fn_c: u32 = 0x80100702
+pub fn File.write_list_fn(ss: V, stream_: V, mut vm: VM) needs { Os } fails { Ex } {
+    File_Stream.outputs(stream_, ss, mut vm)?
+}
+
+/// Path.T -> string list -> unit
+pub fn File.write_list(path: V, ss: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = ap_1(File_Stream.open_output(closure1(File.write_list_fn_c, ss, mut vm), mut vm), path, mut vm)?
+}
+
+pub fn Init.file_ML_677(mut vm: VM) {
+    let t = closure1(List.map_c1, File.standard_path_f, mut vm)
+    vm.set_g(File.bash_paths, closure1(Init.file_ML_o_c, t, mut vm))
+    let t2 = closure1(Basics.can_c1, OS.FileSys.fileId_f, mut vm)
+    vm.set_g(File.exists, closure1(Init.file_ML_o_2_c, t2, mut vm))
+    vm.set_g(File.read, File_Stream.open_input(File_Stream.input_all_f, mut vm))
+}
+

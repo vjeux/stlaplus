@@ -1,0 +1,741 @@
+// Title:      Pure/ML/ml_context.ML
+//     Author:     Makarius
+//
+// ML context and antiquotations.
+namespace isabelle
+
+// signature ML_CONTEXT =
+// sig
+//   val check_antiquotation: Proof.context -> xstring * Position.T -> string
+//   val struct_name: Proof.context -> string
+//   val variant: string -> Proof.context -> string * Proof.context
+//   type decl = Proof.context -> ML_Lex.token list * ML_Lex.token list
+//   type decls = Proof.context -> (ML_Lex.token list * ML_Lex.token list) list
+//   type 'a antiquotation = Position.range -> 'a -> Proof.context -> decl * Proof.context
+//   val add_antiquotation: binding -> bool -> Token.src antiquotation -> theory -> theory
+//   val add_antiquotation_embedded: binding -> Input.source antiquotation -> theory -> theory
+//   val print_antiquotations: bool -> Proof.context -> unit
+//   val expand_antiquotes: ML_Lex.token Antiquote.antiquote list ->
+//     Proof.context -> decl * Proof.context
+//   val expand_antiquotes_list: ML_Lex.token Antiquote.antiquote list list ->
+//     Proof.context -> decls * Proof.context
+//   val read_antiquotes: Input.source -> Proof.context -> decl * Proof.context
+//   val eval: ML_Compiler.flags -> Position.T -> ML_Lex.token Antiquote.antiquote list -> unit
+//   val eval_file: ML_Compiler.flags -> Path.T -> unit
+//   val eval_source: ML_Compiler.flags -> Input.source -> unit
+//   val eval_in: Proof.context option -> ML_Compiler.flags -> Position.T ->
+//     ML_Lex.token Antiquote.antiquote list -> unit
+//   val eval_source_in: Proof.context option -> ML_Compiler.flags -> Input.source -> unit
+//   val exec: (unit -> unit) -> Context.generic -> Context.generic
+//   val expression: Position.T -> ML_Lex.token Antiquote.antiquote list ->
+//     Context.generic -> Context.generic
+// end
+
+// * ML antiquotations *
+// names for generated environment
+//   type T = string * Name.context;
+
+pub const ML_Context.Names.init_names: u32 = 2240
+
+pub const ML_Context.Names.init_c: u32 = 0x801012d9
+pub const ML_Context.Names.init_f: V = V { r: 10654 }
+/// 'a -> string * Name.context
+pub fn ML_Context.Names.init(x1: V, mut vm: VM) -> V {
+    tup2(S_Isabelle0, vm.g(ML_Context.Names.init_names), mut vm)
+}
+
+pub struct ML_Context.Names {}
+impl Proof_Data.ARG for ML_Context.Names {
+    fn base() -> u32 { 4742 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80101807, 1 => 0x80101864, 4 => 0x80200499, 5 => 0x80101830, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 12004, 1 => 12258, 4 => 12086, 5 => 12172, _ => 0 } } }
+    fn init(a: V, mut vm: VM) -> V fails { Ex } {
+        tup2(S_Isabelle0, vm.g(ML_Context.Names.init_names), mut vm)
+    }
+    fn init_direct() -> bool { true }
+    fn init_v(mut vm: VM) -> V {
+        ML_Context.Names.init_f
+    }
+}
+
+/// Proof.context -> string
+pub fn ML_Context.struct_name(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Proof_Data.get_<ML_Context.Names>(ctxt, mut vm)?
+    r.a(0, vm)
+}
+
+/// Proof.context -> Proof.context
+pub fn ML_Context.struct_begin(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(t, mut vm)
+    let t2 = Proof_Data.get_<ML_Context.Names>(t, mut vm)?
+    let t3 = keep(t2.a(1, vm), sf + 1, mut vm)
+    let t4 = tup2(
+        hat(S_Isabelle_2, Library.string_of_int(ap_0(vm.g(Library.serial), mut vm)?, mut vm)?, mut vm)?,
+        t3,
+        mut vm
+    )
+    vm.sp = sf
+    Proof_Data.put<ML_Context.Names>(t4, t, mut vm)?
+}
+
+/// string -> Proof.context -> string * Proof.context
+pub fn ML_Context.variant(a: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(a, ctxt, mut vm)
+    let r = Proof_Data.get_<ML_Context.Names>(ctxt, mut vm)?
+    let names = keep(r.a(1, vm), sf + 2, mut vm)
+    let t = Name.variant(Name.desymbolize(some(vfalse, mut vm), a, mut vm)?, names, mut vm)?
+    let b = keep(t.a(0, vm), sf + 3, mut vm)
+    let names_ = keep(t.a(1, vm), sf + 4, mut vm)
+    let t2 = Proof_Data.get_<ML_Context.Names>(ctxt, mut vm)?
+    let t3 = t2.a(0, vm)
+    let ctxt_ = Proof_Data.put<ML_Context.Names>(tup2(t3, names_, mut vm), ctxt, mut vm)?
+    leave(tup2(b, ctxt_, mut vm), sf, mut vm)
+}
+
+// theory data
+// type decl =
+//   Proof.context -> ML_Lex.token list * ML_Lex.token list;  (*final context -> ML env, ML body*)
+
+// type decls = Proof.context -> (ML_Lex.token list * ML_Lex.token list) list;
+
+// type 'a antiquotation = Position.range -> 'a -> Proof.context -> decl * Proof.context;
+
+//   type T = (bool * Token.src antiquotation) Name_Space.table;
+
+pub const ML_Context.Antiquotations.empty: u32 = 2241
+
+pub const ML_Context.Antiquotations.merge_c: u32 = 0x802003ad
+pub const ML_Context.Antiquotations.merge_f: V = V { r: 10652 }
+/// (bool * (Position.T * Position.T -> Token.T list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context)) Name_Space.table * (bool * (Position.T * Position.T -> Token.T list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context)) Name_Space.table -> (bool * (Position.T * Position.T -> Token.T list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context)) Name_Space.table
+pub fn ML_Context.Antiquotations.merge(data1: V, data2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Name_Space.merge_tables(data1, data2, mut vm)?
+}
+
+pub struct ML_Context.Antiquotations {}
+impl Theory_Data.ARG for ML_Context.Antiquotations {
+    fn base() -> u32 { 4745 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x8020067b, 1 => 0x801020da, 2 => 0x80102161, 4 => 0x802006b2, 5 => 0x802006eb, 6 => 0x80102128, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 14632, 1 => 14526, 4 => 14788, 5 => 14902, _ => 0 } } }
+    fn merge(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn merge_direct() -> bool { false }
+    fn empty(mut vm: VM) -> V {
+        vm.g(ML_Context.Antiquotations.empty)
+    }
+    fn merge_v(mut vm: VM) -> V {
+        ML_Context.Antiquotations.merge_f
+    }
+}
+
+pub const ML_Context.get_antiquotations_c: u32 = 0x801012e9
+pub const ML_Context.get_antiquotations_f: V = V { r: 10664 }
+/// Proof.context -> (bool * (Position.T * Position.T -> Token.T list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context)) Name_Space.table
+pub fn ML_Context.get_antiquotations(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = if t.ptr() {
+        // parsing
+        // evaluation
+        // prepare source text
+        // prepare environment
+        // eval body
+        // clear environment
+        // derived versions
+        let t2 = t.a(2, vm)
+        t2
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    Theory_Data_.get_<Theory_Data_2<ML_Context.Antiquotations>>(t3, mut vm)?
+}
+
+/// binding -> bool -> (Position.T * Position.T -> Token.T list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context) -> Context.theory -> Basic_Context.theory
+pub fn ML_Context.add_antiquotation(name: V, embedded: bool, antiquotation: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure4(
+        Name_Space.define_c3,
+        con1(Context.Theory, thy, mut vm),
+        vtrue,
+        name,
+        tup2(vbool(embedded), antiquotation, mut vm),
+        mut vm
+    )
+    let sf = enter2(t, thy, mut vm)
+    let t2 = Theory_Data_.get_<Theory_Data_2<ML_Context.Antiquotations>>(thy, mut vm)?
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Theory_Data_.put<Theory_Data_2<ML_Context.Antiquotations>>(t3.a(1, vm), mut vm)
+    vm.sp = sf
+    ap_1(t4, thy, mut vm)?
+}
+
+pub const ML_Context.add_antiquotation_embedded_fn_c: u32 = 0x8190006d
+pub const ML_Context.add_antiquotation_embedded_fn_c1: u32 = 0x80a001d5
+pub const ML_Context.add_antiquotation_embedded_fn_c2: u32 = 0x801012da
+pub fn ML_Context.add_antiquotation_embedded_fn(antiquotation: V, range: V, src: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(antiquotation, ctxt, range, src, mut vm)
+    let t2 = keep(ap_1(antiquotation, range, mut vm)?, sf + 4, mut vm)
+    let t = ap_1(Token.syntax(ML_Context.add_antiquotation_embedded_lift_f, src, mut vm), ctxt, mut vm)?
+    let t3 = t.a(0, vm)
+    vm.sp = sf
+    ap_1_1(t2, t3, ctxt, mut vm)?
+}
+
+pub const ML_Context.add_antiquotation_embedded_lift_c: u32 = 0x802003ae
+pub const ML_Context.add_antiquotation_embedded_lift_f: V = V { r: 10656 }
+pub fn ML_Context.add_antiquotation_embedded_lift(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Parse.embedded_input), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    leave(tup2(t4, tup2(t, t5, mut vm), mut vm), sf, mut vm)
+}
+
+/// binding -> (Position.T * Position.T -> Input.source -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context) -> Context.theory -> Basic_Context.theory
+pub fn ML_Context.add_antiquotation_embedded(name: V, antiquotation: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ML_Context.add_antiquotation(
+        name,
+        true,
+        closure1(ML_Context.add_antiquotation_embedded_fn_c, antiquotation, mut vm),
+        thy,
+        mut vm
+    )?
+}
+
+pub const ML_Context.print_antiquotations_o_c: u32 = 0x801012eb
+pub const ML_Context.print_antiquotations_o_f: V = V { r: 10666 }
+pub fn ML_Context.print_antiquotations_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.mark_str(t.a(0, vm).a(0, vm), t.a(0, vm).a(1, vm), mut vm)?
+}
+
+pub const ML_Context.print_antiquotations_c1: u32 = 0x801012ea
+/// bool -> Proof.context -> unit
+pub fn ML_Context.print_antiquotations(verbose: bool, ctxt: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(ctxt, mut vm)
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t3 = Pretty.big_list(
+        S_ML_antiquotations,
+        List.map(
+            ML_Context.print_antiquotations_o_f,
+            Name_Space.markup_table(
+                verbose,
+                ctxt,
+                Theory_Data_.get_<Theory_Data_2<ML_Context.Antiquotations>>(t2, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
+    vm.sp = sf
+    Pretty.writeln(t3, mut vm)?
+}
+
+pub const ML_Context.apply_antiquotation_c2: u32 = 0x801012db
+/// Position.T * Position.T -> Token.T list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context
+pub fn ML_Context.apply_antiquotation(range: V, src: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, range, src, mut vm)
+    let t = Token.check_src(ctxt, ML_Context.get_antiquotations_f, src, mut vm)?
+    let src_ = keep(t.a(0, vm), sf + 3, mut vm)
+    let t2 = t.a(1, vm)
+    let embedded = t2.a(0, vm)
+    let antiquotation = keep(t2.a(1, vm), sf + 4, mut vm)
+    if Options.default_bool(S_update_control_cartouches, mut vm)? {
+        Context_Position.reports_text(
+            ctxt,
+            Antiquote.update_reports(
+                embedded.b(),
+                keep(range.a(0, vm), sf + 5, mut vm),
+                List.map(Token.content_of_f, src_, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    } else {
+        ()
+    }
+    vm.sp = sf
+    ap_1_1_1(antiquotation, range, src_, ctxt, mut vm)?
+}
+
+pub const Init.ml_context_ML_ahead_c: u32 = 0x80100da7
+pub const Init.ml_context_ML_ahead_f: V = V { r: 9192 }
+pub fn Init.ml_context_ML_ahead(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(t, mut vm)
+    let t2 = ap_1(vm.g(Parse.eof), t, mut vm)?
+    let t3 = t2.a(0, vm)
+    leave(tup2(t3, t, mut vm), sf, mut vm)
+}
+
+pub const ML_Context.antiq: u32 = 2242
+
+pub const ML_Context.expand_antiquote_K__c: u32 = 0x801012e1
+pub fn ML_Context.expand_antiquote_K_(t: V, t2: V, mut vm: VM) -> V {
+    t
+}
+
+pub const ML_Context.expand_antiquote_c: u32 = 0x80a001d6
+pub const ML_Context.expand_antiquote_f: V = V { r: 10660 }
+pub const ML_Context.expand_antiquote_c1: u32 = 0x801012e0
+/// ML_Lex.token Antiquote.antiquote -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context
+pub fn ML_Context.expand_antiquote(ant: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if ant.tag(vm) == Antiquote.Text {
+        let tok = ant.a(0, vm)
+        let t = tup2(nil, cons(tok, nil, mut vm), mut vm)
+        tup2(closure1(ML_Context.expand_antiquote_K__c, t, mut vm), ctxt, mut vm)
+    } else if ant.tag(vm) == Antiquote.Control {
+        let body = ant.a(0, vm).a(0, vm)
+        let name = ant.a(0, vm).a(1, vm)
+        let range = ant.a(0, vm).a(2, vm)
+        let sf = enter4(body, ctxt, name, range, mut vm)
+        let t2 = keep(name.a(0, vm), sf + 4, mut vm)
+        let t3 = keep(name.a(1, vm), sf + 5, mut vm)
+        let t4 = if List.null(body, mut vm) { nil } else { cons(Token.read_cartouche(body, mut vm)?, nil, mut vm) }
+        let t5 = closure2(ML_Context.apply_antiquotation_c2, range, Token.make_src(t2, t3, t4, mut vm)?, mut vm)
+        vm.sp = sf
+        ap_1(t5, ctxt, mut vm)?
+    } else {
+        let body2 = ant.a(0, vm).a(0, vm)
+        let range2 = ant.a(0, vm).a(2, vm)
+        let sf = enter3(body2, ctxt, range2, mut vm)
+        let t7 = if ctxt.ptr() {
+            let t6 = ctxt.a(2, vm)
+            t6
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+        let t8 = closure2(
+            ML_Context.apply_antiquotation_c2,
+            range2,
+            Parse.read_antiq(
+                Theory_Data_.get_<Theory_Data_2<Thy_Header.Data>>(t7, mut vm)?,
+                vm.g(ML_Context.antiq),
+                body2,
+                range2.a(0, vm),
+                mut vm
+            )?,
+            mut vm
+        )
+        vm.sp = sf
+        ap_1(t8, ctxt, mut vm)?
+    }
+}
+
+pub const ML_Context.expand_antiquotes_decl_c: u32 = 0x801012e3
+pub fn ML_Context.expand_antiquotes_decl(decls: V, ctxt__: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(List.map_c1, closure1(ML_Context.expand_antiquotes_fn_c, ctxt__, mut vm), mut vm)
+    let t2 = ap_1(t, decls, mut vm)?
+    let t3 = ListPair.unzip(t2, mut vm)
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    leave(tup2(keep(List.concat(t4, mut vm), sf + 2, mut vm), List.concat(t5, mut vm), mut vm), sf, mut vm)
+}
+
+pub const ML_Context.expand_antiquotes_fn_c: u32 = 0x801012e4
+pub fn ML_Context.expand_antiquotes_fn(ctxt__: V, d: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(d, ctxt__, mut vm)?
+}
+
+pub const ML_Context.expand_antiquotes_c: u32 = 0x80a001d7
+pub const ML_Context.expand_antiquotes_f: V = V { r: 10662 }
+pub const ML_Context.expand_antiquotes_c1: u32 = 0x801012e2
+/// ML_Lex.token Antiquote.antiquote list -> Proof.context -> (Proof.context -> ML_Lex.token list * ML_Lex.token list) * Proof.context
+pub fn ML_Context.expand_antiquotes(ants: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.fold_map(ML_Context.expand_antiquote_f, ants, ctxt, mut vm)?
+    let decls = t.a(0, vm)
+    let ctxt_ = t.a(1, vm)
+    tup2(closure1(ML_Context.expand_antiquotes_decl_c, decls, mut vm), ctxt_, mut vm)
+}
+
+pub const ML_Context.expand_antiquotes_list_decl__c: u32 = 0x801012e6
+pub fn ML_Context.expand_antiquotes_list_decl_(decls: V, ctxt__: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    List.map(closure1(ML_Context.expand_antiquotes_list_fn_c, ctxt__, mut vm), decls, mut vm)?
+}
+
+pub const ML_Context.expand_antiquotes_list_fn_c: u32 = 0x801012e7
+pub fn ML_Context.expand_antiquotes_list_fn(ctxt__: V, decl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(decl, ctxt__, mut vm)?
+}
+
+pub const ML_Context.expand_antiquotes_list_c1: u32 = 0x801012e5
+/// ML_Lex.token Antiquote.antiquote list list -> Proof.context -> (Proof.context -> (ML_Lex.token list * ML_Lex.token list) list) * Proof.context
+pub fn ML_Context.expand_antiquotes_list(antss: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.fold_map(ML_Context.expand_antiquotes_f, antss, ctxt, mut vm)?
+    let decls = t.a(0, vm)
+    let ctxt_ = t.a(1, vm)
+    tup2(closure1(ML_Context.expand_antiquotes_list_decl__c, decls, mut vm), ctxt_, mut vm)
+}
+
+/// string -> bool -> ML_Lex.token list * ML_Lex.token list
+pub fn ML_Context.make_env(name: V, visible: bool, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(name, mut vm)
+    leave(
+        tup2(
+            keep(
+                ML_Lex.tokenize(
+                    hat(
+                        hat(
+                            hat(hat(S_structure_2, name, mut vm)?, S_struct_val_ML_context_Context_Po, mut vm)?,
+                            Bool.toString(visible, mut vm),
+                            mut vm
+                        )?,
+                        S_Context_the_local_context,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                sf + 1,
+                mut vm
+            ),
+            ML_Lex.tokenize(S_end_2, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+/// string -> ML_Lex.token list
+pub fn ML_Context.reset_env(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ML_Lex.tokenize(hat(hat(S_structure_2, name, mut vm)?, S_struct_end, mut vm)?, mut vm)?
+}
+
+/// ML_Lex.token Antiquote.antiquote list -> Context.generic option -> (ML_Lex.token list * ML_Lex.token list) * Context.Proof.context Option.option
+pub fn ML_Context.eval_antiquotes(ants: V, opt_context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ants, opt_context, mut vm)
+    if List.all_(Antiquote.is_text_f, ants, mut vm)? || Basics.is_none(opt_context, mut vm) {
+        leave(
+            tup2(
+                keep(
+                    tup2(
+                        nil,
+                        List.map(
+                            closure1(Antiquote.the_text_c1, S_No_context_cannot_expand_ML_anti, mut vm),
+                            ants,
+                            mut vm
+                        )?,
+                        mut vm
+                    ),
+                    sf + 2,
+                    mut vm
+                ),
+                Option.map(Context.proof_of_f, opt_context, mut vm)?,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        let context = keep(Basics.the(opt_context, mut vm)?, sf + 2, mut vm)
+        let visible = if context.tag(vm) == Context.Proof {
+            let ctxt = context.a(0, vm)
+            ap_1(vm.g(Context_Position.is_visible), ctxt, mut vm)?.b()
+        } else {
+            true
+        }
+        let ctxt2 = keep(
+            ML_Context.struct_begin(
+                Context.cases(Context.Proof_Context.init_global_f, Library.I_f, context, mut vm)?,
+                mut vm
+            )?,
+            sf + 3,
+            mut vm
+        )
+        let t = ML_Context.make_env(ML_Context.struct_name(ctxt2, mut vm)?, visible, mut vm)?
+        let begin_env = keep(t.a(0, vm), sf + 4, mut vm)
+        let end_env = keep(t.a(1, vm), sf + 5, mut vm)
+        let t2 = ML_Context.expand_antiquotes(ants, ctxt2, mut vm)?
+        let decl = t2.a(0, vm)
+        let ctxt_ = keep(t2.a(1, vm), sf + 6, mut vm)
+        let t3 = ap_1(decl, ctxt_, mut vm)?
+        let ml_env = t3.a(0, vm)
+        let ml_body = keep(t3.a(1, vm), sf + 7, mut vm)
+        leave(
+            tup2(
+                tup2(List.at(begin_env, List.at(ml_env, end_env, mut vm), mut vm), ml_body, mut vm),
+                some(ctxt_, mut vm),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const ML_Context.eval_K__c: u32 = 0x801012dd
+pub const ML_Context.eval_K__f: V = V { r: 10658 }
+pub fn ML_Context.eval_K_(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const ML_Context.eval_o_c: u32 = 0x801012de
+pub fn ML_Context.eval_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    con1(Context.Proof, t3, mut vm)
+}
+
+pub const ML_Context.eval_fn_c: u32 = 0x800000fb
+pub fn ML_Context.eval_fn(non_verbose: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ML_Compiler.eval(
+        non_verbose.a(0, vm),
+        non_verbose.a(1, vm),
+        non_verbose.a(2, vm),
+        non_verbose.a(3, vm),
+        non_verbose.a(4, vm),
+        non_verbose.a(5, vm),
+        non_verbose.a(6, vm),
+        vm.g(Position.none),
+        env,
+        mut vm
+    )?
+    Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?
+}
+
+pub const ML_Context.eval_c2: u32 = 0x801012dc
+/// {debug: bool option, verbose: bool, warning: string -> unit, writeln: string -> unit, redirect: bool, catch_all: bool, environment: string} -> Position.T -> ML_Lex.token Antiquote.antiquote list -> unit
+pub fn ML_Context.eval(flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, pos: V, ants: V, mut vm: VM) needs { Os } fails { Ex } {
+    let non_verbose = ML_Compiler.verbose(vfalse, flags1, flags2, flags3, flags4, flags5, flags6, flags7, mut vm)
+    let sf = enter10(ants, flags1, flags2, flags3, flags4, flags5, flags6, flags7, non_verbose, pos, mut vm)
+    let t = ML_Context.eval_antiquotes(ants, Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?, mut vm)?
+    let t2 = t.a(0, vm)
+    let env = keep(t2.a(0, vm), sf + 10, mut vm)
+    let body = keep(t2.a(1, vm), sf + 11, mut vm)
+    let env_ctxt = keep(t.a(1, vm), sf + 12, mut vm)
+    if env_ctxt.ptr() {
+        let ctxt = keep(env_ctxt.a(0, vm), sf + 13, mut vm)
+        if Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(ML_Options.source_trace), mut vm)?.b()
+            && ap_1(vm.g(Context_Position.is_visible), ctxt, mut vm)?.b() {
+            let t3 = list(
+                [
+                    keep(String_.concat(ML_Lex.flatten_content(env, mut vm)?, mut vm)?, sf + 14, mut vm),
+                    String_.concat(ML_Lex.flatten_content(body, mut vm)?, mut vm)?
+                ],
+                mut vm
+            )
+            Private_Output.tracing(String_.concatWith(S_0A, t3, mut vm)?, mut vm)?
+        } else {
+            ()
+        }
+    } else {
+        ()
+    }
+    let t4 = Config.map_ctxt(vm.g(Context_Position.visible), ML_Context.eval_K__f, mut vm)
+    let t5 = Context.setmp_generic_context(
+        Option.map(closure1(ML_Context.eval_o_c, t4, mut vm), env_ctxt, mut vm)?,
+        closure2(ML_Context.eval_fn_c, non_verbose, env, mut vm),
+        unit,
+        mut vm
+    )?
+    if t5 == NONE {
+        ()
+    } else {
+        let context_ = t5.a(0, vm)
+        let t6 = keep(ML_Env.inherit(cons(context_, nil, mut vm), mut vm)?, sf + 13, mut vm)
+        let t7 = Context.the_generic_context(mut vm)?
+        let t8 = ap_1(t6, t7, mut vm)?
+        let t9 = some(t8, mut vm)
+        Thread_Data.put(vm.g(Context.generic_context_var), t9, mut vm)?
+    }
+    ML_Compiler.eval(flags1, flags2, flags3, flags4, flags5, flags6, flags7, pos, body, mut vm)?
+    let t10 = vbool(Basics.is_some(Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?, mut vm))
+    if env_ctxt.ptr() && t10.b() {
+        let ctxt2 = env_ctxt.a(0, vm)
+        let name = keep(ML_Context.struct_name(ctxt2, mut vm)?, sf + 13, mut vm)
+        ML_Compiler.eval(
+            keep(non_verbose.a(0, vm), sf + 14, mut vm),
+            keep(non_verbose.a(1, vm), sf + 15, mut vm),
+            keep(non_verbose.a(2, vm), sf + 16, mut vm),
+            keep(non_verbose.a(3, vm), sf + 17, mut vm),
+            keep(non_verbose.a(4, vm), sf + 18, mut vm),
+            keep(non_verbose.a(5, vm), sf + 19, mut vm),
+            keep(non_verbose.a(6, vm), sf + 20, mut vm),
+            vm.g(Position.none),
+            ML_Context.reset_env(name, mut vm)?,
+            mut vm
+        )?
+        let t11 = keep(closure1(ML_Env.forget_structure_c1, name, mut vm), sf + 14, mut vm)
+        let t12 = Context.the_generic_context(mut vm)?
+        let t13 = ap_1(t11, t12, mut vm)?
+        let t14 = some(t13, mut vm)
+        Thread_Data.put(vm.g(Context.generic_context_var), t14, mut vm)?
+    } else {
+        ()
+    }
+    vm.sp = sf
+}
+
+/// {debug: bool option, verbose: bool, warning: string -> unit, writeln: string -> unit, redirect: bool, catch_all: bool, environment: string} -> Path.T -> unit
+pub fn ML_Context.eval_file(flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, path: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter8(flags1, flags2, flags3, flags4, flags5, flags6, flags7, path, mut vm)
+    let pos = keep(Position.file(File.symbolic_path(path, mut vm)?, mut vm), sf + 8, mut vm)
+    let t = ap_2(vm.g(ML_Lex.read_text), ap_1(vm.g(File.read), path, mut vm)?, pos, mut vm)?
+    vm.sp = sf
+    ML_Context.eval(flags1, flags2, flags3, flags4, flags5, flags6, flags7, pos, t, mut vm)?
+}
+
+pub const ML_Context.eval_source_c1: u32 = 0x801012df
+/// {debug: bool option, verbose: bool, warning: string -> unit, writeln: string -> unit, redirect: bool, catch_all: bool, environment: string} -> Input.source -> unit
+pub fn ML_Context.eval_source(flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, source: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter8(flags1, flags2, flags3, flags4, flags5, flags6, flags7, source, mut vm)
+    let opt_context = Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?
+    let t = ML_Env.operations(opt_context, flags7, mut vm)?
+    let read_source = t.a(1, vm)
+    let t2 = keep(Input.pos_of(source, mut vm), sf + 8, mut vm)
+    let t3 = ap_1(read_source, source, mut vm)?
+    vm.sp = sf
+    ML_Context.eval(flags1, flags2, flags3, flags4, flags5, flags6, flags7, t2, t3, mut vm)?
+}
+
+pub const ML_Context.eval_in_fn_c: u32 = 0x800000fc
+pub fn ML_Context.eval_in_fn(flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, pos: V, ants: V, mut vm: VM) needs { Os } fails { Ex } {
+    ML_Context.eval(flags1, flags2, flags3, flags4, flags5, flags6, flags7, pos, ants, mut vm)?
+}
+
+/// Context.Proof.context Option.option -> {debug: bool option, verbose: bool, warning: string -> unit, writeln: string -> unit, redirect: bool, catch_all: bool, environment: string} -> Position.T -> ML_Lex.token Antiquote.antiquote list -> unit
+pub fn ML_Context.eval_in(ctxt: V, flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, pos: V, ants: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter10(ants, ctxt, flags1, flags2, flags3, flags4, flags5, flags6, flags7, pos, mut vm)
+    let _ = Context.setmp_generic_context(
+        Option.map(Context.Proof_con_f, ctxt, mut vm)?,
+        closure9(ML_Context.eval_in_fn_c, flags1, flags2, flags3, flags4, flags5, flags6, flags7, pos, ants, mut vm),
+        unit,
+        mut vm
+    )?
+    vm.sp = sf
+}
+
+pub const ML_Context.eval_source_in_fn_c: u32 = 0x800000fd
+pub fn ML_Context.eval_source_in_fn(flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, source: V, mut vm: VM) needs { Os } fails { Ex } {
+    ML_Context.eval_source(flags1, flags2, flags3, flags4, flags5, flags6, flags7, source, mut vm)?
+}
+
+/// Context.Proof.context Option.option -> {debug: bool option, verbose: bool, warning: string -> unit, writeln: string -> unit, redirect: bool, catch_all: bool, environment: string} -> Input.source -> unit
+pub fn ML_Context.eval_source_in(ctxt: V, flags1: V, flags2: V, flags3: V, flags4: V, flags5: V, flags6: V, flags7: V, source: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter9(ctxt, flags1, flags2, flags3, flags4, flags5, flags6, flags7, source, mut vm)
+    let _ = Context.setmp_generic_context(
+        Option.map(Context.Proof_con_f, ctxt, mut vm)?,
+        closure8(
+            ML_Context.eval_source_in_fn_c,
+            flags1,
+            flags2,
+            flags3,
+            flags4,
+            flags5,
+            flags6,
+            flags7,
+            source,
+            mut vm
+        ),
+        unit,
+        mut vm
+    )?
+    vm.sp = sf
+}
+
+pub const ML_Context.expression_fn_c: u32 = 0x800000fe
+pub fn ML_Context.expression_fn(pos: V, ants: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ML_Context.eval(
+        vm.g(ML_Compiler.flags).a(0, vm),
+        vm.g(ML_Compiler.flags).a(1, vm),
+        vm.g(ML_Compiler.flags).a(2, vm),
+        vm.g(ML_Compiler.flags).a(3, vm),
+        vm.g(ML_Compiler.flags).a(4, vm),
+        vm.g(ML_Compiler.flags).a(5, vm),
+        vm.g(ML_Compiler.flags).a(6, vm),
+        pos,
+        ants,
+        mut vm
+    )?
+    Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?
+}
+
+pub const ML_Context.expression_c2: u32 = 0x801012e8
+/// Position.T -> ML_Lex.token Antiquote.antiquote list -> generic_theory -> Context.generic
+pub fn ML_Context.expression(pos: V, ants: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ants, pos, t, mut vm)
+    let t2 = Local_Theory.touch_ml_env(t, mut vm)?
+    let t3 = Context.setmp_generic_context(
+        some(t2, mut vm),
+        closure2(ML_Context.expression_fn_c, pos, ants, mut vm),
+        unit,
+        mut vm
+    )?
+    if t3.ptr() {
+        let t4 = t3.a(0, vm)
+        leave(t4, sf, mut vm)
+    } else {
+        vm.sp = sf
+        Exn.error(S_Missing_context_after_execution, mut vm)?
+    }
+}
+
+pub fn Init.ml_context_ML_1139(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(ML_Context.Names.init_names, Name.declare(S_ML_context, vm.g(ML_Syntax.reserved), mut vm)?)
+    Proof_Data.init<ML_Context.Names>(mut vm)?
+    vm.set_g(ML_Context.Antiquotations.empty, Name_Space.empty_table(vm.g(Markup.ML_antiquotationN), mut vm))
+    Theory_Data.init<ML_Context.Antiquotations>(mut vm)?
+    vm.set_g(
+        ML_Context.antiq,
+        Scan.bang_bang_bang(
+            vm.g(Parse.err_prefix),
+            Token.input_position_f,
+            Scan.minus_minus_bar(
+                Scan.colon_colon_colon(Parse.token(vm.g(Parse.liberal_name), mut vm), vm.g(Parse.args), mut vm),
+                Init.ml_context_ML_ahead_f,
+                mut vm
+            ),
+            mut vm
+        )
+    )
+}
+
+pub const ML: u32 = 2243
+
+pub fn Init.ml_context_ML_1140(mut vm: VM) {
+    let t = ML_Compiler.verbose(
+        vtrue,
+        vm.g(ML_Compiler.flags).a(0, vm),
+        vm.g(ML_Compiler.flags).a(1, vm),
+        vm.g(ML_Compiler.flags).a(2, vm),
+        vm.g(ML_Compiler.flags).a(3, vm),
+        vm.g(ML_Compiler.flags).a(4, vm),
+        vm.g(ML_Compiler.flags).a(5, vm),
+        vm.g(ML_Compiler.flags).a(6, vm),
+        mut vm
+    )
+    vm.set_g(
+        ML,
+        closure7(
+            ML_Context.eval_source_c1,
+            t.a(0, vm),
+            t.a(1, vm),
+            t.a(2, vm),
+            t.a(3, vm),
+            t.a(4, vm),
+            t.a(5, vm),
+            t.a(6, vm),
+            mut vm
+        )
+    )
+}
+
+pub const ML_command_c: u32 = 0x80101377
+pub const ML_command_f: V = V { r: 10860 }
+/// Input.source -> unit
+pub fn ML_command(source: V, mut vm: VM) needs { Os } fails { Ex } {
+    ML_Context.eval_source(
+        vm.g(ML_Compiler.flags).a(0, vm),
+        vm.g(ML_Compiler.flags).a(1, vm),
+        vm.g(ML_Compiler.flags).a(2, vm),
+        vm.g(ML_Compiler.flags).a(3, vm),
+        vm.g(ML_Compiler.flags).a(4, vm),
+        vm.g(ML_Compiler.flags).a(5, vm),
+        vm.g(ML_Compiler.flags).a(6, vm),
+        source,
+        mut vm
+    )?
+}
+

@@ -1,0 +1,766 @@
+// Title:      Pure/tactical.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//
+// Tacticals.
+namespace isabelle
+
+// infix 1 THEN THEN' THEN_ALL_NEW;
+
+// infix 0 ORELSE APPEND ORELSE' APPEND';
+
+// infix 0 THEN_ELSE;
+
+// signature TACTICAL =
+// sig
+//   type tactic = thm -> thm Seq.seq
+//   val THEN: tactic * tactic -> tactic
+//   val ORELSE: tactic * tactic -> tactic
+//   val APPEND: tactic * tactic -> tactic
+//   val THEN_ELSE: tactic * (tactic*tactic) -> tactic
+//   val THEN': ('a -> tactic) * ('a -> tactic) -> 'a -> tactic
+//   val ORELSE': ('a -> tactic) * ('a -> tactic) -> 'a -> tactic
+//   val APPEND': ('a -> tactic) * ('a -> tactic) -> 'a -> tactic
+//   val all_tac: tactic
+//   val no_tac: tactic
+//   val DETERM: tactic -> tactic
+//   val COND: (thm -> bool) -> tactic -> tactic -> tactic
+//   val TRY: tactic -> tactic
+//   val EVERY: tactic list -> tactic
+//   val EVERY': ('a -> tactic) list -> 'a -> tactic
+//   val EVERY1: (int -> tactic) list -> tactic
+//   val FIRST: tactic list -> tactic
+//   val FIRST': ('a -> tactic) list -> 'a -> tactic
+//   val FIRST1: (int -> tactic) list -> tactic
+//   val RANGE: (int -> tactic) list -> int -> tactic
+//   val print_tac: Proof.context -> string -> tactic
+//   val REPEAT_DETERM_N: int -> tactic -> tactic
+//   val REPEAT_DETERM: tactic -> tactic
+//   val REPEAT: tactic -> tactic
+//   val REPEAT_DETERM1: tactic -> tactic
+//   val REPEAT1: tactic -> tactic
+//   val FILTER: (thm -> bool) -> tactic -> tactic
+//   val CHANGED: tactic -> tactic
+//   val CHANGED_PROP: tactic -> tactic
+//   val ALLGOALS: (int -> tactic) -> tactic
+//   val SOMEGOAL: (int -> tactic) -> tactic
+//   val FIRSTGOAL: (int -> tactic) -> tactic
+//   val HEADGOAL: (int -> tactic) -> tactic
+//   val REPEAT_SOME: (int -> tactic) -> tactic
+//   val REPEAT_DETERM_SOME: (int -> tactic) -> tactic
+//   val REPEAT_FIRST: (int -> tactic) -> tactic
+//   val REPEAT_DETERM_FIRST: (int -> tactic) -> tactic
+//   val TRYALL: (int -> tactic) -> tactic
+//   val CSUBGOAL: ((cterm * int) -> tactic) -> int -> tactic
+//   val SUBGOAL: ((term * int) -> tactic) -> int -> tactic
+//   val ASSERT_SUBGOAL: (int -> tactic) -> int -> tactic
+//   val CHANGED_GOAL: (int -> tactic) -> int -> tactic
+//   val SOLVED': (int -> tactic) -> int -> tactic
+//   val THEN_ALL_NEW: (int -> tactic) * (int -> tactic) -> int -> tactic
+//   val REPEAT_ALL_NEW: (int -> tactic) -> int -> tactic
+//   val PRIMSEQ: (thm -> thm Seq.seq) -> tactic
+//   val PRIMITIVE: (thm -> thm) -> tactic
+//   val SINGLE: tactic -> thm -> thm option
+//   val CONVERSION: conv -> int -> tactic
+// end;
+
+// *** Tactics ***
+// A tactic maps a proof tree to a sequence of proof trees:
+// if length of sequence = 0 then the tactic does not apply;
+// if length > 1 then backtracking on the alternatives can occur.
+// type tactic = thm -> thm Seq.seq;
+
+// ** LCF-style tacticals **
+// the tactical THEN performs one tactic followed by another
+// The tactical ORELSE uses the first tactic that returns a nonempty sequence.
+// Like in LCF, ORELSE commits to either tac1 or tac2 immediately.
+// Does not backtrack to tac2 if tac1 was initially chosen.
+// The tactical APPEND combines the results of two tactics.
+// Like ORELSE, but allows backtracking on both tac1 and tac2.
+// The tactic tac2 is not applied until needed.
+// Conditional tactic.
+// tac1 ORELSE tac2 = tac1 THEN_ELSE (all_tac, tac2)
+// tac1 THEN tac2   = tac1 THEN_ELSE (tac2, no_tac)
+// failed; try tactic 2
+// succeeded; use tactic 1
+// Versions for combining tactic-valued functions, as in
+// SOMEGOAL (resolve_tac rls THEN' assume_tac)
+// passes all proofs through unchanged;  identity of THEN
+pub const Tactical.all_tac_c: u32 = 0x80101faf
+pub const Tactical.all_tac_f: V = V { r: 14172 }
+/// 'a -> 'a Seq.seq
+pub fn Tactical.all_tac(st: V, mut vm: VM) -> V {
+    Seq.cons_(st, vm.g(Seq.empty), mut vm)
+}
+
+// passes no proofs through;  identity of ORELSE and APPEND
+pub const Tactical.no_tac_c: u32 = 0x80101fb0
+pub const Tactical.no_tac_f: V = V { r: 14174 }
+/// 'a -> 'b Seq.seq
+pub fn Tactical.no_tac(st: V, mut vm: VM) -> V {
+    vm.g(Seq.empty)
+}
+
+// Make a tactic deterministic by chopping the tail of the proof sequence
+pub const Tactical.DETERM_c: u32 = 0x80a00342
+pub const Tactical.DETERM_f: V = V { r: 14160 }
+pub const Tactical.DETERM_c1: u32 = 0x80101f97
+/// ('a -> 'b Seq.seq) -> 'a -> 'b Seq.seq
+pub fn Tactical.DETERM(tac: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Seq.pull(ap_1(tac, t, mut vm)?, mut vm)?
+    if t2 == NONE {
+        vm.g(Seq.empty)
+    } else {
+        // Conditional tactical: testfun controls which tactic to use next.
+        // Beware: due to eager evaluation, both thentac and elsetac are evaluated.
+        // Do the tactic or else do nothing
+        // ** List-oriented tactics **
+        // This version of EVERY avoids backtracking over repeated states
+        // failed: backtrack
+        // no alternatives
+        // EVERY [tac1,...,tacn]   equals    tac1 THEN ... THEN tacn
+        // EVERY' [tac1,...,tacn] i  equals    tac1 i THEN ... THEN tacn i
+        // Apply every tactic to 1
+        // FIRST [tac1,...,tacn]   equals    tac1 ORELSE ... ORELSE tacn
+        // FIRST' [tac1,...,tacn] i  equals    tac1 i ORELSE ... ORELSE tacn i
+        // Apply first tactic to 1
+        // Apply tactics on consecutive subgoals
+        // Print the current proof state and pass it on.
+        // Deterministic REPEAT: only retains the first outcome;
+        // uses less space than REPEAT; tail recursive.
+        // If non-negative, n bounds the number of repetitions.
+        // Allows any number of repetitions
+        // General REPEAT: maintains a stack of alternatives; tail recursive
+        // Repeat 1 or more times
+        // * Filtering tacticals *
+        // Accept only next states that change the theorem somehow
+        // Accept only next states that change the theorem's prop field
+        // (changes to signature, hyps, etc. don't count)
+        // ** Tacticals based on subgoal numbering **
+        // For n subgoals, performs tac(n) THEN ... THEN tac(1)
+        // Essential to work backwards since tac(i) may add/delete subgoals at i.
+        // For n subgoals, performs tac(n) ORELSE ... ORELSE tac(1)
+        // For n subgoals, performs tac(1) ORELSE ... ORELSE tac(n).
+        // More appropriate than SOMEGOAL in some cases.
+        // First subgoal only.
+        // Repeatedly solve some using tac.
+        // Repeatedly solve the first possible subgoal using tac.
+        // For n subgoals, tries to apply tac to n,...1
+        // Make a tactic for subgoal i, if there is one.
+        let t3 = t2.a(0, vm).a(0, vm)
+        Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+    }
+}
+
+pub const Tactical.EVY_fn_c: u32 = 0x8000019a
+pub fn Tactical.EVY_fn(st: V, trail: V, mut vm: VM) -> V {
+    let t = tup2(st, con1(Seq.Seq, closure1(Tactical.EVY_fn_2_c, trail, mut vm), mut vm), mut vm)
+    some(t, mut vm)
+}
+
+pub const Tactical.EVY_fn_2_c: u32 = 0x8000019b
+pub fn Tactical.EVY_fn_2(trail: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Seq.pull(Tactical.evyBack(trail, mut vm)?, mut vm)?
+}
+
+/// (Thm.thm * Thm.thm Seq.seq * (Thm.thm -> Thm.thm Seq.seq) list) list * (Thm.thm -> Thm.thm Seq.seq) list -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.EVY(trail: V, x2: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let trail = trail
+    let x2 = x2
+    let st = st
+    loop {
+        if x2 == nil {
+            return con1(Seq.Seq, closure2(Tactical.EVY_fn_c, st, trail, mut vm), mut vm)
+        } else {
+            let tac = x2.a(0, vm)
+            let tacs = x2.a(1, vm)
+            let sf = enter4(st, tac, tacs, trail, mut vm)
+            let t = Seq.pull(ap_1(tac, st, mut vm)?, mut vm)?
+            if t == NONE {
+                vm.sp = sf
+                return Tactical.evyBack(trail, mut vm)?
+            } else {
+                let st_ = t.a(0, vm).a(0, vm)
+                let q = t.a(0, vm).a(1, vm)
+                let t2 = tup3(st_, q, tacs, mut vm)
+                trail = cons(t2, trail, mut vm)
+                x2 = tacs
+                st = st_
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+/// (Thm.thm * Thm.thm Seq.seq * (Thm.thm -> Thm.thm Seq.seq) list) list -> Thm.thm Seq.seq
+pub fn Tactical.evyBack(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return vm.g(Seq.empty)
+        } else {
+            let st_ = x1.a(0, vm).a(0, vm)
+            let q = x1.a(0, vm).a(1, vm)
+            let tacs = x1.a(0, vm).a(2, vm)
+            let trail = x1.a(1, vm)
+            let sf = enter4(q, st_, tacs, trail, mut vm)
+            let t = Seq.pull(q, mut vm)?
+            if t == NONE {
+                x1 = trail
+                vm.sp = sf
+                continue
+            } else {
+                let st = keep(t.a(0, vm).a(0, vm), sf + 4, mut vm)
+                let q_ = keep(t.a(0, vm).a(1, vm), sf + 5, mut vm)
+                if Thm.eq_thm(tup2(st_, st, mut vm), mut vm)?.b() {
+                    let t2 = tup3(st_, q_, tacs, mut vm)
+                    x1 = cons(t2, trail, mut vm)
+                    vm.sp = sf
+                    continue
+                } else {
+                    let t3 = tup3(st, q_, tacs, mut vm)
+                    let t4 = cons(t3, trail, mut vm)
+                    vm.sp = sf
+                    return Tactical.EVY(t4, tacs, st, mut vm)?
+                }
+            }
+        }
+    }
+}
+
+pub const Tactical.EVERY_c1: u32 = 0x80101f98
+/// (Thm.thm -> Thm.thm Seq.seq) list -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.EVERY(tacs: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.EVY(nil, tacs, st, mut vm)?
+}
+
+pub const Tactical.EVERY__fn_c: u32 = 0x80101f9a
+pub fn Tactical.EVERY__fn(i: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(f, i, mut vm)?
+}
+
+pub const Tactical.EVERY__c1: u32 = 0x80101f99
+/// ('a -> Thm.thm -> Thm.thm Seq.seq) list -> 'a -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.EVERY_(tacs: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Tactical.EVERY_c1, List.map(closure1(Tactical.EVERY__fn_c, i, mut vm), tacs, mut vm)?, mut vm)
+}
+
+pub const Tactical.FIRST_curry_c: u32 = 0x819000b3
+pub const Tactical.FIRST_curry_f: V = V { r: 14166 }
+pub const Tactical.FIRST_curry_c1: u32 = 0x80a00344
+pub const Tactical.FIRST_curry_c2: u32 = 0x80101fa0
+pub fn Tactical.FIRST_curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Tactical.FIRST_fn_c, t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.FIRST_fn_c: u32 = 0x8000019e
+pub fn Tactical.FIRST_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+/// ('a -> 'b Seq.seq) list -> 'a -> 'b Seq.seq
+pub fn Tactical.FIRST(tacs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold_rev(Tactical.FIRST_curry_f, tacs, Tactical.no_tac_f, mut vm)?
+}
+
+pub const Tactical.FIRST__curry_c: u32 = 0x819000b2
+pub const Tactical.FIRST__curry_f: V = V { r: 14164 }
+pub const Tactical.FIRST__curry_c1: u32 = 0x80a00343
+pub const Tactical.FIRST__curry_c2: u32 = 0x80101f9f
+pub fn Tactical.FIRST__curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = keep(ap_1(t, t3, mut vm)?, sf + 3, mut vm)
+    let t5 = ap_1(t2, t3, mut vm)?
+    leave(closure2(Tactical.FIRST__ORELSE_c, t4, t5, mut vm), sf, mut vm)
+}
+
+pub const Tactical.FIRST__ORELSE_c: u32 = 0x80101f9e
+pub fn Tactical.FIRST__ORELSE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Tactical.FIRST__fn_c, t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.FIRST__fn_c: u32 = 0x8000019d
+pub fn Tactical.FIRST__fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Tactical.FIRST__K__c: u32 = 0x80101f9d
+pub const Tactical.FIRST__K__f: V = V { r: 14162 }
+pub fn Tactical.FIRST__K_(t: V, mut vm: VM) -> V {
+    Tactical.no_tac_f
+}
+
+/// ('a -> 'b -> 'c Seq.seq) list -> 'a -> 'b -> 'c Seq.seq
+pub fn Tactical.FIRST_(tacs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold_rev(Tactical.FIRST__curry_f, tacs, Tactical.FIRST__K__f, mut vm)?
+}
+
+pub fn Tactical.REPEAT_DETERM_N_drep(tac: V, n: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let n = n
+    let st = st
+    loop {
+        if n == num(0) {
+            let t = tup2(st, vm.g(Seq.empty), mut vm)
+            return some(t, mut vm)
+        } else {
+            let sf = enter3(n, st, tac, mut vm)
+            let t2 = Seq.pull(ap_1(tac, st, mut vm)?, mut vm)?
+            if t2 == NONE {
+                let t3 = tup2(st, vm.g(Seq.empty), mut vm)
+                return leave(some(t3, mut vm), sf, mut vm)
+            } else {
+                let st_ = t2.a(0, vm).a(0, vm)
+                n = Int.sub(n, num(1), mut vm)
+                st = st_
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub const Tactical.REPEAT_DETERM_N_fn_c: u32 = 0x80101fa6
+pub fn Tactical.REPEAT_DETERM_N_fn(tac: V, n: V, st: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure3(Tactical.REPEAT_DETERM_N_fn_2_c, tac, n, st, mut vm), mut vm)
+}
+
+pub const Tactical.REPEAT_DETERM_N_fn_2_c: u32 = 0x800001a0
+pub fn Tactical.REPEAT_DETERM_N_fn_2(tac: V, n: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.REPEAT_DETERM_N_drep(tac, n, st, mut vm)?
+}
+
+/// int -> ('a -> 'a Seq.seq) -> 'a -> 'a Seq.seq
+pub fn Tactical.REPEAT_DETERM_N(n: V, tac: V, mut vm: VM) -> V {
+    closure2(Tactical.REPEAT_DETERM_N_fn_c, tac, n, mut vm)
+}
+
+pub fn Tactical.REPEAT_rep(tac: V, qs: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let qs = qs
+    let st = st
+    loop {
+        let sf = enter3(qs, st, tac, mut vm)
+        let t = Seq.pull(ap_1(tac, st, mut vm)?, mut vm)?
+        if t == NONE {
+            let t2 = tup2(st, con1(Seq.Seq, closure2(Tactical.REPEAT_fn_c, tac, qs, mut vm), mut vm), mut vm)
+            return leave(some(t2, mut vm), sf, mut vm)
+        } else {
+            let st_ = t.a(0, vm).a(0, vm)
+            let q = t.a(0, vm).a(1, vm)
+            qs = cons(q, qs, mut vm)
+            st = st_
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub fn Tactical.REPEAT_repq(tac: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return NONE
+        } else {
+            let q = x1.a(0, vm)
+            let qs = x1.a(1, vm)
+            let sf = enter3(q, qs, tac, mut vm)
+            let t = Seq.pull(q, mut vm)?
+            if t == NONE {
+                x1 = qs
+                vm.sp = sf
+                continue
+            } else {
+                let st = t.a(0, vm).a(0, vm)
+                let q2 = t.a(0, vm).a(1, vm)
+                let t2 = cons(q2, qs, mut vm)
+                vm.sp = sf
+                return Tactical.REPEAT_rep(tac, t2, st, mut vm)?
+            }
+        }
+    }
+}
+
+pub const Tactical.REPEAT_fn_c: u32 = 0x800001a1
+pub fn Tactical.REPEAT_fn(tac: V, qs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.REPEAT_repq(tac, qs, mut vm)?
+}
+
+pub const Tactical.REPEAT_fn_2_c: u32 = 0x80101fa7
+pub fn Tactical.REPEAT_fn_2(tac: V, st: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Tactical.REPEAT_fn_3_c, tac, st, mut vm), mut vm)
+}
+
+pub const Tactical.REPEAT_fn_3_c: u32 = 0x800001a2
+pub fn Tactical.REPEAT_fn_3(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.REPEAT_rep(tac, nil, st, mut vm)?
+}
+
+/// ('a -> 'a Seq.seq) -> 'a -> 'a Seq.seq
+pub fn Tactical.REPEAT(tac: V, mut vm: VM) -> V {
+    closure1(Tactical.REPEAT_fn_2_c, tac, mut vm)
+}
+
+pub const Tactical.CHANGED_diff_c: u32 = 0x80101f94
+pub fn Tactical.CHANGED_diff(st: V, st_: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !Thm.eq_thm(tup2(st, st_, mut vm), mut vm)?.b()
+}
+
+pub const Tactical.CHANGED_c1: u32 = 0x80101f8e
+/// (Thm.thm -> Thm.thm Seq.seq) -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.CHANGED(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(st, tac, mut vm)
+    let t = keep(closure1(Tactical.CHANGED_diff_c, st, mut vm), sf + 2, mut vm)
+    let t2 = ap_1(tac, st, mut vm)?
+    vm.sp = sf
+    Seq.filter(t, t2, mut vm)
+}
+
+pub const Tactical.CHANGED_PROP_diff_c: u32 = 0x80101f93
+pub fn Tactical.CHANGED_PROP_diff(st: V, st_: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !Thm.eq_thm_prop(st, st_, mut vm)?.b()
+}
+
+pub const Tactical.CHANGED_PROP_c1: u32 = 0x80101f92
+/// (Thm.thm -> Thm.thm Seq.seq) -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.CHANGED_PROP(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(st, tac, mut vm)
+    let t = keep(closure1(Tactical.CHANGED_PROP_diff_c, st, mut vm), sf + 2, mut vm)
+    let t2 = ap_1(tac, st, mut vm)?
+    vm.sp = sf
+    Seq.filter(t, t2, mut vm)
+}
+
+pub fn Tactical.ALLGOALS_doall(tac: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n == num(0) {
+        Tactical.all_tac_f
+    } else {
+        let sf = enter2(n, tac, mut vm)
+        let t = keep(ap_1(tac, n, mut vm)?, sf + 2, mut vm)
+        let t2 = Tactical.ALLGOALS_doall(tac, Int.sub(n, num(1), mut vm), mut vm)?
+        leave(closure2(Tactical.ALLGOALS_THEN_c, t2, t, mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.ALLGOALS_THEN_c: u32 = 0x80101f8d
+pub fn Tactical.ALLGOALS_THEN(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub const Tactical.ALLGOALS_c: u32 = 0x80a0033e
+pub const Tactical.ALLGOALS_f: V = V { r: 14158 }
+pub const Tactical.ALLGOALS_c1: u32 = 0x80101f8c
+/// (int -> Thm.thm -> Thm.thm Seq.seq) -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.ALLGOALS(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(st, tac, mut vm)
+    let t = Tactical.ALLGOALS_doall(tac, Thm.nprems_of(st, mut vm), mut vm)?
+    vm.sp = sf
+    ap_1(t, st, mut vm)?
+}
+
+pub fn Tactical.SOMEGOAL_find(tac: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n == num(0) {
+        Tactical.no_tac_f
+    } else {
+        let sf = enter2(n, tac, mut vm)
+        let t = keep(ap_1(tac, n, mut vm)?, sf + 2, mut vm)
+        let t2 = Tactical.SOMEGOAL_find(tac, Int.sub(n, num(1), mut vm), mut vm)?
+        leave(closure2(Tactical.SOMEGOAL_ORELSE_c, t, t2, mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.SOMEGOAL_ORELSE_c: u32 = 0x80101fa9
+pub fn Tactical.SOMEGOAL_ORELSE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Tactical.SOMEGOAL_fn_c, t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.SOMEGOAL_fn_c: u32 = 0x800001a3
+pub fn Tactical.SOMEGOAL_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Tactical.SOMEGOAL_c1: u32 = 0x80101fa8
+/// (int -> Thm.thm -> 'a Seq.seq) -> Thm.thm -> 'a Seq.seq
+pub fn Tactical.SOMEGOAL(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(st, tac, mut vm)
+    let t = Tactical.SOMEGOAL_find(tac, Thm.nprems_of(st, mut vm), mut vm)?
+    vm.sp = sf
+    ap_1(t, st, mut vm)?
+}
+
+pub fn Tactical.FIRSTGOAL_find(tac: V, i: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Int.gt(i, n, vm) {
+        Tactical.no_tac_f
+    } else {
+        let sf = enter3(i, n, tac, mut vm)
+        let t = keep(ap_1(tac, i, mut vm)?, sf + 3, mut vm)
+        let t2 = Tactical.FIRSTGOAL_find(tac, Int.add(i, num(1), mut vm), n, mut vm)?
+        leave(closure2(Tactical.FIRSTGOAL_ORELSE_c, t, t2, mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.FIRSTGOAL_ORELSE_c: u32 = 0x80101f9c
+pub fn Tactical.FIRSTGOAL_ORELSE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Tactical.FIRSTGOAL_fn_c, t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.FIRSTGOAL_fn_c: u32 = 0x8000019c
+pub fn Tactical.FIRSTGOAL_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Tactical.FIRSTGOAL_c1: u32 = 0x80101f9b
+/// (int -> Thm.thm -> 'a Seq.seq) -> Thm.thm -> 'a Seq.seq
+pub fn Tactical.FIRSTGOAL(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(st, tac, mut vm)
+    let t = Tactical.FIRSTGOAL_find(tac, num(1), Thm.nprems_of(st, mut vm), mut vm)?
+    vm.sp = sf
+    ap_1(t, st, mut vm)?
+}
+
+pub const Tactical.HEADGOAL_c: u32 = 0x80101fa1
+pub const Tactical.HEADGOAL_f: V = V { r: 14168 }
+/// (int -> 'a) -> 'a
+pub fn Tactical.HEADGOAL(tac: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(tac, num(1), mut vm)?
+}
+
+pub const Tactical.TRYALL_o_c: u32 = 0x80101fae
+pub fn Tactical.TRYALL_o(tac: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(tac, t, mut vm)?
+    closure1(Tactical.TRYALL_TRY_c, t2, mut vm)
+}
+
+pub const Tactical.TRYALL_TRY_c: u32 = 0x80101fad
+pub fn Tactical.TRYALL_TRY(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
+    if t3 == NONE {
+        let t4 = vm.g(Seq.empty)
+        vm.sp = sf
+        Seq.cons_(t2, t4, mut vm)
+    } else {
+        leave(con1(Seq.Seq, closure1(Tactical.TRYALL_fn_c, t3, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.TRYALL_fn_c: u32 = 0x800001a4
+pub fn Tactical.TRYALL_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Tactical.TRYALL_c: u32 = 0x80a00347
+pub const Tactical.TRYALL_f: V = V { r: 14170 }
+pub const Tactical.TRYALL_c1: u32 = 0x80101fac
+/// (int -> Thm.thm -> Thm.thm Seq.seq) -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.TRYALL(tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.ALLGOALS(closure1(Tactical.TRYALL_o_c, tac, mut vm), st, mut vm)?
+}
+
+pub const Tactical.CSUBGOAL_c1: u32 = 0x80a00341
+pub const Tactical.CSUBGOAL_c2: u32 = 0x80101f96
+/// (Thm.cterm * int -> Thm.thm -> 'a Seq.seq) -> int -> Thm.thm -> 'a Seq.seq
+pub fn Tactical.CSUBGOAL(goalfun: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(goalfun, i, st, mut vm)
+    let h1 = vm.sp
+    let t2 = try {
+        let t = Thm.cprem_of(st, i, mut vm)?
+        some(t, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) { NONE } else { fail reraise(exn2) }
+    } }
+    if t2.ptr() {
+        let goal = t2.a(0, vm)
+        vm.sp = sf
+        ap_2_1(goalfun, goal, i, st, mut vm)?
+    } else {
+        leave(vm.g(Seq.empty), sf, mut vm)
+    }
+}
+
+// Returns all states that have changed in subgoal i, counted from the LAST
+// subgoal.  For stac, for example.
+pub const Tactical.CHANGED_GOAL_fn_c: u32 = 0x8020064f
+pub fn Tactical.CHANGED_GOAL_fn(st: V, i: V, tac: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    let sf = enter4(i, st, t3, tac, mut vm)
+    let np = Thm.nprems_of(st, mut vm)
+    let d = Int.sub(np, i, mut vm)
+    let t4 = keep(
+        closure1(Seq.filter_c1, closure2(Tactical.CHANGED_GOAL_diff_c, d, t3, mut vm), mut vm),
+        sf + 4,
+        mut vm
+    )
+    let t5 = ap_1(tac, i, mut vm)?
+    leave(closure2(Tactical.CHANGED_GOAL_o_c, t4, t5, mut vm), sf, mut vm)
+}
+
+pub const Tactical.CHANGED_GOAL_diff_c: u32 = 0x80101f90
+pub fn Tactical.CHANGED_GOAL_diff(d: V, t: V, st_: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(d, st_, t, mut vm)
+    let t2 = Thm.nprems_of(st_, mut vm)
+    let t3 = Int.sub(t2, d, mut vm)
+    leave(
+        if Int.le(t3, num(0), vm) {
+            true
+        } else {
+            let t4 = Thm.nprems_of(st_, mut vm)
+            let t5 = Thm.cprem_of(st_, Int.sub(t4, d, mut vm), mut vm)?
+            let t6 = t5.a(1, vm)
+            !Envir.aeconv(t, t6, mut vm)?
+        },
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactical.CHANGED_GOAL_o_c: u32 = 0x80101f91
+pub fn Tactical.CHANGED_GOAL_o(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+pub const Tactical.CHANGED_GOAL_c1: u32 = 0x80a0033f
+pub const Tactical.CHANGED_GOAL_c2: u32 = 0x80101f8f
+/// (int -> Thm.thm -> Thm.thm Seq.seq) -> int -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.CHANGED_GOAL(tac: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure3(Tactical.CHANGED_GOAL_fn_c, st, i, tac, mut vm), i, st, mut vm)?
+}
+
+// distance from END
+// the subgoal no longer exists
+// Returns all states where some subgoals have been solved.  For
+// subgoal-based tactics this means subgoal i has been solved
+// altogether -- no new subgoals have emerged.
+// Apply second tactic to all subgoals emerging from the first --
+// following usual convention for subgoal-based tactics.
+pub const Tactical.THEN_ALL_NEW_fn_c: u32 = 0x80101fab
+pub fn Tactical.THEN_ALL_NEW_fn(tac2: V, i: V, st: V, st_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(i, st, st_, tac2, mut vm)
+    let t = Thm.nprems_of(st_, mut vm)
+    let t2 = keep(Int.add(i, t, mut vm), sf + 4, mut vm)
+    let t3 = Thm.nprems_of(st, mut vm)
+    let t4 = closure3(Seq.INTERVAL_c3, tac2, i, Int.sub(t2, t3, mut vm), mut vm)
+    vm.sp = sf
+    ap_1(t4, st_, mut vm)?
+}
+
+pub const Tactical.THEN_ALL_NEW_c1: u32 = 0x80a00346
+pub const Tactical.THEN_ALL_NEW_c2: u32 = 0x80101faa
+/// (int -> Thm.thm -> Thm.thm Seq.seq) * (int -> Thm.thm -> Thm.thm Seq.seq) -> int -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.THEN_ALL_NEW(tac1: V, tac2: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(i, st, tac1, tac2, mut vm)
+    let t = ap_1(tac1, i, mut vm)?
+    let t2 = keep(closure3(Tactical.THEN_ALL_NEW_fn_c, tac2, i, st, mut vm), sf + 4, mut vm)
+    let t3 = ap_1(t, st, mut vm)?
+    vm.sp = sf
+    Seq.maps(t2, t3, mut vm)
+}
+
+// Repeatedly dig into any emerging subgoals.
+pub const Tactical.REPEAT_ALL_NEW_o_c: u32 = 0x80101fa5
+pub fn Tactical.REPEAT_ALL_NEW_o(tac: V, t: V, mut vm: VM) -> V {
+    let t2 = closure2(Tactical.REPEAT_ALL_NEW_c2, tac, t, mut vm)
+    closure1(Tactical.REPEAT_ALL_NEW_TRY_c, t2, mut vm)
+}
+
+pub const Tactical.REPEAT_ALL_NEW_TRY_c: u32 = 0x80101fa4
+pub fn Tactical.REPEAT_ALL_NEW_TRY(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
+    if t3 == NONE {
+        let t4 = vm.g(Seq.empty)
+        vm.sp = sf
+        Seq.cons_(t2, t4, mut vm)
+    } else {
+        leave(con1(Seq.Seq, closure1(Tactical.REPEAT_ALL_NEW_fn_c, t3, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactical.REPEAT_ALL_NEW_fn_c: u32 = 0x8000019f
+pub fn Tactical.REPEAT_ALL_NEW_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Tactical.REPEAT_ALL_NEW_c1: u32 = 0x80a00345
+pub const Tactical.REPEAT_ALL_NEW_c2: u32 = 0x80101fa3
+/// (int -> Thm.thm -> Thm.thm Seq.seq) -> int -> Thm.thm -> Thm.thm Seq.seq
+pub fn Tactical.REPEAT_ALL_NEW(tac: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.THEN_ALL_NEW(tac, closure1(Tactical.REPEAT_ALL_NEW_o_c, tac, mut vm), i, st, mut vm)?
+}
+
+// Makes a tactic whose effect on a state is given by thmfun: thm->thm seq.
+pub const Tactical.PRIMSEQ_c1: u32 = 0x80101fa2
+/// ('a -> 'b Seq.seq) -> 'a -> 'b Seq.seq
+pub fn Tactical.PRIMSEQ(thmfun: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        ap_1(thmfun, st, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) { vm.g(Seq.empty) } else { fail reraise(exn2) }
+    } }
+}
+
+// Makes a tactic whose effect on a state is given by thmfun: thm->thm.
+// Inverse (more or less) of PRIMITIVE
+// Conversions as tactics
+pub const Tactical.CONVERSION_c1: u32 = 0x80a00340
+pub const Tactical.CONVERSION_c2: u32 = 0x80101f95
+/// (Basic_Thm.cterm -> Basic_Thm.thm) -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactical.CONVERSION(cv: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t = Conv.gconv_rule(cv, i, st, mut vm)?
+        Seq.cons_(t, vm.g(Seq.empty), mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) {
+            vm.g(Seq.empty)
+        } else if exn2.a(0, vm) == vm.g(Thm.CTERM) {
+            vm.g(Seq.empty)
+        } else if exn2.a(0, vm) == vm.g(Term.TERM) {
+            vm.g(Seq.empty)
+        } else if exn2.a(0, vm) == vm.g(Term.TYPE) {
+            vm.g(Seq.empty)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+

@@ -1,0 +1,1422 @@
+// Title:      Pure/Syntax/lexicon.ML
+//     Author:     Tobias Nipkow and Markus Wenzel, TU Muenchen
+//
+// Lexer for the inner Isabelle syntax (terms and types).
+namespace isabelle
+
+// signature LEXICON =
+// sig
+//   structure Syntax:
+//   sig
+//     val const: string -> term
+//     val free: string -> term
+//     val var: indexname -> term
+//   end
+//   val scan_id: Symbol_Pos.T list scanner
+//   val scan_longid: Symbol_Pos.T list scanner
+//   val scan_tid: Symbol_Pos.T list scanner
+//   val scan_hex: Symbol_Pos.T list scanner
+//   val scan_bin: Symbol_Pos.T list scanner
+//   val scan_var: Symbol_Pos.T list scanner
+//   val scan_tvar: Symbol_Pos.T list scanner
+//   val is_tid: string -> bool
+//   datatype token_kind =
+//     Literal | Ident | Long_Ident | Var | Type_Ident | Type_Var | Num | Float | Str |
+//     String | Cartouche | Space | Comment of Comment.kind | Dummy | EOF
+//   eqtype token
+//   val kind_of_token: token -> token_kind
+//   val str_of_token: token -> string
+//   val range_of_token: token -> Position.range
+//   val pos_of_token: token -> Position.T
+//   val end_pos_of_token: token -> Position.T
+//   val is_proper: token -> bool
+//   val dummy: token
+//   val is_dummy: token -> bool
+//   val literal: string -> token
+//   val is_literal: token -> bool
+//   val token_ord: token ord
+//   val token_content_ord: token ord
+//   val token_type_ord: token ord
+//   val mk_eof: Position.T -> token
+//   val eof: token
+//   val is_eof: token -> bool
+//   val stopper: token Scan.stopper
+//   val terminals: string list
+//   val is_terminal: string -> bool
+//   val get_terminal: string -> token option
+//   val literal_markup: string -> Markup.T list
+//   val reports_of_token: token -> Position.report list
+//   val reported_token_range: Proof.context -> token -> string
+//   val valued_token: token -> bool
+//   val implode_string: Symbol.symbol list -> string
+//   val explode_string: string * Position.T -> Symbol_Pos.T list
+//   val implode_str: Symbol.symbol list -> string
+//   val explode_str: string * Position.T -> Symbol_Pos.T list
+//   val tokenize: Scan.lexicon -> {raw: bool} -> Symbol_Pos.T list -> token list
+//   val read_indexname: string -> indexname
+//   val read_var: string -> term
+//   val read_variable: string -> indexname option
+//   val read_nat: string -> int option
+//   val read_int: string -> int option
+//   val read_num: string -> {radix: int, leading_zeros: int, value: int}
+//   val read_float: string -> {mant: int, exp: int}
+//   val mark_syntax: string -> string
+//   val mark_binder: string -> string
+//   val mark_indexed: string -> string
+//   val mark_class: string -> string val unmark_class: string -> string val is_class: string -> bool
+//   val mark_type: string -> string val unmark_type: string -> string val is_type: string -> bool
+//   val mark_const: string -> string val unmark_const: string -> string val is_const: string -> bool
+//   val mark_fixed: string -> string val unmark_fixed: string -> string val is_fixed: string -> bool
+//   val unmark_entity:
+//    {case_class: string -> 'a,
+//     case_type: string -> 'a,
+//     case_const: string -> 'a,
+//     case_fixed: string -> 'a,
+//     case_default: string -> 'a} -> string -> 'a
+//   val is_marked_entity: string -> bool
+//   val dummy_type: term
+//   val fun_type: term
+// end;
+
+pub const Lexicon.err_prefix: u32 = 1529
+
+// * syntactic terms *
+// * basic scanners *
+pub const Lexicon.bang_bang_bang_fn_c: u32 = 0x800000d9
+pub fn Lexicon.bang_bang_bang_fn(msg: V, mut vm: VM) -> V fails { Ex } {
+    hat(vm.g(Lexicon.err_prefix), msg, mut vm)?
+}
+
+/// string -> ((symbol * Position.T) list -> 'a * (symbol * Position.T) list) -> (symbol * Position.T) list -> 'a * (symbol * Position.T) list
+pub fn Lexicon.bang_bang_bang(msg: V, scan2: V, mut vm: VM) -> V {
+    Symbol_Pos.bang_bang_bang(closure1(Lexicon.bang_bang_bang_fn_c, msg, mut vm), scan2, mut vm)
+}
+
+pub const Lexicon.scan_longid: u32 = 1530
+
+pub const Lexicon.scan_tid: u32 = 1531
+
+pub const Init.lexicon_ML_o_c: u32 = 0x80100cff
+pub const Init.lexicon_ML_o_f: V = V { r: 8992 }
+pub fn Init.lexicon_ML_o(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t.a(0, vm)
+    vbool(Symbol.is_ascii_hex(t2, mut vm)?)
+}
+
+pub const Lexicon.scan_hex: u32 = 1532
+
+pub const Init.lexicon_ML_fn_c: u32 = 0x802002bd
+pub const Init.lexicon_ML_fn_f: V = V { r: 8988 }
+pub fn Init.lexicon_ML_fn(s: V, x2: V, mut vm: VM) -> bool {
+    str_eq(s, S_0, vm) || str_eq(s, S_1, vm)
+}
+
+pub const Lexicon.scan_bin: u32 = 1533
+
+/// (symbol * Position.T) list -> (symbol * Position.T) list * (symbol * Position.T) list
+pub fn Lexicon.scan_num(xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.bar_bar(
+        vm.g(Lexicon.scan_hex),
+        closure2(Scan.bar_bar_c1, vm.g(Lexicon.scan_bin), vm.g(Symbol_Pos.scan_nat), mut vm),
+        xs,
+        mut vm
+    )?
+}
+
+pub const Lexicon.scan_id_nat: u32 = 1534
+
+pub const Lexicon.scan_var: u32 = 1535
+
+pub const Lexicon.scan_tvar: u32 = 1536
+
+/// string -> bool
+pub fn Lexicon.is_tid(s: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let t = Basics.try_(closure1(Library.unprefix_c1, S_27, mut vm), s, mut vm)?
+    if t.ptr() {
+        let s_ = t.a(0, vm)
+        Symbol_Pos.is_identifier(s_, mut vm)?
+    } else {
+        false
+    }
+}
+
+// * tokens *
+// datatype token_kind
+// datatype token_kind =
+//   Literal | Ident | Long_Ident | Var | Type_Ident | Type_Var | Num | Float | Str |
+//   String | Cartouche | Space | Comment of Comment.kind | Dummy | EOF;
+pub const Lexicon.Cartouche: V = V { r: 0x80000000 }
+pub const Lexicon.Comment: u32 = 0
+pub const Lexicon.Dummy: V = V { r: 0x80000001 }
+pub const Lexicon.EOF: V = V { r: 0x80000002 }
+pub const Lexicon.Float: V = V { r: 0x80000003 }
+pub const Lexicon.Ident: V = V { r: 0x80000004 }
+pub const Lexicon.Literal: V = V { r: 0x80000005 }
+pub const Lexicon.Long_Ident: V = V { r: 0x80000006 }
+pub const Lexicon.Num: V = V { r: 0x80000007 }
+pub const Lexicon.Space: V = V { r: 0x80000008 }
+pub const Lexicon.Str: V = V { r: 0x80000009 }
+pub const Lexicon.String_: V = V { r: 0x8000000a }
+pub const Lexicon.Type_Ident: V = V { r: 0x8000000b }
+pub const Lexicon.Type_Var: V = V { r: 0x8000000c }
+pub const Lexicon.Var: V = V { r: 0x8000000d }
+
+pub const Lexicon.token_kinds: u32 = 1537
+
+pub const Lexicon.token_kind_index_fn_c: u32 = 0x8020034e
+pub fn Lexicon.token_kind_index_fn(k: V, x1: V, k_: V, mut vm: VM) -> bool {
+    equal(k, k_, vm)
+}
+
+/// token_kind -> int
+pub fn Lexicon.token_kind_index(k: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Basics.the(
+        PolyVectorOperations.findi<Vector.VectorOps>(
+            closure1(Lexicon.token_kind_index_fn_c, k, mut vm),
+            vm.g(Lexicon.token_kinds),
+            mut vm
+        )?,
+        mut vm
+    )?
+    r.a(0, vm)
+}
+
+// datatype token
+// datatype token = Token of int * string * Position.range;
+pub const Lexicon.Token: u32 = 0
+
+/// token -> token_kind
+pub fn Lexicon.kind_of_token(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t.a(0, vm)
+    Vector.sub(vm.g(Lexicon.token_kinds), t2, mut vm)?
+}
+
+pub const Lexicon.is_proper_c: u32 = 0x80101136
+pub const Lexicon.is_proper_f: V = V { r: 10258 }
+/// token -> bool
+pub fn Lexicon.is_proper(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Lexicon.kind_of_token(t, mut vm)?
+    if t2 == Lexicon.Space {
+        vfalse
+    } else if t2.ptr() {
+        vfalse
+    } else {
+        vtrue
+    }
+}
+
+pub const Lexicon.dummy_index: u32 = 1538
+
+pub const Lexicon.dummy: u32 = 1539
+
+/// token -> bool
+pub fn Lexicon.is_dummy(tok: V, mut vm: VM) -> bool {
+    let t = tok.a(0, vm)
+    Int.eq(t, vm.g(Lexicon.dummy_index), vm)
+}
+
+pub const Lexicon.literal_index: u32 = 1540
+
+// literals
+/// token -> bool
+pub fn Lexicon.is_literal(tok: V, mut vm: VM) -> bool {
+    let t = tok.a(0, vm)
+    Int.eq(t, vm.g(Lexicon.literal_index), vm)
+}
+
+// order
+/// token * token -> order
+pub fn Lexicon.token_content_ord(x1: V, x2: V, mut vm: VM) -> V {
+    let i = x1.a(0, vm)
+    let s = x1.a(1, vm)
+    let i_ = x2.a(0, vm)
+    let s_ = x2.a(1, vm)
+    let t = LargeInt.compare(i, i_, mut vm)
+    if t == EQUAL { Library.fast_string_ord(s, s_, mut vm) } else { t }
+}
+
+pub const Lexicon.token_type_ord_c: u32 = 0x80200350
+pub const Lexicon.token_type_ord_f: V = V { r: 10266 }
+/// token * token -> order
+pub fn Lexicon.token_type_ord(toks1: V, toks2: V, mut vm: VM) -> V {
+    let t = toks1.a(0, vm)
+    let t2 = toks2.a(0, vm)
+    let t3 = LargeInt.compare(t, t2, mut vm)
+    if t3 == EQUAL {
+        if Int.eq(t, vm.g(Lexicon.literal_index), vm) {
+            let t4 = toks1.a(1, vm)
+            let t5 = toks2.a(1, vm)
+            Library.fast_string_ord(t4, t5, mut vm)
+        } else {
+            EQUAL
+        }
+    } else {
+        t3
+    }
+}
+
+pub const Lexicon.eof_index: u32 = 1541
+
+// stopper
+/// Position.T -> token
+pub fn Lexicon.mk_eof(pos: V, mut vm: VM) -> V {
+    let t = tup2(pos, vm.g(Position.none), mut vm)
+    con3(Lexicon.Token, vm.g(Lexicon.eof_index), S_empty, t, mut vm)
+}
+
+pub const Lexicon.eof: u32 = 1542
+
+pub const Lexicon.is_eof_c: u32 = 0x80101135
+pub const Lexicon.is_eof_f: V = V { r: 10256 }
+/// token -> bool
+pub fn Lexicon.is_eof(tok: V, mut vm: VM) -> bool {
+    let t = tok.a(0, vm)
+    Int.eq(t, vm.g(Lexicon.eof_index), vm)
+}
+
+pub const Init.lexicon_ML_K__c: u32 = 0x80100cf2
+pub const Init.lexicon_ML_K__f: V = V { r: 8984 }
+pub fn Init.lexicon_ML_K_(t: V, mut vm: VM) -> V {
+    vm.g(Lexicon.eof)
+}
+
+pub const Lexicon.stopper: u32 = 1543
+
+pub const Init.lexicon_ML_apsnd_c: u32 = 0x802002bc
+pub const Init.lexicon_ML_apsnd_f: V = V { r: 8986 }
+pub fn Init.lexicon_ML_apsnd(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    leave(tup2(t, Lexicon.token_kind_index(t2, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.terminal_symbols: u32 = 1544
+
+pub const Lexicon.terminals: u32 = 1545
+
+// terminal symbols
+/// string -> token option
+pub fn Lexicon.get_terminal(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    let t = Table.lookup<Symtab>(vm.g(Lexicon.terminal_symbols), s, mut vm)?
+    if t.ptr() {
+        let i = t.a(0, vm)
+        let t2 = con3(Lexicon.Token, i, s, vm.g(Position.no_range), mut vm)
+        leave(some(t2, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+// markup
+/// string -> (string * (string * string) list) list
+pub fn Lexicon.literal_markup(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    let syms = keep(Symbol.explode(s, mut vm)?, sf + 1, mut vm)
+    if List.exists(Symbol.is_control_block_f, syms, mut vm)? {
+        leave(nil, sf, mut vm)
+    } else if Symbol.is_ascii_identifier(s, mut vm)? || List.exists(Symbol.is_letter_f, syms, mut vm)? {
+        leave(cons(vm.g(Markup.literal), nil, mut vm), sf, mut vm)
+    } else {
+        leave(cons(vm.g(Markup.delimiter), nil, mut vm), sf, mut vm)
+    }
+}
+
+/// token_kind -> (string * (string * string) list) list
+pub fn Lexicon.token_kind_markup(x1: V, mut vm: VM) -> V {
+    if x1 == Lexicon.Type_Ident {
+        cons(vm.g(Markup.tfree), nil, mut vm)
+    } else if x1 == Lexicon.Type_Var {
+        cons(vm.g(Markup.tvar), nil, mut vm)
+    } else if x1 == Lexicon.Num {
+        cons(vm.g(Markup.numeral), nil, mut vm)
+    } else if x1 == Lexicon.Float {
+        cons(vm.g(Markup.numeral), nil, mut vm)
+    } else if x1 == Lexicon.Str {
+        cons(vm.g(Markup.inner_string), nil, mut vm)
+    } else if x1 == Lexicon.String_ {
+        cons(vm.g(Markup.inner_string), nil, mut vm)
+    } else if x1 == Lexicon.Cartouche {
+        cons(vm.g(Markup.inner_cartouche), nil, mut vm)
+    } else if x1.ptr() {
+        cons(vm.g(Markup.comment1), nil, mut vm)
+    } else {
+        nil
+    }
+}
+
+pub const Lexicon.reports_of_token_pair__c: u32 = 0x8010113f
+pub fn Lexicon.reports_of_token_pair_(pos: V, t: V, mut vm: VM) -> V {
+    tup2(pos, t, mut vm)
+}
+
+pub const Lexicon.reports_of_token_c: u32 = 0x8010113e
+pub const Lexicon.reports_of_token_f: V = V { r: 10262 }
+/// token -> (Position.T * (string * (string * string) list)) list
+pub fn Lexicon.reports_of_token(tok: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = tok.a(2, vm)
+    let pos = t.a(0, vm)
+    let markups = if Lexicon.is_literal(tok, mut vm) {
+        let sf = enter2(pos, tok, mut vm)
+        let t2 = tok.a(1, vm)
+        leave(Lexicon.literal_markup(t2, mut vm)?, sf, mut vm)
+    } else {
+        Lexicon.token_kind_markup(Lexicon.kind_of_token(tok, mut vm)?, mut vm)
+    }
+    List.map(closure1(Lexicon.reports_of_token_pair__c, pos, mut vm), markups, mut vm)?
+}
+
+pub const Lexicon.reported_token_range_c1: u32 = 0x8010113d
+/// Proof.context -> token -> string
+pub fn Lexicon.reported_token_range(ctxt: V, tok: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Lexicon.is_proper(tok, mut vm)?.b() {
+        let t = tok.a(2, vm)
+        let t2 = t.a(0, vm)
+        Context_Position.reported_text(
+            ctxt,
+            t2,
+            vm.g(Markup.token_range).a(0, vm),
+            vm.g(Markup.token_range).a(1, vm),
+            S_empty,
+            mut vm
+        )?
+    } else {
+        S_empty
+    }
+}
+
+// valued_token
+/// token -> bool
+pub fn Lexicon.valued_token(tok: V, mut vm: VM) -> bool {
+    !(Lexicon.is_literal(tok, mut vm) || Lexicon.is_eof(tok, mut vm))
+}
+
+pub const Init.lexicon_ML_gt_gt_c: u32 = 0x80100cf7
+pub fn Init.lexicon_ML_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(t4.a(1, vm), t5, mut vm)
+}
+
+pub const Lexicon.scan_string: u32 = 1546
+
+pub const Init.lexicon_ML_gt_gt_2_c: u32 = 0x80100cf8
+pub fn Init.lexicon_ML_gt_gt_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let r = t4.a(1, vm)
+    tup2(r.a(0, vm), t5, mut vm)
+}
+
+pub const Lexicon.scan_string_body: u32 = 1547
+
+pub const Init.lexicon_ML_o_2_c: u32 = 0x80100d00
+pub const Init.lexicon_ML_o_2_f: V = V { r: 8994 }
+pub fn Init.lexicon_ML_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    if !str_eq(t2, S_5C, vm) {
+        if !str_eq(t2, S_27, vm) { vbool(!str_eq(t2, vm.g(Symbol.eof), vm)) } else { vfalse }
+    } else {
+        vfalse
+    }
+}
+
+pub const Init.lexicon_ML_gt_gt_3_c: u32 = 0x80100cf9
+pub fn Init.lexicon_ML_gt_gt_3(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(cons(t4, nil, mut vm), t5, mut vm)
+}
+
+pub const Init.lexicon_ML_ahead_c: u32 = 0x80100cf3
+pub fn Init.lexicon_ML_ahead(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    leave(tup2(t4, t2, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.scan_chr: u32 = 1548
+
+pub const Init.lexicon_ML_ahead_2_c: u32 = 0x80100cf4
+pub fn Init.lexicon_ML_ahead_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    leave(tup2(t4, t2, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.scan_str: u32 = 1549
+
+pub const Init.lexicon_ML_ahead_3_c: u32 = 0x80100cf5
+pub fn Init.lexicon_ML_ahead_3(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    leave(tup2(t4, t2, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.scan_str_body: u32 = 1550
+
+// * string literals *
+// string
+// str
+pub const Lexicon.implode_str_fn_c: u32 = 0x80101134
+pub const Lexicon.implode_str_fn_f: V = V { r: 10254 }
+pub fn Lexicon.implode_str_fn(s: V, mut vm: VM) -> V {
+    if str_eq(s, S_27, vm) { S_5C27 } else { s }
+}
+
+/// string list -> string
+pub fn Lexicon.implode_str(ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Library.enclose(S_2727, S_2727, String_.concat(List.map(Lexicon.implode_str_fn_f, ss, mut vm)?, mut vm)?, mut vm)?
+}
+
+// * tokenize *
+pub const Lexicon.token_leq_c: u32 = 0x8020034f
+pub const Lexicon.token_leq_f: V = V { r: 10264 }
+/// token * token -> bool
+pub fn Lexicon.token_leq(t1: V, t2: V, mut vm: VM) -> V {
+    let t = t1.a(1, vm)
+    let t3 = t2.a(1, vm)
+    vbool(String_.lt_eq(t, t3, mut vm))
+}
+
+pub const Lexicon.token_fn_c: u32 = 0x80101140
+pub fn Lexicon.token_fn(i: V, ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(i, ss, mut vm)
+    let t = keep(ap_1(vm.g(Symbol_Pos.content), ss, mut vm)?, sf + 2, mut vm)
+    let t2 = Symbol_Pos.range(ss, mut vm)?
+    leave(con3(Lexicon.Token, i, t, t2, mut vm), sf, mut vm)
+}
+
+/// token_kind -> (symbol * Position.T) list -> token
+pub fn Lexicon.token(kind: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let i = Lexicon.token_kind_index(kind, mut vm)?
+    closure1(Lexicon.token_fn_c, i, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_c: u32 = 0x80101142
+pub fn Lexicon.tokenize_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Lexicon.scan_tvar), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_2_c: u32 = 0x80101146
+pub fn Lexicon.tokenize_gt_gt_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Lexicon.scan_var), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_3_c: u32 = 0x80101147
+pub fn Lexicon.tokenize_gt_gt_3(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Lexicon.scan_tid), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_4_c: u32 = 0x80101148
+pub fn Lexicon.tokenize_gt_gt_4(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Symbol_Pos.scan_float), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_5_c: u32 = 0x80101149
+pub fn Lexicon.tokenize_gt_gt_5(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Lexicon.scan_num(t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_6_c: u32 = 0x8010114a
+pub fn Lexicon.tokenize_gt_gt_6(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Lexicon.scan_longid), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_7_c: u32 = 0x8010114b
+pub fn Lexicon.tokenize_gt_gt_7(scan_id: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(scan_id, t, t2, mut vm)
+    let t3 = ap_1(scan_id, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 3, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_scan_lit_c: u32 = 0x8010114f
+pub fn Lexicon.tokenize_scan_lit(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = keep(t4.a(1, vm), sf + 3, mut vm)
+    leave(tup2(ap_1(t2, t5, mut vm)?, t6, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_8_c: u32 = 0x8010114c
+pub fn Lexicon.tokenize_gt_gt_8(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = keep(t4.a(1, vm), sf + 3, mut vm)
+    leave(tup2(ap_1(t2, t5, mut vm)?, t6, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_9_c: u32 = 0x8010114d
+pub const Lexicon.tokenize_gt_gt_9_f: V = V { r: 10268 }
+pub fn Lexicon.tokenize_gt_gt_9(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Comment.scan_inner(t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter2(t3, t4, mut vm)
+    let kind = t3.a(0, vm)
+    let ss = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(Lexicon.token(con1(Lexicon.Comment, kind, mut vm), mut vm)?, ss, mut vm)?, t4, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_10_c: u32 = 0x80101143
+pub fn Lexicon.tokenize_gt_gt_10(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Lexicon.scan_string), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_gt_gt_11_c: u32 = 0x80101144
+pub fn Lexicon.tokenize_gt_gt_11(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Lexicon.scan_str), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_o_c: u32 = 0x8010114e
+pub const Lexicon.tokenize_o_f: V = V { r: 10270 }
+pub fn Lexicon.tokenize_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    vbool(Symbol.kind(t2, mut vm)? == Symbol.Blank)
+}
+
+pub const Lexicon.tokenize_gt_gt_12_c: u32 = 0x80101145
+pub fn Lexicon.tokenize_gt_gt_12(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = keep(t4.a(1, vm), sf + 3, mut vm)
+    leave(tup2(ap_1(t2, t5, mut vm)?, t6, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.tokenize_c1: u32 = 0x80a001a4
+pub const Lexicon.tokenize_c2: u32 = 0x80101141
+/// Scan.lexicon -> {raw: bool} -> (symbol * Position.T) list -> token list
+pub fn Lexicon.tokenize(lex: V, raw: V, syms: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if raw.b() {
+        closure2(
+            Scan.bar_bar_c1,
+            Scan.at_at_at(Symbol_Pos.dollar_dollar_dollar(S_5F, mut vm), vm.g(Symbol_Pos.scan_ident), mut vm),
+            vm.g(Symbol_Pos.scan_ident),
+            mut vm
+        )
+    } else {
+        vm.g(Symbol_Pos.scan_ident)
+    }
+    let scan_id = closure2(
+        Scan.bar_bar_c1,
+        t,
+        Scan.at_at_at(
+            Symbol_Pos.dollar_dollar_dollar(S_5F, mut vm),
+            Symbol_Pos.dollar_dollar_dollar(S_5F, mut vm),
+            mut vm
+        ),
+        mut vm
+    )
+    let sf = enter3(lex, scan_id, syms, mut vm)
+    let t2 = Lexicon.token(Lexicon.Type_Var, mut vm)?
+    let t14 = keep(closure1(Lexicon.tokenize_gt_gt_c, t2, mut vm), sf + 3, mut vm)
+    let t3 = Lexicon.token(Lexicon.Var, mut vm)?
+    let t13 = keep(closure1(Lexicon.tokenize_gt_gt_2_c, t3, mut vm), sf + 4, mut vm)
+    let t4 = Lexicon.token(Lexicon.Type_Ident, mut vm)?
+    let t12 = keep(closure1(Lexicon.tokenize_gt_gt_3_c, t4, mut vm), sf + 5, mut vm)
+    let t5 = Lexicon.token(Lexicon.Float, mut vm)?
+    let t11 = keep(closure1(Lexicon.tokenize_gt_gt_4_c, t5, mut vm), sf + 6, mut vm)
+    let t6 = Lexicon.token(Lexicon.Num, mut vm)?
+    let t10 = keep(closure1(Lexicon.tokenize_gt_gt_5_c, t6, mut vm), sf + 7, mut vm)
+    let t7 = Lexicon.token(Lexicon.Long_Ident, mut vm)?
+    let t9 = keep(closure1(Lexicon.tokenize_gt_gt_6_c, t7, mut vm), sf + 8, mut vm)
+    let t8 = Lexicon.token(Lexicon.Ident, mut vm)?
+    let scan_val = keep(
+        closure2(
+            Scan.bar_bar_c1,
+            t14,
+            closure2(
+                Scan.bar_bar_c1,
+                t13,
+                closure2(
+                    Scan.bar_bar_c1,
+                    t12,
+                    closure2(
+                        Scan.bar_bar_c1,
+                        t11,
+                        closure2(
+                            Scan.bar_bar_c1,
+                            t10,
+                            closure2(
+                                Scan.bar_bar_c1,
+                                t9,
+                                closure2(Lexicon.tokenize_gt_gt_7_c, scan_id, t8, mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        ),
+        sf + 3,
+        mut vm
+    )
+    let t15 = keep(Scan.literal(lex, mut vm), sf + 4, mut vm)
+    let t16 = keep(Lexicon.token(Lexicon.Literal, mut vm)?, sf + 5, mut vm)
+    let t17 = keep(Symbol_Pos.scan_cartouche(vm.g(Lexicon.err_prefix), mut vm), sf + 6, mut vm)
+    let t18 = Lexicon.token(Lexicon.Cartouche, mut vm)?
+    let t26 = keep(closure2(Lexicon.tokenize_gt_gt_8_c, t17, t18, mut vm), sf + 7, mut vm)
+    let t25 = keep(
+        closure3(
+            Scan.max_c3,
+            Lexicon.token_leq_f,
+            closure2(Lexicon.tokenize_scan_lit_c, t15, t16, mut vm),
+            scan_val,
+            mut vm
+        ),
+        sf + 8,
+        mut vm
+    )
+    let t19 = Lexicon.token(Lexicon.String_, mut vm)?
+    let t24 = keep(closure1(Lexicon.tokenize_gt_gt_10_c, t19, mut vm), sf + 9, mut vm)
+    let t20 = Lexicon.token(Lexicon.Str, mut vm)?
+    let t23 = keep(closure1(Lexicon.tokenize_gt_gt_11_c, t20, mut vm), sf + 10, mut vm)
+    let t21 = keep(Scan.many1(Lexicon.tokenize_o_f, mut vm), sf + 11, mut vm)
+    let t22 = Lexicon.token(Lexicon.Space, mut vm)?
+    let scan2 = closure2(
+        Scan.bar_bar_c1,
+        t26,
+        closure2(
+            Scan.bar_bar_c1,
+            Lexicon.tokenize_gt_gt_9_f,
+            closure2(
+                Scan.bar_bar_c1,
+                t25,
+                closure2(
+                    Scan.bar_bar_c1,
+                    t24,
+                    closure2(Scan.bar_bar_c1, t23, closure2(Lexicon.tokenize_gt_gt_12_c, t21, t22, mut vm), mut vm),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )
+    let t27 = Scan.error(Scan.finite(vm.g(Symbol_Pos.stopper), Scan.repeat(scan2, mut vm), mut vm), syms, mut vm)?
+    if t27.a(1, vm) == nil {
+        let toks = t27.a(0, vm)
+        leave(toks, sf, mut vm)
+    } else {
+        let ss = keep(t27.a(1, vm), sf + 6, mut vm)
+        let r = Symbol_Pos.range(ss, mut vm)?
+        let t30 = keep(hat(S_Inner_lexical_error, Position.here(r.a(0, vm), mut vm)?, mut vm)?, sf + 7, mut vm)
+        let t29 = keep(
+            Markup.markup(vm.g(Markup.no_report).a(0, vm), vm.g(Markup.no_report).a(1, vm), mut vm)?,
+            sf + 8,
+            mut vm
+        )
+        let t28 = ap_1(vm.g(Symbol_Pos.content), ss, mut vm)?
+        let t31 = hat(t30, ap_1(t29, hat(S_at_2, Library.enclose(S_22, S_22, t28, mut vm)?, mut vm)?, mut vm)?, mut vm)?
+        vm.sp = sf
+        Exn.error(t31, mut vm)?
+    }
+}
+
+pub const Init.lexicon_ML_nat_c1: u32 = 0x80100cfe
+pub fn Init.lexicon_ML_nat(n: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    let n = n
+    let x2 = x2
+    loop {
+        poll2(n, x2, mut vm)
+        if x2 == nil {
+            return n
+        } else {
+            // * scan variables *
+            // scan_indexname
+            let c = x2.a(0, vm)
+            let cs = x2.a(1, vm)
+            let t = Int.mul(n, num(10), mut vm)
+            let t2 = SML90.ord(c, mut vm)?
+            let t3 = chr('0')
+            let t4 = Int.sub(t2, t3, mut vm)
+            n = Int.add(t, t4, mut vm)
+            x2 = cs
+            continue
+        }
+    }
+}
+
+pub fn Init.lexicon_ML_idxname(cs: V, ds: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter2(cs, ds, mut vm)
+    leave(
+        tup2(
+            keep(String_.concat(List.revAppend(cs, nil, mut vm), mut vm)?, sf + 2, mut vm),
+            Init.lexicon_ML_nat(num(0), ds, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub fn Init.lexicon_ML_chop_idx(cs: V, ds: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let cs = cs
+    let ds = ds
+    loop {
+        if cs == nil {
+            return Init.lexicon_ML_idxname(nil, ds, mut vm)?
+        } else if cs.ptr() && cs.a(1, vm).ptr() && str_eq(cs.a(1, vm).a(0, vm), S_sub, vm) {
+            return Init.lexicon_ML_idxname(cs, ds, mut vm)?
+        } else {
+            let c = cs.a(0, vm)
+            let cs2 = cs.a(1, vm)
+            let sf = enter3(c, cs2, ds, mut vm)
+            if Symbol.kind(c, mut vm)? == Symbol.Digit {
+                cs = cs2
+                ds = cons(c, ds, mut vm)
+                vm.sp = sf
+                continue
+            } else {
+                let t = cons(c, cs2, mut vm)
+                vm.sp = sf
+                return Init.lexicon_ML_idxname(t, ds, mut vm)?
+            }
+        }
+    }
+}
+
+pub const Init.lexicon_ML_gt_gt_4_c: u32 = 0x80100cfa
+pub fn Init.lexicon_ML_gt_gt_4(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Symbol_Pos.scan_ident), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    leave(tup2(ap_1(t, t4, mut vm)?, t5, mut vm), sf, mut vm)
+}
+
+pub const Init.lexicon_ML_gt_gt_5_c: u32 = 0x80100cfb
+pub fn Init.lexicon_ML_gt_gt_5(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = t5.a(0, vm)
+    let t7 = keep(t5.a(1, vm), sf + 4, mut vm)
+    leave(tup2(ap_1(t2, ap_1(t3, t6, mut vm)?, mut vm)?, t7, mut vm), sf, mut vm)
+}
+
+pub const Init.lexicon_ML_gt_gt_6_c: u32 = 0x80100cfc
+pub fn Init.lexicon_ML_gt_gt_6(scan2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(scan2, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter2(t3, t4, mut vm)
+    let cs = t3.a(0, vm)
+    let i = keep(t3.a(1, vm), sf + 2, mut vm)
+    let t5 = if i == num(-1) {
+        Init.lexicon_ML_chop_idx(List.revAppend(cs, nil, mut vm), nil, mut vm)?
+    } else {
+        tup2(String_.concat(cs, mut vm)?, i, mut vm)
+    }
+    leave(tup2(t5, t4, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.scan_vname: u32 = 1551
+
+pub const Init.lexicon_ML_gt_gt_7_c: u32 = 0x80100cfd
+pub fn Init.lexicon_ML_gt_gt_7(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let x = t4.a(0, vm)
+    let i = t4.a(1, vm)
+    tup2(tup2(hat(S_27, x, mut vm)?, i, mut vm), t5, mut vm)
+}
+
+pub const Lexicon.scan_indexname: u32 = 1552
+
+// indexname
+/// string -> string * int
+pub fn Lexicon.read_indexname(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    let t = Scan.read(
+        vm.g(Symbol_Pos.stopper),
+        vm.g(Lexicon.scan_indexname),
+        Symbol_Pos.explode(s, vm.g(Position.none), mut vm)?,
+        mut vm
+    )?
+    if t.ptr() {
+        let xi = t.a(0, vm)
+        leave(xi, sf, mut vm)
+    } else {
+        let t2 = hat(S_Lexical_error_in_variable_name, Library.enclose(S_22, S_22, s, mut vm)?, mut vm)?
+        vm.sp = sf
+        Exn.error(t2, mut vm)?
+    }
+}
+
+// read_var
+pub const Lexicon.read_var_ahead_c: u32 = 0x80101139
+pub fn Lexicon.read_var_ahead(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    leave(tup2(t4, t2, mut vm), sf, mut vm)
+}
+
+pub const Lexicon.read_var_gt_gt_c: u32 = 0x8010113a
+pub fn Lexicon.read_var_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(con2(Term.Var, t4, vm.g(Term.dummyT), mut vm), t5, mut vm)
+}
+
+pub const Lexicon.read_var_o_c: u32 = 0x8010113c
+pub const Lexicon.read_var_o_f: V = V { r: 10260 }
+pub fn Lexicon.read_var_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    vbool(!str_eq(t2, vm.g(Symbol.eof), vm))
+}
+
+pub const Lexicon.read_var_gt_gt_2_c: u32 = 0x8010113b
+pub fn Lexicon.read_var_gt_gt_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = keep(t4.a(1, vm), sf + 3, mut vm)
+    let t7 = ap_1(t2, t5, mut vm)?
+    let t8 = String_.concat(t7, mut vm)?
+    leave(tup2(con2(Term.Free, t8, vm.g(Term.dummyT), mut vm), t6, mut vm), sf, mut vm)
+}
+
+/// string -> Basic_Term.term
+pub fn Lexicon.read_var(str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_3F, mut vm),
+        vm.g(Lexicon.scan_indexname),
+        mut vm
+    )
+    let t = closure1(Scan.one_c1, Symbol_Pos.is_eof_f, mut vm)
+    let t3 = Scan.minus_minus_bar(t2, closure1(Lexicon.read_var_ahead_c, t, mut vm), mut vm)
+    let t6 = closure1(Lexicon.read_var_gt_gt_c, t3, mut vm)
+    let t4 = closure1(Scan.many_c1, Lexicon.read_var_o_f, mut vm)
+    let t5 = closure1(List.map_c1, Symbol_Pos.symbol_f, mut vm)
+    let scan2 = closure2(Scan.bar_bar_c1, t6, closure2(Lexicon.read_var_gt_gt_2_c, t4, t5, mut vm), mut vm)
+    let sf = enter2(scan2, str_, mut vm)
+    let t7 = Scan.read(vm.g(Symbol_Pos.stopper), scan2, Symbol_Pos.explode(str_, vm.g(Position.none), mut vm)?, mut vm)?
+    vm.sp = sf
+    Basics.the(t7, mut vm)?
+}
+
+// read_variable
+/// string -> (string * int) option
+pub fn Lexicon.read_variable(str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let scan2 = closure2(
+        Scan.bar_bar_c1,
+        Scan.bar_minus_minus(closure1(Symbol_Pos.dollar_dollar_c1, S_3F, mut vm), vm.g(Lexicon.scan_indexname), mut vm),
+        vm.g(Lexicon.scan_indexname),
+        mut vm
+    )
+    let sf = enter2(scan2, str_, mut vm)
+    let t = vm.g(Symbol_Pos.stopper)
+    let t2 = Symbol_Pos.explode(str_, vm.g(Position.none), mut vm)?
+    vm.sp = sf
+    Scan.read(t, scan2, t2, mut vm)?
+}
+
+// read numbers
+pub const Lexicon.nat_o_c: u32 = 0x80101138
+pub fn Lexicon.nat_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let r = Library.read_radix_int(num(10), t3, mut vm)?
+    r.a(0, vm)
+}
+
+/// (symbol * Position.T) list -> int Option.option
+pub fn Lexicon.nat(cs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(cs, mut vm)
+    let t = closure1(List.map_c1, Symbol_Pos.symbol_f, mut vm)
+    let t2 = keep(closure1(Lexicon.nat_o_c, t, mut vm), sf + 1, mut vm)
+    let t3 = Scan.read(vm.g(Symbol_Pos.stopper), vm.g(Symbol_Pos.scan_nat), cs, mut vm)?
+    vm.sp = sf
+    Option.map(t2, t3, mut vm)?
+}
+
+/// string -> int Option.option
+pub fn Lexicon.read_nat(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Lexicon.nat(Symbol_Pos.explode(s, vm.g(Position.none), mut vm)?, mut vm)?
+}
+
+pub const Lexicon.ten: u32 = 1553
+
+pub const Lexicon.a: u32 = 1554
+
+pub const Lexicon.A: u32 = 1555
+
+// read_num: hex/bin/decimal
+// * marked names *
+pub const Lexicon.marker_prefix_c: u32 = 0x80101137
+pub fn Lexicon.marker_prefix(s: V, t: V, mut vm: VM) -> V fails { Ex } {
+    hat(s, t, mut vm)?
+}
+
+/// string -> (string -> string) * (string -> string) * (String.string -> bool)
+pub fn Lexicon.marker(s: V, mut vm: VM) -> V {
+    tup3(
+        closure1(Lexicon.marker_prefix_c, s, mut vm),
+        closure1(Library.unprefix_c1, s, mut vm),
+        closure1(String_.isPrefix_c1, s, mut vm),
+        mut vm
+    )
+}
+
+pub const Lexicon.mark_syntax: u32 = 1556
+
+pub const Lexicon.mark_binder: u32 = 1557
+
+pub const Lexicon.mark_indexed: u32 = 1558
+
+pub const Lexicon.mark_class: u32 = 1559
+pub const Lexicon.unmark_class: u32 = 1560
+pub const Lexicon.is_class: u32 = 1561
+
+pub const Lexicon.mark_type: u32 = 1562
+pub const Lexicon.unmark_type: u32 = 1563
+pub const Lexicon.is_type: u32 = 1564
+
+pub const Lexicon.mark_const: u32 = 1565
+pub const Lexicon.unmark_const: u32 = 1566
+pub const Lexicon.is_const: u32 = 1567
+
+pub const Lexicon.mark_fixed: u32 = 1568
+pub const Lexicon.unmark_fixed: u32 = 1569
+pub const Lexicon.is_fixed: u32 = 1570
+
+// syntax consts
+// logical entities
+pub const Lexicon.unmark_entity_c1: u32 = 0x80101150
+/// {case_type: string -> 'a, case_class: string -> 'a, case_const: string -> 'a, case_fixed: string -> 'a, case_default: string -> 'a} -> string -> 'a
+pub fn Lexicon.unmark_entity(case_type: V, case_class: V, case_const: V, case_fixed: V, case_default: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(case_class, case_const, case_default, case_fixed, case_type, s, mut vm)
+    let t = Basics.try_(vm.g(Lexicon.unmark_class), s, mut vm)?
+    if t.ptr() {
+        let c = t.a(0, vm)
+        vm.sp = sf
+        ap_1(case_class, c, mut vm)?
+    } else {
+        let t2 = Basics.try_(vm.g(Lexicon.unmark_type), s, mut vm)?
+        if t2.ptr() {
+            let c2 = t2.a(0, vm)
+            vm.sp = sf
+            ap_1(case_type, c2, mut vm)?
+        } else {
+            let t3 = Basics.try_(vm.g(Lexicon.unmark_const), s, mut vm)?
+            if t3.ptr() {
+                let c3 = t3.a(0, vm)
+                vm.sp = sf
+                ap_1(case_const, c3, mut vm)?
+            } else {
+                let t4 = Basics.try_(vm.g(Lexicon.unmark_fixed), s, mut vm)?
+                if t4.ptr() {
+                    let c4 = t4.a(0, vm)
+                    vm.sp = sf
+                    ap_1(case_fixed, c4, mut vm)?
+                } else {
+                    vm.sp = sf
+                    ap_1(case_default, s, mut vm)?
+                }
+            }
+        }
+    }
+}
+
+/// String.string -> bool
+pub fn Lexicon.is_marked_entity(s: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    leave(
+        ap_1(vm.g(Lexicon.is_class), s, mut vm)?.b()
+            || ap_1(vm.g(Lexicon.is_type), s, mut vm)?.b()
+            || ap_1(vm.g(Lexicon.is_const), s, mut vm)?.b()
+            || ap_1(vm.g(Lexicon.is_fixed), s, mut vm)?.b(),
+        sf,
+        mut vm
+    )
+}
+
+pub const Lexicon.dummy_type: u32 = 1571
+
+pub const Lexicon.fun_type: u32 = 1572
+
+pub const Init.lexicon_ML_fn_2_c: u32 = 0x80a00142
+pub const Init.lexicon_ML_fn_2_f: V = V { r: 8990 }
+pub const Init.lexicon_ML_fn_2_c1: u32 = 0x80100cf6
+pub fn Init.lexicon_ML_fn_2(x1: V, x1_2: V, mut vm: VM) -> V {
+    let t = closure2(Pretty.str_list_c2, S_7B, S_7D, mut vm)
+    let t2 = closure1(List.map_c1, Library.quote__f, mut vm)
+    closure2(Init.lexicon_ML_o_3_c, t2, t, mut vm)
+}
+
+pub const Init.lexicon_ML_o_3_c: u32 = 0x80100d01
+pub fn Init.lexicon_ML_o_3(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(vm.g(Scan.dest_lexicon), t3, mut vm)?
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = ap_1(t2, t5, mut vm)?
+    let t7 = t6.a(0, vm)
+    leave(t7, sf, mut vm)
+}
+
+pub const Printer.Scan.lexicon: u32 = 1573
+
+pub fn Init.lexicon_ML_825_part1(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Lexicon.err_prefix, S_Inner_lexical_error_2)
+    vm.set_g(
+        Lexicon.scan_longid,
+        Scan.at_at_at(
+            vm.g(Symbol_Pos.scan_ident),
+            Scan.repeats1(
+                Scan.at_at_at(Symbol_Pos.dollar_dollar_dollar(S_2E, mut vm), vm.g(Symbol_Pos.scan_ident), mut vm),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Lexicon.scan_tid,
+        Scan.at_at_at(Symbol_Pos.dollar_dollar_dollar(S_27, mut vm), vm.g(Symbol_Pos.scan_ident), mut vm)
+    )
+    vm.set_g(
+        Lexicon.scan_hex,
+        Scan.at_at_at(
+            Symbol_Pos.dollar_dollar_dollar(S_0, mut vm),
+            Scan.at_at_at(
+                Symbol_Pos.dollar_dollar_dollar(S_x_2, mut vm),
+                Scan.many1(Init.lexicon_ML_o_f, mut vm),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Lexicon.scan_bin,
+        Scan.at_at_at(
+            Symbol_Pos.dollar_dollar_dollar(S_0, mut vm),
+            Scan.at_at_at(
+                Symbol_Pos.dollar_dollar_dollar(S_b_3, mut vm),
+                Scan.many1(Init.lexicon_ML_fn_f, mut vm),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Lexicon.scan_id_nat,
+        Scan.at_at_at(
+            vm.g(Symbol_Pos.scan_ident),
+            closure2(
+                Scan.optional_c2,
+                Scan.at_at_at(Symbol_Pos.dollar_dollar_dollar(S_2E, mut vm), vm.g(Symbol_Pos.scan_nat), mut vm),
+                nil,
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Lexicon.scan_var,
+        Scan.at_at_at(Symbol_Pos.dollar_dollar_dollar(S_3F, mut vm), vm.g(Lexicon.scan_id_nat), mut vm)
+    )
+    vm.set_g(
+        Lexicon.scan_tvar,
+        Scan.at_at_at(
+            Symbol_Pos.dollar_dollar_dollar(S_3F, mut vm),
+            Scan.at_at_at(Symbol_Pos.dollar_dollar_dollar(S_27, mut vm), vm.g(Lexicon.scan_id_nat), mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Lexicon.token_kinds,
+        Vector.fromList(
+            list(
+                [
+                    Lexicon.Literal,
+                    Lexicon.Ident,
+                    Lexicon.Long_Ident,
+                    Lexicon.Var,
+                    Lexicon.Type_Ident,
+                    Lexicon.Type_Var,
+                    Lexicon.Num,
+                    Lexicon.Float,
+                    Lexicon.Str,
+                    Lexicon.String_,
+                    Lexicon.Cartouche,
+                    Lexicon.Space,
+                    con1(Lexicon.Comment, Comment.Comment, mut vm),
+                    con1(Lexicon.Comment, Comment.Cancel, mut vm),
+                    con1(Lexicon.Comment, Comment.Latex, mut vm),
+                    Lexicon.Dummy,
+                    Lexicon.EOF
+                ],
+                mut vm
+            ),
+            mut vm
+        )?
+    )
+    vm.set_g(Lexicon.dummy_index, Lexicon.token_kind_index(Lexicon.Dummy, mut vm)?)
+    vm.set_g(Lexicon.dummy, con3(Lexicon.Token, vm.g(Lexicon.dummy_index), S_empty, vm.g(Position.no_range), mut vm))
+    vm.set_g(Lexicon.literal_index, Lexicon.token_kind_index(Lexicon.Literal, mut vm)?)
+}
+
+pub fn Init.lexicon_ML_825_part2(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Lexicon.eof_index, Lexicon.token_kind_index(Lexicon.EOF, mut vm)?)
+    vm.set_g(Lexicon.eof, Lexicon.mk_eof(vm.g(Position.none), mut vm))
+    vm.set_g(Lexicon.stopper, con2(Scan.Stopper, Init.lexicon_ML_K__f, Lexicon.is_eof_f, mut vm))
+    vm.set_g(
+        Lexicon.terminal_symbols,
+        Table.make<Symtab>(
+            List.map(
+                Init.lexicon_ML_apsnd_f,
+                list(
+                    [
+                        tup2(S_id, Lexicon.Ident, mut vm),
+                        tup2(S_longid, Lexicon.Long_Ident, mut vm),
+                        tup2(S_var, Lexicon.Var, mut vm),
+                        tup2(S_tid, Lexicon.Type_Ident, mut vm),
+                        tup2(S_tvar, Lexicon.Type_Var, mut vm),
+                        tup2(S_num_token, Lexicon.Num, mut vm),
+                        tup2(S_float_token, Lexicon.Float, mut vm),
+                        tup2(S_str_token, Lexicon.Str, mut vm),
+                        tup2(S_string_token, Lexicon.String_, mut vm),
+                        tup2(S_cartouche, Lexicon.Cartouche, mut vm)
+                    ],
+                    mut vm
+                ),
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(Lexicon.terminals, Table.keys<Symtab>(vm.g(Lexicon.terminal_symbols), mut vm)?)
+    let t = closure1(Scan.trace_c1, Symbol_Pos.scan_strs(S_22, vm.g(Lexicon.err_prefix), mut vm), mut vm)
+    vm.set_g(Lexicon.scan_string, closure1(Init.lexicon_ML_gt_gt_c, t, mut vm))
+    let t2 = Symbol_Pos.scan_strs(S_22, vm.g(Lexicon.err_prefix), mut vm)
+    vm.set_g(Lexicon.scan_string_body, closure1(Init.lexicon_ML_gt_gt_2_c, t2, mut vm))
+    let t7 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_5C, mut vm),
+        Symbol_Pos.dollar_dollar_dollar(S_27, mut vm),
+        mut vm
+    )
+    let t3 = closure1(Scan.one_c1, Init.lexicon_ML_o_2_f, mut vm)
+    let t6 = closure1(Init.lexicon_ML_gt_gt_3_c, t3, mut vm)
+    let t5 = Symbol_Pos.dollar_dollar_dollar(S_27, mut vm)
+    let t4 = closure1(Symbol_Pos.tilde_dollar_dollar_c1, S_27, mut vm)
+    vm.set_g(
+        Lexicon.scan_chr,
+        closure2(
+            Scan.bar_bar_c1,
+            t7,
+            closure2(
+                Scan.bar_bar_c1,
+                t6,
+                Scan.minus_minus_bar(t5, closure1(Init.lexicon_ML_ahead_c, t4, mut vm), mut vm),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    let t8 = closure2(
+        Scan.minus_minus_c1,
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        mut vm
+    )
+    vm.set_g(
+        Lexicon.scan_str,
+        Scan.bar_minus_minus(
+            closure1(Init.lexicon_ML_ahead_2_c, t8, mut vm),
+            Lexicon.bang_bang_bang(
+                S_unclosed_string_literal,
+                Scan.at_at_at(
+                    Symbol_Pos.dollar_dollar_dollar(S_27, mut vm),
+                    Scan.at_at_at(
+                        Symbol_Pos.dollar_dollar_dollar(S_27, mut vm),
+                        Scan.at_at_at(
+                            Scan.repeats(vm.g(Lexicon.scan_chr), mut vm),
+                            Scan.at_at_at(
+                                Symbol_Pos.dollar_dollar_dollar(S_27, mut vm),
+                                Symbol_Pos.dollar_dollar_dollar(S_27, mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    let t9 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        mut vm
+    )
+    vm.set_g(
+        Lexicon.scan_str_body,
+        Scan.bar_minus_minus(
+            closure1(Init.lexicon_ML_ahead_3_c, t9, mut vm),
+            Lexicon.bang_bang_bang(
+                S_unclosed_string_literal,
+                Scan.minus_minus_bar(
+                    Scan.minus_minus_bar(
+                        Scan.bar_minus_minus(
+                            Scan.bar_minus_minus(
+                                closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+                                closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+                                mut vm
+                            ),
+                            Scan.repeats(vm.g(Lexicon.scan_chr), mut vm),
+                            mut vm
+                        ),
+                        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+                        mut vm
+                    ),
+                    closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    let t10 = closure1(List.map_c1, Symbol_Pos.symbol_f, mut vm)
+    let t14 = closure1(Init.lexicon_ML_gt_gt_4_c, t10, mut vm)
+    let t11 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_2E, mut vm),
+        vm.g(Symbol_Pos.scan_nat),
+        mut vm
+    )
+    let t12 = closure1(Init.lexicon_ML_nat_c1, num(0), mut vm)
+    let t13 = closure1(List.map_c1, Symbol_Pos.symbol_f, mut vm)
+    let scan2 = closure2(
+        Scan.minus_minus_c1,
+        t14,
+        closure2(Scan.optional_c2, closure3(Init.lexicon_ML_gt_gt_5_c, t11, t12, t13, mut vm), num(-1), mut vm),
+        mut vm
+    )
+    vm.set_g(Lexicon.scan_vname, closure1(Init.lexicon_ML_gt_gt_6_c, scan2, mut vm))
+    let t15 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        vm.g(Lexicon.scan_vname),
+        mut vm
+    )
+    vm.set_g(
+        Lexicon.scan_indexname,
+        closure2(Scan.bar_bar_c1, closure1(Init.lexicon_ML_gt_gt_7_c, t15, mut vm), vm.g(Lexicon.scan_vname), mut vm)
+    )
+}
+
+pub fn Init.lexicon_ML_825_part3(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Lexicon.ten, Int.add(chr('0'), num(10), mut vm))
+    vm.set_g(Lexicon.a, chr('a'))
+    vm.set_g(Lexicon.A, chr('A'))
+    if Int.gt(vm.g(Lexicon.a), vm.g(Lexicon.A), vm) {
+        ()
+    } else {
+        fail exn(num(2), S_Fail, S_Bad_ASCII, L_lexicon_437, mut vm)
+    }
+    let mark_syntax = Lexicon.marker(S_syntax_2, mut vm).a(0, vm)
+    vm.set_g(Lexicon.mark_syntax, mark_syntax)
+    let mark_binder = Lexicon.marker(S_binder_2, mut vm).a(0, vm)
+    vm.set_g(Lexicon.mark_binder, mark_binder)
+    let mark_indexed = Lexicon.marker(S_indexed, mut vm).a(0, vm)
+    vm.set_g(Lexicon.mark_indexed, mark_indexed)
+    let t = Lexicon.marker(S_class_2, mut vm)
+    let mark_class = t.a(0, vm)
+    let unmark_class = t.a(1, vm)
+    let is_class = t.a(2, vm)
+    vm.set_g(Lexicon.mark_class, mark_class)
+    vm.set_g(Lexicon.unmark_class, unmark_class)
+    vm.set_g(Lexicon.is_class, is_class)
+    let t2 = Lexicon.marker(S_type_2, mut vm)
+    let mark_type = t2.a(0, vm)
+    let unmark_type = t2.a(1, vm)
+    let is_type = t2.a(2, vm)
+    vm.set_g(Lexicon.mark_type, mark_type)
+    vm.set_g(Lexicon.unmark_type, unmark_type)
+    vm.set_g(Lexicon.is_type, is_type)
+    let t3 = Lexicon.marker(S_const_2, mut vm)
+    let mark_const = t3.a(0, vm)
+    let unmark_const = t3.a(1, vm)
+    let is_const = t3.a(2, vm)
+    vm.set_g(Lexicon.mark_const, mark_const)
+    vm.set_g(Lexicon.unmark_const, unmark_const)
+    vm.set_g(Lexicon.is_const, is_const)
+    let t4 = Lexicon.marker(S_fixed_2, mut vm)
+    let mark_fixed = t4.a(0, vm)
+    let unmark_fixed = t4.a(1, vm)
+    let is_fixed = t4.a(2, vm)
+    vm.set_g(Lexicon.mark_fixed, mark_fixed)
+    vm.set_g(Lexicon.unmark_fixed, unmark_fixed)
+    vm.set_g(Lexicon.is_fixed, is_fixed)
+    vm.set_g(
+        Lexicon.dummy_type,
+        con2(Term.Const, ap_1(vm.g(Lexicon.mark_type), S_dummy, mut vm)?, vm.g(Term.dummyT), mut vm)
+    )
+}
+
+pub fn Init.lexicon_ML_825_part4(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(
+        Lexicon.fun_type,
+        con2(Term.Const, ap_1(vm.g(Lexicon.mark_type), S_fun, mut vm)?, vm.g(Term.dummyT), mut vm)
+    )
+    vm.set_g(Printer.Scan.lexicon, Init.lexicon_ML_fn_2_f)
+}
+
+pub fn Init.lexicon_ML_825(mut vm: VM) needs { Os } fails { Ex } {
+    Init.lexicon_ML_825_part1(mut vm)?
+    Init.lexicon_ML_825_part2(mut vm)?
+    Init.lexicon_ML_825_part3(mut vm)?
+    Init.lexicon_ML_825_part4(mut vm)?
+}
+

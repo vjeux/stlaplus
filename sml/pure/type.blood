@@ -1,0 +1,2111 @@
+// Title:      Pure/type.ML
+//     Author:     Tobias Nipkow, Lawrence C Paulson, and Markus Wenzel
+//
+// Type signatures and certified types, special treatment of type vars,
+// matching and unification of types, extend and merge type signatures.
+namespace isabelle
+
+// signature TYPE =
+// sig
+//   (*constraints*)
+//   val mark_polymorphic: typ -> typ
+//   val constraint: typ -> term -> term
+//   val constraint_type: Proof.context -> typ -> typ
+//   val strip_constraints: term -> term
+//   val appl_error: Proof.context -> term -> typ -> term -> typ -> string
+//   (*type signatures and certified types*)
+//   datatype decl =
+//     Logical_Type of int |
+//     Abbreviation of string list * typ * bool |
+//     Nonterminal
+//   val decl_args: decl -> int
+//   val decl_logical: decl -> bool
+//   type tsig
+//   val eq_tsig: tsig * tsig -> bool
+//   val rep_tsig: tsig ->
+//    {classes: Name_Space.T * Sorts.algebra,
+//     default: sort,
+//     types: decl Name_Space.table,
+//     log_types: string list}
+//   val change_base: bool -> tsig -> tsig
+//   val change_ignore: tsig -> tsig
+//   val empty_tsig: tsig
+//   val class_space: tsig -> Name_Space.T
+//   val defaultS: tsig -> sort
+//   val logical_types: tsig -> string list
+//   val eq_sort: tsig -> sort * sort -> bool
+//   val subsort: tsig -> sort * sort -> bool
+//   val of_sort: tsig -> typ * sort -> bool
+//   val inter_sort: tsig -> sort * sort -> sort
+//   val cert_class: tsig -> class -> class
+//   val cert_sort: tsig -> sort -> sort
+//   val minimize_sort: tsig -> sort -> sort
+//   val witness_sorts: tsig ->
+//     (typ * sort) list -> sort Ord_List.T ->
+//     (typ * sort) list * sort Ord_List.T
+//   type mode
+//   val mode_default: mode
+//   val mode_syntax: mode
+//   val mode_abbrev: mode
+//   val get_mode: Proof.context -> mode
+//   val set_mode: mode -> Proof.context -> Proof.context
+//   val restore_mode: Proof.context -> Proof.context -> Proof.context
+//   val type_space: tsig -> Name_Space.T
+//   val type_alias: Name_Space.naming -> binding -> string -> tsig -> tsig
+//   val check_decl: Context.generic -> tsig ->
+//     xstring * Position.T -> (string * Position.report list) * decl
+//   val the_decl: tsig -> string * Position.T -> decl
+//   val certify_typ_same: mode -> tsig -> typ Same.operation
+//   val certify_typ: mode -> tsig -> typ -> typ
+//   val certify_types: mode -> tsig -> term -> term
+//   val arity_number: tsig -> string -> int
+//   val arity_sorts: Context.generic -> tsig -> string -> sort -> sort list
+//
+//   (*special treatment of type vars*)
+//   val sort_of_atyp: typ -> sort
+//   val no_tvars: typ -> typ
+//   val varify_global_names: TFrees.set -> term -> ((string * sort) * (indexname * sort)) list
+//   val varify_global: TFrees.set -> term -> ((string * sort) * (indexname * sort)) list * term
+//   val legacy_freezeT: term -> ((string * int) * sort -> typ option) option
+//   val legacy_freeze_thaw_type: typ -> typ * (typ -> typ)
+//   val legacy_freeze_type: typ -> typ
+//   val legacy_freeze_thaw: term -> term * (term -> term)
+//   val legacy_freeze: term -> term
+//
+//   (*matching and unification*)
+//   exception TYPE_MATCH
+//   type tyenv = (sort * typ) Vartab.table
+//   val lookup: tyenv -> indexname * sort -> typ option
+//   val devar: tyenv -> typ -> typ
+//   val typ_match: tsig -> typ * typ -> tyenv -> tyenv
+//   val typ_instance: tsig -> typ * typ -> bool
+//   val raw_match: typ * typ -> tyenv -> tyenv
+//   val raw_matches: typ list * typ list -> tyenv -> tyenv
+//   val could_match: typ * typ -> bool
+//   val could_matches: typ list * typ list -> bool
+//   val raw_instance: typ * typ -> bool
+//   val raw_equiv: typ * typ -> bool
+//   exception TUNIFY
+//   val unify: tsig -> typ * typ -> tyenv * int -> tyenv * int
+//   val raw_unify: typ * typ -> tyenv -> tyenv
+//   val raw_unifys: typ list * typ list -> tyenv -> tyenv
+//   val could_unify: typ * typ -> bool
+//   val could_unifys: typ list * typ list -> bool
+//   val unified: tyenv -> typ * typ -> bool
+//
+//   (*extend and merge type signatures*)
+//   val add_class: Context.generic -> binding * class list -> tsig -> tsig
+//   val hide_class: bool -> string -> tsig -> tsig
+//   val set_defsort: sort -> tsig -> tsig
+//   val add_type: Context.generic -> binding * int -> tsig -> tsig
+//   val add_abbrev: Context.generic -> binding * string list * typ -> tsig -> tsig
+//   val add_nonterminal: Context.generic -> binding -> tsig -> tsig
+//   val hide_type: bool -> string -> tsig -> tsig
+//   val add_arity: Context.generic -> arity -> tsig -> tsig
+//   val add_classrel: Context.generic -> class * class -> tsig -> tsig
+//   val merge_tsig: Context.generic -> tsig * tsig -> tsig
+// end;
+
+// * constraints *
+// indicate polymorphic Vars
+/// Basic_Term.typ -> Basic_Term.typ
+pub fn Type.mark_polymorphic(T: V, mut vm: VM) -> V {
+    let t = cons(T, nil, mut vm)
+    con2(Term.Type, S_polymorphic, t, mut vm)
+}
+
+pub const Type.constraint_c: u32 = 0x80a003a7
+pub const Type.constraint_f: V = V { r: 15500 }
+pub const Type.constraint_c1: u32 = 0x801023c4
+/// Basic_Term.typ -> Basic_Term.term -> Basic_Term.term
+pub fn Type.constraint(T: V, t: V, mut vm: VM) -> V {
+    if equal(T, vm.g(Term.dummyT), vm) {
+        t
+    } else {
+        let t2 = Term.minus_minus_gt(T, T, mut vm)
+        let t3 = con2(Term.Const, S_type_constraint, t2, mut vm)
+        con2(Term.dollar, t3, t, mut vm)
+    }
+}
+
+pub fn Type.constraint_type_err(ctxt: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Exn.error(hat(S_Malformed_internal_type_constrai, Syntax.string_of_typ(ctxt, T, mut vm)?, mut vm)?, mut vm)?
+}
+
+pub const Type.constraint_type_c1: u32 = 0x801023c5
+/// Proof.context -> Basic_Term.typ -> Basic_Term.typ
+pub fn Type.constraint_type(ctxt: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (T.tag(vm) == Term.Type)
+        && str_eq(T.a(0, vm), S_fun, vm)
+        && T.a(1, vm).ptr()
+        && T.a(1, vm).a(1, vm).ptr()
+        && (T.a(1, vm).a(1, vm).a(1, vm) == nil) {
+        let A = T.a(1, vm).a(0, vm)
+        let B = T.a(1, vm).a(1, vm).a(0, vm)
+        if equal(A, B, vm) { A } else { Type.constraint_type_err(ctxt, T, mut vm)? }
+    } else {
+        Type.constraint_type_err(ctxt, T, mut vm)?
+    }
+}
+
+/// Basic_Term.term -> Basic_Term.term
+pub fn Type.strip_constraints(a: V, mut vm: VM) -> V {
+    let a = a
+    loop {
+        poll1(a, mut vm)
+        if (a.tag(vm) == Term.dollar)
+            && (a.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(a.a(0, vm).a(0, vm), S_type_constraint, vm) {
+            let t = a.a(1, vm)
+            a = t
+            continue
+        } else if a.tag(vm) == Term.dollar {
+            let t2 = a.a(0, vm)
+            let u = a.a(1, vm)
+            let sf = enter2(t2, u, mut vm)
+            let t3 = keep(Type.strip_constraints(t2, mut vm), sf + 2, mut vm)
+            let t4 = Type.strip_constraints(u, mut vm)
+            return leave(con2(Term.dollar, t3, t4, mut vm), sf, mut vm)
+        } else if a.tag(vm) == Term.Abs {
+            let x = a.a(0, vm)
+            let T = a.a(1, vm)
+            let t5 = a.a(2, vm)
+            let sf = enter3(T, t5, x, mut vm)
+            let t6 = Type.strip_constraints(t5, mut vm)
+            return leave(con3(Term.Abs, x, T, t6, mut vm), sf, mut vm)
+        } else {
+            return a
+        }
+    }
+}
+
+/// Proof.context -> Basic_Term.term -> Basic_Term.typ -> Basic_Term.term -> Basic_Term.typ -> string
+pub fn Type.appl_error(ctxt: V, t: V, T: V, u: V, U: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (t.tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm), S_type_constraint, vm)
+        && (t.a(1, vm).tag(vm) == Term.Type)
+        && str_eq(t.a(1, vm).a(0, vm), S_fun, vm)
+        && t.a(1, vm).a(1, vm).ptr()
+        && t.a(1, vm).a(1, vm).a(1, vm).ptr()
+        && (t.a(1, vm).a(1, vm).a(1, vm).a(1, vm) == nil) {
+        let T2 = t.a(1, vm).a(1, vm).a(0, vm)
+        let sf = enter4(T2, U, ctxt, u, mut vm)
+        let t2 = con1(PolyML.PrettyString, S_Term, mut vm)
+        let t4 = keep(con1(Pretty.T, t2, mut vm), sf + 4, mut vm)
+        let t5 = keep(Pretty.brk_indent(num(2), num(0), mut vm)?, sf + 5, mut vm)
+        let t6 = keep(ap_1(Syntax.pretty_term(ctxt, mut vm), u, mut vm)?, sf + 6, mut vm)
+        let t3 = con1(PolyML.PrettyString, S_203A3A, mut vm)
+        let t7 = list(
+            [
+                t4,
+                t5,
+                t6,
+                keep(con1(Pretty.T, t3, mut vm), sf + 7, mut vm),
+                keep(Pretty.brk_indent(num(1), num(0), mut vm)?, sf + 8, mut vm),
+                ap_1(Syntax.pretty_typ(ctxt, mut vm), U, mut vm)?
+            ],
+            mut vm
+        )
+        let t10 = keep(Pretty.string_of(Pretty.blk(num(2), t7, mut vm)?, mut vm)?, sf + 4, mut vm)
+        let t8 = con1(PolyML.PrettyString, S_Type, mut vm)
+        let t9 = list(
+            [
+                keep(con1(Pretty.T, t8, mut vm), sf + 5, mut vm),
+                keep(Pretty.brk_indent(num(2), num(0), mut vm)?, sf + 6, mut vm),
+                ap_1(Syntax.pretty_typ(ctxt, mut vm), T2, mut vm)?
+            ],
+            mut vm
+        )
+        let t11 = list(
+            [
+                S_Failed_to_meet_type_constraint,
+                S_empty,
+                t10,
+                Pretty.string_of(Pretty.blk(num(2), t9, mut vm)?, mut vm)?
+            ],
+            mut vm
+        )
+        vm.sp = sf
+        String_.concatWith(S_0A, t11, mut vm)?
+    } else {
+        let sf = enter5(T, U, ctxt, t, u, mut vm)
+        let t12 = if (T.tag(vm) == Term.Type) && str_eq(T.a(0, vm), S_fun, vm) {
+            S_incompatible_operand_type
+        } else {
+            S_operator_not_of_function_type
+        }
+        let t19 = keep(hat(S_Type_error_in_application, t12, mut vm)?, sf + 5, mut vm)
+        let t13 = con1(PolyML.PrettyString, S_Operator, mut vm)
+        let t15 = keep(con1(Pretty.T, t13, mut vm), sf + 6, mut vm)
+        let t16 = keep(Pretty.brk_indent(num(2), num(0), mut vm)?, sf + 7, mut vm)
+        let t17 = keep(ap_1(Syntax.pretty_term(ctxt, mut vm), t, mut vm)?, sf + 8, mut vm)
+        let t14 = con1(PolyML.PrettyString, S_203A3A, mut vm)
+        let t18 = list(
+            [
+                t15,
+                t16,
+                t17,
+                keep(con1(Pretty.T, t14, mut vm), sf + 9, mut vm),
+                keep(Pretty.brk_indent(num(1), num(0), mut vm)?, sf + 10, mut vm),
+                ap_1(Syntax.pretty_typ(ctxt, mut vm), T, mut vm)?
+            ],
+            mut vm
+        )
+        let t26 = keep(Pretty.string_of(Pretty.blk(num(2), t18, mut vm)?, mut vm)?, sf + 6, mut vm)
+        let t20 = con1(PolyML.PrettyString, S_Operand, mut vm)
+        let t22 = keep(con1(Pretty.T, t20, mut vm), sf + 7, mut vm)
+        let t23 = keep(Pretty.brk_indent(num(3), num(0), mut vm)?, sf + 8, mut vm)
+        let t24 = keep(ap_1(Syntax.pretty_term(ctxt, mut vm), u, mut vm)?, sf + 9, mut vm)
+        let t21 = con1(PolyML.PrettyString, S_203A3A, mut vm)
+        let t25 = list(
+            [
+                t22,
+                t23,
+                t24,
+                keep(con1(Pretty.T, t21, mut vm), sf + 10, mut vm),
+                keep(Pretty.brk_indent(num(1), num(0), mut vm)?, sf + 11, mut vm),
+                ap_1(Syntax.pretty_typ(ctxt, mut vm), U, mut vm)?
+            ],
+            mut vm
+        )
+        let t27 = list([t19, S_empty, t26, Pretty.string_of(Pretty.blk(num(2), t25, mut vm)?, mut vm)?], mut vm)
+        vm.sp = sf
+        String_.concatWith(S_0A, t27, mut vm)?
+    }
+}
+
+// * type signatures and certified types *
+// type declarations
+// datatype decl =
+//   Logical_Type of int |
+//   Abbreviation of string list * typ * bool |
+//   Nonterminal;
+pub const Type.Abbreviation: u32 = 0
+pub const Type.Logical_Type: u32 = 1
+pub const Type.Nonterminal: V = V { r: 0x80000000 }
+
+/// decl -> int
+pub fn Type.decl_args(x1: V, mut vm: VM) -> V {
+    if x1.is(Type.Logical_Type, vm) {
+        let n = x1.a(0, vm)
+        n
+    } else if x1.is(Type.Abbreviation, vm) {
+        let vs = x1.a(0, vm)
+        length(vs, mut vm)
+    } else {
+        num(0)
+    }
+}
+
+/// decl -> bool
+pub fn Type.decl_logical(x1: V, mut vm: VM) -> bool {
+    if x1.is(Type.Logical_Type, vm) { true } else { false }
+}
+
+// type tsig
+// datatype tsig =
+//   TSig of {
+//     classes: Name_Space.T * Sorts.algebra,  (*order-sorted algebra of type classes*)
+//     default: sort,                          (*default sort on input*)
+//     types: decl Name_Space.table,           (*declared types*)
+//     log_types: string list};                (*logical types sorted by number of arguments*)
+pub const Type.TSig: u32 = 0
+
+/// tsig * tsig -> bool
+pub fn Type.eq_tsig(x1: V, x2: V, mut vm: VM) -> bool {
+    let types1 = x1.a(0, vm)
+    let classes1 = x1.a(1, vm)
+    let default1 = x1.a(2, vm)
+    let types2 = x2.a(0, vm)
+    let classes2 = x2.a(1, vm)
+    let default2 = x2.a(2, vm)
+    (classes1 == classes2) && equal(default1, default2, vm) && (types1 == types2)
+}
+
+/// tsig -> {types: decl Name_Space.table, classes: Name_Space.T * Sorts.algebra, default: class list, log_types: string list}
+pub fn Type.rep_tsig(x1: V, mut vm: VM) -> V {
+    let comps1 = x1.a(0, vm)
+    let comps2 = x1.a(1, vm)
+    let comps3 = x1.a(2, vm)
+    let comps4 = x1.a(3, vm)
+    let comps = tup4(comps1, comps2, comps3, comps4, mut vm)
+    comps
+}
+
+/// bool -> tsig -> tsig
+pub fn Type.change_base(begin: bool, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let types2 = x2.a(0, vm)
+    let classes = x2.a(1, vm)
+    let default_ = x2.a(2, vm)
+    let log_types = x2.a(3, vm)
+    let sf = enter4(classes, default_, log_types, types2, mut vm)
+    let t = Name_Space.change_base(begin, types2, mut vm)?
+    leave(con4(Type.TSig, t, classes, default_, log_types, mut vm), sf, mut vm)
+}
+
+/// tsig -> tsig
+pub fn Type.change_ignore(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let types2 = x1.a(0, vm)
+    let classes = x1.a(1, vm)
+    let default_ = x1.a(2, vm)
+    let log_types = x1.a(3, vm)
+    let sf = enter4(classes, default_, log_types, types2, mut vm)
+    let t = Name_Space.change_ignore(types2, mut vm)?
+    leave(con4(Type.TSig, t, classes, default_, log_types, mut vm), sf, mut vm)
+}
+
+pub const Type.build_tsig_fn_c: u32 = 0x80200770
+pub const Type.build_tsig_fn_f: V = V { r: 15496 }
+pub fn Type.build_tsig_fn(c: V, x2: V, mut vm: VM) -> V {
+    if x2.is(Type.Logical_Type, vm) {
+        let n = x2.a(0, vm)
+        let t = tup2(c, n, mut vm)
+        closure1(Type.build_tsig_cons__c, t, mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+pub const Type.build_tsig_cons__c: u32 = 0x801023bf
+pub fn Type.build_tsig_cons_(t: V, t2: V, mut vm: VM) -> V {
+    cons(t, t2, mut vm)
+}
+
+pub const Type.build_tsig_o_c: u32 = 0x801023c0
+pub const Type.build_tsig_o_f: V = V { r: 15498 }
+pub fn Type.build_tsig_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(1, vm)
+    let t5 = t3.a(1, vm)
+    let t6 = tup2(t4, t5, mut vm)
+    LargeInt.compare(t6.a(0, vm), t6.a(1, vm), mut vm)
+}
+
+/// (Name_Space.T * Sorts.algebra) * class list * decl Name_Space.table -> tsig
+pub fn Type.build_tsig(classes: V, default_: V, types2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(classes, default_, types2, mut vm)
+    let t = ap_1(Name_Space.fold_table(Type.build_tsig_fn_f, types2, mut vm), nil, mut vm)?
+    let t2 = Library.mergesort(false, Type.build_tsig_o_f, mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    let t4 = closure1(List.map_c1, Library.fst_f, mut vm)
+    let log_types = ap_1(t4, t3, mut vm)?
+    leave(con4(Type.TSig, types2, classes, default_, log_types, mut vm), sf, mut vm)
+}
+
+pub const Type.empty_tsig: u32 = 1654
+
+// classes and sorts
+/// tsig -> Name_Space.T
+pub fn Type.class_space(t: V, mut vm: VM) -> V {
+    let t2 = Type.rep_tsig(t, mut vm)
+    let r = t2.a(1, vm)
+    r.a(0, vm)
+}
+
+/// tsig -> class list * class list -> bool
+pub fn Type.eq_sort(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    closure1(Sorts.sort_eq_c1, classes.a(1, vm), mut vm)
+}
+
+/// tsig -> class list * class list -> bool
+pub fn Type.subsort(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    closure1(Sorts.sort_le_c1, classes.a(1, vm), mut vm)
+}
+
+/// tsig -> Basic_Term.typ * class list -> bool
+pub fn Type.of_sort(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    Sorts.of_sort(classes.a(1, vm), mut vm)
+}
+
+/// tsig -> class list * class list -> class list
+pub fn Type.inter_sort(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    closure1(Sorts.inter_sort_c1, classes.a(1, vm), mut vm)
+}
+
+/// tsig -> class -> class
+pub fn Type.cert_class(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    closure1(Sorts.cert_class_c1, classes.a(1, vm), mut vm)
+}
+
+/// tsig -> class list -> class list
+pub fn Type.cert_sort(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    closure1(Sorts.cert_sort_c1, classes.a(1, vm), mut vm)
+}
+
+/// tsig -> class list -> class list
+pub fn Type.minimize_sort(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    closure1(Sorts.minimize_sort_c1, classes.a(1, vm), mut vm)
+}
+
+/// tsig -> (Basic_Term.typ * class list) list -> class list T -> (Basic_Term.typ * class list) list * class list T
+pub fn Type.witness_sorts(x1: V, mut vm: VM) -> V {
+    let classes = x1.a(1, vm)
+    let log_types = x1.a(3, vm)
+    closure2(Sorts.witness_sorts_c2, classes.a(1, vm), log_types, mut vm)
+}
+
+// certification mode
+// datatype mode = Mode of {normalize: bool, logical: bool};
+pub const Type.Mode: u32 = 0
+
+pub const Type.mode_default: u32 = 1655
+
+pub const Type.mode_syntax: u32 = 1656
+
+pub const Type.mode_abbrev: u32 = 1657
+
+//   type T = mode;
+
+pub const Type.Mode.init_c: u32 = 0x801023b5
+pub const Type.Mode.init_f: V = V { r: 15490 }
+/// 'a -> mode
+pub fn Type.Mode.init(x1: V, mut vm: VM) -> V {
+    vm.g(Type.mode_default)
+}
+
+pub struct Type.Mode_2 {}
+impl Proof_Data.ARG for Type.Mode_2 {
+    fn base() -> u32 { 4528 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80101829, 1 => 0x80101886, 4 => 0x802004bd, 5 => 0x80101854, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 12072, 1 => 12326, 4 => 12158, 5 => 12244, _ => 0 } } }
+    fn init(a: V, mut vm: VM) -> V fails { Ex } {
+        vm.g(Type.mode_default)
+    }
+    fn init_direct() -> bool { true }
+    fn init_v(mut vm: VM) -> V {
+        Type.Mode.init_f
+    }
+}
+
+/// Mode.T -> Proof.context -> Proof.context
+pub fn Type.set_mode(mode: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(mode, t, mut vm)
+    let _ = Proof_Data.get_<Type.Mode_2>(t, mut vm)?
+    vm.sp = sf
+    Proof_Data.put<Type.Mode_2>(mode, t, mut vm)?
+}
+
+// types
+/// tsig -> Name_Space.T
+pub fn Type.type_space(t: V, mut vm: VM) -> V {
+    let t2 = Type.rep_tsig(t, mut vm)
+    let t3 = t2.a(0, vm)
+    // certify types
+    // type arities
+    // * special treatment of type vars *
+    // sort_of_atyp
+    // no_tvars
+    // varify_global
+    // legacy_freezeT
+    // freeze_thaw: freeze TVars in a term; return the "thaw" inverse
+    // nothing to do!
+    // * matching and unification of types *
+    // matching
+    // purely structural matching
+    // fast matching filter
+    // unification
+    // occurs check
+    // chase variable assignments; if devar returns a type var then it must be unassigned
+    // order-sorted unification
+    // purely structural unification
+    // fast unification filter
+    // equality with respect to a type environment
+    let t4 = t3.a(0, vm)
+    t4
+}
+
+pub const Type.type_alias_c3: u32 = 0x801023d7
+/// Name_Space.naming -> binding -> string -> tsig -> tsig
+pub fn Type.type_alias(naming: V, binding: V, name: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t.a(2, vm)
+    let sf = enter6(binding, name, naming, t2, t3, t4, mut vm)
+    let t5 = Name_Space.alias_table(naming, binding, name, t2, mut vm)?
+    vm.sp = sf
+    Type.build_tsig(t3, t4, t5, mut vm)?
+}
+
+/// string -> string
+pub fn Type.undecl_type(c: V, mut vm: VM) -> V fails { Ex } {
+    hat(S_Undeclared_type_constructor, Library.enclose(S_22, S_22, c, mut vm)?, mut vm)?
+}
+
+/// tsig -> string -> decl option
+pub fn Type.lookup_type(x1: V, mut vm: VM) -> V {
+    let types2 = x1.a(0, vm)
+    closure1(Name_Space.lookup_c1, types2, mut vm)
+}
+
+/// Context.generic -> tsig -> xstring * Position.T -> (string * (Position.T * (string * (string * string) list)) list) * decl
+pub fn Type.check_decl(context: V, x2: V, c: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let types2 = x2.a(0, vm)
+    Name_Space.check_reports(context, types2, c, cons(pos, nil, mut vm), mut vm)?
+}
+
+pub const Type.the_decl_c1: u32 = 0x80200776
+/// tsig -> string * Position.T -> decl
+pub fn Type.the_decl(tsig: V, c: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(c, pos, tsig, mut vm)
+    let t = ap_1(Type.lookup_type(tsig, mut vm), c, mut vm)?
+    if t == NONE {
+        let t2 = hat(keep(Type.undecl_type(c, mut vm)?, sf + 3, mut vm), Position.here(pos, mut vm)?, mut vm)?
+        vm.sp = sf
+        Exn.error(t2, mut vm)?
+    } else {
+        let decl = t.a(0, vm)
+        leave(decl, sf, mut vm)
+    }
+}
+
+/// string -> string
+pub fn Type.bad_nargs(t: V, mut vm: VM) -> V fails { Ex } {
+    hat(S_Bad_number_of_arguments_for_type, Library.enclose(S_22, S_22, t, mut vm)?, mut vm)?
+}
+
+pub fn Type.certify_typ_same_err(T: V, msg: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup3(msg, cons(T, nil, mut vm), nil, mut vm)
+    fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t, mut vm), L_type_280, mut vm)
+}
+
+pub fn Type.certify_typ_same_err_syntactic(T: V, c: V, mut vm: VM) -> V fails { Ex } {
+    Type.certify_typ_same_err(
+        T,
+        hat(S_Illegal_occurrence_of_syntactic_, Library.enclose(S_22, S_22, c, mut vm)?, mut vm)?,
+        mut vm
+    )?
+}
+
+pub fn Type.certify_typ_same_sort(tsig: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let _ = ap_1(Type.cert_sort(tsig, mut vm), S, mut vm)?
+    fail exn(vm.g(Same.SAME), S_SAME, unit, L_type_283, mut vm)
+}
+
+pub const Type.certify_typ_same_typ_c: u32 = 0x801023c3
+pub fn Type.certify_typ_same_typ(tsig: V, logical: V, normalize: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if T.tag(vm) == Term.Type {
+        let c = T.a(0, vm)
+        let args2 = T.a(1, vm)
+        let sf = enter4(T, args2, c, tsig, mut vm)
+        let decl = keep(Type.the_decl(tsig, c, vm.g(Position.none), mut vm)?, sf + 4, mut vm)
+        if !Int.eq(keep(length(args2, mut vm), sf + 5, mut vm), Type.decl_args(decl, mut vm), vm) {
+            let t = Type.bad_nargs(c, mut vm)?
+            vm.sp = sf
+            Type.certify_typ_same_err(T, t, mut vm)?
+        } else if decl.is(Type.Logical_Type, vm) {
+            let t2 = Same.map(closure3(Type.certify_typ_same_typ_c, tsig, logical, normalize, mut vm), args2, mut vm)?
+            leave(con2(Term.Type, c, t2, mut vm), sf, mut vm)
+        } else if decl.is(Type.Abbreviation, vm) {
+            let vs = decl.a(0, vm)
+            let U = keep(decl.a(1, vm), sf + 5, mut vm)
+            let syntactic = decl.a(2, vm)
+            if syntactic.b() && logical.b() {
+                vm.sp = sf
+                Type.certify_typ_same_err_syntactic(T, c, mut vm)?
+            } else if normalize.b() {
+                let t3 = Type.certify_typ_same_inst_typ(tsig, logical, normalize, vs, args2, mut vm)?
+                vm.sp = sf
+                ap_1(t3, U, mut vm)?
+            } else {
+                let t4 = Same.map(
+                    closure3(Type.certify_typ_same_typ_c, tsig, logical, normalize, mut vm),
+                    args2,
+                    mut vm
+                )?
+                leave(con2(Term.Type, c, t4, mut vm), sf, mut vm)
+            }
+        } else if logical.b() {
+            vm.sp = sf
+            Type.certify_typ_same_err_syntactic(T, c, mut vm)?
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_type_294, mut vm)
+        }
+    } else if T.tag(vm) == Term.TFree {
+        let S = T.a(1, vm)
+        Type.certify_typ_same_sort(tsig, S, mut vm)?
+    } else {
+        let x = T.a(0, vm).a(0, vm)
+        let i = T.a(0, vm).a(1, vm)
+        let S2 = T.a(1, vm)
+        if Int.lt(i, num(0), vm) {
+            let sf = enter3(T, i, x, mut vm)
+            let t5 = Term.string_of_vname(x, i, mut vm)?
+            let t6 = hat(S_Malformed_type_variable, Library.enclose(S_22, S_22, t5, mut vm)?, mut vm)?
+            vm.sp = sf
+            Type.certify_typ_same_err(T, t6, mut vm)?
+        } else {
+            Type.certify_typ_same_sort(tsig, S2, mut vm)?
+        }
+    }
+}
+
+pub fn Type.certify_typ_same_inst_typ(tsig: V, logical: V, normalize: V, vs: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure3(
+        Library.fold2_c3,
+        closure3(Type.certify_typ_same_fn_c, tsig, logical, normalize, mut vm),
+        vs,
+        args2,
+        mut vm
+    )
+    closure1(
+        Term_Subst.instantiateT_frees_c1,
+        ap_1(t, vm.g(Term_Items.at<TFrees.Items>(Term_Items.empty)), mut vm)?,
+        mut vm
+    )
+}
+
+pub const Type.certify_typ_same_fn_c: u32 = 0x80a003a6
+pub const Type.certify_typ_same_fn_c1: u32 = 0x801023c2
+pub fn Type.certify_typ_same_fn(tsig: V, logical: V, normalize: V, v2: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, tsig, v2, mut vm)
+    leave(
+        closure2(
+            Term_Items.code<TFrees.Items>(1),
+            keep(tup2(v2, nil, mut vm), sf + 3, mut vm),
+            Same.commit(closure3(Type.certify_typ_same_typ_c, tsig, logical, normalize, mut vm), T, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+/// mode -> tsig -> Basic_Term.typ -> Basic_Term.typ
+pub fn Type.certify_typ_same(x1: V, tsig: V, mut vm: VM) -> V {
+    let logical = x1.a(0, vm)
+    let normalize = x1.a(1, vm)
+    closure3(Type.certify_typ_same_typ_c, tsig, logical, normalize, mut vm)
+}
+
+pub const Type.certify_typ_c1: u32 = 0x801023c1
+/// mode -> tsig -> Basic_Term.typ -> Basic_Term.typ
+pub fn Type.certify_typ(t: V, t2: V, mut vm: VM) -> V {
+    closure1(Same.commit_c1, Type.certify_typ_same(t, t2, mut vm), mut vm)
+}
+
+/// mode -> tsig -> Term.term -> Term.term
+pub fn Type.certify_types(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = Type.certify_typ_same(t, t2, mut vm)
+    closure1(Same.commit_c1, Term.map_types_same(t3, mut vm), mut vm)
+}
+
+/// tsig -> string -> int
+pub fn Type.arity_number(tsig: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(a, tsig, mut vm)
+    let t = ap_1(Type.lookup_type(tsig, mut vm), a, mut vm)?
+    if t.ptr() && t.a(0, vm).is(Type.Logical_Type, vm) {
+        let n = t.a(0, vm).a(0, vm)
+        leave(n, sf, mut vm)
+    } else {
+        let t2 = Type.undecl_type(a, mut vm)?
+        vm.sp = sf
+        Exn.error(t2, mut vm)?
+    }
+}
+
+pub const Type.arity_sorts_c2: u32 = 0x80a003a5
+pub const Type.arity_sorts_c3: u32 = 0x801023be
+/// Context.generic -> tsig -> string -> class list -> class list list
+pub fn Type.arity_sorts(context: V, tsig: V, a: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if S == nil {
+        Library.replicate(Type.arity_number(tsig, a, mut vm)?, nil, mut vm)?
+    } else {
+        let classes = tsig.a(1, vm)
+        let sf = enter4(S, a, classes, context, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                Sorts.mg_domain(classes.a(1, vm), a, S, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Sorts.CLASS_ERROR) {
+                    let err = keep(exn2.a(2, vm), sf + 4, mut vm)
+                    Exn.error(ap_1(Sorts.class_error(context, mut vm)?, err, mut vm)?, mut vm)?
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    }
+}
+
+/// Basic_Term.typ -> class list
+pub fn Type.sort_of_atyp(T: V, mut vm: VM) -> V fails { Ex } {
+    if T.tag(vm) == Term.TFree {
+        let S = T.a(1, vm)
+        S
+    } else if T.tag(vm) == Term.TVar {
+        let S2 = T.a(1, vm)
+        S2
+    } else {
+        let t = tup3(S_sort_of_atyp, cons(T, nil, mut vm), nil, mut vm)
+        fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t, mut vm), L_type_329, mut vm)
+    }
+}
+
+pub const Type.no_tvars_o_c: u32 = 0x801023cf
+pub const Type.no_tvars_o_f: V = V { r: 15514 }
+pub fn Type.no_tvars_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Term.string_of_vname(t.a(0, vm).a(0, vm), t.a(0, vm).a(1, vm), mut vm)?
+}
+
+/// Basic_Term.typ -> Basic_Term.typ
+pub fn Type.no_tvars(T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(T, mut vm)
+    let t = ap_1(Term.add_tvarsT(T, mut vm)?, nil, mut vm)?
+    if t == nil {
+        leave(T, sf, mut vm)
+    } else {
+        let t2 = tup3(
+            hat(
+                S_Illegal_schematic_type_variable_,
+                ap_1(
+                    vm.g(Library.commas_quote),
+                    List.map(Type.no_tvars_o_f, List.revAppend(t, nil, mut vm), mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            cons(T, nil, mut vm),
+            nil,
+            mut vm
+        )
+        fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t2, mut vm), L_type_338, mut vm)
+    }
+}
+
+pub const Type.varify_global_names_fn_c: u32 = 0x801023db
+pub fn Type.varify_global_names_fn(fixed: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.TFree {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        let sf = enter2(fixed, v3, mut vm)
+        if ap_1(Term_Items.defined<TFrees.Items>(fixed, mut vm), v3, mut vm)?.b() {
+            leave(Library.I_f, sf, mut vm)
+        } else {
+            leave(closure2(Library.insert_c2, Prim.eq_2_f, v3, mut vm), sf, mut vm)
+        }
+    } else {
+        Library.I_f
+    }
+}
+
+pub const Type.varify_global_names_K__c: u32 = 0x801023d9
+pub fn Type.varify_global_names_K_(t: V, t2: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Type.varify_global_names_K__2_c: u32 = 0x801023da
+pub const Type.varify_global_names_K__2_f: V = V { r: 15516 }
+pub fn Type.varify_global_names_K__2(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Type.varify_global_names_sel_c: u32 = 0x801023dd
+pub const Type.varify_global_names_sel_f: V = V { r: 15520 }
+pub fn Type.varify_global_names_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Type.varify_global_names_fn_2_c: u32 = 0x810000a5
+pub const Type.varify_global_names_fn_2_f: V = V { r: 15518 }
+pub const Type.varify_global_names_fn_2_c1: u32 = 0x801023dc
+pub fn Type.varify_global_names_fn_2(a: V, S: V, b: V, mut vm: VM) -> V {
+    tup2(tup2(a, S, mut vm), tup2(tup2(b, num(0), mut vm), S, mut vm), mut vm)
+}
+
+/// 'a TFrees.table -> Term.term -> ((string * class list) * ((string * int) * class list)) list
+pub fn Type.varify_global_names(fixed: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = closure1(Term.fold_atyps_c1, closure1(Type.varify_global_names_fn_c, fixed, mut vm), mut vm)
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Term.fold_term_types(closure1(Type.varify_global_names_K__c, t2, mut vm), t, mut vm)?
+    let xs = keep(ap_1(t3, nil, mut vm)?, sf + 2, mut vm)
+    let t4 = closure1(Term.declare_tvar_names_c1, Type.varify_global_names_K__2_f, mut vm)
+    let t5 = ap_1(t4, t, mut vm)?
+    let used_ = keep(ap_1(t5, vm.g(Name.context), mut vm)?, sf + 3, mut vm)
+    let ys = Name.variants(used_, List.map(Type.varify_global_names_sel_f, xs, mut vm)?, mut vm)?
+    vm.sp = sf
+    Library.map2(Type.varify_global_names_fn_2_f, xs, ys, mut vm)?
+}
+
+pub const Type.varify_global_get__c: u32 = 0x801023d8
+pub fn Type.varify_global_get_(tab: V, v2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ap_1(Term_Items.lookup<TFrees.Items>(tab, mut vm), v2, mut vm)?
+    if t == NONE {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_type_359, mut vm)
+    } else {
+        let w = t.a(0, vm)
+        let t2 = w.a(0, vm)
+        let t3 = w.a(1, vm)
+        con2(Term.TVar, t2, t3, mut vm)
+    }
+}
+
+/// 'a TFrees.table -> Term.term -> ((string * class list) * ((string * int) * class list)) list * Basic_Term.term
+pub fn Type.varify_global(fixed: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(fixed, t, mut vm)
+    let names = keep(Type.varify_global_names(fixed, t, mut vm)?, sf + 2, mut vm)
+    let tab = Term_Items.make<TFrees.Items>(names, mut vm)?
+    let t2 = Term.map_type_tfree(closure1(Type.varify_global_get__c, tab, mut vm), mut vm)
+    leave(tup2(names, Same.commit(Term.map_types_same(t2, mut vm), t, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Type.new_name_2_c: u32 = 0x80b0005c
+pub const Type.new_name_2_f: V = V { r: 15512 }
+pub const Type.new_name_2_c1: u32 = 0x80200774
+/// string * int -> ((string * int) * string) list * string list -> ((string * int) * string) list * string list
+pub fn Type.new_name_2(ix: V, pairs: V, used_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ix, pairs, used_, mut vm)
+    let t = keep(closure1(Name.variants_c1, ap_1(vm.g(Name.make_context), used_, mut vm)?, mut vm), sf + 3, mut vm)
+    let t2 = Library.string_of_indexname(ix.a(0, vm), ix.a(1, vm), mut vm)?
+    let v2 = Library.the_single(ap_1(t, cons(t2, nil, mut vm), mut vm)?, mut vm)?
+    let t3 = tup2(ix, v2, mut vm)
+    leave(tup2(cons(t3, pairs, mut vm), cons(v2, used_, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Type.freeze_one_2_c1: u32 = 0x80200771
+/// ((string * int) * string) list -> (string * int) * class list -> Basic_Term.typ
+pub fn Type.freeze_one_2(alist: V, ix: V, sort: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(alist, ix, sort, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = Basics.the(AList.lookup(Prim.eq_2_f, alist, ix, mut vm)?, mut vm)?
+            con2(Term.TFree, t, sort, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Option.Option) {
+                let t2 = tup3(
+                    hat(
+                        S_Failure_during_freezing_of,
+                        Library.string_of_indexname(ix.a(0, vm), ix.a(1, vm), mut vm)?,
+                        mut vm
+                    )?,
+                    nil,
+                    nil,
+                    mut vm
+                )
+                fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t2, mut vm), L_type_397, mut vm)
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Type.thaw_one_c1: u32 = 0x80200775
+/// (''a * (string * int)) list -> ''a * class list -> Basic_Term.typ
+pub fn Type.thaw_one(alist: V, a: V, sort: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let sf = enter3(a, alist, sort, mut vm)
+        let t = Basics.the(AList.lookup(Prim.eq_2_f, alist, a, mut vm)?, mut vm)?
+        leave(con2(Term.TVar, t, sort, mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Option.Option) {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_type_400, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub const Type.legacy_freeze_thaw_type_sel_c: u32 = 0x801023cc
+pub const Type.legacy_freeze_thaw_type_sel_f: V = V { r: 15510 }
+pub fn Type.legacy_freeze_thaw_type_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+/// Term.typ -> Basic_Term.typ * (Basic_Term.typ -> Basic_Term.typ)
+pub fn Type.legacy_freeze_thaw_type(T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(T, mut vm)
+    let used_ = keep(ap_1(Term.add_tfree_namesT(T, mut vm)?, nil, mut vm)?, sf + 1, mut vm)
+    let t = Basics.fold_rev(
+        Type.new_name_2_f,
+        List.map(Type.legacy_freeze_thaw_type_sel_f, ap_1(Term.add_tvarsT(T, mut vm)?, nil, mut vm)?, mut vm)?,
+        tup2(nil, used_, mut vm),
+        mut vm
+    )?
+    let alist = keep(t.a(0, vm), sf + 2, mut vm)
+    leave(
+        tup2(
+            keep(
+                ap_1(Term.map_type_tvar(closure1(Type.freeze_one_2_c1, alist, mut vm), mut vm), T, mut vm)?,
+                sf + 3,
+                mut vm
+            ),
+            Term.map_type_tfree(closure1(Type.thaw_one_c1, List.map(Library.swap_f, alist, mut vm)?, mut vm), mut vm),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Type.legacy_freeze_thaw_K__c: u32 = 0x801023c8
+pub const Type.legacy_freeze_thaw_K__f: V = V { r: 15502 }
+pub fn Type.legacy_freeze_thaw_K_(t: V, mut vm: VM) -> V {
+    Term.add_tfree_namesT_f
+}
+
+pub const Type.legacy_freeze_thaw_sel_c: u32 = 0x801023cb
+pub const Type.legacy_freeze_thaw_sel_f: V = V { r: 15508 }
+pub fn Type.legacy_freeze_thaw_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Type.legacy_freeze_thaw_K__2_c: u32 = 0x801023c9
+pub const Type.legacy_freeze_thaw_K__2_f: V = V { r: 15504 }
+pub fn Type.legacy_freeze_thaw_K__2(t: V, mut vm: VM) -> V {
+    Term.add_tvarsT_f
+}
+
+pub const Type.legacy_freeze_thaw_fn_c: u32 = 0x801023ca
+pub const Type.legacy_freeze_thaw_fn_f: V = V { r: 15506 }
+pub fn Type.legacy_freeze_thaw_fn(x: V, mut vm: VM) -> V {
+    x
+}
+
+/// Term.term -> Term.term * (Basic_Term.term -> Basic_Term.term)
+pub fn Type.legacy_freeze_thaw(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(t, mut vm)
+    let used_ = keep(ap_1(Term.fold_term_types(Type.legacy_freeze_thaw_K__f, t, mut vm)?, nil, mut vm)?, sf + 1, mut vm)
+    let t2 = Basics.fold_rev(
+        Type.new_name_2_f,
+        List.map(
+            Type.legacy_freeze_thaw_sel_f,
+            ap_1(Term.fold_term_types(Type.legacy_freeze_thaw_K__2_f, t, mut vm)?, nil, mut vm)?,
+            mut vm
+        )?,
+        tup2(nil, used_, mut vm),
+        mut vm
+    )?
+    let alist = keep(t2.a(0, vm), sf + 2, mut vm)
+    if alist == nil {
+        leave(tup2(t, Type.legacy_freeze_thaw_fn_f, mut vm), sf, mut vm)
+    } else {
+        let t3 = Term.map_type_tvar(closure1(Type.freeze_one_2_c1, alist, mut vm), mut vm)
+        let t5 = keep(Same.commit(Term.map_types_same(t3, mut vm), t, mut vm)?, sf + 3, mut vm)
+        let t4 = Term.map_type_tfree(
+            closure1(Type.thaw_one_c1, List.map(Library.swap_f, alist, mut vm)?, mut vm),
+            mut vm
+        )
+        leave(tup2(t5, closure1(Same.commit_c1, Term.map_types_same(t4, mut vm), mut vm), mut vm), sf, mut vm)
+    }
+}
+
+/// Term.term -> Term.term
+pub fn Type.legacy_freeze(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Type.legacy_freeze_thaw(t, mut vm)?
+    r.a(0, vm)
+}
+
+// type tyenv = (sort * typ) Vartab.table;
+
+/// string * int -> class list -> class list -> 'a
+pub fn Type.tvar_clash(ixn: V, S: V, S_: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup3(
+        S_Type_variable_has_two_distinct_s,
+        list([con2(Term.TVar, ixn, S, mut vm), con2(Term.TVar, ixn, S_, mut vm)], mut vm),
+        nil,
+        mut vm
+    )
+    fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t, mut vm), L_type_434, mut vm)
+}
+
+pub const Type.lookup_c1: u32 = 0x80200772
+/// (class list * 'a) Vartab.table -> (string * int) * class list -> 'a option
+pub fn Type.lookup(tye: V, ixn: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(S, ixn, tye, mut vm)
+    let t = Table.lookup<Vartab>(tye, ixn, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let S_ = t.a(0, vm).a(0, vm)
+        let T = t.a(0, vm).a(1, vm)
+        if equal(S, S_, vm) {
+            leave(some(T, mut vm), sf, mut vm)
+        } else {
+            vm.sp = sf
+            Type.tvar_clash(ixn, S, S_, mut vm)?
+        }
+    }
+}
+
+pub const Type.TYPE_MATCH: u32 = 1658
+
+pub const Type.typ_match_match__c: u32 = 0x810000a4
+pub const Type.typ_match_match__c1: u32 = 0x801023d6
+pub fn Type.typ_match_match_(tsig: V, x1: V, T: V, subs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll4(tsig, x1, T, subs, mut vm)
+    if x1.tag(vm) == Term.TVar {
+        let v2 = x1.a(0, vm)
+        let S = x1.a(1, vm)
+        let sf = enter5(S, T, subs, tsig, v2, mut vm)
+        let t = Type.lookup(subs, v2, S, mut vm)?
+        if t == NONE {
+            if ap_2(Type.of_sort(tsig, mut vm), T, S, mut vm)?.b() {
+                let t2 = tup2(S, T, mut vm)
+                vm.sp = sf
+                Table.update_new<Vartab>(v2, t2, subs, mut vm)?
+            } else {
+                fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_452, mut vm)
+            }
+        } else {
+            let U = t.a(0, vm)
+            if equal(U, T, vm) {
+                leave(subs, sf, mut vm)
+            } else {
+                fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_453, mut vm)
+            }
+        }
+    } else if (x1.tag(vm) == Term.Type) && (T.tag(vm) == Term.Type) {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let b = T.a(0, vm)
+        let Us = T.a(1, vm)
+        if !str_eq(a, b, vm) {
+            fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_455, mut vm)
+        } else {
+            Type.typ_match_matches(tsig, Ts, Us, subs, mut vm)?
+        }
+    } else if (x1.tag(vm) == Term.TFree) && (T.tag(vm) == Term.TFree) {
+        let x1_2 = x1.a(0, vm)
+        let x2 = x1.a(1, vm)
+        let y1 = T.a(0, vm)
+        let y2 = T.a(1, vm)
+        let x = tup2(x1_2, x2, mut vm)
+        let y = tup2(y1, y2, mut vm)
+        if equal(x, y, vm) { subs } else { fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_458, mut vm) }
+    } else {
+        fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_459, mut vm)
+    }
+}
+
+pub fn Type.typ_match_matches(tsig: V, x1: V, x2: V, subs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    let subs = subs
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let U = x2.a(0, vm)
+            let Us = x2.a(1, vm)
+            let sf = enter6(T, Ts, U, Us, subs, tsig, mut vm)
+            x1 = Ts
+            x2 = Us
+            subs = Type.typ_match_match_(tsig, T, U, subs, mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            return subs
+        }
+    }
+}
+
+/// tsig -> Basic_Term.typ * Basic_Term.typ -> (class list * Basic_Term.typ) Vartab.table -> (class list * Basic_Term.typ) Vartab.table
+pub fn Type.typ_match(tsig: V, mut vm: VM) -> V {
+    closure1(Type.typ_match_match__c, tsig, mut vm)
+}
+
+/// tsig -> Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.typ_instance(tsig: V, T: V, U: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t = closure3(Type.typ_match_match__c1, tsig, U, T, mut vm)
+        let _ = ap_1(t, vm.g(Table.at<Vartab>(Table.empty)), mut vm)?
+        true
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Type.TYPE_MATCH) { false } else { fail reraise(exn2) }
+    } }
+}
+
+pub const Type.raw_match_c1: u32 = 0x801023d1
+/// Basic_Term.typ * Basic_Term.typ -> (class list * Basic_Term.typ) Vartab.table -> (class list * Basic_Term.typ) Vartab.table
+pub fn Type.raw_match(x1: V, T: V, subs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll3(x1, T, subs, mut vm)
+    if x1.tag(vm) == Term.TVar {
+        let v2 = x1.a(0, vm)
+        let S = x1.a(1, vm)
+        let sf = enter4(S, T, subs, v2, mut vm)
+        let t = Type.lookup(subs, v2, S, mut vm)?
+        if t == NONE {
+            let t2 = tup2(S, T, mut vm)
+            vm.sp = sf
+            Table.update_new<Vartab>(v2, t2, subs, mut vm)?
+        } else {
+            let U = t.a(0, vm)
+            if equal(U, T, vm) {
+                leave(subs, sf, mut vm)
+            } else {
+                fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_471, mut vm)
+            }
+        }
+    } else if (x1.tag(vm) == Term.Type) && (T.tag(vm) == Term.Type) {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let b = T.a(0, vm)
+        let Us = T.a(1, vm)
+        if !str_eq(a, b, vm) {
+            fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_473, mut vm)
+        } else {
+            Type.raw_matches(Ts, Us, subs, mut vm)?
+        }
+    } else if (x1.tag(vm) == Term.TFree) && (T.tag(vm) == Term.TFree) {
+        let x1_2 = x1.a(0, vm)
+        let x2 = x1.a(1, vm)
+        let y1 = T.a(0, vm)
+        let y2 = T.a(1, vm)
+        let x = tup2(x1_2, x2, mut vm)
+        let y = tup2(y1, y2, mut vm)
+        if equal(x, y, vm) { subs } else { fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_476, mut vm) }
+    } else {
+        fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_477, mut vm)
+    }
+}
+
+pub const Type.raw_matches_c1: u32 = 0x801023d2
+/// Basic_Term.typ list * Basic_Term.typ list -> (class list * Basic_Term.typ) Vartab.table -> (class list * Basic_Term.typ) Vartab.table
+pub fn Type.raw_matches(x1: V, x2: V, subs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    let subs = subs
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let U = x2.a(0, vm)
+            let Us = x2.a(1, vm)
+            let sf = enter5(T, Ts, U, Us, subs, mut vm)
+            x1 = Ts
+            x2 = Us
+            subs = Type.raw_match(T, U, subs, mut vm)?
+            vm.sp = sf
+            continue
+        } else if (x1 == nil) && (x2 == nil) {
+            return subs
+        } else {
+            fail exn(vm.g(Type.TYPE_MATCH), S_TYPE_MATCH, unit, L_type_480, mut vm)
+        }
+    }
+}
+
+/// Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.could_match(x1: V, x2: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Term.Type) && (x2.tag(vm) == Term.Type) {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let b = x2.a(0, vm)
+        let Us = x2.a(1, vm)
+        str_eq(a, b, vm) && Type.could_matches(Ts, Us, mut vm)
+    } else if (x1.tag(vm) == Term.TFree) && (x2.tag(vm) == Term.TFree) {
+        let a2 = x1.a(0, vm)
+        let b2 = x2.a(0, vm)
+        str_eq(a2, b2, vm)
+    } else if x1.tag(vm) == Term.TVar {
+        true
+    } else {
+        false
+    }
+}
+
+/// Basic_Term.typ list * Basic_Term.typ list -> bool
+pub fn Type.could_matches(x1: V, x2: V, mut vm: VM) -> bool {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let U = x2.a(0, vm)
+            let Us = x2.a(1, vm)
+            if Type.could_match(T, U, mut vm) {
+                x1 = Ts
+                x2 = Us
+                continue
+            } else {
+                return false
+            }
+        } else if (x1 == nil) && (x2 == nil) {
+            return true
+        } else {
+            return false
+        }
+    }
+}
+
+/// Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.can_raw_match(arg1: V, arg2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t = closure2(Type.raw_match_c1, arg1, arg2, mut vm)
+        let _ = ap_1(t, vm.g(Table.at<Vartab>(Table.empty)), mut vm)?
+        true
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Type.TYPE_MATCH) { false } else { fail reraise(exn2) }
+    } }
+}
+
+/// Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.raw_instance(T: V, U: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Type.could_match(U, T, mut vm) && Type.can_raw_match(U, T, mut vm)?
+}
+
+/// Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.raw_equiv(T: V, U: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if Type.could_match(U, T, mut vm) {
+        let sf = enter2(T, U, mut vm)
+        leave(Type.can_raw_match(U, T, mut vm)? && Type.can_raw_match(T, U, mut vm)?, sf, mut vm)
+    } else {
+        false
+    }
+}
+
+pub const Type.TUNIFY: u32 = 1659
+
+pub const Type.occurs_occ_c: u32 = 0x801023d0
+pub fn Type.occurs_occ(v2: V, tye: V, x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1.tag(vm) == Term.Type {
+            let Ts = x1.a(1, vm)
+            return List.exists(closure2(Type.occurs_occ_c, v2, tye, mut vm), Ts, mut vm)?
+        } else if x1.tag(vm) == Term.TFree {
+            return false
+        } else {
+            let w = x1.a(0, vm)
+            let S = x1.a(1, vm)
+            if Term.eq_ix(v2, w, mut vm) {
+                return true
+            } else {
+                let sf = enter4(S, tye, v2, w, mut vm)
+                let t = Type.lookup(tye, w, S, mut vm)?
+                if t == NONE {
+                    return leave(false, sf, mut vm)
+                } else {
+                    let U = t.a(0, vm)
+                    x1 = U
+                    vm.sp = sf
+                    continue
+                }
+            }
+        }
+    }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Basic_Term.typ -> Basic_Term.typ
+pub fn Type.devar(tye: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let T = T
+    loop {
+        if T.tag(vm) == Term.TVar {
+            let v1 = T.a(0, vm)
+            let v2 = T.a(1, vm)
+            let v3 = tup2(v1, v2, mut vm)
+            let sf = enter3(T, tye, v3, mut vm)
+            let t = Type.lookup(tye, v3.a(0, vm), v3.a(1, vm), mut vm)?
+            if t.ptr() {
+                let U = t.a(0, vm)
+                T = U
+                vm.sp = sf
+                continue
+            } else {
+                return leave(T, sf, mut vm)
+            }
+        } else {
+            return T
+        }
+    }
+}
+
+pub fn Type.unify_gen_tyvar(tyvar_count: V, S: V, mut vm: VM) -> V {
+    let t = tup2(vm.g(Name.aT), Unsynchronized.inc(tyvar_count, mut vm), mut vm)
+    con2(Term.TVar, t, S, mut vm)
+}
+
+pub fn Type.unify_mg_domain(classes: V, a: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        Sorts.mg_domain(classes, a, S, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Sorts.CLASS_ERROR) {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_528, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub fn Type.unify_meet(classes: V, tyvar_count: V, x1: V, S: V, tye: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll5(classes, tyvar_count, x1, S, tye, mut vm)
+    if S == nil {
+        tye
+    } else if x1.tag(vm) == Term.TVar {
+        let xi = x1.a(0, vm)
+        let S_ = x1.a(1, vm)
+        let sf = enter6(S, S_, classes, tye, tyvar_count, xi, mut vm)
+        if Sorts.sort_le(classes, S_, S, mut vm)? {
+            leave(tye, sf, mut vm)
+        } else {
+            let t = tup2(
+                S_,
+                Type.unify_gen_tyvar(tyvar_count, Sorts.inter_sort(classes, S_, S, mut vm)?, mut vm),
+                mut vm
+            )
+            vm.sp = sf
+            Table.update_new<Vartab>(xi, t, tye, mut vm)?
+        }
+    } else if x1.tag(vm) == Term.TFree {
+        let S_2 = x1.a(1, vm)
+        let sf = enter4(S, S_2, classes, tye, mut vm)
+        if Sorts.sort_le(classes, S_2, S, mut vm)? {
+            leave(tye, sf, mut vm)
+        } else {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_537, mut vm)
+        }
+    } else {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let sf = enter6(S, Ts, a, classes, tye, tyvar_count, mut vm)
+        let t2 = Type.unify_mg_domain(classes, a, S, mut vm)?
+        vm.sp = sf
+        Type.unify_meets(classes, tyvar_count, Ts, t2, tye, mut vm)?
+    }
+}
+
+pub fn Type.unify_meets(classes: V, tyvar_count: V, x1: V, x2: V, tye: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    let tye = tye
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let S = x2.a(0, vm)
+            let Ss = x2.a(1, vm)
+            let sf = enter7(S, Ss, T, Ts, classes, tye, tyvar_count, mut vm)
+            x1 = Ts
+            x2 = Ss
+            tye = Type.unify_meet(classes, tyvar_count, Type.devar(tye, T, mut vm)?, S, tye, mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            return tye
+        }
+    }
+}
+
+pub fn Type.unify_unif(classes: V, tyvar_count: V, ty1: V, ty2: V, tye: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(classes, ty1, ty2, tye, tyvar_count, mut vm)
+    let t = keep(Type.devar(tye, ty1, mut vm)?, sf + 5, mut vm)
+    let t2 = keep(Type.devar(tye, ty2, mut vm)?, sf + 6, mut vm)
+    if (t.tag(vm) == Term.TVar) && (t2.tag(vm) == Term.TVar) {
+        let v2 = keep(t.a(0, vm), sf + 7, mut vm)
+        let S1 = keep(t.a(1, vm), sf + 8, mut vm)
+        let w = keep(t2.a(0, vm), sf + 9, mut vm)
+        let S2 = keep(t2.a(1, vm), sf + 10, mut vm)
+        if Term.eq_ix(v2, w, mut vm) {
+            if equal(S1, S2, vm) {
+                leave(tye, sf, mut vm)
+            } else {
+                vm.sp = sf
+                Type.tvar_clash(v2, S1, S2, mut vm)?
+            }
+        } else if Sorts.sort_le(classes, S1, S2, mut vm)? {
+            let t3 = tup2(S2, t, mut vm)
+            vm.sp = sf
+            Table.update_new<Vartab>(w, t3, tye, mut vm)?
+        } else if Sorts.sort_le(classes, S2, S1, mut vm)? {
+            let t4 = tup2(S1, t2, mut vm)
+            vm.sp = sf
+            Table.update_new<Vartab>(v2, t4, tye, mut vm)?
+        } else {
+            let S = Type.unify_gen_tyvar(tyvar_count, Sorts.inter_sort(classes, S1, S2, mut vm)?, mut vm)
+            let t5 = keep(tup2(S1, S, mut vm), sf + 11, mut vm)
+            let t6 = Table.update_new<Vartab>(w, tup2(S2, S, mut vm), tye, mut vm)?
+            vm.sp = sf
+            Table.update_new<Vartab>(v2, t5, t6, mut vm)?
+        }
+    } else if t.tag(vm) == Term.TVar {
+        let v3 = keep(t.a(0, vm), sf + 7, mut vm)
+        let S3 = keep(t.a(1, vm), sf + 8, mut vm)
+        if Type.occurs_occ(v3, tye, t2, mut vm)? {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_556, mut vm)
+        } else {
+            let t7 = Table.update_new<Vartab>(v3, tup2(S3, t2, mut vm), tye, mut vm)?
+            vm.sp = sf
+            Type.unify_meet(classes, tyvar_count, t2, S3, t7, mut vm)?
+        }
+    } else if t2.tag(vm) == Term.TVar {
+        let v4 = keep(t2.a(0, vm), sf + 7, mut vm)
+        let S4 = keep(t2.a(1, vm), sf + 8, mut vm)
+        if Type.occurs_occ(v4, tye, t, mut vm)? {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_559, mut vm)
+        } else {
+            let t8 = Table.update_new<Vartab>(v4, tup2(S4, t, mut vm), tye, mut vm)?
+            vm.sp = sf
+            Type.unify_meet(classes, tyvar_count, t, S4, t8, mut vm)?
+        }
+    } else if (t.tag(vm) == Term.Type) && (t2.tag(vm) == Term.Type) {
+        let a = t.a(0, vm)
+        let Ts = t.a(1, vm)
+        let b = t2.a(0, vm)
+        let Us = t2.a(1, vm)
+        if !str_eq(a, b, vm) {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_562, mut vm)
+        } else {
+            vm.sp = sf
+            Type.unify_unifs(classes, tyvar_count, Ts, Us, tye, mut vm)?
+        }
+    } else if equal(t, t2, vm) {
+        leave(tye, sf, mut vm)
+    } else {
+        fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_564, mut vm)
+    }
+}
+
+pub fn Type.unify_unifs(classes: V, tyvar_count: V, x1: V, x2: V, tye: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    let tye = tye
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let U = x2.a(0, vm)
+            let Us = x2.a(1, vm)
+            let sf = enter7(T, Ts, U, Us, classes, tye, tyvar_count, mut vm)
+            x1 = Ts
+            x2 = Us
+            tye = Type.unify_unif(classes, tyvar_count, T, U, tye, mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            return tye
+        }
+    }
+}
+
+pub const Type.unify_c2: u32 = 0x80200778
+/// tsig -> Basic_Term.typ * Basic_Term.typ -> (class list * Basic_Term.typ) Vartab.table * int -> (class list * Basic_Term.typ) Vartab.table * int
+pub fn Type.unify(x1: V, TU: V, tyenv: V, maxidx: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = x1.a(1, vm)
+    let classes = t.a(1, vm)
+    let tyvar_count = ref_(maxidx, mut vm)
+    let sf = enter4(TU, classes, tyenv, tyvar_count, mut vm)
+    let t3 = Type.unify_unif(classes, tyvar_count, TU.a(0, vm), TU.a(1, vm), tyenv, mut vm)?
+    let t2 = get(tyvar_count, vm)
+    leave(tup2(t3, t2, mut vm), sf, mut vm)
+}
+
+/// Basic_Term.typ * Basic_Term.typ -> (class list * Basic_Term.typ) Vartab.table -> (class list * Basic_Term.typ) Vartab.table
+pub fn Type.raw_unify(ty1: V, ty2: V, tye: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ty1, ty2, tye, mut vm)
+    let t = keep(Type.devar(tye, ty1, mut vm)?, sf + 3, mut vm)
+    let t2 = keep(Type.devar(tye, ty2, mut vm)?, sf + 4, mut vm)
+    if (t.tag(vm) == Term.TVar) && (t2.tag(vm) == Term.TVar) {
+        let v2 = t.a(0, vm)
+        let S1 = t.a(1, vm)
+        let w = t2.a(0, vm)
+        let S2 = t2.a(1, vm)
+        if Term.eq_ix(v2, w, mut vm) {
+            if equal(S1, S2, vm) {
+                leave(tye, sf, mut vm)
+            } else {
+                vm.sp = sf
+                Type.tvar_clash(v2, S1, S2, mut vm)?
+            }
+        } else {
+            let t3 = tup2(S2, t, mut vm)
+            vm.sp = sf
+            Table.update_new<Vartab>(w, t3, tye, mut vm)?
+        }
+    } else if t.tag(vm) == Term.TVar {
+        let v3 = keep(t.a(0, vm), sf + 5, mut vm)
+        let S = keep(t.a(1, vm), sf + 6, mut vm)
+        if Type.occurs_occ(v3, tye, t2, mut vm)? {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_577, mut vm)
+        } else {
+            let t4 = tup2(S, t2, mut vm)
+            vm.sp = sf
+            Table.update_new<Vartab>(v3, t4, tye, mut vm)?
+        }
+    } else if t2.tag(vm) == Term.TVar {
+        let v4 = keep(t2.a(0, vm), sf + 5, mut vm)
+        let S3 = keep(t2.a(1, vm), sf + 6, mut vm)
+        if Type.occurs_occ(v4, tye, t, mut vm)? {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_580, mut vm)
+        } else {
+            let t5 = tup2(S3, t, mut vm)
+            vm.sp = sf
+            Table.update_new<Vartab>(v4, t5, tye, mut vm)?
+        }
+    } else if (t.tag(vm) == Term.Type) && (t2.tag(vm) == Term.Type) {
+        let a = t.a(0, vm)
+        let Ts = t.a(1, vm)
+        let b = t2.a(0, vm)
+        let Us = t2.a(1, vm)
+        if !str_eq(a, b, vm) {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_583, mut vm)
+        } else {
+            vm.sp = sf
+            Type.raw_unifys(Ts, Us, tye, mut vm)?
+        }
+    } else if equal(t, t2, vm) {
+        leave(tye, sf, mut vm)
+    } else {
+        fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_585, mut vm)
+    }
+}
+
+pub const Type.raw_unifys_c1: u32 = 0x801023d3
+/// Basic_Term.typ list * Basic_Term.typ list -> (class list * Basic_Term.typ) Vartab.table -> (class list * Basic_Term.typ) Vartab.table
+pub fn Type.raw_unifys(x1: V, x2: V, tye: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    let tye = tye
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let U = x2.a(0, vm)
+            let Us = x2.a(1, vm)
+            let sf = enter5(T, Ts, U, Us, tye, mut vm)
+            x1 = Ts
+            x2 = Us
+            tye = Type.raw_unify(T, U, tye, mut vm)?
+            vm.sp = sf
+            continue
+        } else if (x1 == nil) && (x2 == nil) {
+            return tye
+        } else {
+            fail exn(vm.g(Type.TUNIFY), S_TUNIFY, unit, L_type_588, mut vm)
+        }
+    }
+}
+
+/// Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.could_unify(x1: V, x2: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Term.Type) && (x2.tag(vm) == Term.Type) {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let b = x2.a(0, vm)
+        let Us = x2.a(1, vm)
+        str_eq(a, b, vm) && Type.could_unifys(Ts, Us, mut vm)
+    } else if (x1.tag(vm) == Term.TFree) && (x2.tag(vm) == Term.TFree) {
+        let a2 = x1.a(0, vm)
+        let b2 = x2.a(0, vm)
+        str_eq(a2, b2, vm)
+    } else if x1.tag(vm) == Term.TVar {
+        true
+    } else if x2.tag(vm) == Term.TVar {
+        true
+    } else {
+        false
+    }
+}
+
+/// Basic_Term.typ list * Basic_Term.typ list -> bool
+pub fn Type.could_unifys(x1: V, x2: V, mut vm: VM) -> bool {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if x1.ptr() && x2.ptr() {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let U = x2.a(0, vm)
+            let Us = x2.a(1, vm)
+            if Type.could_unify(T, U, mut vm) {
+                x1 = Ts
+                x2 = Us
+                continue
+            } else {
+                return false
+            }
+        } else if (x1 == nil) && (x2 == nil) {
+            return true
+        } else {
+            return false
+        }
+    }
+}
+
+pub const Type.unified_unif_c: u32 = 0x80200777
+pub fn Type.unified_unif(tye: V, T: V, T_: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(T, T_, tye, mut vm)
+    let t = keep(Type.devar(tye, T, mut vm)?, sf + 3, mut vm)
+    let t2 = Type.devar(tye, T_, mut vm)?
+    if (t.tag(vm) == Term.Type) && (t2.tag(vm) == Term.Type) {
+        let s = t.a(0, vm)
+        let Ts = t.a(1, vm)
+        let s_ = t2.a(0, vm)
+        let Ts_ = t2.a(1, vm)
+        leave(str_eq(s, s_, vm) && Type.unified_unifs(tye, Ts, Ts_, mut vm)?, sf, mut vm)
+    } else {
+        leave(equal(t, t2, vm), sf, mut vm)
+    }
+}
+
+pub fn Type.unified_unifs(tye: V, x1: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if (x1 == nil) && (x2 == nil) {
+            return true
+        } else if x1.ptr() && x2.ptr() {
+            let Ts = x1.a(1, vm)
+            let T_ = x2.a(0, vm)
+            let Ts_ = x2.a(1, vm)
+            let sf = enter4(T_, Ts, Ts_, tye, mut vm)
+            if Type.unified_unif(tye, T_, T_, mut vm)? {
+                x1 = Ts
+                x2 = Ts_
+                vm.sp = sf
+                continue
+            } else {
+                return leave(false, sf, mut vm)
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Basic_Term.typ * Basic_Term.typ -> bool
+pub fn Type.unified(tye: V, mut vm: VM) -> V {
+    if Table.is_empty<Vartab>(tye, mut vm) { Prim.eq_3_f } else { closure1(Type.unified_unif_c, tye, mut vm) }
+}
+
+// * extend and merge type signatures *
+// classes
+/// Context.generic -> Binding.binding * class list -> tsig -> tsig
+pub fn Type.add_class(context: V, c: V, cs: V, tsig: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = tsig.a(0, vm)
+    let t2 = tsig.a(1, vm)
+    let t3 = tsig.a(2, vm)
+    let space = t2.a(0, vm)
+    let classes = t2.a(1, vm)
+    let sf = enter8(c, classes, context, cs, space, t, t3, tsig, mut vm)
+    let h1 = vm.sp
+    let cs_ = keep(
+        try {
+            ap_1(Type.cert_sort(tsig, mut vm), cs, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Term.TYPE) {
+                let msg = exn2.a(2, vm).a(0, vm)
+                Exn.error(msg, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 8,
+        mut vm
+    )
+    Binding.check(c, mut vm)?
+    let t4 = closure3(Name_Space.declare_c3, context, vtrue, c, mut vm)
+    let t5 = ap_1(t4, space, mut vm)?
+    let c_ = t5.a(0, vm)
+    let space_ = keep(t5.a(1, vm), sf + 9, mut vm)
+    let t6 = closure3(Sorts.add_class_c2, context, c_, cs_, mut vm)
+    let classes_ = ap_1(t6, classes, mut vm)?
+    let t7 = tup3(tup2(space_, classes_, mut vm), t3, t, mut vm)
+    let t8 = t7.a(0, vm)
+    let t9 = t7.a(1, vm)
+    let t10 = t7.a(2, vm)
+    vm.sp = sf
+    Type.build_tsig(t8, t9, t10, mut vm)?
+}
+
+pub const Type.hide_class_c2: u32 = 0x801023c6
+/// bool -> string -> tsig -> tsig
+pub fn Type.hide_class(fully: bool, c: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t.a(2, vm)
+    let space = t3.a(0, vm)
+    let classes = t3.a(1, vm)
+    let sf = enter5(c, classes, space, t2, t4, mut vm)
+    let t5 = tup3(tup2(Name_Space.hide(fully, c, space, mut vm)?, classes, mut vm), t4, t2, mut vm)
+    let t6 = t5.a(0, vm)
+    let t7 = t5.a(1, vm)
+    let t8 = t5.a(2, vm)
+    vm.sp = sf
+    Type.build_tsig(t6, t7, t8, mut vm)?
+}
+
+// arities
+pub const Type.add_arity_fn_c: u32 = 0x801023bb
+pub fn Type.add_arity_fn(Ss_: V, c_: V, mut vm: VM) -> V {
+    tup2(c_, Ss_, mut vm)
+}
+
+pub const Type.add_arity_c2: u32 = 0x801023ba
+/// Context.generic -> string * class list list * class list -> tsig -> tsig
+pub fn Type.add_arity(context: V, t: V, Ss: V, S: V, tsig: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = tsig.a(0, vm)
+    let t3 = tsig.a(1, vm)
+    let t4 = tsig.a(2, vm)
+    let space = t3.a(0, vm)
+    let classes = t3.a(1, vm)
+    let sf = enter9(S, Ss, classes, context, space, t, t2, t4, tsig, mut vm)
+    let t5 = ap_1(Type.lookup_type(tsig, mut vm), t, mut vm)?
+    if t5.ptr() && t5.a(0, vm).is(Type.Logical_Type, vm) {
+        let n = keep(t5.a(0, vm).a(0, vm), sf + 9, mut vm)
+        if !Int.eq(length(Ss, mut vm), n, vm) {
+            let _ = Exn.error(Type.bad_nargs(t, mut vm)?, mut vm)?
+        } else {
+            ()
+        }
+    } else if t5.ptr() {
+        let _ = Exn.error(
+            hat(S_Logical_type_constructor_expecte, Library.enclose(S_22, S_22, t, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    } else {
+        let _ = Exn.error(Type.undecl_type(t, mut vm)?, mut vm)?
+    }
+    let h1 = vm.sp
+    let t6 = try {
+        tup2(
+            keep(List.map(Type.cert_sort(tsig, mut vm), Ss, mut vm)?, sf + 9, mut vm),
+            ap_1(Type.cert_sort(tsig, mut vm), S, mut vm)?,
+            mut vm
+        )
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.TYPE) {
+            let msg = exn2.a(2, vm).a(0, vm)
+            Exn.error(msg, mut vm)?
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+    let Ss_ = t6.a(0, vm)
+    let S_ = t6.a(1, vm)
+    let t7 = closure3(
+        Sorts.add_arities_c2,
+        context,
+        t,
+        List.map(closure1(Type.add_arity_fn_c, Ss_, mut vm), S_, mut vm)?,
+        mut vm
+    )
+    let classes_ = ap_1(t7, classes, mut vm)?
+    let t8 = tup3(tup2(space, classes_, mut vm), t4, t2, mut vm)
+    let t9 = t8.a(0, vm)
+    let t10 = t8.a(1, vm)
+    let t11 = t8.a(2, vm)
+    vm.sp = sf
+    Type.build_tsig(t9, t10, t11, mut vm)?
+}
+
+// classrel
+pub const Type.add_classrel_c2: u32 = 0x801023bc
+/// Context.generic -> class * class -> tsig -> tsig
+pub fn Type.add_classrel(context: V, rel1: V, rel2: V, tsig: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = tsig.a(0, vm)
+    let t2 = tsig.a(1, vm)
+    let t3 = tsig.a(2, vm)
+    let space = t2.a(0, vm)
+    let classes = t2.a(1, vm)
+    let sf = enter8(classes, context, rel1, rel2, space, t, t3, tsig, mut vm)
+    let h1 = vm.sp
+    let rel_ = try {
+        let t4 = keep(Type.cert_class(tsig, mut vm), sf + 8, mut vm)
+        tup2(keep(ap_1(t4, rel1, mut vm)?, sf + 9, mut vm), ap_1(t4, rel2, mut vm)?, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.TYPE) {
+            let msg = exn2.a(2, vm).a(0, vm)
+            Exn.error(msg, mut vm)?
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+    let t5 = Sorts.add_classrel(context, rel_.a(0, vm), rel_.a(1, vm), mut vm)
+    let classes_ = ap_1(t5, classes, mut vm)?
+    let t6 = tup3(tup2(space, classes_, mut vm), t3, t, mut vm)
+    let t7 = t6.a(0, vm)
+    let t8 = t6.a(1, vm)
+    let t9 = t6.a(2, vm)
+    vm.sp = sf
+    Type.build_tsig(t7, t8, t9, mut vm)?
+}
+
+// default sort
+pub const Type.set_defsort_c1: u32 = 0x801023d4
+/// class list -> tsig -> tsig
+pub fn Type.set_defsort(S: V, tsig: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = tsig.a(0, vm)
+    let t2 = tsig.a(1, vm)
+    let sf = enter4(S, t, t2, tsig, mut vm)
+    let h1 = vm.sp
+    let t3 = try {
+        ap_1(Type.cert_sort(tsig, mut vm), S, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.TYPE) {
+            let msg = exn2.a(2, vm).a(0, vm)
+            Exn.error(msg, mut vm)?
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+    vm.sp = sf
+    Type.build_tsig(t2, t3, t, mut vm)?
+}
+
+// types
+pub const Type.new_decl_c1: u32 = 0x810000a3
+pub const Type.new_decl_c2: u32 = 0x801023ce
+/// Context.generic -> Binding.binding * 'a -> 'a Name_Space.table -> 'a Name_Space.table
+pub fn Type.new_decl(context: V, c: V, decl: V, types2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(c, context, decl, types2, mut vm)
+    Binding.check(c, mut vm)?
+    let r = Name_Space.define(context, true, c, decl, types2, mut vm)?
+    leave(r.a(1, vm), sf, mut vm)
+}
+
+pub const Type.map_types_c1: u32 = 0x801023cd
+/// (decl Name_Space.table -> decl Name_Space.table) -> tsig -> tsig
+pub fn Type.map_types(f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t.a(2, vm)
+    let sf = enter4(f, t2, t3, t4, mut vm)
+    let types_ = keep(ap_1(f, t2, mut vm)?, sf + 4, mut vm)
+    if !Name_Space.defined(types_, S_dummy, mut vm)? {
+        ()
+    } else {
+        let t5 = types_.a(0, vm)
+    }
+    let t6 = tup3(t3, t4, types_, mut vm)
+    let t7 = t6.a(0, vm)
+    let t8 = t6.a(1, vm)
+    let t9 = t6.a(2, vm)
+    vm.sp = sf
+    Type.build_tsig(t7, t8, t9, mut vm)?
+}
+
+pub const Type.syntactic_c1: u32 = 0x801023d5
+/// tsig -> Basic_Term.typ -> bool
+pub fn Type.syntactic(tsig: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if x2.tag(vm) == Term.Type {
+        let c = x2.a(0, vm)
+        let Ts = x2.a(1, vm)
+        let sf = enter3(Ts, c, tsig, mut vm)
+        let t = ap_1(Type.lookup_type(tsig, mut vm), c, mut vm)?
+        leave(
+            (if t.ptr() && (t.a(0, vm) == Type.Nonterminal) { true } else { false })
+                || List.exists(closure1(Type.syntactic_c1, tsig, mut vm), Ts, mut vm)?,
+            sf,
+            mut vm
+        )
+    } else {
+        false
+    }
+}
+
+/// Context.generic -> Binding.binding * int -> tsig -> tsig
+pub fn Type.add_type(context: V, c: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Int.lt(n, num(0), vm) {
+        Exn.error(
+            hat(
+                S_Bad_type_constructor_declaration,
+                Pretty.unformatted_string_of(Binding.pretty(c, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    } else {
+        closure1(
+            Type.map_types_c1,
+            closure3(Type.new_decl_c2, context, c, con1(Type.Logical_Type, n, mut vm), mut vm),
+            mut vm
+        )
+    }
+}
+
+pub const Type.add_abbrev_fn_c: u32 = 0x801023b6
+pub fn Type.add_abbrev_fn(a: V, tsig: V, rhs: V, vs: V, context: V, types2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(a, context, rhs, tsig, types2, vs, mut vm)
+    let h1 = vm.sp
+    let rhs_ = keep(
+        try {
+            let t = Type.no_tvars(ap_1(Type.certify_typ(vm.g(Type.mode_syntax), tsig, mut vm), rhs, mut vm)?, mut vm)?
+            Same.commit(vm.g(Term.strip_sortsT_same), t, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Term.TYPE) {
+                let msg = exn2.a(2, vm).a(0, vm)
+                Type.add_abbrev_err(a, msg, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 6,
+        mut vm
+    )
+    let t2 = Library.duplicates(Prim.eq_string_f, vs, mut vm)?
+    if t2 == nil {
+        ()
+    } else {
+        let _ = Type.add_abbrev_err(
+            a,
+            hat(S_Duplicate_variables_on_lhs, ap_1(vm.g(Library.commas_quote), t2, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    }
+    let t3 = List.map(Type.add_abbrev_sel_f, ap_1(Term.add_tfreesT(rhs_, mut vm)?, nil, mut vm)?, mut vm)?
+    let t4 = Basics.fold(Type.add_abbrev_remove_f, vs, t3, mut vm)?
+    if t4 == nil {
+        ()
+    } else {
+        let _ = Type.add_abbrev_err(
+            a,
+            hat(S_Extra_variables_on_rhs, ap_1(vm.g(Library.commas_quote), t4, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    }
+    let t5 = vbool(Type.syntactic(tsig, rhs_, mut vm)?)
+    let t6 = closure3(Type.new_decl_c2, context, a, con3(Type.Abbreviation, vs, rhs_, t5, mut vm), mut vm)
+    vm.sp = sf
+    ap_1(t6, types2, mut vm)?
+}
+
+pub fn Type.add_abbrev_err(a: V, msg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(a, msg, mut vm)
+    let t = hat(
+        S_The_error_s_above_occurred_in_ty,
+        Pretty.unformatted_string_of(Binding.pretty(a, mut vm)?, mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    Exn.cat_error(msg, t, mut vm)?
+}
+
+pub const Type.add_abbrev_sel_c: u32 = 0x801023b9
+pub const Type.add_abbrev_sel_f: V = V { r: 15494 }
+pub fn Type.add_abbrev_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Type.add_abbrev_remove_c: u32 = 0x80a003a4
+pub const Type.add_abbrev_remove_f: V = V { r: 15492 }
+pub const Type.add_abbrev_remove_c1: u32 = 0x801023b8
+pub fn Type.add_abbrev_remove(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    if Library.member(Prim.eq_string_f, t2, t, mut vm)? {
+        let t3 = closure1(Type.add_abbrev_o_c, t, mut vm)
+        vm.sp = sf
+        List.filter(t3, t2, mut vm)?
+    } else {
+        leave(t2, sf, mut vm)
+    }
+}
+
+pub const Type.add_abbrev_o_c: u32 = 0x801023b7
+pub fn Type.add_abbrev_o(t: V, t2: V, mut vm: VM) -> V {
+    vbool(!str_eq(t, t2, vm))
+}
+
+/// Context.generic -> Binding.binding * string list * Basic_Term.typ -> tsig -> tsig
+pub fn Type.add_abbrev(context: V, a: V, vs: V, rhs: V, tsig: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(Type.map_types_c1, closure5(Type.add_abbrev_fn_c, a, tsig, rhs, vs, context, mut vm), mut vm)
+    ap_1(t, tsig, mut vm)?
+}
+
+pub const Type.add_nonterminal_o_c: u32 = 0x801023bd
+pub fn Type.add_nonterminal_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = tup2(t2, Type.Nonterminal, mut vm)
+    closure1(Type.map_types_c1, ap_1(t, t3, mut vm)?, mut vm)
+}
+
+/// Context.generic -> Binding.binding -> tsig -> tsig
+pub fn Type.add_nonterminal(context: V, mut vm: VM) -> V {
+    let t = closure1(Type.new_decl_c1, context, mut vm)
+    closure1(Type.add_nonterminal_o_c, t, mut vm)
+}
+
+pub const Type.hide_type_c2: u32 = 0x801023c7
+/// bool -> string -> tsig -> tsig
+pub fn Type.hide_type(fully: bool, c: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t.a(2, vm)
+    let sf = enter4(c, t2, t3, t4, mut vm)
+    let t5 = Name_Space.hide_table(fully, c, t2, mut vm)?
+    vm.sp = sf
+    Type.build_tsig(t3, t4, t5, mut vm)?
+}
+
+// merge type signatures
+pub const Type.merge_tsig_c1: u32 = 0x80200773
+/// Context.generic -> tsig * tsig -> tsig
+pub fn Type.merge_tsig(context: V, tsig1: V, tsig2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let types1 = tsig1.a(0, vm)
+    let t = tsig1.a(1, vm)
+    let space1 = t.a(0, vm)
+    let classes1 = t.a(1, vm)
+    let default1 = tsig1.a(2, vm)
+    let types2 = tsig2.a(0, vm)
+    let t2 = tsig2.a(1, vm)
+    let space2 = t2.a(0, vm)
+    let classes2 = t2.a(1, vm)
+    let default2 = tsig2.a(2, vm)
+    let sf = enter9(classes1, classes2, context, default1, default2, space1, space2, types1, types2, mut vm)
+    let space_ = keep(Name_Space.merge(space1, space2, mut vm)?, sf + 9, mut vm)
+    let classes_ = keep(Sorts.merge_algebra(context, classes1, classes2, mut vm)?, sf + 10, mut vm)
+    let default_ = keep(Sorts.inter_sort(classes_, default1, default2, mut vm)?, sf + 11, mut vm)
+    let types_ = Name_Space.merge_tables(types1, types2, mut vm)?
+    let t3 = tup2(space_, classes_, mut vm)
+    vm.sp = sf
+    Type.build_tsig(t3, default_, types_, mut vm)?
+}
+
+pub fn Init.type_ML_884(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(
+        Type.empty_tsig,
+        Type.build_tsig(
+            tup2(Name_Space.empty(vm.g(Markup.classN), mut vm), vm.g(Sorts.empty_algebra), mut vm),
+            nil,
+            Name_Space.empty_table(vm.g(Markup.type_nameN), mut vm),
+            mut vm
+        )?
+    )
+    vm.set_g(Type.mode_default, con2(Type.Mode, vtrue, vtrue, mut vm))
+    vm.set_g(Type.mode_syntax, con2(Type.Mode, vfalse, vtrue, mut vm))
+    vm.set_g(Type.mode_abbrev, con2(Type.Mode, vfalse, vfalse, mut vm))
+    Proof_Data.init<Type.Mode_2>(mut vm)?
+    vm.set_g(Type.TYPE_MATCH, new_exn(mut vm))
+    vm.set_g(Type.TUNIFY, new_exn(mut vm))
+}
+

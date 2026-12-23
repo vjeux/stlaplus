@@ -1,7 +1,7 @@
 (*  Title:      main.ML
 
 The program around Isabelle, translated like the rest: it builds the sessions Pure and TLA+, which is what the Scala part
-of Isabelle does otherwise, and runs theories in them.
+of Isabelle does otherwise, and runs theories in them. It takes the arguments with which tlapm starts Poly/ML, too.
 *)
 
 structure Main =
@@ -40,6 +40,11 @@ fun read_options path options =
 
 end;
 
+(*Writes them in the form in which an ML process gets them: a file that ISABELLE_PROCESS_OPTIONS names.*)
+fun write_options from to =
+  File.write (Path.explode to)
+    (YXML.string_of_body (Options.encode (read_options (Path.explode from) Options.empty)));
+
 
 (* sessions *)
 
@@ -76,9 +81,9 @@ fun build_session directories loaded_theories name theories =
   in Thy_Info.get_names () end;
 
 (*From the files ROOT of both sessions.*)
-fun build pure_dir tla_dir =
+fun build () =
   let
-    val directories = [(pure_dir, "Pure"), (tla_dir, "TLA+")];
+    val directories = [("~~/src/Pure", "Pure"), ("~~/src/TLA+", "TLA+")];
     val options =
       Options.put_int "threads" 1 #> Options.put_bool "export_proofs" true #> Options.put_bool "export_standard_proofs" true #>
       Options.put_bool "prune_proofs" false;
@@ -166,7 +171,8 @@ fun eval text =
 fun arguments args =
   (case args of
     [] => ()
-  | "--build" :: pure_dir :: tla_dir :: rest => (build pure_dir tla_dir; arguments rest)
+  | "--build" :: _ :: rest => (build (); arguments rest)  (*the runtime took the directory for ISABELLE_HOME*)
+  | "--options" :: from :: to :: rest => (write_options from to; arguments rest)
   | "--theory" :: file :: rest => (Thy_Info.use_thy file; writeln "((TLAPS SUCCESS))"; arguments rest)
   | "--eval" :: text :: rest => (eval text; arguments rest)
   | "--image" :: _ :: rest => arguments rest  (*was loaded before*)

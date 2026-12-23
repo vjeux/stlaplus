@@ -1,0 +1,663 @@
+// Title:      Tools/IsaPlanner/zipper.ML
+//     Author:     Lucas Dixon, University of Edinburgh
+//
+// A notion roughly based on Huet's Zippers for Isabelle terms.
+namespace isabelle
+
+// abstract term for no more than pattern matching
+// signature ABSTRACT_TRM =
+// sig
+// type typ   (* types *)
+// type aname (* abstraction names *)
+// type fname (* parameter/free variable names *)
+// type cname (* constant names *)
+// type vname (* meta variable names *)
+// type bname (* bound var name *)
+// datatype term = Const of cname * typ
+//            | Abs of aname * typ * term
+//            | Free of fname * typ
+//            | Var of vname * typ
+//            | Bound of bname
+//            | $ of term * term;
+// type T = term;
+// end;
+
+// type typ   = Term.typ; (* types *)
+
+// type aname = string; (* abstraction names *)
+
+// type fname = string; (* parameter/free variable names *)
+
+// type cname = string; (* constant names *)
+
+// type vname = string * int; (* meta variable names *)
+
+// type bname = int; (* bound var name *)
+
+// type T = term;
+
+// Concrete version for the Trm structure
+// signature TRM_CTXT_DATA =
+// sig
+//
+//   structure Trm : ABSTRACT_TRM
+//   datatype dtrm = Abs of Trm.aname * Trm.typ
+//                 | AppL of Trm.T
+//                 | AppR of Trm.T;
+//   val apply : dtrm -> Trm.T -> Trm.T
+//   val eq_pos : dtrm * dtrm -> bool
+// end;
+
+// A trm context = list of derivatives
+// signature TRM_CTXT =
+// sig
+//   structure D : TRM_CTXT_DATA
+//   type T = D.dtrm list;
+//
+//   val empty : T;
+//   val is_empty : T -> bool;
+//
+//   val add_abs : D.Trm.aname * D.Trm.typ -> T -> T;
+//   val add_appl : D.Trm.T -> T -> T;
+//   val add_appr : D.Trm.T -> T -> T;
+//
+//   val add_dtrm : D.dtrm -> T -> T;
+//
+//   val eq_path : T * T -> bool
+//
+//   val add_outerctxt : T -> T -> T
+//
+//   val apply : T -> D.Trm.T -> D.Trm.T
+//
+//   val nty_ctxt : T -> (D.Trm.aname * D.Trm.typ) list;
+//   val ty_ctxt : T -> D.Trm.typ list;
+//
+//   val depth : T -> int;
+//   val map : (D.dtrm -> D.dtrm) -> T -> T
+//   val fold_up : (D.dtrm -> 'a -> 'a) -> T -> 'a -> 'a
+//   val fold_down : (D.dtrm -> 'a -> 'a) -> T -> 'a -> 'a
+//
+// end;
+
+// A zipper = a term looked at, at a particular point in the term
+// signature ZIPPER =
+// sig
+//   structure C : TRM_CTXT
+//   type T
+//
+//   val mktop : C.D.Trm.T -> T
+//   val mk : (C.D.Trm.T * C.T) -> T
+//
+//   val goto_top : T -> T
+//   val at_top : T -> bool
+//
+//   val split : T -> T * C.T
+//   val add_outerctxt : C.T -> T -> T
+//
+//   val set_trm : C.D.Trm.T -> T -> T
+//   val set_ctxt : C.T -> T -> T
+//
+//   val ctxt : T -> C.T
+//   val trm : T -> C.D.Trm.T
+//   val top_trm : T -> C.D.Trm.T
+//
+//   val zipto : C.T -> T -> T (* follow context down *)
+//
+//   val nty_ctxt : T -> (C.D.Trm.aname * C.D.Trm.typ) list;
+//   val ty_ctxt : T -> C.D.Trm.typ list;
+//
+//   val depth_of_ctxt : T -> int;
+//   val map_on_ctxt : (C.D.dtrm -> C.D.dtrm) -> T -> T
+//   val fold_up_ctxt : (C.D.dtrm -> 'a -> 'a) -> T -> 'a -> 'a
+//   val fold_down_ctxt : (C.D.dtrm -> 'a -> 'a) -> T -> 'a -> 'a
+//
+//   (* searching through a zipper *)
+//   datatype zsearch = Here of T | LookIn of T;
+//   (* lazily search through the zipper *)
+//   val lzy_search : (T -> zsearch list) -> T -> T Seq.seq
+//   (* lazy search with folded data *)
+//   val pf_lzy_search : ('a -> T -> ('a * zsearch list))
+//                       -> 'a -> T -> T Seq.seq
+//   (* zsearch list is or-choices *)
+//   val searchfold : ('a -> T -> (('a * zsearch) list))
+//                       -> 'a -> T -> ('a * T) Seq.seq
+//   (* limit function to the current focus of the zipper,
+//      but give function the zipper's context *)
+//   val limit_pcapply : (C.T -> T -> ('a * T) Seq.seq)
+//                       -> T -> ('a * T) Seq.seq
+//   val limit_apply : (T -> T Seq.seq) -> T -> T Seq.seq
+//   val limit_capply : (C.T -> T -> T Seq.seq) -> T -> T Seq.seq
+//
+//   (* moving around zippers with option types *)
+//   val omove_up : T -> T option
+//   val omove_up_abs : T -> T option
+//   val omove_up_app : T -> T option
+//   val omove_up_left : T -> T option
+//   val omove_up_right : T -> T option
+//   val omove_up_left_or_abs : T -> T option
+//   val omove_up_right_or_abs : T -> T option
+//   val omove_down_abs : T -> T option
+//   val omove_down_left : T -> T option
+//   val omove_down_right : T -> T option
+//   val omove_down_app : T -> (T * T) option
+//
+//   (* moving around zippers, raising exceptions *)
+//   exception move of string * T
+//   val move_up : T -> T
+//   val move_up_abs : T -> T
+//   val move_up_app : T -> T
+//   val move_up_left : T -> T
+//   val move_up_right : T -> T
+//   val move_up_left_or_abs : T -> T
+//   val move_up_right_or_abs : T -> T
+//   val move_down_abs : T -> T
+//   val move_down_left : T -> T
+//   val move_down_right : T -> T
+//   val move_down_app : T -> T * T
+//
+// end;
+
+pub const TrmCtxtDataFUN.dollar: u32 = 0
+pub const TrmCtxtDataFUN.Const: u32 = 3
+pub const TrmCtxtDataFUN.Abs: u32 = 1
+pub const TrmCtxtDataFUN.Bound: u32 = 2
+pub const TrmCtxtDataFUN.Var: u32 = 5
+pub const TrmCtxtDataFUN.Free: u32 = 4
+
+// Zipper data for an generic trm
+pub trait TrmCtxtDataFUN.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+}
+@inline(always) @overflow(wrap) pub fn TrmCtxtDataFUN.at<K: TrmCtxtDataFUN.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn TrmCtxtDataFUN.code<K: TrmCtxtDataFUN.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn TrmCtxtDataFUN.fun_<K: TrmCtxtDataFUN.ARG>(i: u32) -> V { K.fun_(i) }
+
+// a dtrm is, in McBridge-speak, a differentiated term. It represents
+// the different ways a term can occur within its datatype constructors
+//   datatype dtrm = Abs of Trm.aname * Trm.typ
+//                 | AppL of Trm.T
+//                 | AppR of Trm.T;
+pub const TrmCtxtDataFUN.Abs_2: u32 = 0
+pub const TrmCtxtDataFUN.AppL: u32 = 1
+pub const TrmCtxtDataFUN.AppR: u32 = 2
+
+// apply a dtrm to a term, ie put the dtrm above it, building context
+/// dtrm -> Trm.term -> Trm.term
+pub fn TrmCtxtDataFUN.apply_<K: TrmCtxtDataFUN.ARG>(x1: V, t: V, mut vm: VM) -> V {
+    if x1.tag(vm) == TrmCtxtDataFUN.Abs_2 {
+        let s = x1.a(0, vm)
+        let ty = x1.a(1, vm)
+        con3(TrmCtxtDataFUN.Abs, s, ty, t, mut vm)
+    } else if x1.tag(vm) == TrmCtxtDataFUN.AppL {
+        let tl = x1.a(0, vm)
+        con2(TrmCtxtDataFUN.dollar, tl, t, mut vm)
+    } else {
+        let tr = x1.a(0, vm)
+        con2(TrmCtxtDataFUN.dollar, t, tr, mut vm)
+    }
+}
+
+pub const TrmCtxtFUN.Abs: u32 = 0
+pub const TrmCtxtFUN.AppL: u32 = 1
+pub const TrmCtxtFUN.AppR: u32 = 2
+pub const TrmCtxtFUN.dollar: u32 = 0
+pub const TrmCtxtFUN.Const: u32 = 3
+pub const TrmCtxtFUN.Abs_2: u32 = 1
+pub const TrmCtxtFUN.Bound: u32 = 2
+pub const TrmCtxtFUN.Var: u32 = 5
+pub const TrmCtxtFUN.Free: u32 = 4
+
+// functor for making term contexts given term data
+pub trait TrmCtxtFUN.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+}
+@inline(always) @overflow(wrap) pub fn TrmCtxtFUN.at<K: TrmCtxtFUN.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn TrmCtxtFUN.code<K: TrmCtxtFUN.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn TrmCtxtFUN.fun_<K: TrmCtxtFUN.ARG>(i: u32) -> V { K.fun_(i) }
+
+//   type T = D.dtrm list;
+
+pub const TrmCtxtFUN.empty: u32 = 2
+
+// add context to outside of existing context
+/// 'a list -> 'a list -> 'a list
+pub fn TrmCtxtFUN.add_outerctxt<K: TrmCtxtFUN.ARG>(ctop: V, cbottom: V, mut vm: VM) -> V {
+    List.at(cbottom, ctop, mut vm)
+}
+
+// mkterm : zipper -> trm -> trm
+// named type context
+pub fn TrmCtxtFUN.nty_ctxt_fn<K: TrmCtxtFUN.ARG>(x1: V, ntys: V, mut vm: VM) -> V {
+    if x1.tag(vm) == TrmCtxtFUN.Abs {
+        let nty1 = x1.a(0, vm)
+        let nty2 = x1.a(1, vm)
+        let nty = tup2(nty1, nty2, mut vm)
+        cons(nty, ntys, mut vm)
+    } else {
+        ntys
+    }
+}
+
+/// D.dtrm list -> (D.Trm.aname * D.Trm.typ) list
+pub fn TrmCtxtFUN.nty_ctxt<K: TrmCtxtFUN.ARG>(x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    List.foldr(TrmCtxtFUN.fun_<K>(0), nil, x3, mut vm)?
+}
+
+pub fn TrmCtxtFUN.init<K: TrmCtxtFUN.ARG>(mut vm: VM) {
+    vm.set_g(TrmCtxtFUN.at<K>(TrmCtxtFUN.empty), nil)
+}
+
+pub const ZipperFUN.Abs: u32 = 0
+pub const ZipperFUN.AppL: u32 = 1
+pub const ZipperFUN.AppR: u32 = 2
+pub const ZipperFUN.dollar: u32 = 0
+pub const ZipperFUN.Const: u32 = 3
+pub const ZipperFUN.Abs_2: u32 = 1
+pub const ZipperFUN.Bound: u32 = 2
+pub const ZipperFUN.Var: u32 = 5
+pub const ZipperFUN.Free: u32 = 4
+
+// type context
+// zippers in terms of term contexts
+pub trait ZipperFUN.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn add_outerctxt(a: V, b: V, mut vm: VM) -> V;
+    fn fold_down_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn ZipperFUN.at<K: ZipperFUN.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn ZipperFUN.code<K: ZipperFUN.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn ZipperFUN.fun_<K: ZipperFUN.ARG>(i: u32) -> V { K.fun_(i) }
+
+//   type T = C.D.Trm.T * C.T;
+
+/// C.D.dtrm list -> Trm.T * C.D.dtrm list -> Trm.T * C.D.dtrm list
+pub fn ZipperFUN.add_outerctxt<K: ZipperFUN.ARG>(c: V, t: V, c2: V, mut vm: VM) -> V {
+    let sf = enter3(c, c2, t, mut vm)
+    leave(tup2(t, K.add_outerctxt(c, c2, mut vm), mut vm), sf, mut vm)
+}
+
+pub fn ZipperFUN.init_move__print<K: ZipperFUN.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(212), x, depth, mut vm)?
+}
+
+pub const ZipperFUN.move_: u32 = 17
+
+/// Trm.term * D.dtrm list -> Trm.term * D.dtrm list
+pub fn ZipperFUN.move_down_abs<K: ZipperFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    if z.a(0, vm).tag(vm) == ZipperFUN.Abs_2 {
+        let s = z.a(0, vm).a(0, vm)
+        let ty = z.a(0, vm).a(1, vm)
+        let t = z.a(0, vm).a(2, vm)
+        let c = z.a(1, vm)
+        let t2 = con2(ZipperFUN.Abs, s, ty, mut vm)
+        tup2(t, cons(t2, c, mut vm), mut vm)
+    } else {
+        let t3 = tup2(S_move_down_abs, z, mut vm)
+        fail raise_(exn_value(vm.g(ZipperFUN.at<K>(ZipperFUN.move_)), S_move, t3, mut vm), L_zipper_317, mut vm)
+    }
+}
+
+/// Trm.term * D.dtrm list -> Trm.term * D.dtrm list
+pub fn ZipperFUN.move_down_left<K: ZipperFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    if z.a(0, vm).tag(vm) == ZipperFUN.dollar {
+        let l = z.a(0, vm).a(0, vm)
+        let r = z.a(0, vm).a(1, vm)
+        let c = z.a(1, vm)
+        let t = con1(ZipperFUN.AppR, r, mut vm)
+        tup2(l, cons(t, c, mut vm), mut vm)
+    } else {
+        let t2 = tup2(S_move_down_left, z, mut vm)
+        fail raise_(exn_value(vm.g(ZipperFUN.at<K>(ZipperFUN.move_)), S_move, t2, mut vm), L_zipper_319, mut vm)
+    }
+}
+
+/// Trm.term * D.dtrm list -> Trm.term * D.dtrm list
+pub fn ZipperFUN.move_down_right<K: ZipperFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    if z.a(0, vm).tag(vm) == ZipperFUN.dollar {
+        let l = z.a(0, vm).a(0, vm)
+        let r = z.a(0, vm).a(1, vm)
+        let c = z.a(1, vm)
+        let t = con1(ZipperFUN.AppL, l, mut vm)
+        tup2(r, cons(t, c, mut vm), mut vm)
+    } else {
+        let t2 = tup2(S_move_down_right, z, mut vm)
+        fail raise_(exn_value(vm.g(ZipperFUN.at<K>(ZipperFUN.move_)), S_move, t2, mut vm), L_zipper_321, mut vm)
+    }
+}
+
+pub fn ZipperFUN.init_fn<K: ZipperFUN.ARG>(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == ZipperFUN.Abs {
+        ZipperFUN.fun_<K>(0)
+    } else if x1.tag(vm) == ZipperFUN.AppL {
+        ZipperFUN.fun_<K>(1)
+    } else {
+        ZipperFUN.fun_<K>(2)
+    }
+}
+
+pub const ZipperFUN.zipto: u32 = 18
+
+// follow the given path down the given zipper
+// implicit arguments: C.D.dtrm list, then T
+// Note: interpretted as being examined depth first
+//   datatype zsearch = Here of T | LookIn of T;
+pub const ZipperFUN.Here: u32 = 0
+pub const ZipperFUN.LookIn: u32 = 1
+
+// lazy search
+pub fn ZipperFUN.lzy_search_lzyl<K: ZipperFUN.ARG>(fsearch: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        NONE
+    } else if x1.ptr() && (x1.a(0, vm).tag(vm) == ZipperFUN.Here) {
+        let z = x1.a(0, vm).a(0, vm)
+        let more = x1.a(1, vm)
+        let t = closure2(ZipperFUN.code<K>(4), fsearch, more, mut vm)
+        let t2 = tup2(z, con1(Seq.Seq, t, mut vm), mut vm)
+        some(t2, mut vm)
+    } else {
+        let z2 = x1.a(0, vm).a(0, vm)
+        let more2 = x1.a(1, vm)
+        let sf = enter3(fsearch, more2, z2, mut vm)
+        let t3 = ZipperFUN.lzy_search_lzy<K>(fsearch, z2, mut vm)?
+        if t3 == NONE {
+            leave(NONE, sf, mut vm)
+        } else {
+            let hz = t3.a(0, vm).a(0, vm)
+            let mz = t3.a(0, vm).a(1, vm)
+            let t4 = closure2(ZipperFUN.code<K>(4), fsearch, more2, mut vm)
+            let t5 = tup2(hz, Seq.append(mz, con1(Seq.Seq, t4, mut vm), mut vm), mut vm)
+            leave(some(t5, mut vm), sf, mut vm)
+        }
+    }
+}
+
+pub fn ZipperFUN.lzy_search_lzy<K: ZipperFUN.ARG>(fsearch: V, z: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll2(fsearch, z, mut vm)
+    let sf = enter2(fsearch, z, mut vm)
+    let t = ap_1(fsearch, z, mut vm)?
+    vm.sp = sf
+    ZipperFUN.lzy_search_lzyl<K>(fsearch, t, mut vm)?
+}
+
+pub fn ZipperFUN.lzy_search_o<K: ZipperFUN.ARG>(fsearch: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(fsearch, t, mut vm)
+    let t2 = ap_1(fsearch, t, mut vm)?
+    let t3 = closure2(ZipperFUN.code<K>(4), fsearch, t2, mut vm)
+    leave(con1(Seq.Seq, t3, mut vm), sf, mut vm)
+}
+
+/// (Trm.T * C.D.dtrm list -> zsearch list) -> Trm.T * C.D.dtrm list -> (Trm.T * C.D.dtrm list) Seq.seq
+pub fn ZipperFUN.lzy_search<K: ZipperFUN.ARG>(fsearch: V, mut vm: VM) -> V {
+    closure1(ZipperFUN.code<K>(3), fsearch, mut vm)
+}
+
+pub fn ZipperFUN.init<K: ZipperFUN.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(ZipperFUN.at<K>(ZipperFUN.move_), ref_(some(ZipperFUN.fun_<K>(6), mut vm), mut vm))
+    vm.set_g(ZipperFUN.at<K>(ZipperFUN.zipto), ap_1(K.fold_down_v(mut vm), ZipperFUN.fun_<K>(7), mut vm)?)
+}
+
+// path folded lazy search - the search list is defined in terms of
+// the path passed through: the data a is updated with every zipper
+// considered
+// Note: depth first over zsearch results
+// now build these for Isabelle terms
+pub struct TrmCtxtData {}
+impl TrmCtxtDataFUN.ARG for TrmCtxtData {
+    fn base() -> u32 { 5068 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a003a2, 1 => 0x801023b3, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 15484, _ => 0 } } }
+}
+
+pub struct TrmCtxt {}
+impl TrmCtxtFUN.ARG for TrmCtxt {
+    fn base() -> u32 { 5068 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x8020076f, 1 => 0x80a003a3, 2 => 0x801023b4, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 15488, 1 => 15486, _ => 0 } } }
+}
+
+pub fn Init.zipper_ML_1764(mut vm: VM) {
+    TrmCtxtFUN.init<TrmCtxt>(mut vm)
+}
+
+pub struct Zipper {}
+impl ZipperFUN.ARG for Zipper {
+    fn base() -> u32 { 5071 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x8010258c, 1 => 0x8010258e, 2 => 0x8010258d, 3 => 0x8010258b, 4 => 0x800001e1, 5 => 0x802007cf, 6 => 0x802007d0, 7 => 0x80102589, 8 => 0x8010258a, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 15970, 1 => 15974, 2 => 15972, 6 => 15966, 7 => 15964, 8 => 15968, _ => 0 } } }
+    fn add_outerctxt(a: V, b: V, mut vm: VM) -> V {
+        List.at(b, a, mut vm)
+    }
+    fn fold_down_v(mut vm: VM) -> V {
+        Basics.fold_rev_f
+    }
+}
+
+pub fn Init.zipper_ML_1765(mut vm: VM) needs { Os } fails { Ex } {
+    ZipperFUN.init<Zipper>(mut vm)?
+}
+
+// For searching through Zippers below the current focus...
+// KEY for naming scheme:
+//
+// td = starting at the top down
+// lr = going from left to right
+// rl = going from right to left
+//
+// bl = starting at the bottom left
+// br = starting at the bottom right
+// ul = going up then left
+// ur = going up then right
+// ru = going right then up
+// lu = going left then up
+// signature ZIPPER_SEARCH =
+// sig
+//   structure Z : ZIPPER;
+//
+//   val leaves_lr : Z.T -> Z.T Seq.seq
+//   val leaves_rl : Z.T -> Z.T Seq.seq
+//
+//   val all_bl_ru : Z.T -> Z.T Seq.seq
+//   val all_bl_ur : Z.T -> Z.T Seq.seq
+//   val all_td_lr : Z.T -> Z.T Seq.seq
+//   val all_td_rl : Z.T -> Z.T Seq.seq
+//
+// end;
+
+pub const ZipperSearchFUN.LookIn: u32 = 1
+pub const ZipperSearchFUN.Here: u32 = 0
+pub const ZipperSearchFUN.Abs: u32 = 0
+pub const ZipperSearchFUN.AppL: u32 = 1
+pub const ZipperSearchFUN.AppR: u32 = 2
+pub const ZipperSearchFUN.dollar: u32 = 0
+pub const ZipperSearchFUN.Const: u32 = 3
+pub const ZipperSearchFUN.Abs_2: u32 = 1
+pub const ZipperSearchFUN.Bound: u32 = 2
+pub const ZipperSearchFUN.Var: u32 = 5
+pub const ZipperSearchFUN.Free: u32 = 4
+
+pub trait ZipperSearchFUN.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn trm(a: V, mut vm: VM) -> V;
+    fn move_down_abs(a: V, mut vm: VM) -> V fails { Ex };
+    fn move_down_left(a: V, mut vm: VM) -> V fails { Ex };
+    fn move_down_right(a: V, mut vm: VM) -> V fails { Ex };
+    fn lzy_search_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn ZipperSearchFUN.at<K: ZipperSearchFUN.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn ZipperSearchFUN.code<K: ZipperSearchFUN.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn ZipperSearchFUN.fun_<K: ZipperSearchFUN.ARG>(i: u32) -> V { K.fun_(i) }
+
+/// Z.T -> Z.zsearch list
+pub fn ZipperSearchFUN.sf_leaves_lr<K: ZipperSearchFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    let t = K.trm(z, mut vm)
+    if t.tag(vm) == ZipperSearchFUN.dollar {
+        let t2 = K.move_down_left(z, mut vm)?
+        let t4 = con1(ZipperSearchFUN.LookIn, t2, mut vm)
+        let t3 = K.move_down_right(z, mut vm)?
+        list([t4, con1(ZipperSearchFUN.LookIn, t3, mut vm)], mut vm)
+    } else if t.tag(vm) == ZipperSearchFUN.Abs_2 {
+        let t5 = K.move_down_abs(z, mut vm)?
+        cons(con1(ZipperSearchFUN.LookIn, t5, mut vm), nil, mut vm)
+    } else {
+        cons(con1(ZipperSearchFUN.Here, z, mut vm), nil, mut vm)
+    }
+}
+
+/// Z.T -> Z.zsearch list
+pub fn ZipperSearchFUN.sf_leaves_rl<K: ZipperSearchFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    let t = K.trm(z, mut vm)
+    if t.tag(vm) == ZipperSearchFUN.dollar {
+        let t2 = K.move_down_right(z, mut vm)?
+        let t4 = con1(ZipperSearchFUN.LookIn, t2, mut vm)
+        let t3 = K.move_down_left(z, mut vm)?
+        list([t4, con1(ZipperSearchFUN.LookIn, t3, mut vm)], mut vm)
+    } else if t.tag(vm) == ZipperSearchFUN.Abs_2 {
+        let t5 = K.move_down_abs(z, mut vm)?
+        cons(con1(ZipperSearchFUN.LookIn, t5, mut vm), nil, mut vm)
+    } else {
+        cons(con1(ZipperSearchFUN.Here, z, mut vm), nil, mut vm)
+    }
+}
+
+pub const ZipperSearchFUN.leaves_lr: u32 = 64
+
+pub const ZipperSearchFUN.leaves_rl: u32 = 65
+
+/// Z.T -> Z.zsearch list
+pub fn ZipperSearchFUN.sf_all_td_lr<K: ZipperSearchFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    let t = K.trm(z, mut vm)
+    if t.tag(vm) == ZipperSearchFUN.dollar {
+        let t3 = con1(ZipperSearchFUN.Here, z, mut vm)
+        let t2 = K.move_down_left(z, mut vm)?
+        let t5 = con1(ZipperSearchFUN.LookIn, t2, mut vm)
+        let t4 = K.move_down_right(z, mut vm)?
+        list([t3, t5, con1(ZipperSearchFUN.LookIn, t4, mut vm)], mut vm)
+    } else if t.tag(vm) == ZipperSearchFUN.Abs_2 {
+        let t7 = con1(ZipperSearchFUN.Here, z, mut vm)
+        let t6 = K.move_down_abs(z, mut vm)?
+        list([t7, con1(ZipperSearchFUN.LookIn, t6, mut vm)], mut vm)
+    } else {
+        cons(con1(ZipperSearchFUN.Here, z, mut vm), nil, mut vm)
+    }
+}
+
+/// Z.T -> Z.zsearch list
+pub fn ZipperSearchFUN.sf_all_td_rl<K: ZipperSearchFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    let t = K.trm(z, mut vm)
+    if t.tag(vm) == ZipperSearchFUN.dollar {
+        let t3 = con1(ZipperSearchFUN.Here, z, mut vm)
+        let t2 = K.move_down_right(z, mut vm)?
+        let t5 = con1(ZipperSearchFUN.LookIn, t2, mut vm)
+        let t4 = K.move_down_left(z, mut vm)?
+        list([t3, t5, con1(ZipperSearchFUN.LookIn, t4, mut vm)], mut vm)
+    } else if t.tag(vm) == ZipperSearchFUN.Abs_2 {
+        let t7 = con1(ZipperSearchFUN.Here, z, mut vm)
+        let t6 = K.move_down_abs(z, mut vm)?
+        list([t7, con1(ZipperSearchFUN.LookIn, t6, mut vm)], mut vm)
+    } else {
+        cons(con1(ZipperSearchFUN.Here, z, mut vm), nil, mut vm)
+    }
+}
+
+/// Z.T -> Z.zsearch list
+pub fn ZipperSearchFUN.sf_all_bl_ur<K: ZipperSearchFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    let t = K.trm(z, mut vm)
+    if t.tag(vm) == ZipperSearchFUN.dollar {
+        let t2 = K.move_down_left(z, mut vm)?
+        let t4 = con1(ZipperSearchFUN.LookIn, t2, mut vm)
+        let t5 = con1(ZipperSearchFUN.Here, z, mut vm)
+        let t3 = K.move_down_right(z, mut vm)?
+        list([t4, t5, con1(ZipperSearchFUN.LookIn, t3, mut vm)], mut vm)
+    } else if t.tag(vm) == ZipperSearchFUN.Abs_2 {
+        let t6 = K.move_down_abs(z, mut vm)?
+        list([con1(ZipperSearchFUN.LookIn, t6, mut vm), con1(ZipperSearchFUN.Here, z, mut vm)], mut vm)
+    } else {
+        cons(con1(ZipperSearchFUN.Here, z, mut vm), nil, mut vm)
+    }
+}
+
+/// Z.T -> Z.zsearch list
+pub fn ZipperSearchFUN.sf_all_bl_ru<K: ZipperSearchFUN.ARG>(z: V, mut vm: VM) -> V fails { Ex } {
+    let t = K.trm(z, mut vm)
+    if t.tag(vm) == ZipperSearchFUN.dollar {
+        let t2 = K.move_down_left(z, mut vm)?
+        let t4 = con1(ZipperSearchFUN.LookIn, t2, mut vm)
+        let t3 = K.move_down_right(z, mut vm)?
+        list([t4, con1(ZipperSearchFUN.LookIn, t3, mut vm), con1(ZipperSearchFUN.Here, z, mut vm)], mut vm)
+    } else if t.tag(vm) == ZipperSearchFUN.Abs_2 {
+        let t5 = K.move_down_abs(z, mut vm)?
+        list([con1(ZipperSearchFUN.LookIn, t5, mut vm), con1(ZipperSearchFUN.Here, z, mut vm)], mut vm)
+    } else {
+        cons(con1(ZipperSearchFUN.Here, z, mut vm), nil, mut vm)
+    }
+}
+
+pub const ZipperSearchFUN.all_td_lr: u32 = 66
+
+pub const ZipperSearchFUN.all_td_rl: u32 = 67
+
+pub const ZipperSearchFUN.all_bl_ur: u32 = 68
+
+pub const ZipperSearchFUN.all_bl_ru: u32 = 69
+
+pub fn ZipperSearchFUN.init<K: ZipperSearchFUN.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(
+        ZipperSearchFUN.at<K>(ZipperSearchFUN.leaves_lr),
+        ap_1(K.lzy_search_v(mut vm), ZipperSearchFUN.fun_<K>(0), mut vm)?
+    )
+    vm.set_g(
+        ZipperSearchFUN.at<K>(ZipperSearchFUN.leaves_rl),
+        ap_1(K.lzy_search_v(mut vm), ZipperSearchFUN.fun_<K>(1), mut vm)?
+    )
+    vm.set_g(
+        ZipperSearchFUN.at<K>(ZipperSearchFUN.all_td_lr),
+        ap_1(K.lzy_search_v(mut vm), ZipperSearchFUN.fun_<K>(2), mut vm)?
+    )
+    vm.set_g(
+        ZipperSearchFUN.at<K>(ZipperSearchFUN.all_td_rl),
+        ap_1(K.lzy_search_v(mut vm), ZipperSearchFUN.fun_<K>(3), mut vm)?
+    )
+    vm.set_g(
+        ZipperSearchFUN.at<K>(ZipperSearchFUN.all_bl_ur),
+        ap_1(K.lzy_search_v(mut vm), ZipperSearchFUN.fun_<K>(4), mut vm)?
+    )
+    vm.set_g(
+        ZipperSearchFUN.at<K>(ZipperSearchFUN.all_bl_ru),
+        ap_1(K.lzy_search_v(mut vm), ZipperSearchFUN.fun_<K>(5), mut vm)?
+    )
+}
+
+pub struct ZipperSearch {}
+impl ZipperSearchFUN.ARG for ZipperSearch {
+    fn base() -> u32 { 5090 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80102593, 1 => 0x80102594, 2 => 0x80102591, 3 => 0x80102592, 4 => 0x8010258f, 5 => 0x80102590, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 15984, 1 => 15986, 2 => 15980, 3 => 15982, 4 => 15976, 5 => 15978, _ => 0 } } }
+    fn trm(a: V, mut vm: VM) -> V {
+        a.a(0, vm)
+    }
+    fn move_down_abs(a: V, mut vm: VM) -> V fails { Ex } {
+        ZipperFUN.move_down_abs<Zipper>(a, mut vm)?
+    }
+    fn move_down_left(a: V, mut vm: VM) -> V fails { Ex } {
+        ZipperFUN.move_down_left<Zipper>(a, mut vm)?
+    }
+    fn move_down_right(a: V, mut vm: VM) -> V fails { Ex } {
+        ZipperFUN.move_down_right<Zipper>(a, mut vm)?
+    }
+    fn lzy_search_v(mut vm: VM) -> V {
+        ZipperFUN.fun_<Zipper>(8)
+    }
+}
+
+pub fn Init.zipper_ML_1768(mut vm: VM) needs { Os } fails { Ex } {
+    ZipperSearchFUN.init<ZipperSearch>(mut vm)?
+}
+

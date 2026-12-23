@@ -1,0 +1,1790 @@
+// Title:      Pure/Syntax/syntax_ext.ML
+//     Author:     Makarius
+//
+// Syntax extension as internal record.
+namespace isabelle
+
+// signature SYNTAX_EXT =
+// sig
+//   datatype mfix = Mfix of Symbol_Pos.T list * typ * string * int list * int * Position.T
+//   type block =
+//     {markup: Markup.T list, open_block: bool, consistent: bool, unbreakable: bool, indent: int}
+//   val block_indent: int -> block
+//   val pretty_block: block -> Pretty.T list -> Pretty.T
+//   datatype xsymb =
+//     Delim of string |
+//     Argument of string * int |
+//     Space of string |
+//     Bg of block |
+//     Brk of int |
+//     En
+//   datatype xprod = XProd of string * xsymb list * string * int
+//   val fold_delims: (string -> 'a -> 'a) -> xprod -> 'a -> 'a
+//   val chain_pri: int
+//   datatype syn_ext =
+//     Syn_Ext of {
+//       xprods: xprod list,
+//       consts: (string * string list) list,
+//       parse_ast_translation: (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list,
+//       parse_rules: (Ast.ast * Ast.ast) list,
+//       parse_translation: (string * ((Proof.context -> term list -> term) * stamp)) list,
+//       print_translation: (string * ((Proof.context -> typ -> term list -> term) * stamp)) list,
+//       print_rules: (Ast.ast * Ast.ast) list,
+//       print_ast_translation: (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list}
+//   val block_annotation: int -> Markup.T -> string -> string
+//   val mfix_name: Proof.context -> Symbol_Pos.T list -> string
+//   val mfix_args: Proof.context -> Symbol_Pos.T list -> int
+//   val mixfix_args: Proof.context -> Input.source -> int
+//   val escape: string -> string
+//   val syn_ext: Proof.context -> string list -> mfix list ->
+//     (string * string list) list -> (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list *
+//     (string * ((Proof.context -> term list -> term) * stamp)) list *
+//     (string * ((Proof.context -> typ -> term list -> term) * stamp)) list *
+//     (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list ->
+//     (Ast.ast * Ast.ast) list * (Ast.ast * Ast.ast) list -> syn_ext
+//   val syn_ext_consts: Proof.context -> (string * string list) list -> syn_ext
+//   val syn_ext_rules: Proof.context -> (Ast.ast * Ast.ast) list * (Ast.ast * Ast.ast) list -> syn_ext
+//   val syn_ext_trfuns: Proof.context ->
+//     (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list *
+//     (string * ((Proof.context -> term list -> term) * stamp)) list *
+//     (string * ((Proof.context -> typ -> term list -> term) * stamp)) list *
+//     (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list -> syn_ext
+//   val stamp_trfun: stamp -> string * 'a -> string * ('a * stamp)
+//   val mk_trfun: string * 'a -> string * ('a * stamp)
+//   val eq_trfun: ('a * stamp) * ('a * stamp) -> bool
+// end;
+
+// * datatype xprod *
+// Delim s: delimiter s
+// Argument (s, p): nonterminal s requiring priority >= p, or valued token
+// Space s: some white space for printing
+// Bg, Brk, En: blocks and breaks for pretty printing
+// type block =
+//   {markup: Markup.T list, open_block: bool, consistent: bool, unbreakable: bool, indent: int};
+
+/// int -> {indent: int, markup: (string * (string * string) list) list, consistent: bool, open_block: bool, unbreakable: bool}
+pub fn Syntax_Ext.block_indent(indent: V, mut vm: VM) -> V {
+    tup5(indent, nil, vfalse, vfalse, vfalse, mut vm)
+}
+
+/// {indent: int, markup: (string * (string * string) list) list, consistent: bool, open_block: bool, unbreakable: bool} -> Pretty.T list -> Pretty.T
+pub fn Syntax_Ext.pretty_block_(indent: V, markup: V, consistent: V, open_block: V, unbreakable: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Pretty.markup_blocks(indent, markup, consistent, open_block, body, mut vm)?
+    if unbreakable.b() { ap_1(vm.g(Pretty.unbreakable), t, mut vm)? } else { t }
+}
+
+// datatype xsymb =
+//   Delim of string |
+//   Argument of string * int |
+//   Space of string |
+//   Bg of block |
+//   Brk of int |
+//   En;
+pub const Syntax_Ext.Argument: u32 = 0
+pub const Syntax_Ext.Bg: u32 = 1
+pub const Syntax_Ext.Brk: u32 = 2
+pub const Syntax_Ext.Delim: u32 = 3
+pub const Syntax_Ext.En: V = V { r: 0x80000000 }
+pub const Syntax_Ext.Space: u32 = 4
+
+/// xsymb -> bool
+pub fn Syntax_Ext.is_delim(x1: V, mut vm: VM) -> bool {
+    if x1.is(Syntax_Ext.Delim, vm) { true } else { false }
+}
+
+/// xsymb -> bool
+pub fn Syntax_Ext.is_terminal(x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if x1.is(Syntax_Ext.Delim, vm) {
+        true
+    } else if x1.is(Syntax_Ext.Argument, vm) {
+        let s = x1.a(0, vm)
+        Table.defined<Symtab>(vm.g(Lexicon.terminal_symbols), s, mut vm)?
+    } else {
+        false
+    }
+}
+
+/// xsymb -> bool
+pub fn Syntax_Ext.is_argument(x1: V, mut vm: VM) -> bool {
+    if x1.is(Syntax_Ext.Argument, vm) { true } else { false }
+}
+
+pub const Syntax_Ext.is_index_c: u32 = 0x80101d7f
+pub const Syntax_Ext.is_index_f: V = V { r: 13556 }
+/// xsymb -> bool
+pub fn Syntax_Ext.is_index(x1: V, mut vm: VM) -> bool {
+    if x1.is(Syntax_Ext.Argument, vm) && str_eq(x1.a(0, vm), S_index, vm) { true } else { false }
+}
+
+pub const Syntax_Ext.index: u32 = 1579
+
+// XProd (lhs, syms, c, p):
+// lhs: name of nonterminal on the lhs of the production
+// syms: list of symbols on the rhs of the production
+// c: head of parse tree
+// p: priority of this production
+// datatype xprod = XProd of string * xsymb list * string * int;
+pub const Syntax_Ext.XProd: u32 = 0
+
+pub const Syntax_Ext.chain_pri: u32 = 1580
+
+// dummy for chain productions
+// * datatype mfix *
+// Mfix (sy, ty, c, ps, p, pos):
+// sy: rhs of production as symbolic text
+// ty: type description of production
+// c: head of parse tree
+// ps: priorities of arguments in sy
+// p: priority of production
+// pos: source position
+// datatype mfix = Mfix of Symbol_Pos.T list * typ * string * int list * int * Position.T;
+pub const Syntax_Ext.Mfix: u32 = 0
+
+// properties
+pub const Syntax_Ext.block_annotation_c2: u32 = 0x80101d79
+/// int -> string * (string * string) list -> string -> string
+pub fn Syntax_Ext.block_annotation(indent: V, notation_markup: V, notation_name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = vbool(!str_eq(notation_name, S_empty, vm))
+    let t2 = closure1(Markup.name_c1, notation_name, mut vm)
+    let t3 = if t.b() {
+        let sf = enter3(indent, notation_markup, t2, mut vm)
+        leave(ap_1(t2, notation_markup, mut vm)?, sf, mut vm)
+    } else {
+        notation_markup
+    }
+    let elem = t3.a(0, vm)
+    let props = t3.a(1, vm)
+    let sf = enter3(elem, indent, props, mut vm)
+    let kind = keep(AList.lookup(Prim.eq_string_f, props, vm.g(Markup.kindN), mut vm)?, sf + 3, mut vm)
+    let name = keep(AList.lookup(Prim.eq_string_f, props, vm.g(Markup.nameN), mut vm)?, sf + 4, mut vm)
+    let s1 = keep(
+        if indent == num(0) {
+            nil
+        } else {
+            cons(hat(S_indent_2, Library.signed_string_of_int(indent, mut vm)?, mut vm)?, nil, mut vm)
+        },
+        sf + 5,
+        mut vm
+    )
+    let s2 = if str_eq(elem, vm.g(Markup.notationN), vm) {
+        let t4 = List.at(Basics.the_list(kind, mut vm), Basics.the_list(name, mut vm), mut vm)
+        let t5 = String_.concatWith(S_20, t4, mut vm)?
+        cons(Properties.print_eq(elem, Library.enclose(S_open, S_close, t5, mut vm)?, mut vm)?, nil, mut vm)
+    } else {
+        let t6 = hat(S_Bad_markup_element_for_notatio, Library.enclose(S_22, S_22, elem, mut vm)?, mut vm)?
+        fail raise_(exn_value(num(2), S_Fail, t6, mut vm), L_syntax_ext_140, mut vm)
+    }
+    let t7 = List.at(s1, s2, mut vm)
+    let t8 = String_.concatWith(S_20, t7, mut vm)?
+    vm.sp = sf
+    Library.enclose(S_open, S_close, t8, mut vm)?
+}
+
+pub const Syntax_Ext.show_names_fn_c: u32 = 0x802005d8
+pub const Syntax_Ext.show_names_fn_f: V = V { r: 13618 }
+pub fn Syntax_Ext.show_names_fn(name: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(name, pos, mut vm)
+    let t = Position.markup(pos, mut vm)?
+    let t2 = Markup.markup(t.a(0, vm), t.a(1, vm), mut vm)?
+    vm.sp = sf
+    ap_1(t2, name, mut vm)?
+}
+
+/// (string * Position.T) list -> string
+pub fn Syntax_Ext.show_names(names: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(vm.g(Library.commas_quote), List.map(Syntax_Ext.show_names_fn_f, names, mut vm)?, mut vm)?
+}
+
+pub const Syntax_Ext.err_prefix: u32 = 1581
+
+pub const Syntax_Ext.bang_bang_bang_fn_c: u32 = 0x8000018e
+pub const Syntax_Ext.bang_bang_bang_fn_f: V = V { r: 13546 }
+pub fn Syntax_Ext.bang_bang_bang_fn(mut vm: VM) -> V fails { Ex } {
+    hat(vm.g(Syntax_Ext.err_prefix), S_atom_expected_identifier_numeral, mut vm)?
+}
+
+/// ((symbol * Position.T) list -> (string * Position.T) * (symbol * Position.T) list) -> (symbol * Position.T) list -> (string * Position.T) * (symbol * Position.T) list
+pub fn Syntax_Ext.bang_bang_bang(scan2: V, mut vm: VM) -> V {
+    Symbol_Pos.bang_bang_bang(Syntax_Ext.bang_bang_bang_fn_f, scan2, mut vm)
+}
+
+pub const Syntax_Ext.scan_atom: u32 = 1582
+
+pub const Syntax_Ext.scan_blanks_o_c: u32 = 0x80101d94
+pub const Syntax_Ext.scan_blanks_o_f: V = V { r: 13602 }
+pub fn Syntax_Ext.scan_blanks_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    vbool(Symbol.kind(t2, mut vm)? == Symbol.Blank)
+}
+
+pub const Syntax_Ext.scan_blanks_c: u32 = 0x80101d93
+pub const Syntax_Ext.scan_blanks_f: V = V { r: 13600 }
+/// (symbol * Position.T) list -> (symbol * Position.T) list * (symbol * Position.T) list
+pub fn Syntax_Ext.scan_blanks(lst: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.many(Syntax_Ext.scan_blanks_o_f, lst, mut vm)?
+}
+
+pub const Init.syntax_ext_ML_gt_gt_c: u32 = 0x80100fe3
+pub fn Init.syntax_ext_ML_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    let t6 = keep(ap_1(vm.g(Symbol_Pos.content), t4, mut vm)?, sf + 2, mut vm)
+    let r = Symbol_Pos.range(t4, mut vm)?
+    leave(tup2(tup2(t6, r.a(0, vm), mut vm), t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_item: u32 = 1583
+
+pub const Init.syntax_ext_ML_option_c: u32 = 0x80100fed
+pub fn Init.syntax_ext_ML_option(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.bar_bar(closure1(Init.syntax_ext_ML_gt_gt_2_c, t, mut vm), Init.syntax_ext_ML_succeed_f, t2, mut vm)?
+}
+
+pub const Init.syntax_ext_ML_gt_gt_2_c: u32 = 0x80100fe4
+pub fn Init.syntax_ext_ML_gt_gt_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(some(t4, mut vm), t5, mut vm)
+}
+
+pub const Init.syntax_ext_ML_succeed_c: u32 = 0x80100ff0
+pub const Init.syntax_ext_ML_succeed_f: V = V { r: 9888 }
+pub fn Init.syntax_ext_ML_succeed(t: V, mut vm: VM) -> V {
+    tup2(NONE, t, mut vm)
+}
+
+pub const Syntax_Ext.scan_prop: u32 = 1584
+
+pub const Syntax_Ext.get_property_fn_c: u32 = 0x802005cb
+pub fn Syntax_Ext.get_property_fn(name: V, x1: V, x2: V, mut vm: VM) -> bool {
+    let a = x1.a(0, vm)
+    str_eq(a, name, vm)
+}
+
+pub const Syntax_Ext.get_property_c4: u32 = 0x80101d7d
+/// 'a -> 'a -> ('b * Position.T -> 'a) -> string -> ((string * Position.T) * ('b * Position.T) option) list -> 'a
+pub fn Syntax_Ext.get_property(default0: V, default1: V, parse: V, name: V, props: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(default0, default1, name, parse, props, mut vm)
+    let t = List.find(closure1(Syntax_Ext.get_property_fn_c, name, mut vm), props, mut vm)?
+    if t == NONE {
+        leave(default0, sf, mut vm)
+    } else if t.ptr() && (t.a(0, vm).a(1, vm) == NONE) {
+        leave(default1, sf, mut vm)
+    } else {
+        let pos1 = keep(t.a(0, vm).a(0, vm).a(1, vm), sf + 5, mut vm)
+        let b = t.a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+        let pos2 = keep(t.a(0, vm).a(1, vm).a(0, vm).a(1, vm), sf + 6, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                ap_2(parse, b, pos2, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(2) {
+                    let msg = exn2.a(2, vm)
+                    Exn.error(
+                        hat(
+                            keep(
+                                hat(
+                                    hat(msg, S_for_property, mut vm)?,
+                                    Library.enclose(S_22, S_22, name, mut vm)?,
+                                    mut vm
+                                )?,
+                                sf + 7,
+                                mut vm
+                            ),
+                            ap_1(vm.g(Position.here_list), list([pos1, pos2], mut vm), mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const Syntax_Ext.parse_notation_fn_c: u32 = 0x8000018f
+pub fn Syntax_Ext.parse_notation_fn(ctxt: V, kind: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, kind, mut vm)
+    let t = Markup_Kind.check_notation(ctxt, mut vm)?
+    let t2 = vm.g(Position.none)
+    vm.sp = sf
+    ap_2(t, kind, t2, mut vm)?
+}
+
+pub const Syntax_Ext.parse_notation_c1: u32 = 0x802005d1
+/// Proof.context -> string * Position.T -> string * (string * string) list
+pub fn Syntax_Ext.parse_notation(ctxt: V, s: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, pos, s, mut vm)
+    let t = ap_1(vm.g(Symbol.split_words), Symbol.explode(s, mut vm)?, mut vm)?
+    let t2 = if t == nil {
+        tup2(S_empty, S_empty, mut vm)
+    } else {
+        let a = keep(t.a(0, vm), sf + 3, mut vm)
+        let bs = t.a(1, vm)
+        tup2(a, String_.concatWith(S_20, bs, mut vm)?, mut vm)
+    }
+    let kind = keep(t2.a(0, vm), sf + 3, mut vm)
+    let name = keep(t2.a(1, vm), sf + 4, mut vm)
+    let t3 = Basics.try_(closure2(Syntax_Ext.parse_notation_fn_c, ctxt, kind, mut vm), unit, mut vm)?
+    let markup = if t3.ptr() {
+        let m = t3.a(0, vm)
+        m
+    } else {
+        Exn.error(
+            hat(
+                keep(
+                    hat(
+                        hat(
+                            keep(
+                                hat(S_Bad_notation_kind, Library.enclose(S_22, S_22, kind, mut vm)?, mut vm)?,
+                                sf + 5,
+                                mut vm
+                            ),
+                            Position.here(pos, mut vm)?,
+                            mut vm
+                        )?,
+                        S_expected,
+                        mut vm
+                    )?,
+                    sf + 5,
+                    mut vm
+                ),
+                ap_1(vm.g(Library.commas_quote), Markup_Kind.get_notation_kinds(ctxt, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    }
+    let t4 = closure1(Markup.properties_c1, Properties.make_string_(vm.g(Markup.nameN), name, mut vm), mut vm)
+    vm.sp = sf
+    ap_1(t4, markup, mut vm)?
+}
+
+pub fn Syntax_Ext.read_properties_ok(x1: V, bs: V, mut vm: VM) -> bool {
+    let t = length(bs, mut vm)
+    Int.le(t, num(1), vm)
+}
+
+pub const Syntax_Ext.read_properties_eq_fst_c: u32 = 0x802005d5
+pub const Syntax_Ext.read_properties_eq_fst_f: V = V { r: 13590 }
+pub fn Syntax_Ext.read_properties_eq_fst(t: V, t2: V, mut vm: VM) -> V {
+    // read mixfix annotations
+    let t3 = t.a(0, vm)
+    let t4 = t2.a(0, vm)
+    vbool(str_eq(t3, t4, vm))
+}
+
+pub const Syntax_Ext.read_properties_o_c: u32 = 0x80101d91
+pub const Syntax_Ext.read_properties_o_f: V = V { r: 13592 }
+pub fn Syntax_Ext.read_properties_o(t: V, mut vm: VM) -> V {
+    vbool(!Syntax_Ext.read_properties_ok(t.a(0, vm), t.a(1, vm), mut vm))
+}
+
+pub const Syntax_Ext.read_properties_sel_c: u32 = 0x80101d92
+pub const Syntax_Ext.read_properties_sel_f: V = V { r: 13594 }
+pub fn Syntax_Ext.read_properties_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+/// (symbol * Position.T) list -> ((string * Position.T) * (string * Position.T) option) list
+pub fn Syntax_Ext.read_properties(ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Scan.error(
+        Scan.finite(vm.g(Symbol_Pos.stopper), Scan.repeat(vm.g(Syntax_Ext.scan_prop), mut vm), mut vm),
+        ss,
+        mut vm
+    )?
+    let props2 = if t.a(1, vm) == nil {
+        let props = t.a(0, vm)
+        props
+    } else {
+        let pos = t.a(1, vm).a(0, vm).a(1, vm)
+        let sf = enter1(pos, mut vm)
+        leave(
+            Exn.error(
+                hat(
+                    keep(hat(vm.g(Syntax_Ext.err_prefix), S_bad_input, mut vm)?, sf + 1, mut vm),
+                    Position.here(pos, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            sf,
+            mut vm
+        )
+    }
+    let sf = enter1(props2, mut vm)
+    let t2 = AList.group(Syntax_Ext.read_properties_eq_fst_f, props2, mut vm)?
+    let t3 = List.filter(Syntax_Ext.read_properties_o_f, t2, mut vm)?
+    if t3 == nil {
+        ()
+    } else {
+        let _ = Exn.error(
+            hat(
+                S_Duplicate_properties,
+                Syntax_Ext.show_names(List.map(Syntax_Ext.read_properties_sel_f, t3, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    }
+    leave(props2, sf, mut vm)
+}
+
+pub const Syntax_Ext.get_string_sel_c: u32 = 0x80101d7e
+pub const Syntax_Ext.get_string_sel_f: V = V { r: 13554 }
+pub fn Syntax_Ext.get_string_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+/// string -> ((string * Position.T) * (string * Position.T) option) list -> string
+pub fn Syntax_Ext.get_string(name: V, props: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Ext.get_property(S_empty, S_empty, Syntax_Ext.get_string_sel_f, name, props, mut vm)?
+}
+
+pub const Syntax_Ext.get_bool_o_c: u32 = 0x80101d7a
+pub const Syntax_Ext.get_bool_o_f: V = V { r: 13550 }
+pub fn Syntax_Ext.get_bool_o(t: V, mut vm: VM) -> V fails { Ex } {
+    vbool(Value.parse_bool(t.a(0, vm), mut vm)?)
+}
+
+/// string -> ((string * Position.T) * (string * Position.T) option) list -> bool
+pub fn Syntax_Ext.get_bool(name: V, props: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Ext.get_property(vfalse, vtrue, Syntax_Ext.get_bool_o_f, name, props, mut vm)?
+}
+
+pub const Syntax_Ext.get_nat_o_c: u32 = 0x80101d7b
+pub const Syntax_Ext.get_nat_o_f: V = V { r: 13552 }
+pub fn Syntax_Ext.get_nat_o(t: V, mut vm: VM) -> V fails { Ex } {
+    Value.parse_nat(t.a(0, vm), mut vm)?
+}
+
+/// string -> ((string * Position.T) * (string * Position.T) option) list -> int
+pub fn Syntax_Ext.get_nat(name: V, props: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Ext.get_property(num(0), num(1), Syntax_Ext.get_nat_o_f, name, props, mut vm)?
+}
+
+pub const Syntax_Ext.get_notation_markup_o_c: u32 = 0x80101d7c
+pub fn Syntax_Ext.get_notation_markup_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    some(t3, mut vm)
+}
+
+/// Proof.context -> ((string * Position.T) * (string * Position.T) option) list -> (string * (string * string) list) option
+pub fn Syntax_Ext.get_notation_markup(ctxt: V, mut vm: VM) -> V {
+    let t2 = some(vm.g(Markup.notation0), mut vm)
+    let t = closure1(Syntax_Ext.parse_notation_c1, ctxt, mut vm)
+    closure4(
+        Syntax_Ext.get_property_c4,
+        NONE,
+        t2,
+        closure1(Syntax_Ext.get_notation_markup_o_c, t, mut vm),
+        vm.g(Markup.notationN),
+        mut vm
+    )
+}
+
+pub const Syntax_Ext.markup_block_begin: u32 = 1585
+
+pub const Syntax_Ext.markup_block_end: u32 = 1586
+
+pub const Syntax_Ext.markup_delimiter: u32 = 1587
+
+pub const Syntax_Ext.markup_argument: u32 = 1588
+
+pub const Syntax_Ext.markup_space: u32 = 1589
+
+pub const Syntax_Ext.markup_break: u32 = 1590
+
+pub const Syntax_Ext.err_prefix_2: u32 = 1591
+
+/// 'a -> ('a * (string * (string * string) list)) list
+pub fn Syntax_Ext.reports_of_block(pos: V, mut vm: VM) -> V {
+    list([tup2(pos, vm.g(Syntax_Ext.markup_block_begin), mut vm), tup2(pos, vm.g(Markup.keyword3), mut vm)], mut vm)
+}
+
+pub const Syntax_Ext.reports_of_c: u32 = 0x802005d6
+pub const Syntax_Ext.reports_of_f: V = V { r: 13596 }
+/// xsymb * 'a -> ('a * (string * (string * string) list)) list
+pub fn Syntax_Ext.reports_of(xsym: V, pos: V, mut vm: VM) -> V {
+    if xsym.is(Syntax_Ext.Delim, vm) {
+        list([tup2(pos, vm.g(Syntax_Ext.markup_delimiter), mut vm), tup2(pos, vm.g(Markup.literal), mut vm)], mut vm)
+    } else if xsym.is(Syntax_Ext.Argument, vm) {
+        cons(tup2(pos, vm.g(Syntax_Ext.markup_argument), mut vm), nil, mut vm)
+    } else if xsym.is(Syntax_Ext.Space, vm) {
+        cons(tup2(pos, vm.g(Syntax_Ext.markup_space), mut vm), nil, mut vm)
+    } else if xsym.is(Syntax_Ext.Bg, vm) {
+        Syntax_Ext.reports_of_block(pos, mut vm)
+    } else if xsym.is(Syntax_Ext.Brk, vm) {
+        list([tup2(pos, vm.g(Syntax_Ext.markup_break), mut vm), tup2(pos, vm.g(Markup.keyword3), mut vm)], mut vm)
+    } else {
+        list([tup2(pos, vm.g(Syntax_Ext.markup_block_end), mut vm), tup2(pos, vm.g(Markup.keyword3), mut vm)], mut vm)
+    }
+}
+
+pub const Syntax_Ext.reports_text_of_c: u32 = 0x802005d7
+pub const Syntax_Ext.reports_text_of_f: V = V { r: 13598 }
+/// xsymb * Position.T -> ((Position.T * (string * (string * string) list)) * string) list
+pub fn Syntax_Ext.reports_text_of(x1: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.is(Syntax_Ext.Delim, vm) {
+        let s = x1.a(0, vm)
+        if if Position.is_reported(pos, mut vm) {
+            let sf = enter2(pos, s, mut vm)
+            leave(List.exists(Symbol.is_utf8_2_f, Symbol.explode(s, mut vm)?, mut vm)?, sf, mut vm)
+        } else {
+            false
+        } {
+            let sf = enter1(pos, mut vm)
+            leave(
+                cons(
+                    tup2(tup2(pos, Markup.bad(mut vm)?, mut vm), S_Mixfix_delimiter_contains_raw_Un, mut vm),
+                    nil,
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        } else {
+            nil
+        }
+    } else {
+        nil
+    }
+}
+
+pub const Syntax_Ext.read_block_properties_fn_c: u32 = 0x802005d3
+pub const Syntax_Ext.read_block_properties_fn_f: V = V { r: 13584 }
+pub fn Syntax_Ext.read_block_properties_fn(a: V, opt_b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(a, opt_b, mut vm)
+    if Library.member(Prim.eq_string_f, vm.g(Markup.block_properties), a.a(0, vm), mut vm)? {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t = tup2(a, Basics.the_default(tup2(S_true, vm.g(Position.none), mut vm), opt_b, mut vm), mut vm)
+        leave(some(t, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Syntax_Ext.read_block_properties_t(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Ext.read_block_properties_apply2_c: u32 = 0x802005d2
+pub const Syntax_Ext.read_block_properties_apply2_f: V = V { r: 13582 }
+pub fn Syntax_Ext.read_block_properties_apply2(t: V, t2: V, mut vm: VM) -> V {
+    tup2(Syntax_Ext.read_block_properties_t(t, mut vm), Syntax_Ext.read_block_properties_t(t2, mut vm), mut vm)
+}
+
+pub const Syntax_Ext.read_block_properties_sel_c: u32 = 0x80101d8f
+pub const Syntax_Ext.read_block_properties_sel_f: V = V { r: 13588 }
+pub fn Syntax_Ext.read_block_properties_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Ext.read_block_properties_fn_2_c: u32 = 0x802005d4
+pub const Syntax_Ext.read_block_properties_fn_2_f: V = V { r: 13586 }
+pub fn Syntax_Ext.read_block_properties_fn_2(p: V, m: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Markup.markup_report(Position.reported_text(p, m.a(0, vm), m.a(1, vm), S_empty, mut vm)?, mut vm)?
+}
+
+pub const Syntax_Ext.read_block_properties_c1: u32 = 0x80101d8e
+/// Proof.context -> (symbol * Position.T) list -> xsymb
+pub fn Syntax_Ext.read_block_properties(ctxt: V, ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, ss, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let props = keep(Syntax_Ext.read_properties(ss, mut vm)?, sf + 2, mut vm)
+            let more_markups = keep(
+                Basics.the_list(ap_1(Syntax_Ext.get_notation_markup(ctxt, mut vm), props, mut vm)?, mut vm),
+                sf + 3,
+                mut vm
+            )
+            let markup_name = keep(Syntax_Ext.get_string(vm.g(Markup.markupN), props, mut vm)?, sf + 4, mut vm)
+            let t = closure1(List.mapPartial_c1, Syntax_Ext.read_block_properties_fn_f, mut vm)
+            let markup_props = ap_1(t, props, mut vm)?
+            let markups = if !str_eq(markup_name, S_empty, vm) {
+                cons(
+                    tup2(
+                        markup_name,
+                        List.map(Syntax_Ext.read_block_properties_apply2_f, markup_props, mut vm)?,
+                        mut vm
+                    ),
+                    nil,
+                    mut vm
+                )
+            } else if List.null(markup_props, mut vm) {
+                nil
+            } else {
+                Exn.error(
+                    hat(
+                        S_Markup_name_required_for_block_p,
+                        Syntax_Ext.show_names(
+                            List.map(Syntax_Ext.read_block_properties_sel_f, markup_props, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?
+            }
+            let markup = keep(List.at(more_markups, markups, mut vm), sf + 5, mut vm)
+            let open_block = keep(Syntax_Ext.get_bool(vm.g(Markup.open_blockN), props, mut vm)?, sf + 6, mut vm)
+            let consistent = keep(Syntax_Ext.get_bool(vm.g(Markup.consistentN), props, mut vm)?, sf + 7, mut vm)
+            let unbreakable = keep(Syntax_Ext.get_bool(vm.g(Markup.unbreakableN), props, mut vm)?, sf + 8, mut vm)
+            let indent = Syntax_Ext.get_nat(vm.g(Markup.indentN), props, mut vm)?
+            let block = tup5(indent, markup, consistent, open_block, unbreakable, mut vm)
+            con1(Syntax_Ext.Bg, block, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = keep(exn2.a(2, vm), sf + 2, mut vm)
+                let r = Symbol_Pos.range(ss, mut vm)?
+                let t2 = Syntax_Ext.reports_of_block(r.a(0, vm), mut vm)
+                let t3 = closure1(List.map_c1, Syntax_Ext.read_block_properties_fn_2_f, mut vm)
+                let reported_texts = ap_1(t3, t2, mut vm)?
+                Exn.error(hat(msg, String_.concat(reported_texts, mut vm)?, mut vm)?, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Init.syntax_ext_ML_o_c: u32 = 0x80100fe7
+pub fn Init.syntax_ext_ML_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Library.read_radix_int(num(10), t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = Syntax_Ext.block_indent(t5, mut vm)
+    con1(Syntax_Ext.Bg, t6, mut vm)
+}
+
+pub const Syntax_Ext.read_block_indent: u32 = 1592
+
+/// string -> bool
+pub fn Syntax_Ext.is_meta(x: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Library.member(
+        Prim.eq_string_f,
+        list([S_27, S_28, S_29, S_2F, S_5F, S_index_2, vm.g(Symbol.open_), vm.g(Symbol.close)], mut vm),
+        x,
+        mut vm
+    )?
+}
+
+pub const Init.syntax_ext_ML_scan_one_c: u32 = 0x80100fee
+pub const Init.syntax_ext_ML_scan_one_f: V = V { r: 9884 }
+pub fn Init.syntax_ext_ML_scan_one(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.one(Init.syntax_ext_ML_o_2_f, t, mut vm)?
+}
+
+pub const Init.syntax_ext_ML_o_2_c: u32 = 0x80100fe8
+pub const Init.syntax_ext_ML_o_2_f: V = V { r: 9878 }
+pub fn Init.syntax_ext_ML_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    vbool(Symbol.is_control(t2, mut vm))
+}
+
+pub const Init.syntax_ext_ML_scan_one_2_c: u32 = 0x80100fef
+pub const Init.syntax_ext_ML_scan_one_2_f: V = V { r: 9886 }
+pub fn Init.syntax_ext_ML_scan_one_2(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.one(Init.syntax_ext_ML_o_3_f, t, mut vm)?
+}
+
+pub const Init.syntax_ext_ML_o_3_c: u32 = 0x80100fe9
+pub const Init.syntax_ext_ML_o_3_f: V = V { r: 9880 }
+pub fn Init.syntax_ext_ML_o_3(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let sf = enter1(t2, mut vm)
+    if !(Symbol.kind(t2, mut vm)? == Symbol.Blank) {
+        leave(vbool(!str_eq(t2, vm.g(Symbol.eof), vm)), sf, mut vm)
+    } else {
+        leave(vfalse, sf, mut vm)
+    }
+}
+
+pub const Init.syntax_ext_ML_gt_gt_3_c: u32 = 0x80100fe5
+pub fn Init.syntax_ext_ML_gt_gt_3(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(cons(t4, nil, mut vm), t5, mut vm)
+}
+
+pub const Init.syntax_ext_ML_gt_gt_4_c: u32 = 0x80100fe6
+pub const Init.syntax_ext_ML_gt_gt_4_f: V = V { r: 9876 }
+pub fn Init.syntax_ext_ML_gt_gt_4(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Scan.one(Init.syntax_ext_ML_o_4_f, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(cons(t3, nil, mut vm), t4, mut vm)
+}
+
+pub const Init.syntax_ext_ML_o_4_c: u32 = 0x80100fea
+pub const Init.syntax_ext_ML_o_4_f: V = V { r: 9882 }
+pub fn Init.syntax_ext_ML_o_4(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let sf = enter1(t2, mut vm)
+    if !Syntax_Ext.is_meta(t2, mut vm)? && !(Symbol.kind(t2, mut vm)? == Symbol.Blank) {
+        leave(vbool(!str_eq(t2, vm.g(Symbol.eof), vm)), sf, mut vm)
+    } else {
+        leave(vfalse, sf, mut vm)
+    }
+}
+
+pub const Syntax_Ext.scan_delim: u32 = 1593
+
+pub const Syntax_Ext.scan_symbs_gt_gt_c: u32 = 0x80101d96
+pub fn Syntax_Ext.scan_symbs_gt_gt(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(1, vm)
+    leave(tup2(t2, t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_2_c: u32 = 0x80101d99
+pub fn Syntax_Ext.scan_symbs_gt_gt_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(1, vm)
+    tup2(vm.g(Syntax_Ext.index), t4, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_3_c: u32 = 0x80101d9a
+pub fn Syntax_Ext.scan_symbs_gt_gt_3(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = keep(t4.a(1, vm), sf + 3, mut vm)
+    leave(tup2(ap_1(t2, t5, mut vm)?, t6, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_4_c: u32 = 0x80101d9b
+pub const Syntax_Ext.scan_symbs_gt_gt_4_f: V = V { r: 13604 }
+pub fn Syntax_Ext.scan_symbs_gt_gt_4(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Scan.many(Syntax_Ext.scan_symbs_o_f, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter2(t3, t4, mut vm)
+    leave(tup2(ap_1(vm.g(Syntax_Ext.read_block_indent), t3, mut vm)?, t4, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_o_c: u32 = 0x80101da1
+pub const Syntax_Ext.scan_symbs_o_f: V = V { r: 13606 }
+pub fn Syntax_Ext.scan_symbs_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    vbool(Symbol.kind(t2, mut vm)? == Symbol.Digit)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_5_c: u32 = 0x80101d9c
+pub fn Syntax_Ext.scan_symbs_gt_gt_5(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(1, vm)
+    tup2(Syntax_Ext.En, t4, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_6_c: u32 = 0x80101d9d
+pub fn Syntax_Ext.scan_symbs_gt_gt_6(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(1, vm)
+    leave(tup2(t2, t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_scan_many_c: u32 = 0x80101da5
+pub const Syntax_Ext.scan_symbs_scan_many_f: V = V { r: 13614 }
+pub fn Syntax_Ext.scan_symbs_scan_many(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.many(Syntax_Ext.scan_symbs_o_2_f, t, mut vm)?
+}
+
+pub const Syntax_Ext.scan_symbs_o_2_c: u32 = 0x80101da2
+pub const Syntax_Ext.scan_symbs_o_2_f: V = V { r: 13608 }
+pub fn Syntax_Ext.scan_symbs_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    vbool(str_eq(t2, vm.g(Symbol.space), vm))
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_7_c: u32 = 0x80101d9e
+pub fn Syntax_Ext.scan_symbs_gt_gt_7(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    let t6 = length(t4, mut vm)
+    leave(tup2(con1(Syntax_Ext.Brk, t6, mut vm), t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_o_3_c: u32 = 0x80101da3
+pub const Syntax_Ext.scan_symbs_o_3_f: V = V { r: 13610 }
+pub fn Syntax_Ext.scan_symbs_o_3(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    vbool(str_eq(t2, vm.g(Symbol.space), vm))
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_8_c: u32 = 0x80101d9f
+pub fn Syntax_Ext.scan_symbs_gt_gt_8(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    let t6 = ap_1(vm.g(Symbol_Pos.content), t4, mut vm)?
+    leave(tup2(con1(Syntax_Ext.Space, t6, mut vm), t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_9_c: u32 = 0x80101da0
+pub fn Syntax_Ext.scan_symbs_gt_gt_9(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    let t6 = List.concat(t4, mut vm)
+    let t7 = ap_1(vm.g(Symbol_Pos.content), t6, mut vm)?
+    leave(tup2(con1(Syntax_Ext.Delim, t7, mut vm), t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_10_c: u32 = 0x80101d97
+pub fn Syntax_Ext.scan_symbs_gt_gt_10(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    let syms = keep(t4.a(0, vm), sf + 2, mut vm)
+    let trace = t4.a(1, vm)
+    let r = Symbol_Pos.range(trace, mut vm)?
+    let t6 = tup2(syms, r.a(0, vm), mut vm)
+    leave(tup2(some(t6, mut vm), t5, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_scan_one_c: u32 = 0x80101da6
+pub const Syntax_Ext.scan_symbs_scan_one_f: V = V { r: 13616 }
+pub fn Syntax_Ext.scan_symbs_scan_one(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.one(Syntax_Ext.scan_symbs_o_4_f, t, mut vm)?
+}
+
+pub const Syntax_Ext.scan_symbs_o_4_c: u32 = 0x80101da4
+pub const Syntax_Ext.scan_symbs_o_4_f: V = V { r: 13612 }
+pub fn Syntax_Ext.scan_symbs_o_4(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    vbool(str_eq(t2, vm.g(Symbol.space), vm))
+}
+
+pub const Syntax_Ext.scan_symbs_gt_gt_11_c: u32 = 0x80101d98
+pub fn Syntax_Ext.scan_symbs_gt_gt_11(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(1, vm)
+    tup2(NONE, t4, mut vm)
+}
+
+pub const Syntax_Ext.scan_symbs_ahead_c: u32 = 0x80101d95
+pub fn Syntax_Ext.scan_symbs_ahead(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    leave(tup2(t4, t2, mut vm), sf, mut vm)
+}
+
+/// Proof.context -> (symbol * Position.T) list -> (xsymb * Position.T) option list * (symbol * Position.T) list
+pub fn Syntax_Ext.scan_symbs(ctxt: V, mut vm: VM) -> V {
+    let t = closure1(Symbol_Pos.dollar_dollar_c1, S_5F, mut vm)
+    let t2 = con2(Syntax_Ext.Argument, S_empty, num(0), mut vm)
+    let t19 = closure2(Syntax_Ext.scan_symbs_gt_gt_c, t, t2, mut vm)
+    let t3 = closure1(Symbol_Pos.dollar_dollar_c1, S_index_2, mut vm)
+    let t18 = closure1(Syntax_Ext.scan_symbs_gt_gt_2_c, t3, mut vm)
+    let t6 = closure1(Symbol_Pos.dollar_dollar_c1, S_28, mut vm)
+    let t4 = Symbol_Pos.scan_cartouche_content(vm.g(Syntax_Ext.err_prefix_2), mut vm)
+    let t5 = closure1(Syntax_Ext.read_block_properties_c1, ctxt, mut vm)
+    let t17 = Scan.bar_minus_minus(
+        t6,
+        closure2(
+            Scan.bar_bar_c1,
+            closure2(Syntax_Ext.scan_symbs_gt_gt_3_c, t4, t5, mut vm),
+            Syntax_Ext.scan_symbs_gt_gt_4_f,
+            mut vm
+        ),
+        mut vm
+    )
+    let t7 = closure1(Symbol_Pos.dollar_dollar_c1, S_29, mut vm)
+    let t16 = closure1(Syntax_Ext.scan_symbs_gt_gt_5_c, t7, mut vm)
+    let t8 = closure2(
+        Scan.minus_minus_c1,
+        closure1(Symbol_Pos.dollar_dollar_c1, S_2F, mut vm),
+        closure1(Symbol_Pos.dollar_dollar_c1, S_2F, mut vm),
+        mut vm
+    )
+    let t9 = con1(Syntax_Ext.Brk, num(-1), mut vm)
+    let t15 = closure2(Syntax_Ext.scan_symbs_gt_gt_6_c, t8, t9, mut vm)
+    let t10 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_2F, mut vm),
+        Syntax_Ext.scan_symbs_scan_many_f,
+        mut vm
+    )
+    let t14 = closure1(Syntax_Ext.scan_symbs_gt_gt_7_c, t10, mut vm)
+    let t11 = Scan.many1(Syntax_Ext.scan_symbs_o_3_f, mut vm)
+    let t13 = closure1(Syntax_Ext.scan_symbs_gt_gt_8_c, t11, mut vm)
+    let t12 = Scan.repeat1(vm.g(Syntax_Ext.scan_delim), mut vm)
+    let scan_sym = closure2(
+        Scan.bar_bar_c1,
+        t19,
+        closure2(
+            Scan.bar_bar_c1,
+            t18,
+            closure2(
+                Scan.bar_bar_c1,
+                t17,
+                closure2(
+                    Scan.bar_bar_c1,
+                    t16,
+                    closure2(
+                        Scan.bar_bar_c1,
+                        t15,
+                        closure2(
+                            Scan.bar_bar_c1,
+                            t14,
+                            closure2(
+                                Scan.bar_bar_c1,
+                                t13,
+                                closure1(Syntax_Ext.scan_symbs_gt_gt_9_c, t12, mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )
+    let t20 = closure1(Scan.trace_c1, scan_sym, mut vm)
+    let t22 = closure1(Syntax_Ext.scan_symbs_gt_gt_10_c, t20, mut vm)
+    let t21 = closure2(
+        Scan.minus_minus_c1,
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        Syntax_Ext.scan_symbs_scan_one_f,
+        mut vm
+    )
+    let scan_symb = closure2(Scan.bar_bar_c1, t22, closure1(Syntax_Ext.scan_symbs_gt_gt_11_c, t21, mut vm), mut vm)
+    let t24 = Scan.repeat(scan_symb, mut vm)
+    let t23 = closure1(Symbol_Pos.tilde_dollar_dollar_c1, S_27, mut vm)
+    Scan.minus_minus_bar(t24, closure1(Syntax_Ext.scan_symbs_ahead_c, t23, mut vm), mut vm)
+}
+
+pub const Syntax_Ext.read_mfix_c1: u32 = 0x80101d90
+/// Proof.context -> (symbol * Position.T) list -> (xsymb * Position.T) list
+pub fn Syntax_Ext.read_mfix(ctxt: V, ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, ss, mut vm)
+    let t = Scan.error(Scan.finite(vm.g(Symbol_Pos.stopper), Syntax_Ext.scan_symbs(ctxt, mut vm), mut vm), ss, mut vm)?
+    let xsymbs = keep(
+        if t.a(1, vm) == nil {
+            let res = t.a(0, vm)
+            List.mapPartial(Library.I_f, res, mut vm)?
+        } else {
+            let pos = t.a(1, vm).a(0, vm).a(1, vm)
+            Exn.error(
+                hat(
+                    keep(hat(vm.g(Syntax_Ext.err_prefix_2), S_bad_input, mut vm)?, sf + 2, mut vm),
+                    Position.here(pos, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?
+        },
+        sf + 2,
+        mut vm
+    )
+    let t2 = Library.maps(Syntax_Ext.reports_of_f, xsymbs, mut vm)?
+    Context_Position.reports_generic(con1(Context.Proof, ctxt, mut vm), t2, mut vm)?
+    Context_Position.reports_text(ctxt, Library.maps(Syntax_Ext.reports_text_of_f, xsymbs, mut vm)?, mut vm)?
+    leave(xsymbs, sf, mut vm)
+}
+
+pub const Init.syntax_ext_ML_K__c: u32 = 0x80100fe1
+pub const Init.syntax_ext_ML_K__f: V = V { r: 9872 }
+pub fn Init.syntax_ext_ML_K_(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Init.syntax_ext_ML_o_5_c: u32 = 0x80100feb
+pub fn Init.syntax_ext_ML_o_5(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Syntax_Ext.read_mfix_c1, ap_1(t, t2, mut vm)?, mut vm)
+}
+
+pub const Syntax_Ext.read_mfix0: u32 = 1594
+
+pub const Syntax_Ext.mfix_name_fn_c: u32 = 0x802005cd
+pub const Syntax_Ext.mfix_name_fn_f: V = V { r: 13560 }
+pub fn Syntax_Ext.mfix_name_fn(x1: V, x2: V, mut vm: VM) -> V {
+    if x1.is(Syntax_Ext.Delim, vm) {
+        let s = x1.a(0, vm)
+        some(s, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub const Syntax_Ext.mfix_name_hash_gt_c: u32 = 0x80101d82
+pub fn Syntax_Ext.mfix_name_hash_gt(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = ap_1(t2, t5, mut vm)?
+    vm.sp = sf
+    ap_1(t3, t6, mut vm)?
+}
+
+/// Proof.context -> (symbol * Position.T) list -> string
+pub fn Syntax_Ext.mfix_name(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ap_1(vm.g(Syntax_Ext.read_mfix0), ctxt, mut vm)?
+    let t2 = closure1(List.mapPartial_c1, Syntax_Ext.mfix_name_fn_f, mut vm)
+    let t3 = closure1(String_.concatWith_c1, S_20, mut vm)
+    closure3(Syntax_Ext.mfix_name_hash_gt_c, t, t2, t3, mut vm)
+}
+
+pub const Syntax_Ext.mfix_args_fn_c: u32 = 0x802005cc
+pub const Syntax_Ext.mfix_args_fn_f: V = V { r: 13558 }
+pub fn Syntax_Ext.mfix_args_fn(xsymb: V, x2: V, mut vm: VM) -> V {
+    let t = vbool(Syntax_Ext.is_argument(xsymb, mut vm))
+    closure1(Syntax_Ext.mfix_args_quest_c, t, mut vm)
+}
+
+pub const Syntax_Ext.mfix_args_quest_c: u32 = 0x80101d81
+pub fn Syntax_Ext.mfix_args_quest(t: V, t2: V, mut vm: VM) -> V {
+    if t.b() { Int.add(num(1), t2, mut vm) } else { t2 }
+}
+
+pub const Syntax_Ext.mfix_args_c1: u32 = 0x80101d80
+/// Proof.context -> (symbol * Position.T) list -> int
+pub fn Syntax_Ext.mfix_args(ctxt: V, ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ap_1_1(vm.g(Syntax_Ext.read_mfix0), ctxt, ss, mut vm)?
+    let t2 = closure1(Basics.fold_c1, Syntax_Ext.mfix_args_fn_f, mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    ap_1(t3, num(0), mut vm)?
+}
+
+pub const Syntax_Ext.mixfix_args_o_c: u32 = 0x80101d8d
+pub fn Syntax_Ext.mixfix_args_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Input.source_explode(t2, mut vm)?
+    vm.sp = sf
+    ap_1(t, t3, mut vm)?
+}
+
+/// Proof.context -> Input.source -> int
+pub fn Syntax_Ext.mixfix_args(ctxt: V, mut vm: VM) -> V {
+    let t = closure1(Syntax_Ext.mfix_args_c1, ctxt, mut vm)
+    closure1(Syntax_Ext.mixfix_args_o_c, t, mut vm)
+}
+
+pub const Init.syntax_ext_ML_fn_c: u32 = 0x80100fe2
+pub const Init.syntax_ext_ML_fn_f: V = V { r: 9874 }
+pub fn Init.syntax_ext_ML_fn(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    if Syntax_Ext.is_meta(s, mut vm)? {
+        vm.sp = sf
+        hat(S_27, s, mut vm)?
+    } else {
+        leave(s, sf, mut vm)
+    }
+}
+
+pub const Init.syntax_ext_ML_o_6_c: u32 = 0x80100fec
+pub fn Init.syntax_ext_ML_o_6(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Symbol.explode(t2, mut vm)?
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    String_.concat(t4, mut vm)?
+}
+
+pub const Syntax_Ext.escape: u32 = 1595
+
+// mfix_to_xprod
+pub fn Syntax_Ext.mfix_to_xprod_nonterm_for_lhs(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+pub fn Syntax_Ext.mfix_to_xprod_nonterm_for_rhs(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+pub fn Syntax_Ext.mfix_to_xprod_err_in_mixfix(pos: V, msg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(msg, pos, mut vm)
+    let t = hat(keep(hat(msg, S_in_mixfix_annotation, mut vm)?, sf + 2, mut vm), Position.here(pos, mut vm)?, mut vm)?
+    vm.sp = sf
+    Exn.error(t, mut vm)?
+}
+
+pub fn Syntax_Ext.mfix_to_xprod_check_blocks(x1: V, pending: V, bad: V, mut vm: VM) -> V {
+    let x1 = x1
+    let pending = pending
+    let bad = bad
+    loop {
+        poll3(x1, pending, bad, mut vm)
+        if x1 == nil {
+            return List.at(pending, bad, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).a(0, vm).is(Syntax_Ext.Bg, vm) {
+            let pos = x1.a(0, vm).a(1, vm)
+            let rest = x1.a(1, vm)
+            x1 = rest
+            pending = cons(pos, pending, mut vm)
+            continue
+        } else if x1.ptr() && (x1.a(0, vm).a(0, vm) == Syntax_Ext.En) && (pending == nil) {
+            let pos2 = x1.a(0, vm).a(1, vm)
+            let rest2 = x1.a(1, vm)
+            x1 = rest2
+            pending = nil
+            bad = cons(pos2, bad, mut vm)
+            continue
+        } else if x1.ptr() && (x1.a(0, vm).a(0, vm) == Syntax_Ext.En) && pending.ptr() {
+            let rest3 = x1.a(1, vm)
+            let pending2 = pending.a(1, vm)
+            x1 = rest3
+            pending = pending2
+            continue
+        } else {
+            let rest4 = x1.a(1, vm)
+            x1 = rest4
+            continue
+        }
+    }
+}
+
+pub fn Syntax_Ext.mfix_to_xprod_add_args(t: V, t2: V, pos: V, t3: V, t4: V, x1: V, ty: V, ps: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x1 == nil) && (ps == nil) {
+        tup2(nil, Syntax_Ext.mfix_to_xprod_nonterm_for_lhs(t, t2, ty, mut vm)?, mut vm)
+    } else if x1 == nil {
+        Syntax_Ext.mfix_to_xprod_err_in_mixfix(pos, S_Too_many_precedences, mut vm)?
+    } else if x1.ptr()
+        && x1.a(0, vm).a(0, vm).is(Syntax_Ext.Argument, vm)
+        && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_index, vm) {
+        let sym = x1.a(0, vm)
+        let syms = x1.a(1, vm)
+        let sf = enter9(pos, ps, sym, syms, t, t2, t3, t4, ty, mut vm)
+        let t5 = Syntax_Ext.mfix_to_xprod_add_args(t, t2, pos, t3, t4, syms, ty, ps, mut vm)?
+        let t6 = t5.a(0, vm)
+        let t7 = t5.a(1, vm)
+        leave(tup2(cons(sym, t6, mut vm), t7, mut vm), sf, mut vm)
+    } else if x1.ptr()
+        && x1.a(0, vm).a(0, vm).is(Syntax_Ext.Argument, vm)
+        && (ty.tag(vm) == Term.Type)
+        && str_eq(ty.a(0, vm), S_fun, vm)
+        && ty.a(1, vm).ptr()
+        && ty.a(1, vm).a(1, vm).ptr()
+        && (ty.a(1, vm).a(1, vm).a(1, vm) == nil)
+        && (ps == nil) {
+        let pos2 = x1.a(0, vm).a(1, vm)
+        let syms2 = x1.a(1, vm)
+        let ty2 = ty.a(1, vm).a(0, vm)
+        let tys = ty.a(1, vm).a(1, vm).a(0, vm)
+        let sf = enter9(pos, pos2, syms2, t, t2, t3, t4, ty2, tys, mut vm)
+        let t8 = keep(Syntax_Ext.mfix_to_xprod_add_args(t, t2, pos, t3, t4, syms2, tys, nil, mut vm)?, sf + 9, mut vm)
+        let t9 = Syntax_Ext.mfix_to_xprod_nonterm_for_rhs(t3, t4, ty2, mut vm)?
+        let t10 = tup2(con2(Syntax_Ext.Argument, t9, num(0), mut vm), pos2, mut vm)
+        let t11 = t8.a(0, vm)
+        let t12 = t8.a(1, vm)
+        leave(tup2(cons(t10, t11, mut vm), t12, mut vm), sf, mut vm)
+    } else if x1.ptr()
+        && x1.a(0, vm).a(0, vm).is(Syntax_Ext.Argument, vm)
+        && (ty.tag(vm) == Term.Type)
+        && str_eq(ty.a(0, vm), S_fun, vm)
+        && ty.a(1, vm).ptr()
+        && ty.a(1, vm).a(1, vm).ptr()
+        && (ty.a(1, vm).a(1, vm).a(1, vm) == nil)
+        && ps.ptr() {
+        let pos3 = x1.a(0, vm).a(1, vm)
+        let syms3 = x1.a(1, vm)
+        let ty3 = ty.a(1, vm).a(0, vm)
+        let tys2 = ty.a(1, vm).a(1, vm).a(0, vm)
+        let p = ps.a(0, vm)
+        let ps2 = ps.a(1, vm)
+        let sf = enter11(p, pos, pos3, ps2, syms3, t, t2, t3, t4, ty3, tys2, mut vm)
+        let t13 = keep(
+            Syntax_Ext.mfix_to_xprod_add_args(t, t2, pos, t3, t4, syms3, tys2, ps2, mut vm)?,
+            sf + 11,
+            mut vm
+        )
+        let t14 = Syntax_Ext.mfix_to_xprod_nonterm_for_rhs(t3, t4, ty3, mut vm)?
+        let t15 = tup2(con2(Syntax_Ext.Argument, t14, p, mut vm), pos3, mut vm)
+        let t16 = t13.a(0, vm)
+        let t17 = t13.a(1, vm)
+        leave(tup2(cons(t15, t16, mut vm), t17, mut vm), sf, mut vm)
+    } else if x1.ptr() && x1.a(0, vm).a(0, vm).is(Syntax_Ext.Argument, vm) {
+        Syntax_Ext.mfix_to_xprod_err_in_mixfix(pos, S_More_arguments_than_in_correspon, mut vm)?
+    } else {
+        let sym2 = x1.a(0, vm)
+        let syms4 = x1.a(1, vm)
+        let sf = enter9(pos, ps, sym2, syms4, t, t2, t3, t4, ty, mut vm)
+        let t18 = Syntax_Ext.mfix_to_xprod_add_args(t, t2, pos, t3, t4, syms4, ty, ps, mut vm)?
+        let t19 = t18.a(0, vm)
+        let t20 = t18.a(1, vm)
+        leave(tup2(cons(sym2, t19, mut vm), t20, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Syntax_Ext.mfix_to_xprod_logical_args(logical_types: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if a.is(Syntax_Ext.Argument, vm) {
+        let s = a.a(0, vm)
+        let p = a.a(1, vm)
+        if if !str_eq(s, S_prop, vm) {
+            let sf = enter4(a, logical_types, p, s, mut vm)
+            leave(Library.member(Prim.eq_string_f, logical_types, s, mut vm)?, sf, mut vm)
+        } else {
+            false
+        } {
+            con2(Syntax_Ext.Argument, S_logic, p, mut vm)
+        } else {
+            a
+        }
+    } else {
+        a
+    }
+}
+
+pub fn Syntax_Ext.mfix_to_xprod_rem_pri(sym: V, mut vm: VM) -> V {
+    if sym.is(Syntax_Ext.Argument, vm) {
+        let s = sym.a(0, vm)
+        con2(Syntax_Ext.Argument, s, vm.g(Syntax_Ext.chain_pri), mut vm)
+    } else {
+        sym
+    }
+}
+
+pub const Syntax_Ext.mfix_to_xprod_o_c: u32 = 0x80101d85
+pub const Syntax_Ext.mfix_to_xprod_o_f: V = V { r: 13564 }
+pub fn Syntax_Ext.mfix_to_xprod_o(t: V, mut vm: VM) -> V {
+    vbool(Syntax_Ext.is_index(t.a(0, vm), mut vm))
+}
+
+pub const Syntax_Ext.mfix_to_xprod_sel_c: u32 = 0x80101d8a
+pub const Syntax_Ext.mfix_to_xprod_sel_f: V = V { r: 13574 }
+pub fn Syntax_Ext.mfix_to_xprod_sel(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const Syntax_Ext.mfix_to_xprod_fn_c: u32 = 0x802005cf
+pub const Syntax_Ext.mfix_to_xprod_fn_f: V = V { r: 13562 }
+pub fn Syntax_Ext.mfix_to_xprod_fn(arg: V, x2: V, mut vm: VM) -> V {
+    if arg.is(Syntax_Ext.Argument, vm) { some(arg, mut vm) } else { NONE }
+}
+
+pub const Syntax_Ext.mfix_to_xprod_o_2_c: u32 = 0x80101d86
+pub const Syntax_Ext.mfix_to_xprod_o_2_f: V = V { r: 13566 }
+pub fn Syntax_Ext.mfix_to_xprod_o_2(t: V, mut vm: VM) -> V {
+    vbool(Syntax_Ext.is_delim(t.a(0, vm), mut vm))
+}
+
+pub const Syntax_Ext.mfix_to_xprod_sel_2_c: u32 = 0x80101d8b
+pub const Syntax_Ext.mfix_to_xprod_sel_2_f: V = V { r: 13576 }
+pub fn Syntax_Ext.mfix_to_xprod_sel_2(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Ext.mfix_to_xprod_apfst_c: u32 = 0x802005ce
+pub fn Syntax_Ext.mfix_to_xprod_apfst(logical_types: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(logical_types, t, t2, mut vm)
+    leave(tup2(Syntax_Ext.mfix_to_xprod_logical_args(logical_types, t, mut vm)?, t2, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.mfix_to_xprod_fn_2_c: u32 = 0x80101d84
+pub fn Syntax_Ext.mfix_to_xprod_fn_2(pos: V, p: V, mut vm: VM) needs { Os } fails { Ex } {
+    if Int.ge(p, num(0), vm) && Int.le(p, num(1000), vm) {
+    } else {
+        let sf = enter2(p, pos, mut vm)
+        let _ = Syntax_Ext.mfix_to_xprod_err_in_mixfix(
+            pos,
+            hat(hat(S_Precedence, Library.string_of_int(p, mut vm)?, mut vm)?, S_out_of_range, mut vm)?,
+            mut vm
+        )?
+        vm.sp = sf
+    }
+}
+
+pub const Syntax_Ext.mfix_to_xprod_sel_3_c: u32 = 0x80101d8c
+pub const Syntax_Ext.mfix_to_xprod_sel_3_f: V = V { r: 13578 }
+pub fn Syntax_Ext.mfix_to_xprod_sel_3(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Ext.mfix_to_xprod_o_3_c: u32 = 0x80101d87
+pub const Syntax_Ext.mfix_to_xprod_o_3_f: V = V { r: 13568 }
+pub fn Syntax_Ext.mfix_to_xprod_o_3(t: V, mut vm: VM) -> V {
+    vbool(Syntax_Ext.is_argument(t.a(0, vm), mut vm))
+}
+
+pub const Syntax_Ext.mfix_to_xprod_o_4_c: u32 = 0x80101d88
+pub const Syntax_Ext.mfix_to_xprod_o_4_f: V = V { r: 13570 }
+pub fn Syntax_Ext.mfix_to_xprod_o_4(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(Syntax_Ext.is_terminal(t.a(0, vm), mut vm)?)
+}
+
+pub const Syntax_Ext.mfix_to_xprod_o_5_c: u32 = 0x80101d89
+pub const Syntax_Ext.mfix_to_xprod_o_5_f: V = V { r: 13572 }
+pub fn Syntax_Ext.mfix_to_xprod_o_5(t: V, mut vm: VM) -> V {
+    Syntax_Ext.mfix_to_xprod_rem_pri(t.a(0, vm), mut vm)
+}
+
+pub const Syntax_Ext.mfix_to_xprod_c2: u32 = 0x80101d83
+/// Proof.context -> string list -> mfix -> xprod * (string * string list) option * (Ast.ast * Ast.ast) option
+pub fn Syntax_Ext.mfix_to_xprod(ctxt: V, logical_types: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sy = x3.a(0, vm)
+    let typ = x3.a(1, vm)
+    let const_ = x3.a(2, vm)
+    let pris = x3.a(3, vm)
+    let pri = x3.a(4, vm)
+    let pos = x3.a(5, vm)
+    let t = closure1(Basics.the_default_c1, S_logic, mut vm)
+    let t2 = closure1(Basics.try__c1, Term.dest_Type_name_f, mut vm)
+    let t3 = closure1(Basics.the_default_c1, S_any, mut vm)
+    let t4 = closure1(Basics.try__c1, Term.dest_Type_name_f, mut vm)
+    let sf = enter12(const_, ctxt, logical_types, pos, pri, pris, sy, t, t2, t3, t4, typ, mut vm)
+    Context_Position.report(
+        ctxt,
+        pos,
+        vm.g(Markup.language_mixfix).a(0, vm),
+        vm.g(Markup.language_mixfix).a(1, vm),
+        mut vm
+    )?
+    let symbs0 = keep(Syntax_Ext.read_mfix(ctxt, sy, mut vm)?, sf + 12, mut vm)
+    let indexes = keep(List.filter(Syntax_Ext.mfix_to_xprod_o_f, symbs0, mut vm)?, sf + 13, mut vm)
+    let t5 = length(indexes, mut vm)
+    if Int.le(t5, num(1), vm) {
+        ()
+    } else {
+        let _ = Exn.error(
+            hat(
+                S_More_than_one_index_argument,
+                ap_1(vm.g(Position.here_list), List.map(Syntax_Ext.mfix_to_xprod_sel_f, indexes, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    }
+    let args2 = keep(List.mapPartial(Syntax_Ext.mfix_to_xprod_fn_f, symbs0, mut vm)?, sf + 14, mut vm)
+    let t14 = if !List.exists(Syntax_Ext.is_index_f, args2, mut vm)? {
+        tup4(const_, typ, NONE, NONE, mut vm)
+    } else {
+        let indexed_const = keep(
+            if !str_eq(const_, S_empty, vm) {
+                ap_1(vm.g(Lexicon.mark_indexed), const_, mut vm)?
+            } else {
+                Syntax_Ext.mfix_to_xprod_err_in_mixfix(pos, S_Missing_constant_name_for_indexe, mut vm)?
+            },
+            sf + 15,
+            mut vm
+        )
+        let h1 = vm.sp
+        let rangeT = keep(
+            try {
+                if (typ.tag(vm) == Term.Type)
+                    && str_eq(typ.a(0, vm), S_fun, vm)
+                    && typ.a(1, vm).ptr()
+                    && typ.a(1, vm).a(1, vm).ptr()
+                    && (typ.a(1, vm).a(1, vm).a(1, vm) == nil) {
+                    let t6 = typ.a(1, vm).a(1, vm).a(0, vm)
+                    t6
+                } else {
+                    fail match_failure(L_term_343, mut vm)
+                }
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(11) {
+                    Syntax_Ext.mfix_to_xprod_err_in_mixfix(pos, S_Missing_structure_argument_for_i, mut vm)?
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf + 16,
+            mut vm
+        )
+        let t8 = keep(ap_1(vm.g(Name.invent_global), S_xa, mut vm)?, sf + 17, mut vm)
+        let t7 = length(args2, mut vm)
+        let xs = keep(
+            List.map(Ast.Variable_con_f, ap_1(t8, Int.sub(t7, num(1), mut vm), mut vm)?, mut vm)?,
+            sf + 17,
+            mut vm
+        )
+        let t9 = Syntax_Ext.is_index_f
+        let t10 = Library.chop(Library.find_index_find(t9, num(0), args2, mut vm)?, xs, mut vm)
+        let xs1 = keep(t10.a(0, vm), sf + 18, mut vm)
+        let xs2 = t10.a(1, vm)
+        let i = keep(con1(Ast.Variable, S_i_3, mut vm), sf + 19, mut vm)
+        let lhs = Ast.mk_appl(
+            keep(con1(Ast.Constant, indexed_const, mut vm), sf + 20, mut vm),
+            List.at(
+                xs1,
+                List.at(
+                    cons(Ast.mk_appl(con1(Ast.Constant, S_index_3, mut vm), cons(i, nil, mut vm), mut vm), nil, mut vm),
+                    xs2,
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )
+        let rhs = Ast.mk_appl(con1(Ast.Constant, const_, mut vm), cons(i, xs, mut vm), mut vm)
+        let t11 = tup2(indexed_const, cons(const_, nil, mut vm), mut vm)
+        let t13 = some(t11, mut vm)
+        let t12 = tup2(lhs, rhs, mut vm)
+        tup4(indexed_const, rangeT, t13, some(t12, mut vm), mut vm)
+    }
+    let const_2 = keep(t14.a(0, vm), sf + 15, mut vm)
+    let typ_ = t14.a(1, vm)
+    let syntax_consts2 = keep(t14.a(2, vm), sf + 16, mut vm)
+    let parse_rules = keep(t14.a(3, vm), sf + 17, mut vm)
+    let t15 = Syntax_Ext.mfix_to_xprod_add_args(t, t2, pos, t3, t4, symbs0, typ_, pris, mut vm)?
+    let symbs1 = keep(t15.a(0, vm), sf + 18, mut vm)
+    let lhs2 = keep(t15.a(1, vm), sf + 19, mut vm)
+    let copy_prod = (str_eq(lhs2, S_prop, vm) || str_eq(lhs2, S_logic, vm))
+        && !str_eq(const_, S_empty, vm)
+        && !List.null(symbs1, mut vm)
+        && !List.exists(Syntax_Ext.mfix_to_xprod_o_2_f, symbs1, mut vm)?
+    let lhs_ = keep(
+        if copy_prod
+            || (str_eq(lhs2, S_prop, vm)
+                && equal(
+                    List.map(Syntax_Ext.mfix_to_xprod_sel_2_f, symbs1, mut vm)?,
+                    cons(con2(Syntax_Ext.Argument, S_prop_2, num(0), mut vm), nil, mut vm),
+                    vm
+                )) {
+            lhs2
+        } else if str_eq(lhs2, S_prop, vm) {
+            S_prop_2
+        } else if Library.member(Prim.eq_string_f, logical_types, lhs2, mut vm)? {
+            S_logic
+        } else {
+            lhs2
+        },
+        sf + 20,
+        mut vm
+    )
+    let symbs2 = keep(
+        List.map(closure1(Syntax_Ext.mfix_to_xprod_apfst_c, logical_types, mut vm), symbs1, mut vm)?,
+        sf + 21,
+        mut vm
+    )
+    let t16 = cons(pri, pris, mut vm)
+    let t17 = closure1(List.app_c1, closure1(Syntax_Ext.mfix_to_xprod_fn_2_c, pos, mut vm), mut vm)
+    let _ = ap_1(t17, t16, mut vm)?
+    let t18 = Syntax_Ext.mfix_to_xprod_check_blocks(symbs2, nil, nil, mut vm)
+    if t18 == nil {
+        ()
+    } else {
+        let _ = Exn.error(
+            hat(S_Unbalanced_block_parentheses, ap_1(vm.g(Position.here_list), t18, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    }
+    let t19 = List.map(Syntax_Ext.mfix_to_xprod_sel_3_f, symbs2, mut vm)?
+    let xprod = keep(con4(Syntax_Ext.XProd, lhs_, t19, const_2, pri, mut vm), sf + 22, mut vm)
+    let xprod_ = if Table.defined<Symtab>(vm.g(Lexicon.terminal_symbols), lhs_, mut vm)? {
+        Syntax_Ext.mfix_to_xprod_err_in_mixfix(
+            pos,
+            hat(
+                hat(S_Illegal_use_of_terminal, Library.enclose(S_22, S_22, lhs_, mut vm)?, mut vm)?,
+                S_as_nonterminal,
+                mut vm
+            )?,
+            mut vm
+        )?
+    } else if !str_eq(const_, S_empty, vm) {
+        xprod
+    } else if length(List.filter(Syntax_Ext.mfix_to_xprod_o_3_f, symbs2, mut vm)?, mut vm) != num(1) {
+        Syntax_Ext.mfix_to_xprod_err_in_mixfix(pos, S_Copy_production_must_have_exactl, mut vm)?
+    } else if List.exists(Syntax_Ext.mfix_to_xprod_o_4_f, symbs2, mut vm)? {
+        xprod
+    } else {
+        let t20 = List.map(Syntax_Ext.mfix_to_xprod_o_5_f, symbs2, mut vm)?
+        con4(Syntax_Ext.XProd, lhs_, t20, S_empty, vm.g(Syntax_Ext.chain_pri), mut vm)
+    }
+    leave(tup3(xprod_, syntax_consts2, parse_rules, mut vm), sf, mut vm)
+}
+
+// * datatype syn_ext *
+// datatype syn_ext =
+//   Syn_Ext of {
+//     xprods: xprod list,
+//     consts: (string * string list) list,
+//     parse_ast_translation: (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list,
+//     parse_rules: (Ast.ast * Ast.ast) list,
+//     parse_translation: (string * ((Proof.context -> term list -> term) * stamp)) list,
+//     print_translation: (string * ((Proof.context -> typ -> term list -> term) * stamp)) list,
+//     print_rules: (Ast.ast * Ast.ast) list,
+//     print_ast_translation: (string * ((Proof.context -> Ast.ast list -> Ast.ast) * stamp)) list};
+pub const Syntax_Ext.Syn_Ext: u32 = 0
+
+// syn_ext
+pub const Syntax_Ext.syn_ext_sel_c: u32 = 0x80101da9
+pub const Syntax_Ext.syn_ext_sel_f: V = V { r: 13624 }
+pub fn Syntax_Ext.syn_ext_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Ext.syn_ext_sel_2_c: u32 = 0x80101daa
+pub const Syntax_Ext.syn_ext_sel_2_f: V = V { r: 13626 }
+pub fn Syntax_Ext.syn_ext_sel_2(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const Syntax_Ext.syn_ext_sel_3_c: u32 = 0x80101dab
+pub const Syntax_Ext.syn_ext_sel_3_f: V = V { r: 13628 }
+pub fn Syntax_Ext.syn_ext_sel_3(r: V, mut vm: VM) -> V {
+    r.a(2, vm)
+}
+
+pub const Syntax_Ext.syn_ext_fn_c: u32 = 0x80101da7
+pub const Syntax_Ext.syn_ext_fn_f: V = V { r: 13620 }
+pub fn Syntax_Ext.syn_ext_fn(x1: V, mut vm: VM) -> V {
+    let x3 = x1.a(2, vm)
+    tup2(x3, nil, mut vm)
+}
+
+pub const Syntax_Ext.syn_ext_fn_2_c: u32 = 0x80101da8
+pub const Syntax_Ext.syn_ext_fn_2_f: V = V { r: 13622 }
+pub fn Syntax_Ext.syn_ext_fn_2(x1: V, mut vm: VM) -> V {
+    let x3 = x1.a(2, vm)
+    tup2(x3, nil, mut vm)
+}
+
+/// Proof.context -> string list -> mfix list -> (string * string list) list -> (string * ((Proof.context -> Ast.ast list -> Ast.ast) * Basic_Library.stamp)) list * (string * ((Proof.context -> Basic_Term.term list -> Basic_Term.term) * Basic_Library.stamp)) list * (string * ((Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) * Basic_Library.stamp)) list * (string * ((Proof.context -> Ast.ast list -> Ast.ast) * Basic_Library.stamp)) list -> (Ast.ast * Ast.ast) list * (Ast.ast * Ast.ast) list -> syn_ext
+pub fn Syntax_Ext.syn_ext(ctxt: V, logical_types: V, mfixes: V, consts: V, trfuns1: V, trfuns2: V, trfuns3: V, trfuns4: V, parse_rules: V, print_rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter10(
+        consts,
+        ctxt,
+        logical_types,
+        mfixes,
+        parse_rules,
+        print_rules,
+        trfuns1,
+        trfuns2,
+        trfuns3,
+        trfuns4,
+        mut vm
+    )
+    let xprod_results = keep(
+        List.map(closure2(Syntax_Ext.mfix_to_xprod_c2, ctxt, logical_types, mut vm), mfixes, mut vm)?,
+        sf + 10,
+        mut vm
+    )
+    let xprods = keep(List.map(Syntax_Ext.syn_ext_sel_f, xprod_results, mut vm)?, sf + 11, mut vm)
+    let consts_ = keep(List.mapPartial(Syntax_Ext.syn_ext_sel_2_f, xprod_results, mut vm)?, sf + 12, mut vm)
+    let t = List.mapPartial(Syntax_Ext.syn_ext_sel_3_f, xprod_results, mut vm)?
+    let parse_rules_ = keep(List.revAppend(t, nil, mut vm), sf + 13, mut vm)
+    let mfix_consts = keep(
+        List.at(
+            keep(List.map(Syntax_Ext.syn_ext_fn_f, mfixes, mut vm)?, sf + 14, mut vm),
+            List.map(Syntax_Ext.syn_ext_fn_2_f, xprods, mut vm)?,
+            mut vm
+        ),
+        sf + 14,
+        mut vm
+    )
+    let consts2 = keep(List.at(mfix_consts, List.at(consts_, consts, mut vm), mut vm), sf + 15, mut vm)
+    let parse_rules2 = keep(List.at(parse_rules_, parse_rules, mut vm), sf + 16, mut vm)
+    let print_rules2 = List.at(List.map(Library.swap_f, parse_rules_, mut vm)?, print_rules, mut vm)
+    leave(
+        con8(
+            Syntax_Ext.Syn_Ext,
+            consts2,
+            xprods,
+            parse_rules2,
+            print_rules2,
+            trfuns2,
+            trfuns3,
+            trfuns1,
+            trfuns4,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+/// Proof.context -> (string * string list) list -> syn_ext
+pub fn Syntax_Ext.syn_ext_consts(ctxt: V, consts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Ext.syn_ext(ctxt, nil, nil, consts, nil, nil, nil, nil, nil, nil, mut vm)?
+}
+
+pub const Syntax_Ext.syn_ext_rules_c1: u32 = 0x802005d9
+/// Proof.context -> (Ast.ast * Ast.ast) list * (Ast.ast * Ast.ast) list -> syn_ext
+pub fn Syntax_Ext.syn_ext_rules(ctxt: V, rules1: V, rules2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Ext.syn_ext(ctxt, nil, nil, nil, nil, nil, nil, nil, rules1, rules2, mut vm)?
+}
+
+pub const Syntax_Ext.syn_ext_trfuns_c1: u32 = 0x8040004e
+/// Proof.context -> (string * ((Proof.context -> Ast.ast list -> Ast.ast) * Basic_Library.stamp)) list * (string * ((Proof.context -> Basic_Term.term list -> Basic_Term.term) * Basic_Library.stamp)) list * (string * ((Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) * Basic_Library.stamp)) list * (string * ((Proof.context -> Ast.ast list -> Ast.ast) * Basic_Library.stamp)) list -> syn_ext
+pub fn Syntax_Ext.syn_ext_trfuns(ctxt: V, trfuns1: V, trfuns2: V, trfuns3: V, trfuns4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Ext.syn_ext(ctxt, nil, nil, nil, trfuns1, trfuns2, trfuns3, trfuns4, nil, nil, mut vm)?
+}
+
+pub const Syntax_Ext.mk_trfun_c: u32 = 0x802005d0
+pub const Syntax_Ext.mk_trfun_f: V = V { r: 13580 }
+/// 'a * 'b -> 'a * ('b * Basic_Library.stamp)
+pub fn Syntax_Ext.mk_trfun(tr1: V, tr2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(tr1, tr2, mut vm)
+    let t = Library.stamp(mut vm)?
+    leave(tup2(tr1, tup2(tr2, t, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Syntax_Ext.eq_trfun_c: u32 = 0x802005ca
+pub const Syntax_Ext.eq_trfun_f: V = V { r: 13548 }
+/// ('a * Basic_Library.stamp) * ('b * Basic_Library.stamp) -> bool
+pub fn Syntax_Ext.eq_trfun(x1: V, x2: V, mut vm: VM) -> bool {
+    let s1 = x1.a(1, vm)
+    let s2 = x2.a(1, vm)
+    equal(s1, s2, vm)
+}
+
+pub fn Init.syntax_ext_ML_831_part1(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Syntax_Ext.index, con2(Syntax_Ext.Argument, S_index, num(1000), mut vm))
+    vm.set_g(Syntax_Ext.chain_pri, num(-1))
+    vm.set_g(Syntax_Ext.err_prefix, S_Error_in_mixfix_block_properties)
+    vm.set_g(
+        Syntax_Ext.scan_atom,
+        closure2(
+            Scan.bar_bar_c1,
+            vm.g(Symbol_Pos.scan_ident),
+            closure2(
+                Scan.bar_bar_c1,
+                Scan.at_at_at(
+                    Symbol_Pos.dollar_dollar_dollar(S_2D, mut vm),
+                    closure2(Scan.bar_bar_c1, vm.g(Symbol_Pos.scan_float), vm.g(Symbol_Pos.scan_nat), mut vm),
+                    mut vm
+                ),
+                closure2(
+                    Scan.bar_bar_c1,
+                    vm.g(Symbol_Pos.scan_float),
+                    closure2(
+                        Scan.bar_bar_c1,
+                        vm.g(Symbol_Pos.scan_nat),
+                        Symbol_Pos.scan_cartouche_content(vm.g(Syntax_Ext.err_prefix), mut vm),
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    let t = Scan.minus_minus_bar(
+        Scan.bar_minus_minus(Syntax_Ext.scan_blanks_f, vm.g(Syntax_Ext.scan_atom), mut vm),
+        Syntax_Ext.scan_blanks_f,
+        mut vm
+    )
+    vm.set_g(Syntax_Ext.scan_item, closure1(Init.syntax_ext_ML_gt_gt_c, t, mut vm))
+    let t3 = vm.g(Syntax_Ext.scan_item)
+    let t2 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_3D, mut vm),
+        Syntax_Ext.bang_bang_bang(vm.g(Syntax_Ext.scan_item), mut vm),
+        mut vm
+    )
+    vm.set_g(
+        Syntax_Ext.scan_prop,
+        closure2(Scan.minus_minus_c1, t3, closure1(Init.syntax_ext_ML_option_c, t2, mut vm), mut vm)
+    )
+    vm.set_g(
+        Syntax_Ext.markup_block_begin,
+        Markup_Kind.setup_expression(
+            Binding.make(
+                S_mixfix_block_begin,
+                Position.line_file_only(num(217), S_Syntax_syntax_ext_ML, mut vm),
+                mut vm
+            ),
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Syntax_Ext.markup_block_end,
+        Markup_Kind.setup_expression(
+            Binding.make(S_mixfix_block_end, Position.line_file_only(num(218), S_Syntax_syntax_ext_ML, mut vm), mut vm),
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Syntax_Ext.markup_delimiter,
+        Markup_Kind.setup_expression(
+            Binding.make(S_mixfix_delimiter, Position.line_file_only(num(219), S_Syntax_syntax_ext_ML, mut vm), mut vm),
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Syntax_Ext.markup_argument,
+        Markup_Kind.setup_expression(
+            Binding.make(S_mixfix_argument, Position.line_file_only(num(220), S_Syntax_syntax_ext_ML, mut vm), mut vm),
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Syntax_Ext.markup_space,
+        Markup_Kind.setup_expression(
+            Binding.make(S_mixfix_space, Position.line_file_only(num(221), S_Syntax_syntax_ext_ML, mut vm), mut vm),
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Syntax_Ext.markup_break,
+        Markup_Kind.setup_expression(
+            Binding.make(S_mixfix_break, Position.line_file_only(num(222), S_Syntax_syntax_ext_ML, mut vm), mut vm),
+            mut vm
+        )?
+    )
+}
+
+pub fn Init.syntax_ext_ML_831_part2(mut vm: VM) {
+    vm.set_g(Syntax_Ext.err_prefix_2, S_Error_in_mixfix_annotation)
+    let t = closure1(List.map_c1, Symbol_Pos.symbol_f, mut vm)
+    vm.set_g(Syntax_Ext.read_block_indent, closure1(Init.syntax_ext_ML_o_c, t, mut vm))
+    let t3 = Scan.colon_colon_colon(
+        Init.syntax_ext_ML_scan_one_f,
+        Symbol_Pos.scan_cartouche(S_Mixfix_error, mut vm),
+        mut vm
+    )
+    let t2 = Scan.bar_minus_minus(
+        closure1(Symbol_Pos.dollar_dollar_c1, S_27, mut vm),
+        Init.syntax_ext_ML_scan_one_2_f,
+        mut vm
+    )
+    vm.set_g(
+        Syntax_Ext.scan_delim,
+        closure2(
+            Scan.bar_bar_c1,
+            t3,
+            closure2(
+                Scan.bar_bar_c1,
+                closure1(Init.syntax_ext_ML_gt_gt_3_c, t2, mut vm),
+                Init.syntax_ext_ML_gt_gt_4_f,
+                mut vm
+            ),
+            mut vm
+        )
+    )
+    let t4 = Config.map_ctxt(vm.g(Context_Position.visible), Init.syntax_ext_ML_K__f, mut vm)
+    vm.set_g(Syntax_Ext.read_mfix0, closure1(Init.syntax_ext_ML_o_5_c, t4, mut vm))
+    let t5 = closure1(List.map_c1, Init.syntax_ext_ML_fn_f, mut vm)
+    vm.set_g(Syntax_Ext.escape, closure1(Init.syntax_ext_ML_o_6_c, t5, mut vm))
+}
+
+pub fn Init.syntax_ext_ML_831(mut vm: VM) needs { Os } fails { Ex } {
+    Init.syntax_ext_ML_831_part1(mut vm)?
+    Init.syntax_ext_ML_831_part2(mut vm)
+}
+

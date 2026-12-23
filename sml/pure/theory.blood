@@ -1,0 +1,1368 @@
+// Title:      Pure/theory.ML
+//     Author:     Lawrence C Paulson and Markus Wenzel
+//
+// Logical theory content: axioms, definitions, and begin/end wrappers.
+namespace isabelle
+
+// signature THEORY =
+// sig
+//   val parents_of: theory -> theory list
+//   val ancestors_of: theory -> theory list
+//   val nodes_of: theory -> theory list
+//   val setup: (theory -> theory) -> unit
+//   val setup_result: (theory -> 'a * theory) -> 'a
+//   val local_setup: (Proof.context -> Proof.context) -> unit
+//   val local_setup_result: (Proof.context -> 'a * Proof.context) -> 'a
+//   val install_pure: theory -> unit
+//   val get_pure: unit -> theory
+//   val get_pure_bootstrap: unit -> theory
+//   val get_markup: theory -> Markup.T
+//   val check_theory: {get: string -> theory, all: unit -> string list} ->
+//     Proof.context -> string * Position.T -> theory
+//   val check: {long: bool} -> Proof.context -> string * Position.T -> theory
+//   val axiom_table: theory -> term Name_Space.table
+//   val axiom_space: theory -> Name_Space.T
+//   val all_axioms_of: theory -> (string * term) list
+//   val defs_of: theory -> Defs.T
+//   val at_begin: (theory -> theory option) -> theory -> theory
+//   val at_end: (theory -> theory option) -> theory -> theory
+//   val begin_theory: string * Position.T -> theory list -> theory
+//   val end_theory: theory -> theory
+//   val add_axiom: Proof.context -> binding * term -> theory -> theory
+//   val const_dep: theory -> string * typ -> Defs.entry
+//   val type_dep: string * typ list -> Defs.entry
+//   val add_deps: Defs.context -> string -> Defs.entry -> Defs.entry list -> theory -> theory
+//   val add_deps_global: string -> Defs.entry -> Defs.entry list -> theory -> theory
+//   val add_deps_const: string -> theory -> theory
+//   val add_deps_type: string -> theory -> theory
+//   val add_def: Defs.context -> bool -> bool -> binding * term -> theory -> theory
+//   val specify_const: (binding * typ) * mixfix -> theory -> term * theory
+//   val check_overloading: Proof.context -> bool -> string * typ -> unit
+//   val equality_axioms: (binding * term) list
+// end
+
+// * theory context operations *
+/// Context.theory -> Context.theory list
+pub fn Theory.nodes_of(thy: V, mut vm: VM) -> V fails { Ex } {
+    let t = Context.ancestors_of(thy, mut vm)?
+    cons(thy, t, mut vm)
+}
+
+/// (Context.theory -> 'a * Context.theory) -> 'a
+pub fn Theory.setup_result(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(f, mut vm)
+    let t = Context.the_generic_context(mut vm)?
+    let t2 = Context.the_theory(t, mut vm)?
+    let t3 = ap_1(f, t2, mut vm)?
+    let t4 = keep(t3.a(0, vm), sf + 1, mut vm)
+    let t5 = t3.a(1, vm)
+    let t6 = con1(Context.Theory, t5, mut vm)
+    let t7 = some(t6, mut vm)
+    // implicit theory Pure
+    // * datatype thy *
+    // entity markup
+    // basic operations
+    // begin/end theory
+    // * primitive specifications *
+    // raw axioms
+    // dependencies
+    // overloading
+    // definitional axioms
+    // * axioms for equality *
+    Thread_Data.put(vm.g(Context.generic_context_var), t7, mut vm)?
+    leave(t4, sf, mut vm)
+}
+
+pub const Theory.pure: u32 = 1699
+
+/// unit -> Basic_Context.theory
+pub fn Theory.get_pure(mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Single_Assignment.peek(vm.g(Theory.pure), mut vm)?
+    if t.ptr() {
+        let thy = t.a(0, vm)
+        thy
+    } else {
+        fail exn(num(2), S_Fail, S_Theory_Pure_not_present, L_theory_70, mut vm)
+    }
+}
+
+/// unit -> Context.theory
+pub fn Theory.get_pure_bootstrap(mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Single_Assignment.peek(vm.g(Theory.pure), mut vm)?
+    if t.ptr() {
+        let thy = t.a(0, vm)
+        thy
+    } else {
+        Context.the_global_context(unit, mut vm)?
+    }
+}
+
+// type wrapper = (theory -> theory option) * stamp;
+
+pub const Theory.apply_wrappers_perhaps_c: u32 = 0x801020be
+pub fn Theory.apply_wrappers_perhaps(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    vm.sp = sf
+    Basics.the_default(t2, t3, mut vm)
+}
+
+/// ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.apply_wrappers(wrappers: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(
+        Library.perhaps_loop_c1,
+        closure1(Library.perhaps_apply_c1, List.map(Library.fst_f, wrappers, mut vm)?, mut vm),
+        mut vm
+    )
+    closure1(Theory.apply_wrappers_perhaps_c, t, mut vm)
+}
+
+// datatype thy = Thy of
+//  {pos: Position.T,
+//   id: serial,
+//   axioms: term Name_Space.table,
+//   defs: Defs.T,
+//   wrappers: wrapper list * wrapper list};
+pub const Theory.Thy: u32 = 0
+
+/// thy -> {id: serial, pos: Position.T, defs: Defs.T, axioms: Basic_Term.term Name_Space.table, wrappers: ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list * ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list}
+pub fn Theory.rep_thy(x1: V, mut vm: VM) -> V {
+    let args1 = x1.a(0, vm)
+    let args2 = x1.a(1, vm)
+    let args3 = x1.a(2, vm)
+    let args4 = x1.a(3, vm)
+    let args5 = x1.a(4, vm)
+    let args6 = tup5(args1, args2, args3, args4, args5, mut vm)
+    args6
+}
+
+/// Position.T * serial * Basic_Term.term Name_Space.table * Defs.T * (((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list * ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list) -> thy
+pub fn Theory.make_thy(pos: V, id: V, axioms: V, defs: V, wrappers: V, mut vm: VM) -> V {
+    con5(Theory.Thy, id, pos, defs, axioms, wrappers, mut vm)
+}
+
+//   type T = thy;
+
+pub const Theory.Thy.empty: u32 = 1700
+
+pub const Theory.Thy.merge_eq_snd_c: u32 = 0x80200674
+pub const Theory.Thy.merge_eq_snd_f: V = V { r: 14488 }
+pub fn Theory.Thy.merge_eq_snd(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(1, vm)
+    vbool(equal(t3, t4, vm))
+}
+
+pub const Theory.Thy.merge_o_c: u32 = 0x801020b5
+pub const Theory.Thy.merge_o_f: V = V { r: 14490 }
+pub fn Theory.Thy.merge_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    let r = Theory.rep_thy(t2, mut vm)
+    r.a(3, vm)
+}
+
+pub const Theory.Thy.merge_o_2_c: u32 = 0x801020b6
+pub const Theory.Thy.merge_o_2_f: V = V { r: 14492 }
+pub fn Theory.Thy.merge_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    let r = Theory.rep_thy(t2, mut vm)
+    r.a(2, vm)
+}
+
+pub const Theory.Thy.merge_o_3_c: u32 = 0x801020b7
+pub const Theory.Thy.merge_o_3_f: V = V { r: 14494 }
+pub fn Theory.Thy.merge_o_3(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    let t3 = Theory.rep_thy(t2, mut vm)
+    let r = t3.a(4, vm)
+    r.a(0, vm)
+}
+
+pub const Theory.Thy.merge_o_4_c: u32 = 0x801020b8
+pub const Theory.Thy.merge_o_4_f: V = V { r: 14496 }
+pub fn Theory.Thy.merge_o_4(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    let t3 = Theory.rep_thy(t2, mut vm)
+    let r = t3.a(4, vm)
+    r.a(1, vm)
+}
+
+pub const Theory.Thy.merge_c: u32 = 0x801020b4
+pub const Theory.Thy.merge_f: V = V { r: 14486 }
+/// (Basic_Context.theory * thy) list -> thy
+pub fn Theory.Thy.merge(args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = List.hd(args2, mut vm)?
+    let thy0 = r.a(0, vm)
+    let r2 = List.hd(args2, mut vm)?
+    let t = Theory.rep_thy(r2.a(1, vm), mut vm)
+    let id = t.a(0, vm)
+    let pos = t.a(1, vm)
+    let sf = enter4(args2, id, pos, thy0, mut vm)
+    let t2 = Defs.global_context(thy0, mut vm)?
+    let merge_defs = keep(closure2(Defs.merge_c1, t2.a(0, vm), t2.a(1, vm), mut vm), sf + 4, mut vm)
+    let merge_wrappers = keep(closure1(Library.merge_c1, Theory.Thy.merge_eq_snd_f, mut vm), sf + 5, mut vm)
+    let axioms_ = keep(
+        Library.foldl1(Name_Space.merge_tables_f, List.map(Theory.Thy.merge_o_f, args2, mut vm)?, mut vm)?,
+        sf + 6,
+        mut vm
+    )
+    let defs_ = keep(
+        Library.foldl1(merge_defs, List.map(Theory.Thy.merge_o_2_f, args2, mut vm)?, mut vm)?,
+        sf + 7,
+        mut vm
+    )
+    let bgs_ = keep(
+        Library.foldl1(merge_wrappers, List.map(Theory.Thy.merge_o_3_f, args2, mut vm)?, mut vm)?,
+        sf + 8,
+        mut vm
+    )
+    let ens_ = Library.foldl1(merge_wrappers, List.map(Theory.Thy.merge_o_4_f, args2, mut vm)?, mut vm)?
+    let t3 = tup2(bgs_, ens_, mut vm)
+    vm.sp = sf
+    Theory.make_thy(pos, id, axioms_, defs_, t3, mut vm)
+}
+
+pub struct Theory.Thy_2 {}
+impl Theory_Data_.ARG for Theory.Thy_2 {
+    fn base() -> u32 { 4540 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80102191, 2 => 0x802006e6, 3 => 0x8020071f, 4 => 0x8010215c, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 2 => 14892, 3 => 15006, _ => 0 } } }
+    fn merge(a: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn merge_direct() -> bool { false }
+    fn empty(mut vm: VM) -> V {
+        vm.g(Theory.Thy.empty)
+    }
+    fn merge_v(mut vm: VM) -> V {
+        Theory.Thy.merge_f
+    }
+}
+
+/// (Position.T * serial * Basic_Term.term Name_Space.table * Defs.T * (((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list * ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list) -> Position.T * serial * Basic_Term.term Name_Space.table * Defs.T * (((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list * ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list)) -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.map_thy(f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(f, t, mut vm)
+    let x1 = Theory_Data_.get_<Theory.Thy_2>(t, mut vm)?
+    let id = x1.a(0, vm)
+    let pos = x1.a(1, vm)
+    let defs = x1.a(2, vm)
+    let axioms = x1.a(3, vm)
+    let wrappers = x1.a(4, vm)
+    let t2 = ap_5(f, pos, id, axioms, defs, wrappers, mut vm)?
+    let t3 = Theory_Data_.put<Theory.Thy_2>(
+        Theory.make_thy(t2.a(0, vm), t2.a(1, vm), t2.a(2, vm), t2.a(3, vm), t2.a(4, vm), mut vm),
+        mut vm
+    )
+    vm.sp = sf
+    ap_1(t3, t, mut vm)?
+}
+
+/// {def: bool} -> string -> serial -> Position.T -> string * (string * string) list
+pub fn Theory.theory_markup(def: V, name: V, id: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if id == num(0) {
+        vm.g(Markup.empty)
+    } else {
+        Position.make_entity_markup(def, id, vm.g(Markup.theoryN), name, pos, mut vm)?
+    }
+}
+
+pub const Theory.init_markup_fn_c: u32 = 0x80500012
+pub fn Theory.init_markup_fn(pos: V, id: V, x1: V, x2: V, axioms: V, defs: V, wrappers: V, mut vm: VM) -> V {
+    tup5(pos, id, axioms, defs, wrappers, mut vm)
+}
+
+pub const Theory.init_markup_c1: u32 = 0x801020d6
+/// string * Position.T -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.init_markup(name: V, pos: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(name, pos, thy, mut vm)
+    let id = keep(ap_0(vm.g(Library.serial), mut vm)?, sf + 3, mut vm)
+    let t = cons(tup2(pos, Theory.theory_markup(vtrue, name, id, pos, mut vm)?, mut vm), nil, mut vm)
+    Context_Position.reports_generic(con1(Context.Theory, thy, mut vm), t, mut vm)?
+    let t2 = closure2(Theory.init_markup_fn_c, pos, id, mut vm)
+    vm.sp = sf
+    Theory.map_thy(t2, thy, mut vm)?
+}
+
+/// Basic_Context.theory -> string * (string * string) list
+pub fn Theory.get_markup(thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(thy, mut vm)
+    let t = Theory.rep_thy(Theory_Data_.get_<Theory.Thy_2>(thy, mut vm)?, mut vm)
+    let id = t.a(0, vm)
+    let pos = t.a(1, vm)
+    let t2 = Context.theory_long_name(thy, mut vm)?
+    vm.sp = sf
+    Theory.theory_markup(vfalse, t2, id, pos, mut vm)?
+}
+
+pub const Theory.check_theory_fn_c: u32 = 0x801020cd
+pub fn Theory.check_theory_fn(all_: V, completed: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(all_, completed, mut vm)
+    let t = ap_0(all_, mut vm)?
+    let t2 = closure1(List.filter_c1, closure1(Theory.check_theory_o_c, completed, mut vm), mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    let t4 = ap_1(vm.g(Library.sort_strings), t3, mut vm)?
+    let t5 = closure1(List.map_c1, Theory.check_theory_fn_2_f, mut vm)
+    vm.sp = sf
+    ap_1(t5, t4, mut vm)?
+}
+
+pub const Theory.check_theory_o_c: u32 = 0x801020cf
+pub fn Theory.check_theory_o(completed: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(completed, t, mut vm)
+    let t2 = Long_Name.base_name(t, mut vm)?
+    vm.sp = sf
+    ap_1(completed, t2, mut vm)?
+}
+
+pub const Theory.check_theory_fn_2_c: u32 = 0x801020ce
+pub const Theory.check_theory_fn_2_f: V = V { r: 14516 }
+pub fn Theory.check_theory_fn_2(a: V, mut vm: VM) -> V {
+    tup2(a, tup2(vm.g(Markup.theoryN), a, mut vm), mut vm)
+}
+
+/// {all: unit -> string list, get: string -> Basic_Context.theory} -> Proof.context -> string * Position.T -> Basic_Context.theory
+pub fn Theory.check_theory(all_: V, get_: V, ctxt: V, name: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(all_, ctxt, get_, name, pos, mut vm)
+    let h1 = vm.sp
+    let thy = keep(
+        try {
+            ap_1(get_, name, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = keep(exn2.a(2, vm), sf + 5, mut vm)
+                let completion_report = keep(
+                    Completion.make_report(name, pos, closure1(Theory.check_theory_fn_c, all_, mut vm), mut vm)?,
+                    sf + 6,
+                    mut vm
+                )
+                Exn.error(hat(hat(msg, Position.here(pos, mut vm)?, mut vm)?, completion_report, mut vm)?, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 5,
+        mut vm
+    )
+    let t = Theory.get_markup(thy, mut vm)?
+    Context_Position.report(ctxt, pos, t.a(0, vm), t.a(1, vm), mut vm)?
+    leave(thy, sf, mut vm)
+}
+
+pub const Theory.check_all__c: u32 = 0x800001ad
+pub fn Theory.check_all_(long: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if long.b() { Context.theory_long_name_f } else { Context.theory_base_name_f }
+    List.map(t, Context.ancestors_of(thy, mut vm)?, mut vm)?
+}
+
+pub const Theory.check_c1: u32 = 0x80b00055
+pub const Theory.check_c2: u32 = 0x80200676
+/// {long: bool} -> Proof_Context.Proof.context -> string * Position.T -> Basic_Context.theory
+pub fn Theory.check(long: V, ctxt: V, arg1: V, arg2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let thy = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let get_ = closure2(Context.get_theory_c2, long, thy, mut vm)
+    Theory.check_theory(closure2(Theory.check_all__c, long, thy, mut vm), get_, ctxt, arg1, arg2, mut vm)?
+}
+
+/// Basic_Context.theory -> Basic_Term.term Name_Space.table
+pub fn Theory.axiom_table(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Theory.rep_thy(Theory_Data_.get_<Theory.Thy_2>(t, mut vm)?, mut vm)
+    r.a(3, vm)
+}
+
+pub const Theory.axiom_space_c: u32 = 0x801020c1
+pub const Theory.axiom_space_f: V = V { r: 14500 }
+/// Basic_Context.theory -> Name_Space.T
+pub fn Theory.axiom_space(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Theory.axiom_table(t, mut vm)?
+    let t3 = t2.a(0, vm)
+    t3
+}
+
+pub const Theory.defs_of_c: u32 = 0x801020d0
+pub const Theory.defs_of_f: V = V { r: 14518 }
+/// Basic_Context.theory -> Defs.T
+pub fn Theory.defs_of(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Theory.rep_thy(Theory_Data_.get_<Theory.Thy_2>(t, mut vm)?, mut vm)
+    r.a(2, vm)
+}
+
+/// Basic_Context.theory -> ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list
+pub fn Theory.begin_wrappers(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Theory.rep_thy(Theory_Data_.get_<Theory.Thy_2>(t, mut vm)?, mut vm)
+    let t3 = t2.a(4, vm)
+    let t4 = t3.a(0, vm)
+    List.revAppend(t4, nil, mut vm)
+}
+
+/// Basic_Context.theory -> ((Basic_Context.theory -> Basic_Context.theory option) * Basic_Library.stamp) list
+pub fn Theory.end_wrappers(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Theory.rep_thy(Theory_Data_.get_<Theory.Thy_2>(t, mut vm)?, mut vm)
+    let t3 = t2.a(4, vm)
+    let t4 = t3.a(1, vm)
+    List.revAppend(t4, nil, mut vm)
+}
+
+pub const Theory.at_begin_map_wrappers_c: u32 = 0x801020bf
+pub fn Theory.at_begin_map_wrappers(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Theory.map_thy(closure1(Theory.at_begin_fn_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Theory.at_begin_fn_c: u32 = 0x80500010
+pub fn Theory.at_begin_fn(t: V, t2: V, t3: V, t4: V, t5: V, t6: V, mut vm: VM) -> V {
+    let t7 = t6.a(0, vm)
+    let t8 = t6.a(1, vm)
+    tup5(t2, t3, t4, t5, tup2(cons(t, t7, mut vm), t8, mut vm), mut vm)
+}
+
+/// (Basic_Context.theory -> Basic_Context.theory option) -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.at_begin(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(f, mut vm)
+    let t = tup2(f, Library.stamp(mut vm)?, mut vm)
+    leave(closure1(Theory.at_begin_map_wrappers_c, t, mut vm), sf, mut vm)
+}
+
+pub const Theory.at_end_map_wrappers_c: u32 = 0x801020c0
+pub fn Theory.at_end_map_wrappers(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Theory.map_thy(closure1(Theory.at_end_fn_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Theory.at_end_fn_c: u32 = 0x80500011
+pub fn Theory.at_end_fn(t: V, t2: V, t3: V, t4: V, t5: V, t6: V, mut vm: VM) -> V {
+    let t7 = t6.a(0, vm)
+    let t8 = t6.a(1, vm)
+    tup5(t2, t3, t4, t5, tup2(t7, cons(t, t8, mut vm), mut vm), mut vm)
+}
+
+/// (Basic_Context.theory -> Basic_Context.theory option) -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.at_end(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(f, mut vm)
+    let t = tup2(f, Library.stamp(mut vm)?, mut vm)
+    leave(closure1(Theory.at_end_map_wrappers_c, t, mut vm), sf, mut vm)
+}
+
+/// string * Position.T -> Basic_Context.theory list -> Basic_Context.theory
+pub fn Theory.begin_theory(name: V, pos: V, imports: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if str_eq(name, vm.g(Context.PureN), vm) {
+        if imports.ptr() && (imports.a(1, vm) == nil) {
+            let thy = imports.a(0, vm)
+            Theory.init_markup(name, pos, thy, mut vm)?
+        } else {
+            Exn.error(S_Bad_bootstrapping_of_theory_Pure, mut vm)?
+        }
+    } else {
+        let sf = enter3(imports, name, pos, mut vm)
+        let thy2 = keep(Context.begin_thy(name, imports, mut vm)?, sf + 3, mut vm)
+        let wrappers = keep(Theory.begin_wrappers(thy2, mut vm)?, sf + 4, mut vm)
+        let t = closure2(Theory.init_markup_c1, name, pos, mut vm)
+        let t2 = ap_1(t, thy2, mut vm)?
+        let t3 = Sign.init_naming(t2, mut vm)?
+        let t4 = keep(Sign.local_path(t3, mut vm)?, sf + 5, mut vm)
+        let t5 = Theory.apply_wrappers(wrappers, mut vm)?
+        let t6 = keep(ap_1(t5, t4, mut vm)?, sf + 6, mut vm)
+        Syntax.cache_syntax(Sign.syntax_of(t6, mut vm)?, mut vm)?
+        leave(t6, sf, mut vm)
+    }
+}
+
+/// Basic_Context.theory -> Context.theory
+pub fn Theory.end_theory(thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(thy, mut vm)
+    let t = Theory.apply_wrappers(Theory.end_wrappers(thy, mut vm)?, mut vm)?
+    let t2 = ap_1(t, thy, mut vm)?
+    let t3 = Sign.change_check(t2, mut vm)?
+    vm.sp = sf
+    Context.change_thy(true, Library.I_f, t3, mut vm)?
+}
+
+pub fn Theory.cert_axm_t(T: V, x2: V, mut vm: VM) -> V {
+    if x2 == nil { Library.I_f } else { closure2(Library.insert_c2, Prim.eq_3_f, T, mut vm) }
+}
+
+pub const Theory.cert_axm_K__c: u32 = 0x80a00360
+pub const Theory.cert_axm_K__f: V = V { r: 14502 }
+pub const Theory.cert_axm_K__c1: u32 = 0x801020c2
+pub fn Theory.cert_axm_K_(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Term.fold_atyps(Theory.cert_axm_fn_f, t2, mut vm)?
+}
+
+pub const Theory.cert_axm_fn_c: u32 = 0x801020c4
+pub const Theory.cert_axm_fn_f: V = V { r: 14506 }
+pub fn Theory.cert_axm_fn(t: V, mut vm: VM) -> V fails { Ex } {
+    if t.tag(vm) == Term.TFree {
+        let t2 = t.a(1, vm)
+        Theory.cert_axm_t(t, t2, mut vm)
+    } else if t.tag(vm) == Term.TVar {
+        let t3 = t.a(1, vm)
+        Theory.cert_axm_t(t, t3, mut vm)
+    } else {
+        fail match_failure(L_term_528, mut vm)
+    }
+}
+
+pub const Theory.cert_axm_K__2_c: u32 = 0x801020c3
+pub const Theory.cert_axm_K__2_f: V = V { r: 14504 }
+pub fn Theory.cert_axm_K__2(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+/// Proof_Context.Proof.context -> Binding.binding * Basic_Term.term -> Binding.binding * Basic_Term.term
+pub fn Theory.cert_axm(ctxt: V, b: V, raw_tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(b, ctxt, raw_tm, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let thy = if ctxt.ptr() {
+                let t = ctxt.a(2, vm)
+                t
+            } else {
+                fail match_failure(L_context_606, mut vm)
+            }
+            let h1_2 = vm.sp
+            let t2 = keep(
+                try {
+                    ap_1(Sign.cert_prop(thy, mut vm)?, raw_tm, mut vm)?
+                } catch { Ex { v } => {
+                    vm.sp = h1_2
+                    let exn2 = closed(v)
+                    if exn2.a(0, vm) == vm.g(Term.TYPE) {
+                        let msg = exn2.a(2, vm).a(0, vm)
+                        Exn.error(msg, mut vm)?
+                    } else if exn2.a(0, vm) == vm.g(Term.TERM) {
+                        let msg2 = exn2.a(2, vm).a(0, vm)
+                        Exn.error(msg2, mut vm)?
+                    } else {
+                        fail reraise(exn2)
+                    }
+                } },
+                sf + 3,
+                mut vm
+            )
+            let h1_3 = vm.sp
+            try {
+                let _ = Term.no_dummy_patterns(t2, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1_3
+                let exn3 = closed(v)
+                if exn3.a(0, vm) == vm.g(Term.TERM) {
+                    let msg3 = exn3.a(2, vm).a(0, vm)
+                    let _ = Exn.error(msg3, mut vm)?
+                } else {
+                    fail reraise(exn3)
+                }
+            } }
+            let t3 = ap_1(Term.fold_term_types(Theory.cert_axm_K__f, t2, mut vm)?, nil, mut vm)?
+            let bad_sorts = keep(List.revAppend(t3, nil, mut vm), sf + 4, mut vm)
+            if List.null(bad_sorts, mut vm) {
+                ()
+            } else {
+                let t4 = List.map(
+                    closure1(
+                        Syntax.string_of_typ_c1,
+                        ap_1(Config.map_ctxt(vm.g(Printer.show_sorts), Theory.cert_axm_K__2_f, mut vm), ctxt, mut vm)?,
+                        mut vm
+                    ),
+                    bad_sorts,
+                    mut vm
+                )?
+                let _ = Exn.error(
+                    hat(S_Illegal_sort_constraints_in_prim, String_.concatWith(S_2C20, t4, mut vm)?, mut vm)?,
+                    mut vm
+                )?
+            }
+            tup2(b, Sign.no_vars(ctxt, t2, mut vm)?, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn4 = closed(v)
+            if exn4.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg4 = keep(exn4.a(2, vm), sf + 3, mut vm)
+                Exn.cat_error(
+                    msg4,
+                    hat(
+                        S_The_error_s_above_occurred_in_ax,
+                        Pretty.unformatted_string_of(Binding.pretty(b, mut vm)?, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?
+            } else {
+                fail reraise(exn4)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Theory.add_axiom_fn_c: u32 = 0x8050000d
+pub fn Theory.add_axiom_fn(ctxt: V, raw_axm1: V, raw_axm2: V, thy: V, t: V, t2: V, t3: V, t4: V, t5: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter9(ctxt, raw_axm1, raw_axm2, t, t2, t3, t4, t5, thy, mut vm)
+    let t6 = Theory.cert_axm(ctxt, raw_axm1, raw_axm2, mut vm)?
+    let t7 = keep(t6.a(0, vm), sf + 9, mut vm)
+    let t8 = t6.a(1, vm)
+    let t9 = keep(Logic.varify_global(t8, mut vm)?, sf + 10, mut vm)
+    let t10 = Sign.inherit_naming(thy, mut vm)?
+    let t11 = ap_1(t10, ctxt, mut vm)?
+    let context = Config.put_generic(vm.g(Context_Position.visible), vfalse, t11, mut vm)?
+    let t12 = Name_Space.define(context, true, t7, t9, t3, mut vm)?
+    let axioms_ = t12.a(1, vm)
+    leave(tup5(t, t2, axioms_, t4, t5, mut vm), sf, mut vm)
+}
+
+pub const Theory.add_axiom_c2: u32 = 0x801020b9
+/// Proof_Context.Proof.context -> Binding.binding * Basic_Term.term -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.add_axiom(ctxt: V, raw_axm1: V, raw_axm2: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Theory.map_thy(closure4(Theory.add_axiom_fn_c, ctxt, raw_axm1, raw_axm2, thy, mut vm), thy, mut vm)?
+}
+
+pub const Theory.const_dep_c1: u32 = 0x80200677
+/// Basic_Context.theory -> string * Basic_Term.typ -> (Defs.item_kind * string) * Basic_Term.typ list
+pub fn Theory.const_dep(thy: V, c: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, c, thy, mut vm)
+    leave(
+        tup2(
+            keep(tup2(Defs.Const, c, mut vm), sf + 3, mut vm),
+            Consts.typargs(Sign.consts_of(thy, mut vm)?, c, T, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Theory.dependencies_prep_c: u32 = 0x80200678
+pub const Theory.dependencies_prep_f: V = V { r: 14520 }
+pub fn Theory.dependencies_prep(item: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(args2, item, mut vm)
+    let t = Basics.fold(Term.add_tvarsT_f, args2, nil, mut vm)?
+    if t == nil {
+        leave(tup2(item, List.map(Logic.varifyT_global_f, args2, mut vm)?, mut vm), sf, mut vm)
+    } else {
+        let t2 = tup3(S_Illegal_schematic_type_variable__2, List.map(Term.TVar_con_f, t, mut vm)?, nil, mut vm)
+        fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t2, mut vm), L_theory_255, mut vm)
+    }
+}
+
+pub const Theory.dependencies_add_tfreesT_unless_c: u32 = 0x801020d1
+pub fn Theory.dependencies_add_tfreesT_unless(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Term.fold_atyps(closure1(Theory.dependencies_fn_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Theory.dependencies_fn_c: u32 = 0x801020d2
+pub fn Theory.dependencies_fn(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t2.tag(vm) == Term.TFree {
+        let t3 = t2.a(0, vm)
+        let t4 = t2.a(1, vm)
+        let t5 = tup2(t3, t4, mut vm)
+        let sf = enter2(t, t5, mut vm)
+        let t6 = vbool(!ap_1(t, t5, mut vm)?.b())
+        let t7 = closure1(Term_Items.code<TFrees.Items>(3), t5, mut vm)
+        leave(closure2(Theory.dependencies_quest_c, t6, t7, mut vm), sf, mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+pub const Theory.dependencies_quest_c: u32 = 0x801020d5
+pub fn Theory.dependencies_quest(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.b() { ap_1(t2, t3, mut vm)? } else { t3 }
+}
+
+pub const Theory.dependencies_o_c: u32 = 0x801020d3
+pub fn Theory.dependencies_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(1, vm)
+    ap_1(t, t3, mut vm)?
+}
+
+pub const Theory.dependencies_o_2_c: u32 = 0x801020d4
+pub fn Theory.dependencies_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    ap_1(t, con2(Term.TFree, t3, t4, mut vm), mut vm)?
+}
+
+/// Proof.context * (Name_Space.T * Name_Space.T) -> bool -> string option -> string -> (Defs.item_kind * string) * Basic_Term.typ list -> ((Defs.item_kind * string) * Basic_Term.typ list) list -> Defs.T -> Defs.T
+pub fn Theory.dependencies(context1: V, context2: V, unchecked: bool, def: V, description: V, lhs: V, rhs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = lhs.a(1, vm)
+    let t2 = closure2(Basics.fold_c2, TFrees.add_tfreesT_f, t, mut vm)
+    let sf = enter7(context1, context2, def, description, lhs, rhs, t2, mut vm)
+    let lhs_vars = ap_1(t2, vm.g(Term_Items.at<TFrees.Items>(Term_Items.empty)), mut vm)?
+    let t3 = Term_Items.defined<TFrees.Items>(lhs_vars, mut vm)
+    let t4 = closure1(Basics.fold_c1, closure1(Theory.dependencies_add_tfreesT_unless_c, t3, mut vm), mut vm)
+    let t5 = closure1(Basics.fold_c1, closure1(Theory.dependencies_o_c, t4, mut vm), mut vm)
+    let t6 = ap_1(t5, rhs, mut vm)?
+    let t7 = ap_1(t6, vm.g(Term_Items.at<TFrees.Items>(Term_Items.empty)), mut vm)?
+    let rhs_extras = Term_Items.keys<TFrees.Items>(t7, mut vm)?
+    if List.null(rhs_extras, mut vm) {
+        ()
+    } else {
+        let t9 = vm.g(Library.commas_quote)
+        let t8 = closure1(Syntax.string_of_typ_c1, context1, mut vm)
+        let _ = Exn.error(
+            hat(
+                hat(
+                    hat(
+                        S_Specification_depends_on_extra_t,
+                        ap_1(
+                            t9,
+                            List.map(closure1(Theory.dependencies_o_2_c, t8, mut vm), rhs_extras, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    S_The_error_s_above_occurred_in_2,
+                    mut vm
+                )?,
+                Library.enclose(S_22, S_22, description, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    }
+    let t10 = Theory.dependencies_prep(lhs.a(0, vm), lhs.a(1, vm), mut vm)?
+    leave(
+        closure8(
+            Defs.define_c6,
+            context1,
+            context2,
+            vbool(unchecked),
+            def,
+            description,
+            keep(t10.a(0, vm), sf + 7, mut vm),
+            keep(t10.a(1, vm), sf + 8, mut vm),
+            List.map(Theory.dependencies_prep_f, rhs, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Theory.cert_entry_c1: u32 = 0x80200675
+/// Basic_Context.theory -> (Defs.item_kind * string) * Basic_Term.typ list -> (Defs.item_kind * string) * Basic_Term.typ list
+pub fn Theory.cert_entry(thy: V, x2: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.a(0, vm) == Defs.Const {
+        let c = x2.a(1, vm)
+        let sf = enter3(args2, c, thy, mut vm)
+        let t = Consts.instance(Sign.consts_of(thy, mut vm)?, c, args2, mut vm)?
+        let t2 = Sign.cert_term(thy, con2(Term.Const, c, t, mut vm), mut vm)?
+        let t3 = Term.dest_Const(t2, mut vm)?
+        let t4 = closure1(Theory.const_dep_c1, thy, mut vm)
+        vm.sp = sf
+        ap_1(t4, t3, mut vm)?
+    } else {
+        let c2 = x2.a(1, vm)
+        let t5 = ap_1_1(vm.g(Sign.certify_typ), thy, con2(Term.Type, c2, args2, mut vm), mut vm)?
+        let t6 = Term.dest_Type(t5, mut vm)?
+        let t7 = t6.a(0, vm)
+        let t8 = t6.a(1, vm)
+        tup2(tup2(Defs.Type, t7, mut vm), t8, mut vm)
+    }
+}
+
+pub const Theory.add_deps_fn_c: u32 = 0x8050000f
+pub fn Theory.add_deps_fn(t: V, t2: V, t3: V, t4: V, t5: V, t6: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(t, t2, t3, t4, t5, t6, mut vm)
+    leave(tup5(t2, t3, t4, ap_1(t, t5, mut vm)?, t6, mut vm), sf, mut vm)
+}
+
+pub const Theory.add_deps_c4: u32 = 0x801020ba
+/// Proof.context * (Name_Space.T * Name_Space.T) -> string -> (Defs.item_kind * string) * Basic_Term.typ list -> ((Defs.item_kind * string) * Basic_Term.typ list) list -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.add_deps(context1: V, context2: V, a: V, raw_lhs: V, raw_rhs: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(a, context1, context2, raw_lhs, raw_rhs, thy, mut vm)
+    let t = List.map(closure1(Theory.cert_entry_c1, thy, mut vm), cons(raw_lhs, raw_rhs, mut vm), mut vm)?
+    if t.ptr() {
+        let lhs = t.a(0, vm)
+        let lhs_name = t.a(0, vm).a(0, vm).a(1, vm)
+        let rhs = t.a(1, vm)
+        let description = if str_eq(a, S_empty, vm) { hat(lhs_name, S_axiom_2, mut vm)? } else { a }
+        let t2 = Theory.dependencies(context1, context2, false, NONE, description, lhs, rhs, mut vm)?
+        let t3 = closure1(Theory.add_deps_fn_c, t2, mut vm)
+        vm.sp = sf
+        Theory.map_thy(t3, thy, mut vm)?
+    } else {
+        fail bind_failure(L_theory_276, mut vm)
+    }
+}
+
+pub const Theory.add_deps_global_c3: u32 = 0x801020bc
+/// string -> (Defs.item_kind * string) * Basic_Term.typ list -> ((Defs.item_kind * string) * Basic_Term.typ list) list -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.add_deps_global(a: V, x: V, y: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(a, thy, x, y, mut vm)
+    let t = Defs.global_context(thy, mut vm)?
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    vm.sp = sf
+    Theory.add_deps(t2, t3, a, x, y, thy, mut vm)?
+}
+
+pub const Theory.add_deps_const_c1: u32 = 0x801020bb
+/// string -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.add_deps_const(c: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(c, thy, mut vm)
+    let t = Consts.the_const_type(Sign.consts_of(thy, mut vm)?, c, mut vm)?
+    let T = Same.commit(Logic.unvarifyT_global_same_f, t, mut vm)?
+    let t2 = closure3(Theory.add_deps_global_c3, S_empty, Theory.const_dep(thy, c, T, mut vm)?, nil, mut vm)
+    vm.sp = sf
+    ap_1(t2, thy, mut vm)?
+}
+
+pub const Theory.add_deps_type_fn_c: u32 = 0x801020bd
+pub const Theory.add_deps_type_fn_f: V = V { r: 14498 }
+pub fn Theory.add_deps_type_fn(a: V, mut vm: VM) -> V {
+    con2(Term.TFree, a, nil, mut vm)
+}
+
+/// string -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.add_deps_type(c: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(c, thy, mut vm)
+    let n = Type.arity_number(Sign.tsig_of(thy, mut vm)?, c, mut vm)?
+    let args2 = List.map(Theory.add_deps_type_fn_f, ap_1(vm.g(Name.invent_global_types), n, mut vm)?, mut vm)?
+    let t = closure3(Theory.add_deps_global_c3, S_empty, tup2(tup2(Defs.Type, c, mut vm), args2, mut vm), nil, mut vm)
+    vm.sp = sf
+    ap_1(t, thy, mut vm)?
+}
+
+pub const Theory.specify_const_c1: u32 = 0x801020d7
+/// (binding * Basic_Term.typ) * mixfix -> Basic_Context.theory -> Basic_Term.term * Basic_Context.theory
+pub fn Theory.specify_const(decl1: V, decl2: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Sign.declare_const_global(decl1, decl2, thy, mut vm)?
+    let t2 = t.a(0, vm)
+    let thy_ = t.a(1, vm)
+    let sf = enter2(t2, thy_, mut vm)
+    let t3 = Term.dest_Const(t2, mut vm)?
+    leave(
+        tup2(
+            t2,
+            Theory.add_deps_global(
+                S_empty,
+                Theory.const_dep(thy_, t3.a(0, vm), t3.a(1, vm), mut vm)?,
+                nil,
+                thy_,
+                mut vm
+            )?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub fn Theory.check_overloading_message(c: V, ctxt: V, T: V, sorts: bool, txt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(T, c, ctxt, txt, mut vm)
+    let t = con1(PolyML.PrettyString, S_Specification_of_constant, mut vm)
+    let t3 = keep(con1(Pretty.T, t, mut vm), sf + 4, mut vm)
+    let t2 = con1(PolyML.PrettyString, c, mut vm)
+    let t5 = keep(con1(Pretty.T, t2, mut vm), sf + 5, mut vm)
+    let t4 = con1(PolyML.PrettyString, S_203A3A, mut vm)
+    let t6 = list(
+        [
+            t3,
+            t5,
+            keep(con1(Pretty.T, t4, mut vm), sf + 6, mut vm),
+            keep(Pretty.brk_indent(num(1), num(0), mut vm)?, sf + 7, mut vm),
+            Pretty.quote_(
+                ap_1(
+                    Syntax.pretty_typ(
+                        ap_1(
+                            Config.map_ctxt(
+                                vm.g(Printer.show_sorts),
+                                closure1(Theory.check_overloading_K__c, vbool(sorts), mut vm),
+                                mut vm
+                            ),
+                            ctxt,
+                            mut vm
+                        )?,
+                        mut vm
+                    ),
+                    T,
+                    mut vm
+                )?,
+                mut vm
+            )?
+        ],
+        mut vm
+    )
+    let t8 = Pretty.blk(num(2), t6, mut vm)?
+    let t7 = con1(PolyML.PrettyString, txt, mut vm)
+    let t9 = list([t8, con1(Pretty.T, t7, mut vm)], mut vm)
+    let t10 = Pretty.markup_chunks(vm.g(Markup.empty), t9, mut vm)?
+    vm.sp = sf
+    Pretty.string_of(t10, mut vm)?
+}
+
+pub const Theory.check_overloading_K__c: u32 = 0x801020cc
+pub fn Theory.check_overloading_K_(sorts: bool, t: V, mut vm: VM) -> V {
+    vbool(sorts)
+}
+
+/// Proof_Context.Proof.context -> bool -> string * Basic_Term.typ -> unit
+pub fn Theory.check_overloading(ctxt: V, overloaded: bool, c: V, T: V, mut vm: VM) needs { Os } fails { Ex } {
+    let thy = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let sf = enter4(T, c, ctxt, thy, mut vm)
+    let h1 = vm.sp
+    let declT = keep(
+        try {
+            Consts.the_constraint(Sign.consts_of(thy, mut vm)?, c, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Term.TYPE) {
+                let msg = exn2.a(2, vm).a(0, vm)
+                Exn.error(msg, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 4,
+        mut vm
+    )
+    let T_ = keep(Same.commit(Logic.varifyT_global_same_f, T, mut vm)?, sf + 5, mut vm)
+    if Type.typ_instance(Sign.tsig_of(thy, mut vm)?, declT, T_, mut vm)? {
+        vm.sp = sf
+    } else if Type.raw_instance(declT, T_, mut vm)? {
+        let _ = Exn.error(
+            Theory.check_overloading_message(c, ctxt, T, true, S_imposes_additional_sort_constrai, mut vm)?,
+            mut vm
+        )?
+        vm.sp = sf
+    } else if overloaded {
+        vm.sp = sf
+    } else {
+        let _ = Exn.error(
+            Theory.check_overloading_message(c, ctxt, T, false, S_is_strictly_less_general_than_th, mut vm)?,
+            mut vm
+        )?
+        vm.sp = sf
+    }
+}
+
+pub const Theory.check_def_check_free_lhs_c: u32 = 0x801020c7
+pub const Theory.check_def_check_free_lhs_f: V = V { r: 14508 }
+pub fn Theory.check_def_check_free_lhs(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Theory.check_def_check_free_rhs_c: u32 = 0x801020c8
+pub const Theory.check_def_check_free_rhs_f: V = V { r: 14510 }
+pub fn Theory.check_def_check_free_rhs(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Theory.check_def_check_tfree_c: u32 = 0x801020c9
+pub const Theory.check_def_check_tfree_f: V = V { r: 14512 }
+pub fn Theory.check_def_check_tfree(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Theory.check_def_fn_c: u32 = 0x801020ca
+pub fn Theory.check_def_fn(thy: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Const {
+        let const_1 = x1.a(0, vm)
+        let const_2 = x1.a(1, vm)
+        let const_ = tup2(const_1, const_2, mut vm)
+        let sf = enter2(const_, thy, mut vm)
+        leave(
+            closure2(
+                Library.insert_c2,
+                Prim.eq_2_f,
+                Theory.const_dep(thy, const_.a(0, vm), const_.a(1, vm), mut vm)?,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        Library.I_f
+    }
+}
+
+pub const Theory.check_def_fn_2_c: u32 = 0x801020cb
+pub const Theory.check_def_fn_2_f: V = V { r: 14514 }
+pub fn Theory.check_def_fn_2(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.Type {
+        let t1 = x1.a(0, vm)
+        let t2 = x1.a(1, vm)
+        let t = tup2(t1, t2, mut vm)
+        let t3 = t.a(0, vm)
+        let t4 = t.a(1, vm)
+        closure2(Library.insert_c2, Prim.eq_2_f, tup2(tup2(Defs.Type, t3, mut vm), t4, mut vm), mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+pub const Theory.check_def_K__c: u32 = 0x801020c6
+pub fn Theory.check_def_K_(t: V, t2: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Theory.check_def_c5: u32 = 0x801020c5
+/// Proof.context * (Name_Space.T * Name_Space.T) -> Basic_Context.theory -> bool -> bool -> binding * Basic_Term.term -> Defs.T -> Defs.T
+pub fn Theory.check_def(context1: V, context2: V, thy: V, unchecked: bool, overloaded: bool, b: V, tm: V, defs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(b, context1, context2, defs, thy, tm, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let name = keep(ap_1(Sign.full_name(thy, mut vm)?, b, mut vm)?, sf + 6, mut vm)
+            let h1_2 = vm.sp
+            let t = try {
+                Primitive_Defs.dest_def(
+                    context1,
+                    Term.is_Const_f,
+                    Theory.check_def_check_tfree_f,
+                    Theory.check_def_check_free_lhs_f,
+                    Theory.check_def_check_free_rhs_f,
+                    tm,
+                    mut vm
+                )?
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Term.TERM) {
+                    let msg = exn2.a(2, vm).a(0, vm)
+                    Exn.error(msg, mut vm)?
+                } else {
+                    fail reraise(exn2)
+                }
+            } }
+            let t2 = t.a(0, vm)
+            let lhs = t2.a(0, vm)
+            let rhs = keep(t2.a(1, vm), sf + 7, mut vm)
+            let lhs_const = keep(Term.dest_Const(Term.head_of(lhs, mut vm), mut vm)?, sf + 8, mut vm)
+            let rhs_consts = keep(
+                ap_1(Term.fold_aterms(closure1(Theory.check_def_fn_c, thy, mut vm), rhs, mut vm)?, nil, mut vm)?,
+                sf + 9,
+                mut vm
+            )
+            let t3 = Term.fold_subtypes(Theory.check_def_fn_2_f, mut vm)
+            let rhs_types = ap_1(
+                Term.fold_term_types(closure1(Theory.check_def_K__c, t3, mut vm), rhs, mut vm)?,
+                nil,
+                mut vm
+            )?
+            let rhs_deps = keep(List.at(rhs_consts, rhs_types, mut vm), sf + 10, mut vm)
+            Theory.check_overloading(context1, overloaded, lhs_const.a(0, vm), lhs_const.a(1, vm), mut vm)?
+            let t4 = Theory.dependencies(
+                context1,
+                context2,
+                unchecked,
+                keep(some(name, mut vm), sf + 11, mut vm),
+                name,
+                Theory.const_dep(thy, lhs_const.a(0, vm), lhs_const.a(1, vm), mut vm)?,
+                rhs_deps,
+                mut vm
+            )?
+            ap_1(t4, defs, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn3 = closed(v)
+            if exn3.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg2 = keep(exn3.a(2, vm), sf + 6, mut vm)
+                let t5 = hat(
+                    hat(
+                        S_The_error_s_above_occurred_in_de,
+                        Pretty.unformatted_string_of(Binding.pretty(b, mut vm)?, mut vm)?,
+                        mut vm
+                    )?,
+                    S_3A,
+                    mut vm
+                )?
+                let t6 = con1(PolyML.PrettyString, t5, mut vm)
+                let t7 = list(
+                    [
+                        keep(con1(Pretty.T, t6, mut vm), sf + 7, mut vm),
+                        vm.g(Pretty.fbrk),
+                        Pretty.quote_(ap_1(Syntax.pretty_term(context1, mut vm), tm, mut vm)?, mut vm)?
+                    ],
+                    mut vm
+                )
+                Exn.cat_error(msg2, Pretty.string_of(Pretty.blk(num(2), t7, mut vm)?, mut vm)?, mut vm)?
+            } else {
+                fail reraise(exn3)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Theory.add_def_fn_c: u32 = 0x8050000e
+pub fn Theory.add_def_fn(t: V, t2: V, t3: V, t4: V, t5: V, t6: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(t, t2, t3, t4, t5, t6, mut vm)
+    leave(tup5(t2, t3, t4, ap_1(t, t5, mut vm)?, t6, mut vm), sf, mut vm)
+}
+
+/// Proof_Context.Proof.context * (Name_Space.T * Name_Space.T) -> bool -> bool -> Binding.binding * Basic_Term.term -> Basic_Context.theory -> Basic_Context.theory
+pub fn Theory.add_def(context1: V, context2: V, unchecked: bool, overloaded: bool, raw_axm1: V, raw_axm2: V, thy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(context1, context2, raw_axm1, raw_axm2, thy, mut vm)
+    let axm = keep(Theory.cert_axm(context1, raw_axm1, raw_axm2, mut vm)?, sf + 5, mut vm)
+    let t = closure7(
+        Theory.check_def_c5,
+        context1,
+        context2,
+        thy,
+        vbool(unchecked),
+        vbool(overloaded),
+        axm.a(0, vm),
+        axm.a(1, vm),
+        mut vm
+    )
+    let t2 = Theory.map_thy(closure1(Theory.add_def_fn_c, t, mut vm), thy, mut vm)?
+    let t3 = closure3(Theory.add_axiom_c2, context1, axm.a(0, vm), axm.a(1, vm), mut vm)
+    vm.sp = sf
+    ap_1(t3, t2, mut vm)?
+}
+
+pub const Theory.aT: u32 = 1701
+
+pub const Theory.bT: u32 = 1702
+
+pub const Theory.x: u32 = 1703
+
+pub const Theory.y: u32 = 1704
+
+pub const Theory.z: u32 = 1705
+
+pub const Theory.A: u32 = 1706
+
+pub const Theory.B: u32 = 1707
+
+pub const Theory.f: u32 = 1708
+
+pub const Theory.g: u32 = 1709
+
+pub const Theory.equality_axioms: u32 = 1710
+
+pub fn Init.theory_ML_917_part1(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Theory.pure, Single_Assignment.var(S_pure, mut vm))
+    vm.set_g(
+        Theory.Thy.empty,
+        Theory.make_thy(
+            vm.g(Position.none),
+            num(0),
+            Name_Space.empty_table(vm.g(Markup.axiomN), mut vm),
+            vm.g(Defs.empty),
+            tup2(nil, nil, mut vm),
+            mut vm
+        )
+    )
+    Theory_Data_.init<Theory.Thy_2>(mut vm)?
+    vm.set_g(Theory.aT, con2(Term.TFree, S_a_4, nil, mut vm))
+    vm.set_g(Theory.bT, con2(Term.TFree, S_b_4, nil, mut vm))
+    vm.set_g(Theory.x, con2(Term.Free, S_x_2, vm.g(Theory.aT), mut vm))
+    vm.set_g(Theory.y, con2(Term.Free, S_y_2, vm.g(Theory.aT), mut vm))
+    vm.set_g(Theory.z, con2(Term.Free, S_z, vm.g(Theory.aT), mut vm))
+    vm.set_g(Theory.A, con2(Term.Free, S_A_2, vm.g(Term.propT), mut vm))
+    vm.set_g(Theory.B, con2(Term.Free, S_B_2, vm.g(Term.propT), mut vm))
+    vm.set_g(Theory.f, con2(Term.Free, S_f_4, Term.minus_minus_gt(vm.g(Theory.aT), vm.g(Theory.bT), mut vm), mut vm))
+    vm.set_g(Theory.g, con2(Term.Free, S_g_2, Term.minus_minus_gt(vm.g(Theory.aT), vm.g(Theory.bT), mut vm), mut vm))
+}
+
+pub fn Init.theory_ML_917_part2(mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter0(mut vm)
+    vm.set_g(
+        Theory.equality_axioms,
+        list(
+            [
+                keep(
+                    tup2(
+                        keep(
+                            Binding.make(S_reflexive, Position.line_file_only(num(380), S_theory_ML, mut vm), mut vm),
+                            sf + 0,
+                            mut vm
+                        ),
+                        Logic.mk_equals(vm.g(Theory.x), vm.g(Theory.x), mut vm)?,
+                        mut vm
+                    ),
+                    sf + 0,
+                    mut vm
+                ),
+                keep(
+                    tup2(
+                        keep(
+                            Binding.make(S_symmetric, Position.line_file_only(num(381), S_theory_ML, mut vm), mut vm),
+                            sf + 1,
+                            mut vm
+                        ),
+                        Logic.mk_implies(
+                            keep(Logic.mk_equals(vm.g(Theory.x), vm.g(Theory.y), mut vm)?, sf + 2, mut vm),
+                            Logic.mk_equals(vm.g(Theory.y), vm.g(Theory.x), mut vm)?,
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    sf + 1,
+                    mut vm
+                ),
+                keep(
+                    tup2(
+                        keep(
+                            Binding.make(S_transitive, Position.line_file_only(num(383), S_theory_ML, mut vm), mut vm),
+                            sf + 2,
+                            mut vm
+                        ),
+                        Logic.list_implies(
+                            keep(
+                                list(
+                                    [
+                                        keep(Logic.mk_equals(vm.g(Theory.x), vm.g(Theory.y), mut vm)?, sf + 3, mut vm),
+                                        Logic.mk_equals(vm.g(Theory.y), vm.g(Theory.z), mut vm)?
+                                    ],
+                                    mut vm
+                                ),
+                                sf + 3,
+                                mut vm
+                            ),
+                            Logic.mk_equals(vm.g(Theory.x), vm.g(Theory.z), mut vm)?,
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    sf + 2,
+                    mut vm
+                ),
+                keep(
+                    tup2(
+                        keep(
+                            Binding.make(S_equal_intr, Position.line_file_only(num(385), S_theory_ML, mut vm), mut vm),
+                            sf + 3,
+                            mut vm
+                        ),
+                        Logic.list_implies(
+                            keep(
+                                list(
+                                    [
+                                        Logic.mk_implies(vm.g(Theory.A), vm.g(Theory.B), mut vm),
+                                        Logic.mk_implies(vm.g(Theory.B), vm.g(Theory.A), mut vm)
+                                    ],
+                                    mut vm
+                                ),
+                                sf + 4,
+                                mut vm
+                            ),
+                            Logic.mk_equals(vm.g(Theory.A), vm.g(Theory.B), mut vm)?,
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    sf + 3,
+                    mut vm
+                ),
+                keep(
+                    tup2(
+                        keep(
+                            Binding.make(S_equal_elim, Position.line_file_only(num(387), S_theory_ML, mut vm), mut vm),
+                            sf + 4,
+                            mut vm
+                        ),
+                        Logic.list_implies(
+                            list([Logic.mk_equals(vm.g(Theory.A), vm.g(Theory.B), mut vm)?, vm.g(Theory.A)], mut vm),
+                            vm.g(Theory.B),
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    sf + 4,
+                    mut vm
+                ),
+                keep(
+                    tup2(
+                        keep(
+                            Binding.make(
+                                S_abstract_rule,
+                                Position.line_file_only(num(388), S_theory_ML, mut vm),
+                                mut vm
+                            ),
+                            sf + 5,
+                            mut vm
+                        ),
+                        Logic.mk_implies(
+                            keep(
+                                Logic.all_(
+                                    vm.g(Theory.x),
+                                    Logic.mk_equals(
+                                        con2(Term.dollar, vm.g(Theory.f), vm.g(Theory.x), mut vm),
+                                        con2(Term.dollar, vm.g(Theory.g), vm.g(Theory.x), mut vm),
+                                        mut vm
+                                    )?,
+                                    mut vm
+                                )?,
+                                sf + 6,
+                                mut vm
+                            ),
+                            Logic.mk_equals(
+                                keep(
+                                    Term.lambda(
+                                        vm.g(Theory.x),
+                                        con2(Term.dollar, vm.g(Theory.f), vm.g(Theory.x), mut vm),
+                                        mut vm
+                                    )?,
+                                    sf + 7,
+                                    mut vm
+                                ),
+                                Term.lambda(
+                                    vm.g(Theory.x),
+                                    con2(Term.dollar, vm.g(Theory.g), vm.g(Theory.x), mut vm),
+                                    mut vm
+                                )?,
+                                mut vm
+                            )?,
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    sf + 5,
+                    mut vm
+                ),
+                tup2(
+                    keep(
+                        Binding.make(S_combination, Position.line_file_only(num(392), S_theory_ML, mut vm), mut vm),
+                        sf + 6,
+                        mut vm
+                    ),
+                    Logic.list_implies(
+                        keep(
+                            list(
+                                [
+                                    keep(Logic.mk_equals(vm.g(Theory.f), vm.g(Theory.g), mut vm)?, sf + 7, mut vm),
+                                    Logic.mk_equals(vm.g(Theory.x), vm.g(Theory.y), mut vm)?
+                                ],
+                                mut vm
+                            ),
+                            sf + 7,
+                            mut vm
+                        ),
+                        Logic.mk_equals(
+                            con2(Term.dollar, vm.g(Theory.f), vm.g(Theory.x), mut vm),
+                            con2(Term.dollar, vm.g(Theory.g), vm.g(Theory.y), mut vm),
+                            mut vm
+                        )?,
+                        mut vm
+                    ),
+                    mut vm
+                )
+            ],
+            mut vm
+        )
+    )
+    vm.sp = sf
+}
+
+pub fn Init.theory_ML_917(mut vm: VM) needs { Os } fails { Ex } {
+    Init.theory_ML_917_part1(mut vm)?
+    Init.theory_ML_917_part2(mut vm)?
+}
+

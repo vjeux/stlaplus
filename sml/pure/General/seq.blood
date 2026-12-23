@@ -1,0 +1,644 @@
+// Title:      Pure/General/seq.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//     Author:     Markus Wenzel, TU Munich
+//
+// Unbounded sequences implemented by closures.  RECOMPUTES if sequence
+// is re-inspected.  Memoing, using polymorphic refs, was found to be
+// slower!  (More GCs)
+namespace isabelle
+
+// signature SEQ =
+// sig
+//   type 'a seq
+//   val make: (unit -> ('a * 'a seq) option) -> 'a seq
+//   val pull: 'a seq -> ('a * 'a seq) option
+//   val empty: 'a seq
+//   val cons: 'a -> 'a seq -> 'a seq
+//   val single: 'a -> 'a seq
+//   val try: ('a -> 'b) -> 'a -> 'b seq
+//   val hd: 'a seq -> 'a
+//   val tl: 'a seq -> 'a seq
+//   val chop: int -> 'a seq -> 'a list * 'a seq
+//   val take: int -> 'a seq -> 'a seq
+//   val list_of: 'a seq -> 'a list
+//   val of_list: 'a list -> 'a seq
+//   val append: 'a seq -> 'a seq -> 'a seq
+//   val mapp: ('a -> 'b) -> 'a seq -> 'b seq -> 'b seq
+//   val interleave: 'a seq * 'a seq -> 'a seq
+//   val filter: ('a -> bool) -> 'a seq -> 'a seq
+//   val flat: 'a seq seq -> 'a seq
+//   val map: ('a -> 'b) -> 'a seq -> 'b seq
+//   val maps: ('a -> 'b seq) -> 'a seq -> 'b seq
+//   val map_filter: ('a -> 'b option) -> 'a seq -> 'b seq
+//   val lift: ('a -> 'b -> 'c) -> 'a seq -> 'b -> 'c seq
+//   val lifts: ('a -> 'b -> 'c seq) -> 'a seq -> 'b -> 'c seq
+//   val singleton: ('a list -> 'b list seq) -> 'a -> 'b seq
+//   val print: (int -> 'a -> unit) -> int -> 'a seq -> unit
+//   val it_right : ('a * 'b seq -> 'b seq) -> 'a seq * 'b seq -> 'b seq
+//   datatype 'a result = Result of 'a | Error of unit -> string
+//   val make_results: 'a seq -> 'a result seq
+//   val filter_results: 'a result seq -> 'a seq
+//   val maps_results: ('a -> 'b result seq) -> 'a result seq -> 'b result seq
+//   val maps_result: ('a -> 'b seq) -> 'a result seq -> 'b result seq
+//   val map_result: ('a -> 'b) -> 'a result seq -> 'b result seq
+//   val first_result: string -> 'a result seq -> 'a * 'a seq
+//   val the_result: string -> 'a result seq -> 'a
+//   val succeed: 'a -> 'a seq
+//   val fail: 'a -> 'b seq
+//   val THEN: ('a -> 'b seq) * ('b -> 'c seq) -> 'a -> 'c seq
+//   val ORELSE: ('a -> 'b seq) * ('a -> 'b seq) -> 'a -> 'b seq
+//   val APPEND: ('a -> 'b seq) * ('a -> 'b seq) -> 'a -> 'b seq
+//   val EVERY: ('a -> 'a seq) list -> 'a -> 'a seq
+//   val FIRST: ('a -> 'b seq) list -> 'a -> 'b seq
+//   val TRY: ('a -> 'a seq) -> 'a -> 'a seq
+//   val REPEAT: ('a -> 'a seq) -> 'a -> 'a seq
+//   val REPEAT1: ('a -> 'a seq) -> 'a -> 'a seq
+//   val INTERVAL: (int -> 'a -> 'a seq) -> int -> int -> 'a -> 'a seq
+//   val DETERM: ('a -> 'b seq) -> 'a -> 'b seq
+// end;
+
+// * lazy sequences *
+// datatype 'a seq = Seq of unit -> ('a * 'a seq) option;
+pub const Seq.Seq: u32 = 0
+
+// the abstraction for making a sequence
+// return next sequence element as NONE or SOME (x, xq)
+/// 'a seq -> ('a * 'a seq) option
+pub fn Seq.pull(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let f = x1.a(0, vm)
+    ap_0(f, mut vm)?
+}
+
+pub const Init.seq_ML_fn_c: u32 = 0x800000c5
+pub const Init.seq_ML_fn_f: V = V { r: 9776 }
+pub fn Init.seq_ML_fn(mut vm: VM) -> V {
+    NONE
+}
+
+pub const Seq.empty: u32 = 1380
+
+// the empty sequence
+// prefix an element to the sequence -- use cons (x, xq) only if
+// evaluation of xq need not be delayed, otherwise use
+// make (fn () => SOME (x, xq))
+pub const Seq.cons__fn_c: u32 = 0x80000162
+pub fn Seq.cons__fn(x: V, xq: V, mut vm: VM) -> V {
+    let t = tup2(x, xq, mut vm)
+    some(t, mut vm)
+}
+
+pub const Seq.cons__c: u32 = 0x80a0027e
+pub const Seq.cons__f: V = V { r: 12922 }
+pub const Seq.cons__c1: u32 = 0x80101af1
+/// 'a -> 'a seq -> 'a seq
+pub fn Seq.cons_(x: V, xq: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.cons__fn_c, x, xq, mut vm), mut vm)
+}
+
+pub const Seq.single_c: u32 = 0x80101af9
+pub const Seq.single_f: V = V { r: 12930 }
+/// 'a -> 'a seq
+pub fn Seq.single(x: V, mut vm: VM) -> V {
+    Seq.cons_(x, vm.g(Seq.empty), mut vm)
+}
+
+// head and tail -- beware of calling the sequence function twice!!
+pub const Seq.hd_c: u32 = 0x80101af5
+pub const Seq.hd_f: V = V { r: 12928 }
+/// 'a seq -> 'a
+pub fn Seq.hd(xq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Basics.the(Seq.pull(xq, mut vm)?, mut vm)?
+    r.a(0, vm)
+}
+
+// partial function as procedure
+pub const Seq.try__c1: u32 = 0x80101afd
+/// ('a -> 'b) -> 'a -> 'b seq
+pub fn Seq.try_(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.try_(f, x, mut vm)?
+    if t.ptr() {
+        let y = t.a(0, vm)
+        Seq.cons_(y, vm.g(Seq.empty), mut vm)
+    } else {
+        vm.g(Seq.empty)
+    }
+}
+
+// the list of the first n elements, paired with rest of sequence;
+// if length of list is less than n, then sequence had less than n elements
+/// int -> 'a seq -> 'a list * 'a seq
+pub fn Seq.chop(n: V, xq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Int.le(n, num(0), vm) {
+        tup2(nil, xq, mut vm)
+    } else {
+        let sf = enter2(n, xq, mut vm)
+        let t = Seq.pull(xq, mut vm)?
+        if t == NONE {
+            leave(tup2(nil, xq, mut vm), sf, mut vm)
+        } else {
+            let x = keep(t.a(0, vm).a(0, vm), sf + 2, mut vm)
+            let xq_ = t.a(0, vm).a(1, vm)
+            let t2 = Seq.chop(Int.sub(n, num(1), mut vm), xq_, mut vm)?
+            let t3 = t2.a(0, vm)
+            let t4 = t2.a(1, vm)
+            leave(tup2(cons(x, t3, mut vm), t4, mut vm), sf, mut vm)
+        }
+    }
+}
+
+// truncate the sequence after n elements
+pub const Seq.take_fn_c: u32 = 0x8000016a
+pub fn Seq.take_fn(n: V, xq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(Seq.take_c1, Int.sub(n, num(1), mut vm), mut vm)
+    let sf = enter2(t, xq, mut vm)
+    let t2 = keep(closure1(Seq.take_apsnd_c, t, mut vm), sf + 2, mut vm)
+    let t3 = Seq.pull(xq, mut vm)?
+    vm.sp = sf
+    Option.map(t2, t3, mut vm)?
+}
+
+pub const Seq.take_apsnd_c: u32 = 0x80200562
+pub fn Seq.take_apsnd(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(t2, ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Seq.take_c1: u32 = 0x80101afb
+/// int -> 'a seq -> 'a seq
+pub fn Seq.take(n: V, xq: V, mut vm: VM) -> V {
+    if Int.le(n, num(0), vm) { vm.g(Seq.empty) } else { con1(Seq.Seq, closure2(Seq.take_fn_c, n, xq, mut vm), mut vm) }
+}
+
+// conversion from sequence to list
+/// 'a seq -> 'a list
+pub fn Seq.list_of(xq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Seq.pull(xq, mut vm)?
+    if t == NONE {
+        nil
+    } else {
+        let x = t.a(0, vm).a(0, vm)
+        let xq_ = t.a(0, vm).a(1, vm)
+        let sf = enter2(x, xq_, mut vm)
+        let t2 = Seq.list_of(xq_, mut vm)?
+        leave(cons(x, t2, mut vm), sf, mut vm)
+    }
+}
+
+// conversion from list to sequence
+// sequence append: put the elements of xq in front of those of yq
+pub fn Seq.append_copy_(yq: V, s: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.append_fn_c, s, yq, mut vm), mut vm)
+}
+
+pub const Seq.append_fn_c: u32 = 0x80000161
+pub fn Seq.append_fn(s: V, yq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(s, yq, mut vm)
+    let t = Seq.pull(s, mut vm)?
+    if t == NONE {
+        vm.sp = sf
+        Seq.pull(yq, mut vm)?
+    } else {
+        let x = t.a(0, vm).a(0, vm)
+        let s_ = t.a(0, vm).a(1, vm)
+        let t2 = tup2(x, Seq.append_copy_(yq, s_, mut vm), mut vm)
+        leave(some(t2, mut vm), sf, mut vm)
+    }
+}
+
+/// 'a seq -> 'a seq -> 'a seq
+pub fn Seq.append(xq: V, yq: V, mut vm: VM) -> V {
+    Seq.append_copy_(yq, xq, mut vm)
+}
+
+// map over a sequence xq, append the sequence yq
+pub fn Seq.mapp_copy_(yq: V, f: V, s: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure3(Seq.mapp_fn_c, s, yq, f, mut vm), mut vm)
+}
+
+pub const Seq.mapp_fn_c: u32 = 0x80000167
+pub fn Seq.mapp_fn(s: V, yq: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, s, yq, mut vm)
+    let t = Seq.pull(s, mut vm)?
+    if t == NONE {
+        vm.sp = sf
+        Seq.pull(yq, mut vm)?
+    } else {
+        let x = t.a(0, vm).a(0, vm)
+        let s_ = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+        let t2 = tup2(ap_1(f, x, mut vm)?, Seq.mapp_copy_(yq, f, s_, mut vm), mut vm)
+        leave(some(t2, mut vm), sf, mut vm)
+    }
+}
+
+/// ('a -> 'b) -> 'a seq -> 'b seq -> 'b seq
+pub fn Seq.mapp(f: V, xq: V, yq: V, mut vm: VM) -> V {
+    Seq.mapp_copy_(yq, f, xq, mut vm)
+}
+
+// interleave elements of xq with those of yq -- fairer than append
+// filter sequence by predicate
+pub fn Seq.filter_copy_(pred: V, s: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.filter_fn_c, s, pred, mut vm), mut vm)
+}
+
+pub const Seq.filter_fn_c: u32 = 0x80000163
+pub fn Seq.filter_fn(s: V, pred: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(pred, s, mut vm)
+    let t = Seq.pull(s, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let x = keep(t.a(0, vm).a(0, vm), sf + 2, mut vm)
+        let s_ = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+        if ap_1(pred, x, mut vm)?.b() {
+            let t2 = tup2(x, Seq.filter_copy_(pred, s_, mut vm), mut vm)
+            leave(some(t2, mut vm), sf, mut vm)
+        } else {
+            let t3 = Seq.filter_copy_(pred, s_, mut vm)
+            vm.sp = sf
+            Seq.pull(t3, mut vm)?
+        }
+    }
+}
+
+pub const Seq.filter_c1: u32 = 0x80101af3
+/// ('a -> bool) -> 'a seq -> 'a seq
+pub fn Seq.filter(pred: V, xq: V, mut vm: VM) -> V {
+    Seq.filter_copy_(pred, xq, mut vm)
+}
+
+// flatten a sequence of sequences to a single sequence
+pub const Seq.flat_fn_c: u32 = 0x80000164
+pub fn Seq.flat_fn(xqq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Seq.pull(xqq, mut vm)?
+    if t == NONE {
+        NONE
+    } else {
+        let xq = t.a(0, vm).a(0, vm)
+        let xqq_ = t.a(0, vm).a(1, vm)
+        Seq.pull(Seq.append(xq, Seq.flat(xqq_, mut vm), mut vm), mut vm)?
+    }
+}
+
+/// 'a seq seq -> 'a seq
+pub fn Seq.flat(xqq: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure1(Seq.flat_fn_c, xqq, mut vm), mut vm)
+}
+
+// map the function f over the sequence, making a new sequence
+pub const Seq.map_fn_c: u32 = 0x80000166
+pub fn Seq.map_fn(xq: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(f, xq, mut vm)
+    let t = Seq.pull(xq, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let x = t.a(0, vm).a(0, vm)
+        let xq_ = keep(t.a(0, vm).a(1, vm), sf + 2, mut vm)
+        let t2 = tup2(ap_1(f, x, mut vm)?, Seq.map(f, xq_, mut vm), mut vm)
+        leave(some(t2, mut vm), sf, mut vm)
+    }
+}
+
+pub const Seq.map_c1: u32 = 0x80101af6
+/// ('a -> 'b) -> 'a seq -> 'b seq
+pub fn Seq.map(f: V, xq: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.map_fn_c, xq, f, mut vm), mut vm)
+}
+
+pub const Seq.maps_fn_c: u32 = 0x80000168
+pub fn Seq.maps_fn(xq: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(f, xq, mut vm)
+    let t = Seq.pull(xq, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let x = t.a(0, vm).a(0, vm)
+        let xq_ = keep(t.a(0, vm).a(1, vm), sf + 2, mut vm)
+        let t2 = Seq.append(ap_1(f, x, mut vm)?, Seq.maps(f, xq_, mut vm), mut vm)
+        vm.sp = sf
+        Seq.pull(t2, mut vm)?
+    }
+}
+
+pub const Seq.maps_c1: u32 = 0x80101af7
+/// ('a -> 'b seq) -> 'a seq -> 'b seq
+pub fn Seq.maps(f: V, xq: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.maps_fn_c, xq, f, mut vm), mut vm)
+}
+
+// print a sequence, up to "count" elements
+// accumulating a function over a sequence; this is lazy
+pub fn Seq.it_right_its(yq: V, f: V, s: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure3(Seq.it_right_fn_c, s, yq, f, mut vm), mut vm)
+}
+
+pub const Seq.it_right_fn_c: u32 = 0x80000165
+pub fn Seq.it_right_fn(s: V, yq: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, s, yq, mut vm)
+    let t = Seq.pull(s, mut vm)?
+    if t == NONE {
+        vm.sp = sf
+        Seq.pull(yq, mut vm)?
+    } else {
+        let a = t.a(0, vm).a(0, vm)
+        let s_ = t.a(0, vm).a(1, vm)
+        let t2 = ap_2(f, a, Seq.it_right_its(yq, f, s_, mut vm), mut vm)?
+        vm.sp = sf
+        Seq.pull(t2, mut vm)?
+    }
+}
+
+/// ('a * 'b seq -> 'b seq) -> 'a seq * 'b seq -> 'b seq
+pub fn Seq.it_right(f: V, xq: V, yq: V, mut vm: VM) -> V {
+    Seq.it_right_its(yq, f, xq, mut vm)
+}
+
+// embedded errors
+// datatype 'a result = Result of 'a | Error of unit -> string;
+pub const Seq.Error: u32 = 0
+pub const Seq.Result: u32 = 1
+
+/// 'a seq -> 'a result seq
+pub fn Seq.make_results(xq: V, mut vm: VM) -> V {
+    Seq.map(Seq.Result_con_f, xq, mut vm)
+}
+
+pub const Seq.filter_results_fn_c: u32 = 0x80101af4
+pub const Seq.filter_results_fn_f: V = V { r: 12926 }
+pub fn Seq.filter_results_fn(t: V, mut vm: VM) -> V {
+    let t2 = if t.tag(vm) == Seq.Result {
+        let x = t.a(0, vm)
+        some(x, mut vm)
+    } else {
+        NONE
+    }
+    if t2 == NONE {
+        vm.g(Seq.empty)
+    } else {
+        let t3 = t2.a(0, vm)
+        Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+    }
+}
+
+/// 'a result seq -> 'a seq
+pub fn Seq.filter_results(xq: V, mut vm: VM) -> V {
+    Seq.maps(Seq.filter_results_fn_f, xq, mut vm)
+}
+
+pub const Seq.maps_results_fn_c: u32 = 0x80000169
+pub fn Seq.maps_results_fn(xq: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(f, xq, mut vm)
+    let t = Seq.pull(xq, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else if t.ptr() && (t.a(0, vm).a(0, vm).tag(vm) == Seq.Result) {
+        let x = t.a(0, vm).a(0, vm).a(0, vm)
+        let xq_ = keep(t.a(0, vm).a(1, vm), sf + 2, mut vm)
+        let t2 = Seq.append(ap_1(f, x, mut vm)?, Seq.maps_results(f, xq_, mut vm), mut vm)
+        vm.sp = sf
+        Seq.pull(t2, mut vm)?
+    } else {
+        let msg = t.a(0, vm).a(0, vm).a(0, vm)
+        let xq_2 = t.a(0, vm).a(1, vm)
+        let t3 = tup2(con1(Seq.Error, msg, mut vm), Seq.maps_results(f, xq_2, mut vm), mut vm)
+        leave(some(t3, mut vm), sf, mut vm)
+    }
+}
+
+pub const Seq.maps_results_c1: u32 = 0x80101af8
+/// ('a -> 'b result seq) -> 'a result seq -> 'b result seq
+pub fn Seq.maps_results(f: V, xq: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.maps_results_fn_c, xq, f, mut vm), mut vm)
+}
+
+// first result or first error within sequence
+pub fn Seq.first_result_result(default_msg: V, opt_msg: V, xq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let opt_msg = opt_msg
+    let xq = xq
+    loop {
+        let sf = enter3(default_msg, opt_msg, xq, mut vm)
+        let t = Seq.pull(xq, mut vm)?
+        if t.ptr() && (t.a(0, vm).a(0, vm).tag(vm) == Seq.Result) {
+            let x = t.a(0, vm).a(0, vm).a(0, vm)
+            let xq_ = t.a(0, vm).a(1, vm)
+            return leave(tup2(x, Seq.filter_results(xq_, mut vm), mut vm), sf, mut vm)
+        } else if opt_msg.ptr() && t.ptr() && (t.a(0, vm).a(0, vm).tag(vm) == Seq.Error) {
+            let xq_2 = t.a(0, vm).a(1, vm)
+            xq = xq_2
+            vm.sp = sf
+            continue
+        } else if (opt_msg == NONE) && t.ptr() && (t.a(0, vm).a(0, vm).tag(vm) == Seq.Error) {
+            let msg = t.a(0, vm).a(0, vm).a(0, vm)
+            let xq_3 = t.a(0, vm).a(1, vm)
+            opt_msg = some(msg, mut vm)
+            xq = xq_3
+            vm.sp = sf
+            continue
+        } else if opt_msg.ptr() && (t == NONE) {
+            let msg2 = opt_msg.a(0, vm)
+            let t2 = ap_0(msg2, mut vm)?
+            vm.sp = sf
+            return Exn.error(t2, mut vm)?
+        } else {
+            let t3 = if str_eq(default_msg, S_empty, vm) { S_Empty_result_sequence } else { default_msg }
+            vm.sp = sf
+            return Exn.error(t3, mut vm)?
+        }
+    }
+}
+
+/// string -> 'a result seq -> 'a * 'a seq
+pub fn Seq.first_result(default_msg: V, seq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Seq.first_result_result(default_msg, NONE, seq, mut vm)?
+}
+
+pub const Seq.the_result_c1: u32 = 0x80101afc
+/// string -> 'a result seq -> 'a
+pub fn Seq.the_result(default_msg: V, seq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Seq.first_result(default_msg, seq, mut vm)?
+    r.a(0, vm)
+}
+
+// * sequence functions *
+// cf. Pure/tactical.ML
+pub const Seq.succeed_c: u32 = 0x80101afa
+pub const Seq.succeed_f: V = V { r: 12932 }
+/// 'a -> 'a seq
+pub fn Seq.succeed(x: V, mut vm: VM) -> V {
+    Seq.cons_(x, vm.g(Seq.empty), mut vm)
+}
+
+pub const Seq.fail__c: u32 = 0x80101af2
+pub const Seq.fail__f: V = V { r: 12924 }
+/// 'a -> 'b seq
+pub fn Seq.fail_(x1: V, mut vm: VM) -> V {
+    vm.g(Seq.empty)
+}
+
+pub const Seq.EVERY_curry_c: u32 = 0x8190009a
+pub const Seq.EVERY_curry_f: V = V { r: 12910 }
+pub const Seq.EVERY_curry_c1: u32 = 0x80a0027b
+pub const Seq.EVERY_curry_c2: u32 = 0x80101ae8
+pub fn Seq.EVERY_curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t2, t4, mut vm)
+}
+
+pub const Seq.EVERY_c: u32 = 0x80101ae7
+pub const Seq.EVERY_f: V = V { r: 12908 }
+/// ('a -> 'a seq) list -> 'a -> 'a seq
+pub fn Seq.EVERY(fs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold_rev(Seq.EVERY_curry_f, fs, Seq.succeed_f, mut vm)?
+}
+
+pub const Seq.FIRST_curry_c: u32 = 0x8190009b
+pub const Seq.FIRST_curry_f: V = V { r: 12914 }
+pub const Seq.FIRST_curry_c1: u32 = 0x80a0027c
+pub const Seq.FIRST_curry_c2: u32 = 0x80101aea
+pub fn Seq.FIRST_curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Seq.FIRST_fn_c, t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Seq.FIRST_fn_c: u32 = 0x8000015d
+pub fn Seq.FIRST_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Seq.FIRST_c: u32 = 0x80101ae9
+pub const Seq.FIRST_f: V = V { r: 12912 }
+/// ('a -> 'b seq) list -> 'a -> 'b seq
+pub fn Seq.FIRST(fs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold_rev(Seq.FIRST_curry_f, fs, Seq.fail__f, mut vm)?
+}
+
+pub const Seq.TRY_fn_c: u32 = 0x80000160
+pub fn Seq.TRY_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Seq.TRY_c: u32 = 0x80a0027d
+pub const Seq.TRY_f: V = V { r: 12920 }
+pub const Seq.TRY_c1: u32 = 0x80101af0
+/// ('a -> 'a seq) -> 'a -> 'a seq
+pub fn Seq.TRY(f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(f, t, mut vm)
+    let t2 = Seq.pull(ap_1(f, t, mut vm)?, mut vm)?
+    if t2 == NONE {
+        let t3 = vm.g(Seq.empty)
+        vm.sp = sf
+        Seq.cons_(t, t3, mut vm)
+    } else {
+        leave(con1(Seq.Seq, closure1(Seq.TRY_fn_c, t2, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub fn Seq.REPEAT_rep(f: V, qs: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let qs = qs
+    let x = x
+    loop {
+        let sf = enter3(f, qs, x, mut vm)
+        let t = Seq.pull(ap_1(f, x, mut vm)?, mut vm)?
+        if t == NONE {
+            let t2 = tup2(x, con1(Seq.Seq, closure2(Seq.REPEAT_fn_c, f, qs, mut vm), mut vm), mut vm)
+            return leave(some(t2, mut vm), sf, mut vm)
+        } else {
+            let x_ = t.a(0, vm).a(0, vm)
+            let q = t.a(0, vm).a(1, vm)
+            qs = cons(q, qs, mut vm)
+            x = x_
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub fn Seq.REPEAT_repq(f: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return NONE
+        } else {
+            let q = x1.a(0, vm)
+            let qs = x1.a(1, vm)
+            let sf = enter3(f, q, qs, mut vm)
+            let t = Seq.pull(q, mut vm)?
+            if t == NONE {
+                x1 = qs
+                vm.sp = sf
+                continue
+            } else {
+                let x = t.a(0, vm).a(0, vm)
+                let q2 = t.a(0, vm).a(1, vm)
+                let t2 = cons(q2, qs, mut vm)
+                vm.sp = sf
+                return Seq.REPEAT_rep(f, t2, x, mut vm)?
+            }
+        }
+    }
+}
+
+pub const Seq.REPEAT_fn_c: u32 = 0x8000015e
+pub fn Seq.REPEAT_fn(f: V, qs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Seq.REPEAT_repq(f, qs, mut vm)?
+}
+
+pub const Seq.REPEAT_fn_2_c: u32 = 0x80101aee
+pub fn Seq.REPEAT_fn_2(f: V, x: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure2(Seq.REPEAT_fn_3_c, f, x, mut vm), mut vm)
+}
+
+pub const Seq.REPEAT_fn_3_c: u32 = 0x8000015f
+pub fn Seq.REPEAT_fn_3(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Seq.REPEAT_rep(f, nil, x, mut vm)?
+}
+
+/// ('a -> 'a seq) -> 'a -> 'a seq
+pub fn Seq.REPEAT(f: V, mut vm: VM) -> V {
+    closure1(Seq.REPEAT_fn_2_c, f, mut vm)
+}
+
+pub const Seq.REPEAT1_THEN_c: u32 = 0x80101aed
+pub fn Seq.REPEAT1_THEN(t: V, f: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, t, t2, mut vm)
+    let t3 = ap_1(f, t2, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t3, mut vm)
+}
+
+pub const Seq.REPEAT1_c: u32 = 0x80101aec
+pub const Seq.REPEAT1_f: V = V { r: 12916 }
+/// ('a -> 'a seq) -> 'a -> 'a seq
+pub fn Seq.REPEAT1(f: V, mut vm: VM) -> V {
+    let t = Seq.REPEAT(f, mut vm)
+    closure2(Seq.REPEAT1_THEN_c, t, f, mut vm)
+}
+
+pub const Seq.INTERVAL_c3: u32 = 0x80101aeb
+/// (int -> 'a -> 'a seq) -> int -> int -> 'a -> 'a seq
+pub fn Seq.INTERVAL(f: V, i: V, j: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Int.gt(i, j, vm) {
+        Seq.cons_(x, vm.g(Seq.empty), mut vm)
+    } else {
+        let sf = enter4(f, i, j, x, mut vm)
+        let t = ap_1(f, j, mut vm)?
+        let t2 = keep(closure3(Seq.INTERVAL_c3, f, i, Int.sub(j, num(1), mut vm), mut vm), sf + 4, mut vm)
+        let t3 = ap_1(t, x, mut vm)?
+        vm.sp = sf
+        Seq.maps(t2, t3, mut vm)
+    }
+}
+
+pub fn Init.seq_ML_688(mut vm: VM) {
+    vm.set_g(Seq.empty, con1(Seq.Seq, Init.seq_ML_fn_f, mut vm))
+}
+

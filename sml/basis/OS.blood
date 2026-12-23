@@ -1,0 +1,1276 @@
+// Title:      Standard Basis Library: OS Structures and Signatures
+// Author:     David Matthews
+// Copyright   David Matthews 2000, 2005, 2015-16, 2019-20, 2022
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// signature OS_FILE_SYS =
+//   sig
+//     type dirstream
+//     val openDir : string -> dirstream
+//     val readDir : dirstream -> string option
+//     val rewindDir : dirstream -> unit
+//     val closeDir : dirstream -> unit
+//     val chDir : string -> unit
+//     val getDir : unit -> string
+//     val mkDir : string -> unit
+//     val rmDir : string -> unit
+//     val isDir : string -> bool
+//     val isLink : string -> bool
+//     val readLink : string -> string
+//     val fullPath : string -> string
+//     val realPath : string -> string
+//     val modTime : string -> Time.time
+//     val fileSize : string -> Position.int
+//
+//     val setTime : (string * Time.time Option.option) -> unit
+//     val remove : string -> unit
+//     val rename : {old : string, new : string} -> unit
+//
+//     datatype access_mode
+//       = A_READ
+//       | A_WRITE
+//       | A_EXEC
+//
+//     val access : (string * access_mode list) -> bool
+//
+//     val tmpName : unit -> string
+//
+//     eqtype  file_id
+//     val fileId : string -> file_id
+//     val hash : file_id -> word
+//     val compare : (file_id * file_id) -> General.order
+//   end (* OS_FILE_SYS *);
+
+// signature OS_PATH =
+// sig
+//     exception Path
+//     exception InvalidArc
+//     val parentArc : string
+//     val currentArc : string
+//
+//     val fromString : string -> { isAbs : bool, vol : string, arcs : string list }
+//     val toString : { isAbs : bool, vol : string, arcs : string list } -> string
+//
+//     val validVolume : {isAbs : bool, vol : string} -> bool
+//     val getVolume : string -> string
+//     val getParent : string -> string
+//     val splitDirFile : string -> {dir : string, file : string}
+//     val joinDirFile : {dir : string, file : string} -> string
+//     val dir  : string -> string
+//     val file : string -> string
+//     val splitBaseExt : string -> {base : string, ext : string option }
+//     val joinBaseExt : {base : string, ext : string option} -> string
+//     val base : string -> string
+//     val ext  : string -> string option
+//     val mkCanonical : string -> string
+//     val isCanonical : string -> bool
+//     val mkAbsolute : {path : string, relativeTo : string} -> string
+//     val mkRelative : {path : string, relativeTo : string} -> string
+//     val isAbsolute : string -> bool
+//     val isRelative : string -> bool
+//     val isRoot : string -> bool
+//     val concat : string * string -> string
+//     val toUnixPath : string -> string
+//     val fromUnixPath : string -> string
+// end (* OS_PATH *);
+
+// signature OS_PROCESS =
+//   sig
+//      type status
+//      val success : status
+//      val failure : status
+//      val isSuccess : status -> bool
+//      val system : string -> status
+//      val atExit : (unit -> unit) -> unit
+//      val exit : status -> 'a
+//      val terminate : status -> 'a
+//      val getEnv : string -> string Option.option
+//      val sleep: Time.time -> unit
+//   end (* OS_PROCESS *);
+
+// signature OS_IO =
+//   sig
+//     eqtype iodesc
+//     val hash : iodesc -> word
+//     val compare : (iodesc * iodesc) -> General.order
+//
+//     eqtype iodesc_kind
+//     val kind : iodesc -> iodesc_kind
+//
+//     structure Kind:
+//       sig
+//         val file : iodesc_kind
+//         val dir : iodesc_kind
+//         val symlink : iodesc_kind
+//         val tty : iodesc_kind
+//         val pipe : iodesc_kind
+//         val socket : iodesc_kind
+//         val device : iodesc_kind
+//       end
+//
+//     eqtype poll_desc
+//     type  poll_info
+//     val pollDesc : iodesc -> poll_desc Option.option
+//     val pollToIODesc : poll_desc -> iodesc
+//
+//     exception Poll
+//     val pollIn : poll_desc -> poll_desc
+//     val pollOut : poll_desc -> poll_desc
+//     val pollPri : poll_desc -> poll_desc
+//
+//     val poll : (poll_desc list * Time.time Option.option) -> poll_info list
+//
+//     val isIn : poll_info -> bool
+//     val isOut : poll_info -> bool
+//     val isPri : poll_info -> bool
+//
+//     val infoToPollDesc : poll_info -> poll_desc
+//
+//   end (* OS_IO *);
+
+// signature OS =
+//   sig
+//     eqtype syserror
+//     exception SysErr of (string * syserror Option.option)
+//     val errorMsg : syserror -> string
+//     val errorName : syserror -> string
+//     val syserror : string -> syserror Option.option
+//
+//     structure FileSys : OS_FILE_SYS
+//     structure Path : OS_PATH
+//     structure Process : OS_PROCESS
+//     structure IO : OS_IO
+//   end (* OS *);
+
+// Don't make it abstract a second time
+//     type syserror = LibrarySupport.syserror (* Implemented as a SysWord.word value. *)
+
+// The calls themselves raise the SysCall exception.
+// That has to be turned into a SysError exception.
+// Convert a numeric system error to a string.
+// Note: unlike Posix.Error.errorName and Posix.Error.sysError
+// the results are not defined other than that
+// SOME e = syserror(errorName e) nor is this defined to
+// be the same as the Posix.Error functions.  Those are
+// defined to return e.g. "etoobig".  Here we return "E2BIG".
+// Convert a string to an error message if possible.
+/// string -> syserror option
+pub fn OS.syserror(s: V, mut vm: VM) -> V {
+    let n = Rts.PolyProcessEnvErrorFromString(s, mut vm)
+    if equal(n, large(0, mut vm), vm) { NONE } else { some(n, mut vm) }
+}
+
+pub const OS.Path.Path: u32 = 348
+
+pub const OS.Path.InvalidArc: u32 = 349
+
+pub const OS.Path.getOS: u32 = 350
+
+pub const OS.Path.isWindows: u32 = 351
+
+pub const OS.Path.isCaseSensitive: u32 = 352
+
+pub const Init.OS_sml_fn_c: u32 = 0x80100942
+pub const Init.OS_sml_fn_f: V = V { r: 7808 }
+pub fn Init.OS_sml_fn(x1: V, mut vm: VM) -> bool {
+    if x1 == chr('/') {
+        true
+    } else if x1 == chr(92) {
+        true
+    } else {
+        false
+    }
+}
+
+pub const Init.OS_sml_fn_2_c: u32 = 0x80100943
+pub const Init.OS_sml_fn_2_f: V = V { r: 7810 }
+pub fn Init.OS_sml_fn_2(x1: V, mut vm: VM) -> bool {
+    if x1 == chr('/') { true } else { false }
+}
+
+pub const OS.Path.isSeparator: u32 = 353
+
+pub const OS.Path.separator: u32 = 354
+
+pub const OS.Path.parentArc: u32 = 355
+
+pub const OS.Path.currentArc: u32 = 356
+
+pub const Init.OS_sml_invalidChars_c: u32 = 0x80100945
+pub const Init.OS_sml_invalidChars_f: V = V { r: 7818 }
+pub fn Init.OS_sml_invalidChars(x1: V, mut vm: VM) -> bool {
+    if x1 == chr(0) {
+        true
+    } else if x1 == chr('<') {
+        true
+    } else if x1 == chr('>') {
+        true
+    } else if x1 == chr(':') {
+        true
+    } else if x1 == chr('"') {
+        true
+    } else if x1 == chr(92) {
+        true
+    } else if x1 == chr('/') {
+        true
+    } else if x1 == chr('|') {
+        true
+    } else if x1 == chr('?') {
+        true
+    } else if x1 == chr('*') {
+        true
+    } else {
+        false
+    }
+}
+
+pub const Init.OS_sml_o_c: u32 = 0x80100947
+pub fn Init.OS_sml_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(!ap_1(t, t2, mut vm)?.b())
+}
+
+pub const Init.OS_sml_invalidChars_2_c: u32 = 0x80100946
+pub const Init.OS_sml_invalidChars_2_f: V = V { r: 7820 }
+pub fn Init.OS_sml_invalidChars_2(x1: V, mut vm: VM) -> bool {
+    if x1 == chr(0) {
+        true
+    } else if x1 == chr('/') {
+        true
+    } else {
+        false
+    }
+}
+
+pub const Init.OS_sml_o_2_c: u32 = 0x80100948
+pub fn Init.OS_sml_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(!ap_1(t, t2, mut vm)?.b())
+}
+
+pub const OS.Path.isValidArc: u32 = 357
+
+// Note: The definition of relative and absolute paths are
+// somewhat unclear and some of the examples seem contradictory.
+// The definition I would prefer to use is that an absolute path
+// is one which identifies a given file independent of any setting
+// of the current directory.  Hence the examples of "\" and "\A\B" as
+// being absolute paths in DOS is in my opinion wrong.  These are
+// relative since they depend on the setting of the current volume.
+// However this is a mess when it comes to fromString since if
+// we don't treat "\A" as an absolute path it looks just like an
+// absolute path with an empty arc.
+// Posix
+// Posix - only null and / are invalid.
+// Given a string it examines the prefix and extracts the volume
+// name if there is one.  It returns the volume and also whether
+// the name is absolute.  It also returns the number of characters
+// which matched so that this can be removed before treating
+// the rest as a relative path.
+pub const OS.Path.matchVolumePrefixPosix_c: u32 = 0x801014d4
+pub const OS.Path.matchVolumePrefixPosix_f: V = V { r: 11174 }
+/// String.string -> {abs: bool, vol: string, root: bool, volLen: int}
+pub fn OS.Path.matchVolumePrefixPosix(s: V, mut vm: VM) -> V fails { Ex } {
+    let t = load_untagged(s, word(0), vm)
+    if Int.gt(t, num(0), vm) && (String_.sub(s, num(0), mut vm)? == chr('/')) {
+        tup4(vtrue, S_empty, vtrue, num(1), mut vm)
+    } else {
+        tup4(vfalse, S_empty, vfalse, num(0), mut vm)
+    }
+}
+
+pub const OS.Path.matchVolumePrefixWindows_fn_c: u32 = 0x801014d6
+pub const OS.Path.matchVolumePrefixWindows_fn_f: V = V { r: 11178 }
+pub fn OS.Path.matchVolumePrefixWindows_fn(c: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !ap_1(vm.g(OS.Path.isSeparator), c, mut vm)?.b()
+}
+
+pub const OS.Path.matchVolumePrefixWindows_fn_2_c: u32 = 0x801014d7
+pub const OS.Path.matchVolumePrefixWindows_fn_2_f: V = V { r: 11180 }
+pub fn OS.Path.matchVolumePrefixWindows_fn_2(c: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !ap_1(vm.g(OS.Path.isSeparator), c, mut vm)?.b()
+}
+
+pub const OS.Path.matchVolumePrefixWindows_c: u32 = 0x801014d5
+pub const OS.Path.matchVolumePrefixWindows_f: V = V { r: 11176 }
+/// String.string -> {abs: bool, vol: string, root: bool, volLen: int}
+pub fn OS.Path.matchVolumePrefixWindows(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let slen = load_untagged(s, word(0), vm)
+    if slen == num(0) {
+        tup4(vfalse, S_empty, vfalse, num(0), mut vm)
+    } else if Int.ge(slen, num(2), vm)
+        && (String_.sub(s, num(1), mut vm)? == chr(':'))
+        && Char.isAlpha(String_.sub(s, num(0), mut vm)?, mut vm) {
+        if if Int.gt(slen, num(2), vm) {
+            let sf = enter1(s, mut vm)
+            leave(ap_1(vm.g(OS.Path.isSeparator), String_.sub(s, num(2), mut vm)?, mut vm)?.b(), sf, mut vm)
+        } else {
+            false
+        } {
+            let vol = String_.substring(s, num(0), num(2), mut vm)?
+            tup4(vtrue, vol, vtrue, num(3), mut vm)
+        } else {
+            let vol2 = String_.substring(s, num(0), num(2), mut vm)?
+            tup4(vfalse, vol2, vfalse, num(2), mut vm)
+        }
+    } else if if Int.gt(slen, num(2), vm) {
+        let sf = enter1(s, mut vm)
+        leave(
+            ap_1(vm.g(OS.Path.isSeparator), String_.sub(s, num(0), mut vm)?, mut vm)?.b()
+                && ap_1(vm.g(OS.Path.isSeparator), String_.sub(s, num(1), mut vm)?, mut vm)?.b(),
+            sf,
+            mut vm
+        )
+    } else {
+        false
+    } {
+        // e.g. C:\ or C:\fred
+        // e.g. C: or C:fred
+        // Looks like a UNC server name. See how big it is.
+        let t = Substring_.splitl(
+            OS.Path.matchVolumePrefixWindows_fn_f,
+            Substring_.extract(s, num(2), NONE, mut vm)?,
+            mut vm
+        )?
+        let server = t.a(0, vm)
+        let rest = t.a(1, vm)
+        let t2 = rest.a(1, vm)
+        if t2 == num(0) {
+            tup4(vfalse, S_empty, vfalse, num(0), mut vm)
+        } else {
+            let sf = enter2(rest, server, mut vm)
+            // TODO: Is the server name actually valid?  Assume yes.
+            // Must be room for a share name as well.
+            let shareName = Substring_.takel(
+                OS.Path.matchVolumePrefixWindows_fn_2_f,
+                ap_1(Substring_.triml(num(1), mut vm)?, rest, mut vm)?,
+                mut vm
+            )?
+            let t3 = server.a(1, vm)
+            let t4 = t3
+            let t5 = shareName.a(1, vm)
+            let t6 = t5
+            let t7 = Int.add(t4, t6, mut vm)
+            let volLen = Int.add(t7, num(4), mut vm)
+            let vol3 = hat(
+                hat(
+                    hat(
+                        hat(vm.g(OS.Path.separator), vm.g(OS.Path.separator), mut vm)?,
+                        Substring_.string(server, mut vm)?,
+                        mut vm
+                    )?,
+                    vm.g(OS.Path.separator),
+                    mut vm
+                )?,
+                Substring_.string(shareName, mut vm)?,
+                mut vm
+            )?
+            leave(tup4(vtrue, vol3, vtrue, volLen, mut vm), sf, mut vm)
+        }
+    } else if ap_1(vm.g(OS.Path.isSeparator), String_.sub(s, num(0), mut vm)?, mut vm)?.b() {
+        tup4(vfalse, S_empty, vtrue, num(1), mut vm)
+    } else {
+        tup4(vfalse, S_empty, vfalse, num(0), mut vm)
+    }
+}
+
+pub const OS.Path.matchVolumePrefix: u32 = 358
+
+pub const Init.OS_sml_fn_3_c: u32 = 0x80100944
+pub const Init.OS_sml_fn_3_f: V = V { r: 7812 }
+pub fn Init.OS_sml_fn_3(s: V, mut vm: VM) -> V {
+    s
+}
+
+pub const OS.Path.toCanonicalCase: u32 = 359
+
+// Leading \ in Windows means the "root" directory on the current drive.
+// Internal - map the strings to the canonical case if they
+// are not case sensitive.
+// Internal - are the arcs equivalent?
+/// String.string * String.string -> bool
+pub fn OS.Path.equivalent(s: V, t: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter2(s, t, mut vm)
+    leave(
+        str_eq(
+            keep(ap_1(vm.g(OS.Path.toCanonicalCase), s, mut vm)?, sf + 2, mut vm),
+            ap_1(vm.g(OS.Path.toCanonicalCase), t, mut vm)?,
+            vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Init.OS_sml_fn_4_c: u32 = 0x80200274
+pub const Init.OS_sml_fn_4_f: V = V { r: 7814 }
+pub fn Init.OS_sml_fn_4(vol: V, isAbs: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if str_eq(vol, S_empty, vm) {
+        !isAbs.b()
+    } else if (load_untagged(vol, word(0), vm) == num(2))
+        && (String_.sub(vol, num(1), mut vm)? == chr(':'))
+        && Char.isAlpha(String_.sub(vol, num(0), mut vm)?, mut vm) {
+        true
+    } else {
+        let t = load_untagged(vol, word(0), vm)
+        if if Int.gt(t, num(2), vm) {
+            let sf = enter1(vol, mut vm)
+            leave(ap_1(vm.g(OS.Path.isSeparator), String_.sub(vol, num(0), mut vm)?, mut vm)?.b(), sf, mut vm)
+        } else {
+            false
+        } {
+            let t2 = String_.fields(vm.g(OS.Path.isSeparator), vol, mut vm)?
+            if t2.ptr()
+                && str_eq(t2.a(0, vm), S_empty, vm)
+                && t2.a(1, vm).ptr()
+                && str_eq(t2.a(1, vm).a(0, vm), S_empty, vm)
+                && t2.a(1, vm).a(1, vm).ptr()
+                && t2.a(1, vm).a(1, vm).a(1, vm).ptr()
+                && (t2.a(1, vm).a(1, vm).a(1, vm).a(1, vm) == nil) {
+                // See if the volume name is valid for either an absolute or
+                // relative path.  Windows relative paths may or may not
+                // have a volume but if they have the volume must look right.
+                // On Unix relative paths may not specify a volume and
+                // the only volume for absolute paths is the empty string.
+                // Empty volume is only valid for relative paths.
+                // Drive letter e.g. C:
+                // UNC name?  \\server\share
+                let server = t2.a(1, vm).a(1, vm).a(0, vm)
+                let share = t2.a(1, vm).a(1, vm).a(1, vm).a(0, vm)
+                !str_eq(server, S_empty, vm) && !str_eq(share, S_empty, vm)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+}
+
+pub const Init.OS_sml_fn_5_c: u32 = 0x80200275
+pub const Init.OS_sml_fn_5_f: V = V { r: 7816 }
+pub fn Init.OS_sml_fn_5(x1: V, x2: V, mut vm: VM) -> bool {
+    if str_eq(x1, S_empty, vm) { true } else { false }
+}
+
+pub const OS.Path.validVolume: u32 = 360
+
+// Posix.  The volume must always be empty.
+// We only return an empty arcs list if the argument is the empty string.
+/// string -> {vol: string, arcs: string list, isAbs: bool}
+pub fn OS.Path.fromString(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if str_eq(s, S_empty, vm) {
+        tup3(S_empty, nil, vfalse, mut vm)
+    } else {
+        let sf = enter1(s, mut vm)
+        // Do we have a volume name?
+        let t = ap_1(vm.g(OS.Path.matchVolumePrefix), s, mut vm)?
+        let abs = t.a(0, vm)
+        let vol = keep(t.a(1, vm), sf + 1, mut vm)
+        let root = t.a(2, vm)
+        let volLen = t.a(3, vm)
+        // The remainder forms a set of arcs.
+        let rest = String_.extract(s, volLen, NONE, mut vm)?
+        let arcs = String_.fields(vm.g(OS.Path.isSeparator), rest, mut vm)?
+        // If it begins with the Windows \ without a drive we
+        // need to add an extra empty arc.  Otherwise we can't
+        // distinguish \a from a.
+        let allArcs = if root.b() && !abs.b() { cons(S_empty, arcs, mut vm) } else { arcs }
+        leave(tup3(vol, allArcs, abs, mut vm), sf, mut vm)
+    }
+}
+
+// Note: This is a mess as well.  For example it says that it should
+//  raise Path if there is a relative path which begins with an
+//  empty arc.  That's only true in Unix.  What it should say is
+//  that it if isAbs is false then it should raise Path if the
+//  resulting path has the form of an absolute path. In Windows
+//  we should raise path if given (e.g.)
+// {isAbs=false, vol="", arcs=["", "", "a", "b"]} because that
+//  looks like a UNC name.
+pub const OS.Path.toString_fn_c: u32 = 0x801014d8
+pub const OS.Path.toString_fn_f: V = V { r: 11182 }
+pub fn OS.Path.toString_fn(s: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !ap_1(vm.g(OS.Path.isValidArc), s, mut vm)?.b()
+}
+
+pub fn OS.Path.toString_arcsToLinks(x1: V, mut vm: VM) -> V {
+    if x1 == nil {
+        nil
+    } else if x1.ptr() && (x1.a(1, vm) == nil) {
+        // Check we have a valid volume.
+        // Check that each arc is valid.
+        // Place separators between each arc.
+        let a = x1.a(0, vm)
+        cons(a, nil, mut vm)
+    } else {
+        let a2 = x1.a(0, vm)
+        let b = x1.a(1, vm)
+        let sf = enter2(a2, b, mut vm)
+        let t = OS.Path.toString_arcsToLinks(b, mut vm)
+        let t2 = cons(vm.g(OS.Path.separator), t, mut vm)
+        leave(cons(a2, t2, mut vm), sf, mut vm)
+    }
+}
+
+pub fn OS.Path.toString_makePrefix(vol: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    if !x2.b() { vol } else { hat(vol, vm.g(OS.Path.separator), mut vm)? }
+}
+
+/// {vol: string, arcs: string list, isAbs: bool} -> String.string
+pub fn OS.Path.toString(vol: V, arcs: V, isAbs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(arcs, vol, mut vm)
+    if !ap_2(vm.g(OS.Path.validVolume), vol, isAbs, mut vm)?.b() {
+        fail exn(vm.g(OS.Path.Path), S_Path, unit, L_OS_sml_382, mut vm)
+    } else if List.exists(OS.Path.toString_fn_f, arcs, mut vm)? {
+        fail exn(vm.g(OS.Path.InvalidArc), S_InvalidArc, unit, L_OS_sml_385, mut vm)
+    } else {
+        let t = keep(OS.Path.toString_makePrefix(vol, isAbs, mut vm)?, sf + 2, mut vm)
+        let t2 = OS.Path.toString_arcsToLinks(arcs, mut vm)
+        let r = keep(String_.concat(cons(t, t2, mut vm), mut vm)?, sf + 2, mut vm)
+        // Check to see whether we have turned a relative path into
+        // an absolute one by including empty arcs in the wrong places.
+        let t3 = ap_1(vm.g(OS.Path.matchVolumePrefix), r, mut vm)?
+        let nowAbs = t3.a(0, vm)
+        if nowAbs.b() != isAbs.b() {
+            fail exn(vm.g(OS.Path.Path), S_Path, unit, L_OS_sml_400, mut vm)
+        } else {
+            leave(r, sf, mut vm)
+        }
+    }
+}
+
+pub const OS.Path.emptyArcIsRedundant: u32 = 361
+
+// Note: this is just defined to "return the volume portion" but
+// doesn't say what to do if there isn't a volume.  Seems simplest
+// to define it as below.
+// Note: Once again this has very much a Unix view of the world,
+// most of which almost works in Windows.
+// I think the idea is that if possible it replaces the path
+// with the path to the containing directory.
+// If we're in the root directory we get the root directory.
+// If we're in a path that ends with a component
+// Split it at the last separator.
+// We have a root.
+// If the last character is a separator just add on
+// the parent arc (..) to refer to the parent directory.
+// I don't know why we can't just remove the last component
+// in this case but the examples don't do that.  The only
+// special case is where we have reached the root when
+// we just return the root.
+// If the last component is a parent arc we need to add
+// a separator and another parent arc.
+// No separator at all
+// .. => ../..
+// . => ..
+// abc => .
+// ??? If the prefix matches the volume then return
+// the whole of prefix including the separator.
+// Return the prefix with the separator removed.
+// Another mess defined in terms of examples for Unix from which
+// one is expected to infer a general rule.
+// It seems to split the string at the last separator and
+// return the two halves without the separator except in the
+// case where the directory is a root directory when a full
+// volume name and separator are given.
+// Split it at the last separator.
+// Special case of Windows \a.
+// Question: It seems from the definition of toString that the
+// arcs list can include separators.  Is that true here?
+// Assume yes.
+// If the last character is already a separator we don't add one,
+// e.g. if the directory is "/".
+// Return the file name unchanged
+// If it's at the start ignore it.
+// Found a dot.
+// Dot in last position.
+// Dot immediately after separator.
+// Work down the list removing currentArc entries and
+// null entries (if the OS treats them as redundant)..
+// Then work back up it removing parentArc entries.
+// Remove "a" and "x".
+// If this is the root we can remove leading occurrences of
+// the parent arc since the parent of the root is the root.
+// Finally replace the empty string with "." and map to lower case
+// if it's not case sensitive.
+// Concatenate two paths.  The second must be relative and, if it
+// contains a volume name, refer to the same volume as the first.
+pub fn OS.Path.concat_concatArcs(x1: V, p: V, mut vm: VM) -> V {
+    if x1 == nil {
+        p
+    } else if x1.ptr() && (x1.a(1, vm) == nil) {
+        // Concatenate the two lists of arcs except that a trailing
+        // empty arc on the first path is removed
+        // (i.e. concat("a/", "b") is the same as concat("a", "b")
+        let a = x1.a(0, vm)
+        if str_eq(a, S_empty, vm) { p } else { cons(a, p, mut vm) }
+    } else {
+        let a2 = x1.a(0, vm)
+        let b = x1.a(1, vm)
+        let sf = enter3(a2, b, p, mut vm)
+        let t = OS.Path.concat_concatArcs(b, p, mut vm)
+        leave(cons(a2, t, mut vm), sf, mut vm)
+    }
+}
+
+/// string * string -> String.string
+pub fn OS.Path.concat(s: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(s, t, mut vm)
+    let t2 = OS.Path.fromString(s, mut vm)?
+    let volS = keep(t2.a(0, vm), sf + 2, mut vm)
+    let ArcsS = keep(t2.a(1, vm), sf + 3, mut vm)
+    let absS = t2.a(2, vm)
+    let t3 = OS.Path.fromString(t, mut vm)?
+    let volT = t3.a(0, vm)
+    let ArcsT = keep(t3.a(1, vm), sf + 4, mut vm)
+    let absT = t3.a(2, vm)
+    if absT.b() {
+        fail exn(vm.g(OS.Path.Path), S_Path, unit, L_OS_sml_584, mut vm)
+    } else if !str_eq(volT, S_empty, vm) && !OS.Path.equivalent(volS, volT, mut vm)? {
+        fail exn(vm.g(OS.Path.Path), S_Path, unit, L_OS_sml_586, mut vm)
+    } else {
+        let r = ap_1(vm.g(OS.Path.matchVolumePrefix), t, mut vm)?
+        if r.a(2, vm).b() {
+            // Special case for Windows. concat("c:\\abc\\def", "\\xyz") is "c:\\xyz".
+            // Because this a relative path we have an extra empty arc here.
+            let ArcsT_ = if ArcsT.ptr() && str_eq(ArcsT.a(0, vm), S_empty, vm) {
+                let a = ArcsT.a(1, vm)
+                a
+            } else {
+                ArcsT
+            }
+            vm.sp = sf
+            OS.Path.toString(volS, ArcsT_, absS, mut vm)?
+        } else {
+            let arcs = OS.Path.concat_concatArcs(ArcsS, ArcsT, mut vm)
+            let t4 = tup3(volS, arcs, absS, mut vm)
+            let t5 = t4.a(0, vm)
+            let t6 = t4.a(1, vm)
+            let t7 = t4.a(2, vm)
+            vm.sp = sf
+            OS.Path.toString(t5, t6, t7, mut vm)?
+        }
+    }
+}
+
+// Make an absolute path by treating a relative path as relative to
+// a given path.
+// If the path contained a volume it must be the
+// same as the absolute path.
+// Make a relative path by treating an absolute path as derived
+// from a given other absolute path.
+// Already relative
+// Add as many parent arcs as there are arcs in the path.
+// Both equal
+// Absolute path is finished - return p
+// Relative paths finished - add parent arcs
+// Are they the same arc?  Note: When arcs are
+// case insensitive I'm doing a case insensitive match
+// here.
+// We have a special case with the root directory
+// (/ on Unix or c:\\ on Windows).  In that case fromString returns
+// a single empty arc and we want to remove it here otherwise
+// we can end up with an empty arc in addParents.
+// If the path contained a volume it must be the
+// same as the absolute path.
+// Another badly defined function.  What is a root?  Does it have to specify
+// a volume or is \ a root in Windows?  Assume that it must be absolute.
+// Question: there's no definition of what these functions mean.  The crucial
+// questions are how to deal with volume names and also how to deal
+// with symbols in the paths which may be invalid (e.g. path separators) in
+// one or other system.  For instance "a\b" is a valid file name in Unix
+// and 31/3/2000 is valid in MacOS.
+// Are they supposed to represent the original file system in some way?
+// We may have occurrences of "/" in the arcs if that is not
+// a separator on this OS.  Replace them by this machine's separator.
+// not abs
+// Turn any occurrences of this OS's separator into / since
+// that can't occur within an arc.
+// We had a leading / : is the first arc a volume name?
+// We have a volume name.
+// May be a relative volume name.
+// Path
+//         type dirFd = int
+
+// The directory stream consists of the stream identifier
+// returned by openDir together with the original directory
+// name.  We need that for rewind in Windows.
+//         datatype dirstream = DIR of dirFd * string
+pub const OS.FileSys.DIR: u32 = 0
+
+// This returns the empty string at end-of-stream.
+// We need to pass in the string because Windows
+// has to reopen the stream.
+// Return current directory.
+// Get a temporary file name.
+// Create and delete directories and remove a file.
+// Test for directory and symbolic link.
+pub const OS.FileSys.isDir_c: u32 = 0x801014d2
+pub const OS.FileSys.isDir_f: V = V { r: 11168 }
+/// string -> bool
+pub fn OS.FileSys.isDir(s: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Rts.PolyBasicIOGeneral(num(57), unit, s, mut vm)?.b()
+}
+
+// Read a symbolic link.
+// Get a full canonical path name.
+// Get file modification time.
+// This can be larger than 32-bits.
+// Get file size.
+// Get file size.
+// Rename a file.
+//         datatype access_mode
+//           = A_READ
+//           | A_WRITE
+//           | A_EXEC
+pub const OS.FileSys.A_EXEC: V = V { r: 0x80000000 }
+pub const OS.FileSys.A_READ: V = V { r: 0x80000001 }
+pub const OS.FileSys.A_WRITE: V = V { r: 0x80000002 }
+
+// Get access rights.
+// file_id seems to be intended to reflect the semantics of
+// a Unix inode.  That concept doesn't exist in Windows so
+// we use a canonical file name instead.
+//         datatype file_id =
+//             INODE of LargeInt.int | FILENAME of string
+pub const OS.FileSys.FILENAME: u32 = 0
+pub const OS.FileSys.INODE: u32 = 1
+
+// These cases shouldn't happen but we'll define them
+// anyway.
+// TODO: The hash function is supposed to well distribute the
+// the values when taken modulo 2^n for any n.
+// I'm sure we can come up with something better than this.
+// Simple hash function which multiplies the accumulator
+// by 7 and adds in the next character.
+// Get file id (inode).  Returns negative value if inodes aren't
+// supported.
+pub const OS.FileSys.fileId_c: u32 = 0x801014d1
+pub const OS.FileSys.fileId_f: V = V { r: 11166 }
+/// string -> file_id
+pub fn OS.FileSys.fileId(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let i = Rts.PolyBasicIOGeneral(num(68), unit, s, mut vm)?
+    if Int.lt(i, num(0), vm) {
+        let t = Rts.PolyBasicIOGeneral(num(60), unit, s, mut vm)?
+        con1(OS.FileSys.FILENAME, t, mut vm)
+    } else {
+        con1(OS.FileSys.INODE, i, mut vm)
+    }
+}
+
+// FileSys
+//         datatype iodesc =
+//             IODESC of word ref (* This is currently a volatile ref.  We MUST use pointer equality. *)
+pub const OS.IO.IODESC: u32 = 0
+
+// Get underlying index.
+// TODO: The hash function is supposed to well distribute the
+// the values when taken modulo 2^n for any n.
+// I'm sure we can come up with something better than this.
+/// iodesc * iodesc -> General.order
+pub fn OS.IO.compare(i: V, j: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    LargeInt.compare(
+        Rts.PolyBasicIOGeneral(num(69), i, unit, mut vm)?,
+        Rts.PolyBasicIOGeneral(num(69), j, unit, mut vm)?,
+        mut vm
+    )
+}
+
+//         (* eq *)type iodesc_kind = int
+
+pub const OS.IO.Kind.file: u32 = 362
+
+pub const OS.IO.Kind.dir: u32 = 363
+
+pub const OS.IO.Kind.symlink: u32 = 364
+
+pub const OS.IO.Kind.tty: u32 = 365
+
+pub const OS.IO.Kind.pipe: u32 = 366
+
+pub const OS.IO.Kind.socket: u32 = 367
+
+pub const OS.IO.Kind.device: u32 = 368
+
+/// iodesc -> iodesc_kind
+pub fn OS.IO.kind(i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let k = Rts.PolyBasicIOGeneral(num(21), i, num(0), mut vm)?
+    if Int.lt(k, num(0), vm) || Int.gt(k, num(6), vm) {
+        let t = tup2(S_Invalid_result, NONE, mut vm)
+        fail raise_(exn_value(num(9), S_SysErr, t, mut vm), L_OS_sml_967, mut vm)
+    } else {
+        k
+    }
+}
+
+pub const OS.IO.inBit: u32 = 369
+
+pub const OS.IO.outBit: u32 = 370
+
+pub const OS.IO.priBit: u32 = 371
+
+// Returns a negative number if the call fails,
+// otherwise one of the above numbers.
+// Returns 7 on unknown or something else.
+// The poll descriptor and the result of polling is a
+// bit map together with the io descriptor.
+// N.B. The implementation of poll_desc is hard-wired into
+// Socket.pollDesc.
+//         type      poll_desc = word*iodesc
+
+//         datatype  poll_info = PI of word*poll_desc
+pub const OS.IO.PI: u32 = 0
+
+pub const OS.IO.Poll: u32 = 372
+
+// If the poll test returns zero then polling is
+// not allowed for any mode.
+// Add the appropriate bit to the set if it is allowed.
+pub fn OS.IO.poll_quickSort(leq: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        nil
+    } else if x2.ptr() && (x2.a(1, vm) == nil) {
+        // The original poll descriptor list may contain multiple occurrences of
+        // the same IO descriptor with the same or different flags.  On Cygwin, at
+        // least, passing this directly produces funny results so we transform the
+        // request so that we make at most one request for each descriptor.
+        let h2 = x2.a(0, vm)
+        cons(h2, nil, mut vm)
+    } else {
+        let h3 = x2.a(0, vm)
+        let t = x2.a(1, vm)
+        let sf = enter3(h3, leq, t, mut vm)
+        let t2 = List.partition(ap_1(leq, h3, mut vm)?, t, mut vm)?
+        let after = keep(t2.a(0, vm), sf + 3, mut vm)
+        let befor = t2.a(1, vm)
+        let t4 = keep(OS.IO.poll_quickSort(leq, befor, mut vm)?, sf + 4, mut vm)
+        let t3 = OS.IO.poll_quickSort(leq, after, mut vm)?
+        let t5 = cons(h3, t3, mut vm)
+        vm.sp = sf
+        List.at(t4, t5, mut vm)
+    }
+}
+
+pub const OS.IO.poll_leqPoll_c: u32 = 0x8110000c
+pub const OS.IO.poll_leqPoll_f: V = V { r: 11172 }
+pub const OS.IO.poll_leqPoll_c1: u32 = 0x8020040d
+pub fn OS.IO.poll_leqPoll(p1: V, f1: V, p2: V, f2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let t = OS.IO.compare(f1, f2, mut vm)?
+    if t == EQUAL {
+        Word.le(p1, p2)
+    } else if t == LESS {
+        true
+    } else {
+        false
+    }
+}
+
+pub fn OS.IO.poll_merge(c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let c = c
+    loop {
+        poll1(c, mut vm)
+        if c.ptr() && c.a(1, vm).ptr() {
+            let p1 = c.a(0, vm).a(0, vm)
+            let f1 = c.a(0, vm).a(1, vm)
+            let p2 = c.a(1, vm).a(0, vm).a(0, vm)
+            let f2 = c.a(1, vm).a(0, vm).a(1, vm)
+            let rest = c.a(1, vm).a(1, vm)
+            if OS.IO.compare(f1, f2, mut vm)? == EQUAL {
+                let t = tup2(Word.orb(p1, p2), f1, mut vm)
+                c = cons(t, rest, mut vm)
+                continue
+            } else {
+                let t2 = tup2(p1, f1, mut vm)
+                let sf = enter3(f2, rest, t2, mut vm)
+                let t3 = tup2(p2, f2, mut vm)
+                let t4 = OS.IO.poll_merge(cons(t3, rest, mut vm), mut vm)?
+                return leave(cons(t2, t4, mut vm), sf, mut vm)
+            }
+        } else {
+            return c
+        }
+    }
+}
+
+pub fn OS.IO.poll_doPoll(finishTime: V, ioVector: V, bitVector: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    loop {
+        poll3(finishTime, ioVector, bitVector, mut vm)
+        // Turn the list into vectors of io descriptors and
+        // request bits - easier for the RTS to manage.
+        // N.B.  This assumes that Vector.vector creates a simple memory vector and
+        // does not wrap it in any way.
+        // Do the actual polling.  Returns a vector with bits set for the results.
+        // 1 second
+        let timeToGo = if finishTime == NONE {
+            num(1000)
+        } else {
+            let finish = finishTime.a(0, vm)
+            let t = Time.now_(mut vm)
+            let t2 = Int.sub(finish, t, mut vm)
+            LargeInt.toInt(
+                LargeInt.min(
+                    LargeInt.max(num(0), LargeInt.div(t2, vm.g(Time.ticksPerMillisecond), mut vm)?, mut vm),
+                    num(1000),
+                    mut vm
+                ),
+                mut vm
+            )?
+        }
+        // Poll the descriptors.  Returns after the timeout whether or not they are ready.
+        let resV = missing(S_PolyPollIODescriptors, mut vm)?
+        if if Int.lt(timeToGo, num(1000), vm) {
+            true
+        } else {
+            let sf = enter4(bitVector, finishTime, ioVector, resV, mut vm)
+            leave(PolyVectorOperations.exists<Vector.VectorOps>(OS.IO.poll_fn_f, resV, mut vm)?, sf, mut vm)
+        } {
+            return resV
+        } else {
+            continue
+        }
+    }
+}
+
+pub const OS.IO.poll_fn_c: u32 = 0x801014d3
+pub const OS.IO.poll_fn_f: V = V { r: 11170 }
+pub fn OS.IO.poll_fn(w: V, mut vm: VM) -> bool {
+    w != word(0)
+}
+
+pub const OS.IO.poll_testResults_c: u32 = 0x8020040e
+pub fn OS.IO.poll_testResults(ioVector: V, resV: V, request: V, tl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Process the original list to see which items are present, retaining the
+    // original order.
+    let bits = request.a(0, vm)
+    let iod = request.a(1, vm)
+    let sf = enter5(ioVector, iod, request, resV, tl, mut vm)
+    let t = Option.valOf(
+        PolyVectorOperations.findi<Vector.VectorOps>(closure1(OS.IO.poll_fn_2_c, iod, mut vm), ioVector, mut vm)?,
+        mut vm
+    )?
+    let index = t.a(0, vm)
+    // Find the IO descriptor.  It must be there somewhere.
+    // The result is in the corresponding index position.   We need to AND this
+    // with the request because we could have separate requests asking for
+    // different bits for the same file descriptor.
+    let result = Word.andb(bits, Vector.sub(resV, index, mut vm)?)
+    if result == word(0) {
+        leave(tl, sf, mut vm)
+    } else {
+        let t2 = con2(OS.IO.PI, result, request, mut vm)
+        leave(cons(t2, tl, mut vm), sf, mut vm)
+    }
+}
+
+pub const OS.IO.poll_fn_2_c: u32 = 0x8020040c
+pub fn OS.IO.poll_fn_2(iod: V, x1: V, iod1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    OS.IO.compare(iod, iod1, mut vm)? == EQUAL
+}
+
+/// (word * iodesc) list * Time.time Option.option -> poll_info list
+pub fn OS.IO.poll(l: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(l, t, mut vm)
+    let sortedDescs = OS.IO.poll_quickSort(OS.IO.poll_leqPoll_f, l, mut vm)?
+    let mergedDescs = OS.IO.poll_merge(sortedDescs, mut vm)?
+    let t2 = ListPair.unzip(mergedDescs, mut vm)
+    let bits = t2.a(0, vm)
+    let ioDescs = keep(t2.a(1, vm), sf + 2, mut vm)
+    let bitVector = keep(Vector.fromList(bits, mut vm)?, sf + 3, mut vm)
+    let ioVector = keep(Vector.fromList(ioDescs, mut vm)?, sf + 4, mut vm)
+    let finishTime = if t == NONE {
+        NONE
+    } else {
+        let t3 = t.a(0, vm)
+        let t4 = Time.now_(mut vm)
+        let t5 = Int.add(t3, t4, mut vm)
+        some(t5, mut vm)
+    }
+    let resV = OS.IO.poll_doPoll(finishTime, ioVector, bitVector, mut vm)?
+    let t6 = closure2(OS.IO.poll_testResults_c, ioVector, resV, mut vm)
+    vm.sp = sf
+    List.foldl(t6, nil, l, mut vm)?
+}
+
+// IO
+//         type status = int
+
+pub const OS.Process.success: u32 = 373
+
+pub const OS.Process.failure: u32 = 374
+
+pub const OS.Process.atExitMutex: u32 = 375
+
+pub const OS.Process.exitResult: u32 = 376
+
+// Run a process and wait for the result.
+// Set to the exit result.
+// Register a function to be run at exit.  If we are already exiting
+// this has no effect.
+pub const OS.Process.atExit_fn_c: u32 = 0x801014d9
+pub const OS.Process.atExit_fn_f: V = V { r: 11184 }
+pub fn OS.Process.atExit_fn(f: V, mut vm: VM) {
+    if get(vm.g(OS.Process.exitResult), vm) == NONE {
+        LibrarySupport.addAtExit(f, mut vm)
+    }
+}
+
+/// (unit -> unit) -> unit
+pub fn OS.Process.atExit(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(vm.g(OS.Process.atExitMutex), OS.Process.atExit_fn_f, a, mut vm)?
+}
+
+// Exit.  Run the atExit functions and then exit with the result code.
+// There are a few complications.  If a second thread calls exit after
+// the first one it mustn't start the exit process again.  If one of the
+// atExit functions calls exit recursively it is defined to never return.
+// We just need to pick up the next atExit function and carry on.
+pub fn OS.Process.exit_runExit(n: V, mut vm: VM) needs { Os } {
+    loop {
+        let t = get(vm.g(LibrarySupport.atExitList), vm)
+        let t2 = t
+        if t2 == nil {
+            let _ = Rts.PolyFinish(n, mut vm)
+            return ()
+        } else {
+            // Turn off further interrupts
+            // This is now the only thread here.
+            // Take an item off the list and update the list with the
+            // tail in case we recursively call "exit".
+            let hd = t2.a(0, vm)
+            let tl = t2.a(1, vm)
+            set(vm.g(LibrarySupport.atExitList), tl, mut vm)
+            let sf = enter2(hd, n, mut vm)
+            let h1 = vm.sp
+            try {
+                let _ = ap_0(hd, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                ()
+            } }
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// int -> 'a
+pub fn OS.Process.exit(n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(n, mut vm)
+    Thread.Thread.setAttributes(
+        cons(con1(Thread.Thread.InterruptState, Thread.Thread.InterruptDefer, mut vm), nil, mut vm),
+        mut vm
+    )?
+    Thread.Mutex.lock(vm.g(OS.Process.atExitMutex), mut vm)
+    let t = get(vm.g(OS.Process.exitResult), vm)
+    let t2 = t
+    if t2.ptr() {
+        let threadId = t2.a(0, vm)
+        if equal(threadId, vm.thread(), vm) {
+            ()
+        } else {
+            Thread.Mutex.unlock(vm.g(OS.Process.atExitMutex), mut vm)
+            let _ = missing(S_PolyThreadKillSelf, mut vm)?
+        }
+    } else {
+        let t3 = vm.thread()
+        let t4 = some(t3, mut vm)
+        set(vm.g(OS.Process.exitResult), t4, mut vm)
+    }
+    Thread.Mutex.unlock(vm.g(OS.Process.atExitMutex), mut vm)
+    OS.Process.exit_runExit(n, mut vm)
+    fail exn(num(11), S_Match, unit, L_OS_sml_1160, mut vm)
+}
+
+// Never reached but gives the 'a result.
+// Terminate without running the atExit list or flushing the
+// buffers.  We raise an exception to get the type right.
+/// int -> 'a
+pub fn OS.Process.terminate(n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let _ = Rts.PolyTerminate(n, mut vm)
+    fail exn(num(2), S_Fail, S_never, L_OS_sml_1169, mut vm)
+}
+
+// Get an environment string.  The underlying call raises an
+// exception if the string isn't there.
+/// string -> string option
+pub fn OS.Process.getEnv(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t = Rts.PolyGetEnv(s, mut vm)?
+        some(t, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == num(9) { NONE } else { fail reraise(exn2) }
+    } }
+}
+
+// poll is implemented so that an empty list simply waits for
+// the time.
+/// Time.time -> unit
+pub fn OS.Process.sleep(t: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = OS.IO.poll(nil, some(t, mut vm), mut vm)?
+}
+
+pub fn Init.OS_sml_264_part1(mut vm: VM) fails { Ex } {
+    vm.set_g(OS.Path.Path, new_exn(mut vm))
+    vm.set_g(OS.Path.InvalidArc, new_exn(mut vm))
+    vm.set_g(OS.Path.getOS, Rts.PolyGetOSType(mut vm))
+    vm.set_g(
+        OS.Path.isWindows,
+        if vm.g(OS.Path.getOS) == num(0) {
+            vfalse
+        } else if vm.g(OS.Path.getOS) == num(1) {
+            vtrue
+        } else {
+            fail exn(num(2), S_Fail, S_Unknown_operating_system, L_OS_sml_218, mut vm)
+        }
+    )
+    vm.set_g(OS.Path.isCaseSensitive, vbool(!vm.g(OS.Path.isWindows).b()))
+    vm.set_g(OS.Path.isSeparator, if vm.g(OS.Path.isWindows).b() { Init.OS_sml_fn_f } else { Init.OS_sml_fn_2_f })
+    vm.set_g(OS.Path.separator, if vm.g(OS.Path.isWindows).b() { S_5C } else { S_2F })
+    vm.set_g(OS.Path.parentArc, S_2E2E)
+    vm.set_g(OS.Path.currentArc, S_2E)
+    vm.set_g(
+        OS.Path.isValidArc,
+        if vm.g(OS.Path.isWindows).b() {
+            let t = closure1(VectorOperations.code<String_.VectorOps>(0), Init.OS_sml_invalidChars_f, mut vm)
+            closure1(Init.OS_sml_o_c, t, mut vm)
+        } else {
+            let t2 = closure1(VectorOperations.code<String_.VectorOps>(0), Init.OS_sml_invalidChars_2_f, mut vm)
+            closure1(Init.OS_sml_o_2_c, t2, mut vm)
+        }
+    )
+    vm.set_g(
+        OS.Path.matchVolumePrefix,
+        if vm.g(OS.Path.isWindows).b() { OS.Path.matchVolumePrefixWindows_f } else { OS.Path.matchVolumePrefixPosix_f }
+    )
+    vm.set_g(
+        OS.Path.toCanonicalCase,
+        if vm.g(OS.Path.isCaseSensitive).b() {
+            Init.OS_sml_fn_3_f
+        } else {
+            closure1(String_.map_c1, Char.toLower_f, mut vm)
+        }
+    )
+}
+
+pub fn Init.OS_sml_264_part2(mut vm: VM) {
+    vm.set_g(OS.Path.validVolume, if vm.g(OS.Path.isWindows).b() { Init.OS_sml_fn_4_f } else { Init.OS_sml_fn_5_f })
+    vm.set_g(OS.Path.emptyArcIsRedundant, vtrue)
+    vm.set_g(OS.IO.Kind.file, num(0))
+    vm.set_g(OS.IO.Kind.dir, num(1))
+    vm.set_g(OS.IO.Kind.symlink, num(2))
+    vm.set_g(OS.IO.Kind.tty, num(3))
+    vm.set_g(OS.IO.Kind.pipe, num(4))
+    vm.set_g(OS.IO.Kind.socket, num(5))
+    vm.set_g(OS.IO.Kind.device, num(6))
+    vm.set_g(OS.IO.inBit, word(1))
+    vm.set_g(OS.IO.outBit, word(2))
+    vm.set_g(OS.IO.priBit, word(4))
+}
+
+pub fn Init.OS_sml_264_part3(mut vm: VM) {
+    vm.set_g(OS.IO.Poll, new_exn(mut vm))
+    vm.set_g(OS.Process.success, Rts.PolyProcessEnvSuccessValue(mut vm))
+    vm.set_g(OS.Process.failure, Rts.PolyProcessEnvFailureValue(mut vm))
+    vm.set_g(OS.Process.atExitMutex, new_mutex(mut vm))
+    vm.set_g(OS.Process.exitResult, new_words(word(1), word(72), word(0), mut vm))
+}
+
+pub fn Init.OS_sml_264(mut vm: VM) fails { Ex } {
+    Init.OS_sml_264_part1(mut vm)?
+    Init.OS_sml_264_part2(mut vm)
+    Init.OS_sml_264_part3(mut vm)
+}
+
+// Process.
+// Install the pretty printer for OS.IO.Kind and OS.syserror.
+/// Kind.iodesc_kind -> string
+pub fn kind_string(k: V, mut vm: VM) -> V {
+    if equal(k, vm.g(OS.IO.Kind.file), vm) {
+        S_file
+    } else if equal(k, vm.g(OS.IO.Kind.dir), vm) {
+        S_dir
+    } else if equal(k, vm.g(OS.IO.Kind.symlink), vm) {
+        S_symlink
+    } else if equal(k, vm.g(OS.IO.Kind.tty), vm) {
+        S_tty
+    } else if equal(k, vm.g(OS.IO.Kind.pipe), vm) {
+        S_pipe
+    } else if equal(k, vm.g(OS.IO.Kind.socket), vm) {
+        S_socket
+    } else if equal(k, vm.g(OS.IO.Kind.device), vm) {
+        S_device
+    } else {
+        S_unknown
+    }
+}
+
+pub const printKind_c: u32 = 0x819000d6
+pub const printKind_f: V = V { r: 16062 }
+pub const printKind_c1: u32 = 0x80a003df
+pub const printKind_c2: u32 = 0x801025c9
+/// 'a -> 'b -> Kind.iodesc_kind -> pretty
+pub fn printKind(x1: V, x2: V, x: V, mut vm: VM) -> V {
+    let t = kind_string(x, mut vm)
+    con1(PolyML.PrettyString, t, mut vm)
+}
+
+pub const printSysError_c: u32 = 0x819000d9
+pub const printSysError_f: V = V { r: 16070 }
+pub const printSysError_c1: u32 = 0x80a003e2
+pub const printSysError_c2: u32 = 0x801025cd
+/// 'a -> 'b -> OS.syserror -> pretty
+pub fn printSysError(x1: V, x2: V, x: V, mut vm: VM) -> V {
+    let t = Rts.PolyProcessEnvErrorName(x, mut vm)
+    con1(PolyML.PrettyString, t, mut vm)
+}
+
+// For the moment just make these opaque.
+pub const printPollDesc_c: u32 = 0x819000d7
+pub const printPollDesc_f: V = V { r: 16066 }
+pub const printPollDesc_c1: u32 = 0x80a003e0
+pub const printPollDesc_c2: u32 = 0x801025cb
+/// 'a -> 'b -> IO.poll_desc -> pretty
+pub fn printPollDesc(x1: V, x2: V, x3: V, mut vm: VM) -> V {
+    con1(PolyML.PrettyString, S_3F, mut vm)
+}
+
+pub const printPollInfo_c: u32 = 0x819000d8
+pub const printPollInfo_f: V = V { r: 16068 }
+pub const printPollInfo_c1: u32 = 0x80a003e1
+pub const printPollInfo_c2: u32 = 0x801025cc
+/// 'a -> 'b -> IO.poll_info -> pretty
+pub fn printPollInfo(x1: V, x2: V, x3: V, mut vm: VM) -> V {
+    con1(PolyML.PrettyString, S_3F, mut vm)
+}
+
+pub const Printer.Kind.iodesc_kind: u32 = 377
+
+pub const Printer.OS.syserror: u32 = 378
+
+pub const Printer.IO.poll_desc: u32 = 379
+
+pub const Printer.IO.poll_info: u32 = 380
+
+pub fn Init.OS_sml_265(mut vm: VM) {
+    vm.set_g(Printer.Kind.iodesc_kind, printKind_f)
+    vm.set_g(Printer.OS.syserror, printSysError_f)
+    vm.set_g(Printer.IO.poll_desc, printPollDesc_f)
+    vm.set_g(Printer.IO.poll_info, printPollInfo_f)
+}
+

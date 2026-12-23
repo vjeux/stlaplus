@@ -101,6 +101,26 @@ datatype tree = T of string * tree list | N of int | S of string | R of string;
 
 exception Bad of string;
 
+(*Isabelle puts the values of antiquotations into structures whose numbers differ from run to run: count them instead.*)
+val structures = Unsynchronized.ref (Symtab.empty: int Symtab.table);
+
+fun rename s =
+  if String.isPrefix "Isabelle" s then
+    let
+      val (digits, rest) = Substring.splitl Char.isDigit (Substring.extract (s, 8, NONE));
+      val number = Substring.string digits;
+    in
+      if number = "" orelse not (Substring.isEmpty rest orelse Substring.sub (rest, 0) = #".") then s
+      else
+        let
+          val n =
+            (case Symtab.lookup (! structures) number of
+              SOME n => n
+            | NONE => let val n = Symtab.size (! structures) + 1 in structures := Symtab.update (number, n) (! structures); n end);
+        in "Isabelle" ^ Int.toString n ^ Substring.string rest end
+    end
+  else s;
+
 local
 
 fun is_space c = c = #" " orelse c = #"\n" orelse c = #"\r" orelse c = #"\t";
@@ -128,7 +148,7 @@ fun parse_tree s =
             val j = quoted (i + 1);
             val raw = String.substring (s, i + 1, j - i - 1);
             val str = if CharVector.exists (fn c => c = #"\\") raw then the (String.fromString raw) else raw;
-          in (S str, j + 1) end
+          in (S (rename str), j + 1) end
         else if is_digit (get i) then
           let val j = word i in (N (the (Int.fromString (String.substring (s, i, j - i)))), j) end
         else

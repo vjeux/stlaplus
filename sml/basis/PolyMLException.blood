@@ -1,0 +1,100 @@
+// Title:      PolyML.Exception structure
+// Author:     David C. J. Matthews
+// Copyright (c) 2015
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// Add PolyML.Exception to the PolyML structure.
+// N.B. The effect of compiling this file is to extend the PolyML structure.
+// This datatype is used in VALUE_OPS and FinalPolyML to define the format of a
+// location in an exception packet.  It includes the possibility that the location
+//         information may be missing.
+//         datatype RuntimeLocation =
+//             NoLocation
+//         |   SomeLocation of
+//                 (* file: *) string *
+//                 (*startLine:*) FixedInt.int *  (*startPosition:*) FixedInt.int *
+//                 (*endLine:*) FixedInt.int * (*endPosition:*) FixedInt.int
+pub const PolyML.NoLocation: V = V { r: 0x80000000 }
+pub const PolyML.SomeLocation: u32 = 0
+
+// Backwards compatibility.
+/// exn -> {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} option
+pub fn PolyML.Exception.exceptionLocation(exn_: V, mut vm: VM) -> V {
+    let t = load_word(exn_, word(3), vm)
+    if t == PolyML.NoLocation {
+        NONE
+    } else {
+        let file = t.a(0, vm)
+        let startLine = t.a(1, vm)
+        let startPosition = t.a(2, vm)
+        let endLine = t.a(3, vm)
+        let endPosition = t.a(4, vm)
+        let t2 = tup5(file, endLine, startLine, endPosition, startPosition, mut vm)
+        some(t2, mut vm)
+    }
+}
+
+pub const PolyML.Exception.functionCode: u32 = 44
+
+pub const PolyML.Exception.compiledCode: u32 = 45
+
+pub const PolyML.Exception.raiseFn: u32 = 46
+
+// If we use ML "raise" to raise an exception the location will be the
+// location of the raise.  If we have a handler that reraises an exception
+// it is often better to preserve the original location.  We need to add
+// a function that raises an exception without adding its own location.
+// N.B. genCode is redefined in FinalPolyML without the options argument.
+// Raise an exception using a given location rather than the value in the packet.
+pub fn PolyML.Exception.raiseWithLocation_getEntry(ex: V, n: V, mut vm: VM) -> V {
+    load_word(ex, n, vm)
+}
+
+/// exn * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> 'a
+pub fn PolyML.Exception.raiseWithLocation(ex: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let file = x2.a(0, vm)
+    let endLine = x2.a(1, vm)
+    let startLine = x2.a(2, vm)
+    let endPosition = x2.a(3, vm)
+    let startPosition = x2.a(4, vm)
+    let packet_ = tup4(
+        PolyML.Exception.raiseWithLocation_getEntry(ex, word(0), mut vm),
+        PolyML.Exception.raiseWithLocation_getEntry(ex, word(1), mut vm),
+        PolyML.Exception.raiseWithLocation_getEntry(ex, word(2), mut vm),
+        con5(PolyML.SomeLocation, file, startLine, startPosition, endLine, endPosition, mut vm),
+        mut vm
+    )
+    ap_1(vm.g(PolyML.Exception.raiseFn), packet_, mut vm)?
+}
+
+// Re-raise an exception that has been handled preserving the location.
+/// exn -> 'a
+pub fn PolyML.Exception.reraise_(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = PolyML.Exception.exceptionLocation(exn_, mut vm)
+    if t == NONE {
+        fail raise_(exn_, L_PolyMLException_sml_77, mut vm)
+    } else {
+        let location = t.a(0, vm)
+        PolyML.Exception.raiseWithLocation(exn_, location, mut vm)?
+    }
+}
+
+pub fn Init.PolyMLException_sml_34(mut vm: VM) {
+    vm.set_g(PolyML.Exception.functionCode, unit)
+    vm.set_g(PolyML.Exception.compiledCode, unit)
+    vm.set_g(PolyML.Exception.raiseFn, Prim.PolyRaisePacket_f)
+}
+

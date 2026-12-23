@@ -1,0 +1,1654 @@
+// Title:      Pure/General/pretty.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//     Author:     Makarius
+//
+// Generic pretty printing.
+//
+// The object to be printed is given as a tree with blocks and breaks. A block
+// causes alignment and may specify additional indentation and markup. A break
+// inserts a newline if the text until the next break is too long to fit on the
+// current line. After the newline, text is indented to the level of the
+// enclosing block. Normally, if a block is broken then all enclosing blocks will
+// also be broken.
+//
+// References:
+//
+//   * L. C. Paulson, "ML for the Working Programmer" (1996),
+//     2nd edition, Cambridge University Press.
+//     Section 8.10 "A pretty printer"
+//     https://www.cl.cam.ac.uk/~lp15/MLbook/PDF/chapter8.pdf
+//
+//   * D. C. Oppen, "Pretty Printing",
+//     ACM Transactions on Programming Languages and Systems (1980), 465-483.
+namespace isabelle
+
+// signature PRETTY =
+// sig
+//   type T
+//   val to_ML: T -> ML_Pretty.pretty
+//   val from_ML: ML_Pretty.pretty -> T
+//   val blk: int * T list -> T
+//   val block0: T list -> T
+//   val block1: T list -> T
+//   val block: T list -> T
+//   type 'a block = {markup: 'a, open_block: bool, consistent: bool, indent: int}
+//   val make_block: Markup.output block -> T list -> T
+//   val markup_block: Markup.T block -> T list -> T
+//   val markup: Markup.T -> T list -> T
+//   val markup_open: Markup.T -> T list -> T
+//   val mark: Markup.T -> T -> T
+//   val mark_open: Markup.T -> T -> T
+//   val markup_blocks: Markup.T list block -> T list -> T
+//   val str: string -> T
+//   val dots: T
+//   val brk: int -> T
+//   val brk_indent: int -> int -> T
+//   val fbrk: T
+//   val breaks: T list -> T list
+//   val fbreaks: T list -> T list
+//   val strs: string list -> T
+//   val mark_str: Markup.T * string -> T
+//   val marks_str: Markup.T list * string -> T
+//   val mark_position: Position.T -> T -> T
+//   val mark_str_position: Position.T * string -> T
+//   val item: T list -> T
+//   val text_fold: T list -> T
+//   val keyword1: string -> T
+//   val keyword2: string -> T
+//   val text: string -> T list
+//   val paragraph: T list -> T
+//   val para: string -> T
+//   val quote: T -> T
+//   val cartouche: T -> T
+//   val separate: string -> T list -> T list
+//   val commas: T list -> T list
+//   val enclose: string -> string -> T list -> T
+//   val enum: string -> string -> string -> T list -> T
+//   val position: Position.T -> T
+//   val here: Position.T -> T list
+//   val list: string -> string -> T list -> T
+//   val str_list: string -> string -> string list -> T
+//   val big_list: string -> T list -> T
+//   val indent: int -> T -> T
+//   val unbreakable: T -> T
+//   type output_ops =
+//    {symbolic: bool,
+//     output: string -> Output.output * int,
+//     markup: Markup.output -> Markup.output,
+//     indent_markup: Markup.output,
+//     margin: int}
+//   val output_ops: int option -> output_ops
+//   val pure_output_ops: int option -> output_ops
+//   val markup_output_ops: int option -> output_ops
+//   val symbolic_output_ops: output_ops
+//   val symbolic_output: T -> Bytes.T
+//   val symbolic_string_of: T -> string
+//   val unformatted_string_of: T -> string
+//   val output: output_ops -> T -> Bytes.T
+//   val string_of_ops: output_ops -> T -> string
+//   val string_of: T -> string
+//   val pure_string_of: T -> string
+//   val writeln: T -> unit
+//   val markup_chunks: Markup.T -> T list -> T
+//   val chunks: T list -> T
+//   val chunks2: T list -> T
+//   val block_enclose: T * T -> T list -> T
+//   val writeln_chunks: T list -> unit
+//   val writeln_chunks2: T list -> unit
+// end;
+
+// * Pretty.T *
+// abstype: ML_Pretty.pretty without (op =)
+// abstype T = T of ML_Pretty.pretty
+// with
+//   fun to_ML (T prt) = prt;
+//   val from_ML = T;
+// end;
+pub const Pretty.T: u32 = 0
+
+pub const Pretty.to_ML_c: u32 = 0x80101645
+pub const Pretty.to_ML_f: V = V { r: 11594 }
+/// T -> pretty
+pub fn Pretty.to_ML(x1: V, mut vm: VM) -> V {
+    let prt = x1.a(0, vm)
+    prt
+}
+
+/// int -> FixedInt.int
+pub fn Pretty.short_nat(t: V, mut vm: VM) -> V fails { Ex } {
+    FixedInt.fromInt(LargeInt.max(num(0), t, mut vm), mut vm)?
+}
+
+/// FixedInt.int -> int
+pub fn Pretty.long_nat(t: V, mut vm: VM) -> V {
+    let t2 = t
+    LargeInt.max(num(0), t2, mut vm)
+}
+
+// blocks
+/// int * T list -> T
+pub fn Pretty.blk(indent: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Pretty.short_nat(indent, mut vm)?
+    let sf = enter2(body, t, mut vm)
+    let t2 = List.map(Pretty.to_ML_f, body, mut vm)?
+    let t3 = con4(PolyML.PrettyBlock, t, vfalse, nil, t2, mut vm)
+    leave(con1(Pretty.T, t3, mut vm), sf, mut vm)
+}
+
+pub const Pretty.block_c: u32 = 0x80101620
+pub const Pretty.block_f: V = V { r: 11558 }
+/// T list -> T
+pub fn Pretty.block(body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.blk(num(2), body, mut vm)?
+}
+
+// blocks with markup
+// type 'a block = {markup: 'a, open_block: bool, consistent: bool, indent: int}
+
+pub const Pretty.make_block_c1: u32 = 0x80101631
+/// {indent: int, markup: output * output, consistent: bool, open_block: bool} -> T list -> T
+pub fn Pretty.make_block(indent: V, markup: V, consistent: V, open_block: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(body, indent, markup, mut vm)
+    let context = keep(
+        List.at(
+            ML_Pretty.markup_context(markup.a(0, vm), markup.a(1, vm), mut vm),
+            ML_Pretty.open_block_context(open_block.b(), mut vm),
+            mut vm
+        ),
+        sf + 3,
+        mut vm
+    )
+    let t = keep(Pretty.short_nat(indent, mut vm)?, sf + 4, mut vm)
+    let t2 = List.map(Pretty.to_ML_f, body, mut vm)?
+    let t3 = con4(PolyML.PrettyBlock, t, consistent, context, t2, mut vm)
+    leave(con1(Pretty.T, t3, mut vm), sf, mut vm)
+}
+
+/// {indent: int, markup: string * (string * string) list, consistent: bool, open_block: bool} -> T list -> T
+pub fn Pretty.markup_block(indent: V, markup: V, consistent: V, open_block: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(body, indent, markup, mut vm)
+    let markup2 = YXML.output_markup(markup.a(0, vm), markup.a(1, vm), mut vm)?
+    let t = tup4(indent, markup2, consistent, open_block, mut vm)
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t.a(2, vm)
+    let t5 = t.a(3, vm)
+    vm.sp = sf
+    Pretty.make_block(t2, t3, t4, t5, body, mut vm)?
+}
+
+pub const Pretty.markup_c1: u32 = 0x80101635
+/// string * (string * string) list -> T list -> T
+pub fn Pretty.markup(m: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.markup_block(num(0), m, vfalse, vfalse, body, mut vm)?
+}
+
+/// string * (string * string) list -> T list -> T
+pub fn Pretty.markup_open(m: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.markup_block(num(0), m, vfalse, vtrue, body, mut vm)?
+}
+
+pub const Pretty.mark_c1: u32 = 0x80101633
+/// string * (string * string) list -> T -> T
+pub fn Pretty.mark(m: V, prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if equal(m, vm.g(Markup.empty), vm) { prt } else { Pretty.markup(m, cons(prt, nil, mut vm), mut vm)? }
+}
+
+pub const Pretty.mark_open_c: u32 = 0x80a00218
+pub const Pretty.mark_open_f: V = V { r: 11574 }
+pub const Pretty.mark_open_c1: u32 = 0x80101634
+/// string * (string * string) list -> T -> T
+pub fn Pretty.mark_open(m: V, prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if equal(m, vm.g(Markup.empty), vm) { prt } else { Pretty.markup_open(m, cons(prt, nil, mut vm), mut vm)? }
+}
+
+pub const Pretty.markup_blocks_o_c: u32 = 0x80101636
+pub const Pretty.markup_blocks_o_f: V = V { r: 11578 }
+pub fn Pretty.markup_blocks_o(t: V, mut vm: VM) -> V {
+    vbool(!Markup.is_empty(t.a(0, vm), t.a(1, vm), mut vm))
+}
+
+/// {indent: int, markup: (string * (string * string) list) list, consistent: bool, open_block: bool} -> T list -> T
+pub fn Pretty.markup_blocks(indent: V, markup: V, consistent: V, open_block: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(body, indent, markup, mut vm)
+    if List.all_(Markup.is_empty_f, markup, mut vm)? && !open_block.b() && !consistent.b() {
+        vm.sp = sf
+        Pretty.blk(indent, body, mut vm)?
+    } else {
+        let markups = List.filter(Pretty.markup_blocks_o_f, markup, mut vm)?
+        let t = if List.null(markups, mut vm) {
+            tup2(nil, vm.g(Markup.empty), mut vm)
+        } else {
+            Library.split_last(markups, mut vm)?
+        }
+        let ms = keep(t.a(0, vm), sf + 3, mut vm)
+        let m = t.a(1, vm)
+        let t2 = Pretty.markup_block(indent, m, consistent, open_block, body, mut vm)?
+        vm.sp = sf
+        Basics.fold_rev(Pretty.mark_open_f, ms, t2, mut vm)?
+    }
+}
+
+// breaks
+/// int -> int -> T
+pub fn Pretty.brk_indent(wd: V, ind: V, mut vm: VM) -> V fails { Ex } {
+    let t = Pretty.short_nat(wd, mut vm)?
+    let t2 = Pretty.short_nat(ind, mut vm)?
+    let t3 = con2(PolyML.PrettyBreak, t, t2, mut vm)
+    con1(Pretty.T, t3, mut vm)
+}
+
+pub const Pretty.fbrk: u32 = 1320
+
+/// T list -> T list
+pub fn Pretty.breaks(prts: V, mut vm: VM) -> V fails { Ex } {
+    Library.separate(Pretty.brk_indent(num(1), num(0), mut vm)?, prts, mut vm)
+}
+
+// derived operations to create formatting expressions
+pub const Pretty.str__c: u32 = 0x80101641
+pub const Pretty.str__f: V = V { r: 11590 }
+/// string -> T
+pub fn Pretty.str_(t: V, mut vm: VM) -> V {
+    let t2 = con1(PolyML.PrettyString, t, mut vm)
+    con1(Pretty.T, t2, mut vm)
+}
+
+pub const Pretty.dots: u32 = 1321
+
+pub const Init.pretty_ML_o_c: u32 = 0x80100eac
+pub fn Init.pretty_ML_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Pretty.breaks(t3, mut vm)?
+    Pretty.blk(num(2), t4, mut vm)?
+}
+
+pub const Pretty.strs: u32 = 1322
+
+pub const Pretty.mark_str_c: u32 = 0x8020044f
+pub const Pretty.mark_str_f: V = V { r: 11576 }
+/// (string * (string * string) list) * string -> T
+pub fn Pretty.mark_str(m: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, s, mut vm)
+    Pretty.mark_open(m, con1(Pretty.T, t, mut vm), mut vm)?
+}
+
+/// (string * (string * string) list) list * string -> T
+pub fn Pretty.marks_str(ms: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, s, mut vm)
+    Basics.fold_rev(Pretty.mark_open_f, ms, con1(Pretty.T, t, mut vm), mut vm)?
+}
+
+/// Position.T * string -> T
+pub fn Pretty.mark_str_position(pos: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(pos, s, mut vm)
+    let t = Position.markup(pos, mut vm)?
+    vm.sp = sf
+    Pretty.mark_str(t, s, mut vm)?
+}
+
+pub const Init.pretty_ML_o_2_c: u32 = 0x80100ead
+pub fn Init.pretty_ML_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Symbol.split_words), Symbol.explode(t2, mut vm)?, mut vm)?
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    Pretty.breaks(t4, mut vm)?
+}
+
+pub const Pretty.text: u32 = 1323
+
+pub const Pretty.quote__c: u32 = 0x8010163d
+pub const Pretty.quote__f: V = V { r: 11586 }
+/// T -> T
+pub fn Pretty.quote_(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, S_22, mut vm)
+    let t3 = con1(Pretty.T, t, mut vm)
+    let t2 = con1(PolyML.PrettyString, S_22, mut vm)
+    let t4 = list([t3, prt, con1(Pretty.T, t2, mut vm)], mut vm)
+    Pretty.blk(num(1), t4, mut vm)?
+}
+
+pub const Pretty.cartouche_c: u32 = 0x80101624
+pub const Pretty.cartouche_f: V = V { r: 11564 }
+/// T -> T
+pub fn Pretty.cartouche(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, vm.g(Symbol.open_), mut vm)
+    let t3 = con1(Pretty.T, t, mut vm)
+    let t2 = con1(PolyML.PrettyString, vm.g(Symbol.close), mut vm)
+    let t4 = list([t3, prt, con1(Pretty.T, t2, mut vm)], mut vm)
+    Pretty.blk(num(1), t4, mut vm)?
+}
+
+pub const Pretty.separate_c1: u32 = 0x80101640
+/// string -> T list -> T list
+pub fn Pretty.separate(sep: V, prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(prts, sep, mut vm)
+    let t = con1(PolyML.PrettyString, sep, mut vm)
+    let t2 = Library.separate(
+        keep(list([con1(Pretty.T, t, mut vm), Pretty.brk_indent(num(1), num(0), mut vm)?], mut vm), sf + 2, mut vm),
+        List.map(Library.single_f, prts, mut vm)?,
+        mut vm
+    )
+    vm.sp = sf
+    List.concat(t2, mut vm)
+}
+
+pub const Pretty.enclose_c2: u32 = 0x80101627
+/// string -> string -> T list -> T
+pub fn Pretty.enclose(lpar: V, rpar: V, prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, lpar, mut vm)
+    let t2 = con1(Pretty.T, t, mut vm)
+    let sf = enter3(prts, rpar, t2, mut vm)
+    let t3 = con1(PolyML.PrettyString, rpar, mut vm)
+    let t4 = List.at(prts, cons(con1(Pretty.T, t3, mut vm), nil, mut vm), mut vm)
+    let t5 = cons(t2, t4, mut vm)
+    vm.sp = sf
+    Pretty.blk(num(2), t5, mut vm)?
+}
+
+pub const Pretty.enum__c3: u32 = 0x80101628
+/// string -> string -> string -> T list -> T
+pub fn Pretty.enum_(sep: V, lpar: V, rpar: V, prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(lpar, prts, rpar, sep, mut vm)
+    let t = Pretty.separate(sep, prts, mut vm)?
+    vm.sp = sf
+    Pretty.enclose(lpar, rpar, t, mut vm)?
+}
+
+pub const Init.pretty_ML_o_3_c: u32 = 0x80100eae
+pub const Init.pretty_ML_o_3_f: V = V { r: 9484 }
+pub fn Init.pretty_ML_o_3(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Properties.print_eq(t.a(0, vm), t.a(1, vm), mut vm)?
+    let t3 = con1(PolyML.PrettyString, t2, mut vm)
+    con1(Pretty.T, t3, mut vm)
+}
+
+pub const Init.pretty_ML_o_4_c: u32 = 0x80100eaf
+pub fn Init.pretty_ML_o_4(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Position.properties_of(t3, mut vm)?
+    let t5 = ap_1(t2, t4, mut vm)?
+    vm.sp = sf
+    ap_1(t, t5, mut vm)?
+}
+
+pub const Pretty.position: u32 = 1324
+
+/// Position.T -> T list
+pub fn Pretty.here(pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(pos, mut vm)
+    let t = Position.here_strs(pos, mut vm)?
+    let s1 = t.a(0, vm)
+    let s2 = t.a(1, vm)
+    if str_eq(s2, S_empty, vm) {
+        leave(nil, sf, mut vm)
+    } else {
+        let t2 = con1(PolyML.PrettyString, s1, mut vm)
+        leave(
+            list(
+                [keep(con1(Pretty.T, t2, mut vm), sf + 1, mut vm), Pretty.mark_str_position(pos, s2, mut vm)?],
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const Pretty.list__c2: u32 = 0x80101630
+/// string -> string -> T list -> T
+pub fn Pretty.list_(lpar: V, rpar: V, prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.enum_(S_2C, lpar, rpar, prts, mut vm)?
+}
+
+pub const Pretty.str_list_c2: u32 = 0x80101642
+/// string -> string -> string list -> T
+pub fn Pretty.str_list(lpar: V, rpar: V, strs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(lpar, rpar, strs, mut vm)
+    let t = List.map(Pretty.str__f, strs, mut vm)?
+    vm.sp = sf
+    Pretty.list_(lpar, rpar, t, mut vm)?
+}
+
+/// string -> T list -> T
+pub fn Pretty.big_list(name: V, prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, name, mut vm)
+    let t2 = con1(Pretty.T, t, mut vm)
+    let t3 = cons(t2, prts, mut vm)
+    let t4 = Library.separate(vm.g(Pretty.fbrk), t3, mut vm)
+    Pretty.blk(num(2), t4, mut vm)?
+}
+
+pub const Pretty.indent_c1: u32 = 0x8010162f
+/// int -> T -> T
+pub fn Pretty.indent(n: V, prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n == num(0) {
+        prt
+    } else {
+        let sf = enter2(n, prt, mut vm)
+        let t = Symbol.spaces(n, mut vm)?
+        let t2 = con1(PolyML.PrettyString, t, mut vm)
+        let t3 = list([con1(Pretty.T, t2, mut vm), prt], mut vm)
+        vm.sp = sf
+        Pretty.blk(num(0), t3, mut vm)?
+    }
+}
+
+pub const Init.pretty_ML_unbreak_c: u32 = 0x80100eb3
+pub const Init.pretty_ML_unbreak_f: V = V { r: 9488 }
+pub fn Init.pretty_ML_unbreak(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if prt.is(PolyML.PrettyBlock, vm) {
+        let ind = prt.a(0, vm)
+        let consistent = prt.a(1, vm)
+        let context = prt.a(2, vm)
+        let body = prt.a(3, vm)
+        let sf = enter2(body, context, mut vm)
+        let t = List.map(Init.pretty_ML_unbreak_f, body, mut vm)?
+        leave(con4(PolyML.PrettyBlock, ind, consistent, context, t, mut vm), sf, mut vm)
+    } else if prt.is(PolyML.PrettyBreak, vm) {
+        let wd = prt.a(0, vm)
+        let t2 = Symbol.spaces(Pretty.long_nat(wd, mut vm), mut vm)?
+        con1(PolyML.PrettyString, t2, mut vm)
+    } else {
+        prt
+    }
+}
+
+pub const Init.pretty_ML_hash_gt_c: u32 = 0x80100ea7
+pub const Init.pretty_ML_hash_gt_f: V = V { r: 9482 }
+pub fn Init.pretty_ML_hash_gt(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = Init.pretty_ML_unbreak(t2, mut vm)?
+    con1(Pretty.T, t3, mut vm)
+}
+
+pub const Pretty.unbreakable: u32 = 1325
+
+// * formatting *
+// output operations
+// type output_ops =
+//  {symbolic: bool,
+//   output: string -> Output.output * int,
+//   markup: Markup.output -> Markup.output,
+//   indent_markup: Markup.output,
+//   margin: int};
+
+pub const Pretty.make_output_ops_output_c: u32 = 0x80101632
+pub const Pretty.make_output_ops_output_f: V = V { r: 11572 }
+pub fn Pretty.make_output_ops_output(s: V, mut vm: VM) -> V {
+    tup2(s, load_untagged(s, word(0), vm), mut vm)
+}
+
+/// {markup: output * output -> output * output, symbolic: bool} -> int option -> {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output}
+pub fn Pretty.make_output_ops(markup: V, symbolic: V, opt_margin: V, mut vm: VM) -> V {
+    let margin = Basics.the_default(vm.g(ML_Pretty.default_margin), opt_margin, mut vm)
+    tup5(margin, markup, Pretty.make_output_ops_output_f, symbolic, vm.g(Markup.no_output), mut vm)
+}
+
+pub const Pretty.pure_output_ops_K__c: u32 = 0x8010163b
+pub const Pretty.pure_output_ops_K__f: V = V { r: 11584 }
+pub fn Pretty.pure_output_ops_K_(t: V, mut vm: VM) -> V {
+    vm.g(Markup.no_output)
+}
+
+/// int option -> {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output}
+pub fn Pretty.pure_output_ops(opt_margin: V, mut vm: VM) -> V {
+    Pretty.make_output_ops(Pretty.pure_output_ops_K__f, vfalse, opt_margin, mut vm)
+}
+
+pub const Pretty.symbolic_output_ops: u32 = 1326
+
+/// int option -> {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output}
+pub fn Pretty.output_ops(opt_margin: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(opt_margin, mut vm)
+    if Print_Mode.PIDE_enabled(mut vm)? {
+        leave(vm.g(Pretty.symbolic_output_ops), sf, mut vm)
+    } else {
+        vm.sp = sf
+        Pretty.pure_output_ops(opt_margin, mut vm)
+    }
+}
+
+// output tree
+// datatype tree =
+//     End  (*end of markup*)
+//   | Block of
+//      {markup: Markup.output,
+//       open_block: bool,
+//       consistent: bool,
+//       indent: int,
+//       body: tree list,
+//       length: int}
+//   | Break of bool * int * int  (*mandatory flag, width if not taken, extra indentation if taken*)
+//   | Str of Output.output * int;  (*string output, length*)
+pub const Pretty.Block: u32 = 0
+pub const Pretty.Break: u32 = 1
+pub const Pretty.End: V = V { r: 0x80000000 }
+pub const Pretty.Str: u32 = 2
+
+/// tree -> int
+pub fn Pretty.tree_length(x1: V, mut vm: VM) -> V {
+    if x1 == Pretty.End {
+        num(0)
+    } else if x1.is(Pretty.Block, vm) {
+        let len = x1.a(2, vm)
+        len
+    } else if x1.is(Pretty.Break, vm) {
+        let wd = x1.a(1, vm)
+        wd
+    } else {
+        let len2 = x1.a(1, vm)
+        len2
+    }
+}
+
+pub fn Pretty.block_length_block_len(indent: V, len: V, body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let len = len
+    let body = body
+    loop {
+        let sf = enter3(body, indent, len, mut vm)
+        let t = Library.chop_prefix(Pretty.block_length_fn_f, body, mut vm)?
+        let line = t.a(0, vm)
+        let rest = keep(t.a(1, vm), sf + 3, mut vm)
+        let len_ = LargeInt.max(Basics.fold(Pretty.block_length_o_f, line, num(0), mut vm)?, len, mut vm)
+        if rest.ptr() && rest.a(0, vm).is(Pretty.Break, vm) && rest.a(0, vm).a(0, vm).b() {
+            let ind = rest.a(0, vm).a(2, vm)
+            let rest_ = rest.a(1, vm)
+            let t2 = Int.add(indent, ind, mut vm)
+            let t3 = con3(Pretty.Break, vfalse, t2, num(0), mut vm)
+            len = len_
+            body = cons(t3, rest_, mut vm)
+            vm.sp = sf
+            continue
+        } else if rest == nil {
+            return leave(len_, sf, mut vm)
+        } else {
+            fail match_failure(L_pretty_298, mut vm)
+        }
+    }
+}
+
+pub const Pretty.block_length_fn_c: u32 = 0x80101622
+pub const Pretty.block_length_fn_f: V = V { r: 11560 }
+pub fn Pretty.block_length_fn(x1: V, mut vm: VM) -> bool {
+    if x1.is(Pretty.Break, vm) && x1.a(0, vm).b() { false } else { true }
+}
+
+pub const Pretty.block_length_o_c: u32 = 0x80101623
+pub const Pretty.block_length_o_f: V = V { r: 11562 }
+pub fn Pretty.block_length_o(t: V, mut vm: VM) -> V {
+    let t2 = Pretty.tree_length(t, mut vm)
+    closure1(Pretty.block_length_add_c, t2, mut vm)
+}
+
+pub const Pretty.block_length_add_c: u32 = 0x80101621
+pub fn Pretty.block_length_add(t: V, t2: V, mut vm: VM) -> V {
+    Int.add(t, t2, mut vm)
+}
+
+pub const Pretty.fbreak: u32 = 1327
+
+pub const Pretty.output_tree_tree_c: u32 = 0x80101639
+pub fn Pretty.output_tree_tree(ops2: V, make_length: bool, ops3: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.is(PolyML.PrettyBlock, vm) {
+        let ind = x1.a(0, vm)
+        let consistent = x1.a(1, vm)
+        let context = x1.a(2, vm)
+        let body = x1.a(3, vm)
+        let indent = Pretty.long_nat(ind, mut vm)
+        let sf = enter5(body, context, indent, ops2, ops3, mut vm)
+        let body_ = keep(
+            List.map(closure3(Pretty.output_tree_tree_c, ops2, vbool(make_length), ops3, mut vm), body, mut vm)?,
+            sf + 5,
+            mut vm
+        )
+        let markup = keep(ap_1(ops2, ML_Pretty.markup_get(context, mut vm)?, mut vm)?, sf + 6, mut vm)
+        let open_block = keep(vbool(ML_Pretty.open_block_detect(context, mut vm)?), sf + 7, mut vm)
+        let length2 = if make_length { Pretty.block_length_block_len(indent, num(0), body_, mut vm)? } else { num(-1) }
+        leave(con6(Pretty.Block, body_, indent, length2, markup, consistent, open_block, mut vm), sf, mut vm)
+    } else if x1.is(PolyML.PrettyBreak, vm) {
+        let wd = x1.a(0, vm)
+        let ind2 = x1.a(1, vm)
+        let t = Pretty.long_nat(wd, mut vm)
+        let t2 = Pretty.long_nat(ind2, mut vm)
+        con3(Pretty.Break, vfalse, t, t2, mut vm)
+    } else if x1 == PolyML.PrettyLineBreak {
+        vm.g(Pretty.fbreak)
+    } else if x1.is(PolyML.PrettyString, vm) {
+        let s = x1.a(0, vm)
+        let t3 = ap_1(ops3, s, mut vm)?
+        let t4 = t3.a(0, vm)
+        let t5 = t3.a(1, vm)
+        let t6 = LargeInt.max(num(0), t5, mut vm)
+        con2(Pretty.Str, t4, t6, mut vm)
+    } else {
+        let s2 = x1.a(0, vm)
+        let n = x1.a(1, vm)
+        let t7 = Pretty.long_nat(n, mut vm)
+        con2(Pretty.Str, s2, t7, mut vm)
+    }
+}
+
+pub const Pretty.output_tree_o_c: u32 = 0x80101638
+pub fn Pretty.output_tree_o(ops2: V, make_length: bool, ops3: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    Pretty.output_tree_tree(ops2, make_length, ops3, t2, mut vm)?
+}
+
+/// {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output} -> bool -> T -> tree
+pub fn Pretty.output_tree(ops1: V, ops2: V, ops3: V, ops4: V, ops5: V, make_length: bool, mut vm: VM) -> V {
+    closure3(Pretty.output_tree_o_c, ops2, vbool(make_length), ops3, mut vm)
+}
+
+// formatted output
+// type context = Markup.output list;  (*stack of pending markup*)
+
+// abstype state = State of context * Bytes.T
+// with
+//
+// fun state_output (State (_, output)) = output;
+//
+// val init_state = State ([], Bytes.empty);
+//
+// fun add_state s (State (context, output)) =
+//   State (context, Bytes.add s output);
+//
+// fun push_state (markup as (bg, _)) (State (context, output)) =
+//   State (markup :: context, Bytes.add bg output);
+//
+// fun pop_state (State ((_, en) :: context, output)) =
+//   State (context, Bytes.add en output);
+//
+// fun close_state (State (context, output)) =
+//   State ([], fold (Bytes.add o #2) context output);
+//
+// fun reopen_state (State (old_context, _)) (State (context, output)) =
+//   State (old_context @ context, fold_rev (Bytes.add o #1) old_context output);
+//
+// end;
+pub const Pretty.State: u32 = 0
+
+pub const Pretty.init_state: u32 = 1328
+
+pub const Pretty.add_state_c: u32 = 0x80a00217
+pub const Pretty.add_state_f: V = V { r: 11556 }
+pub const Pretty.add_state_c1: u32 = 0x8010161f
+/// string -> state -> state
+pub fn Pretty.add_state(s: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    let context = x2.a(0, vm)
+    let output = x2.a(1, vm)
+    let sf = enter3(context, output, s, mut vm)
+    let t = Bytes.add_substring(Substring_.full(s, mut vm)?, output, mut vm)?
+    leave(con2(Pretty.State, context, t, mut vm), sf, mut vm)
+}
+
+pub const Pretty.push_state_c1: u32 = 0x8010163c
+/// output * output -> state -> state
+pub fn Pretty.push_state(markup: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    let bg = markup.a(0, vm)
+    let context = x2.a(0, vm)
+    let output = x2.a(1, vm)
+    let t = cons(markup, context, mut vm)
+    let sf = enter3(bg, output, t, mut vm)
+    let t2 = Bytes.add_substring(Substring_.full(bg, mut vm)?, output, mut vm)?
+    leave(con2(Pretty.State, t, t2, mut vm), sf, mut vm)
+}
+
+pub const Pretty.pop_state_c: u32 = 0x8010163a
+pub const Pretty.pop_state_f: V = V { r: 11582 }
+/// state -> state
+pub fn Pretty.pop_state(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.a(0, vm).ptr() {
+        let en = x1.a(0, vm).a(0, vm).a(1, vm)
+        let context = x1.a(0, vm).a(1, vm)
+        let output = x1.a(1, vm)
+        let sf = enter3(context, en, output, mut vm)
+        let t = Bytes.add_substring(Substring_.full(en, mut vm)?, output, mut vm)?
+        leave(con2(Pretty.State, context, t, mut vm), sf, mut vm)
+    } else {
+        fail match_failure(L_pretty_352, mut vm)
+    }
+}
+
+pub const Pretty.close_state_o_c: u32 = 0x80101626
+pub const Pretty.close_state_o_f: V = V { r: 11568 }
+pub fn Pretty.close_state_o(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t.a(1, vm)
+    closure1(Bytes.add_substring_c1, Substring_.full(t2, mut vm)?, mut vm)
+}
+
+/// state -> state
+pub fn Pretty.close_state(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let context = x1.a(0, vm)
+    let output = x1.a(1, vm)
+    let t = Basics.fold(Pretty.close_state_o_f, context, output, mut vm)?
+    con2(Pretty.State, nil, t, mut vm)
+}
+
+pub const Pretty.reopen_state_o_c: u32 = 0x8010163f
+pub const Pretty.reopen_state_o_f: V = V { r: 11588 }
+pub fn Pretty.reopen_state_o(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t.a(0, vm)
+    closure1(Bytes.add_substring_c1, Substring_.full(t2, mut vm)?, mut vm)
+}
+
+pub const Pretty.reopen_state_c1: u32 = 0x8010163e
+/// state -> state -> state
+pub fn Pretty.reopen_state(x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let old_context = x1.a(0, vm)
+    let context = x2.a(0, vm)
+    let output = x2.a(1, vm)
+    let sf = enter3(context, old_context, output, mut vm)
+    let t = keep(List.at(old_context, context, mut vm), sf + 3, mut vm)
+    let t2 = Basics.fold_rev(Pretty.reopen_state_o_f, old_context, output, mut vm)?
+    leave(con2(Pretty.State, t, t2, mut vm), sf, mut vm)
+}
+
+// type text = {main: state, line: state option, pos: int, nl: int};
+
+pub const Pretty.init_no_line: u32 = 1329
+
+pub const Pretty.init_line: u32 = 1330
+
+pub const Pretty.string_c1: u32 = 0x80400032
+/// string * int -> {nl: int, pos: int, line: state Option.option, main: state} -> {nl: int, pos: int, line: state option, main: state}
+pub fn Pretty.string(s: V, len: V, nl: V, pos: V, line: V, main_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(len, line, main_, nl, pos, s, mut vm)
+    let main_2 = keep(Pretty.add_state(s, main_, mut vm)?, sf + 6, mut vm)
+    let line2 = Option.map(closure1(Pretty.add_state_c1, s, mut vm), line, mut vm)?
+    let pos2 = Int.add(pos, len, mut vm)
+    leave(tup4(nl, pos2, line2, main_2, mut vm), sf, mut vm)
+}
+
+pub const Pretty.push_c1: u32 = 0x80400031
+/// output * output -> {nl: int, pos: int, line: state Option.option, main: state} -> {nl: int, pos: int, line: state option, main: state}
+pub fn Pretty.push(m: V, nl: V, pos: V, line: V, main_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(line, m, main_, nl, pos, mut vm)
+    let main_2 = keep(Pretty.push_state(m, main_, mut vm)?, sf + 5, mut vm)
+    let line2 = Option.map(closure1(Pretty.push_state_c1, m, mut vm), line, mut vm)?
+    leave(tup4(nl, pos, line2, main_2, mut vm), sf, mut vm)
+}
+
+/// {nl: int, pos: int, line: state Option.option, main: state} -> {nl: int, pos: int, line: state option, main: state}
+pub fn Pretty.pop(nl: V, pos: V, line: V, main_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(line, main_, nl, pos, mut vm)
+    let main_2 = keep(Pretty.pop_state(main_, mut vm)?, sf + 4, mut vm)
+    let line2 = Option.map(Pretty.pop_state_f, line, mut vm)?
+    leave(tup4(nl, pos, line2, main_2, mut vm), sf, mut vm)
+}
+
+// Add the lengths of the expressions until the next Break; if no Break then
+// include "after", to account for text following this block.
+/// tree list * int -> int
+pub fn Pretty.break_dist(x1: V, after: V, mut vm: VM) -> V {
+    if x1.ptr() && x1.a(0, vm).is(Pretty.Break, vm) {
+        num(0)
+    } else if x1.ptr() {
+        let prt = x1.a(0, vm)
+        let prts = x1.a(1, vm)
+        let t = Pretty.tree_length(prt, mut vm)
+        let sf = enter3(after, prts, t, mut vm)
+        let t2 = Pretty.break_dist(prts, after, mut vm)
+        leave(Int.add(t, t2, mut vm), sf, mut vm)
+    } else {
+        after
+    }
+}
+
+pub const Pretty.force_break_c: u32 = 0x80101629
+pub const Pretty.force_break_f: V = V { r: 11570 }
+/// tree -> tree
+pub fn Pretty.force_break(prt: V, mut vm: VM) -> V {
+    if prt.is(Pretty.Break, vm) && !prt.a(0, vm).b() {
+        let wd = prt.a(1, vm)
+        let ind = prt.a(2, vm)
+        con3(Pretty.Break, vtrue, wd, ind, mut vm)
+    } else {
+        prt
+    }
+}
+
+// Search for the next break (at this or higher levels) and force it to occur.
+/// tree list -> tree list
+pub fn Pretty.force_next(x1: V, mut vm: VM) -> V {
+    if x1 == nil {
+        nil
+    } else if x1.ptr() && x1.a(0, vm).is(Pretty.Break, vm) {
+        let prt = x1.a(0, vm)
+        let prts = x1.a(1, vm)
+        let t = Pretty.force_break(prt, mut vm)
+        cons(t, prts, mut vm)
+    } else {
+        let prt2 = x1.a(0, vm)
+        let prts2 = x1.a(1, vm)
+        let sf = enter2(prt2, prts2, mut vm)
+        let t2 = Pretty.force_next(prts2, mut vm)
+        leave(cons(prt2, t2, mut vm), sf, mut vm)
+    }
+}
+
+// nonfix before;
+
+pub const Pretty.format_tree_blanks_state_c1: u32 = 0x8010162b
+pub fn Pretty.format_tree_blanks_state(ops3: V, n: V, state: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(n, ops3, state, mut vm)
+    let r = ap_1(ops3, Symbol.spaces(n, mut vm)?, mut vm)?
+    let t = r.a(0, vm)
+    vm.sp = sf
+    Pretty.add_state(t, state, mut vm)?
+}
+
+pub fn Pretty.format_tree_blanks(ops3: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ops3, t, mut vm)
+    let t2 = ap_1(ops3, Symbol.spaces(t, mut vm)?, mut vm)?
+    leave(closure2(Pretty.string_c1, t2.a(0, vm), t2.a(1, vm), mut vm), sf, mut vm)
+}
+
+pub const Pretty.format_tree_break__c1: u32 = 0x80400030
+pub fn Pretty.format_tree_break_(no_indent_markup: bool, break_state: V, ops5: V, state: V, pos: V, nl: V, x4: V, x5: V, main_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // minimum added space required of a break
+    // position too far to right
+    let t16 = if no_indent_markup {
+        let sf = enter4(break_state, main_, nl, pos, mut vm)
+        let t = keep(ap_1(break_state, main_, mut vm)?, sf + 4, mut vm)
+        let t2 = closure1(Pretty.add_state_c1, Symbol.spaces(pos, mut vm)?, mut vm)
+        leave(tup2(ap_1(t2, t, mut vm)?, NONE, mut vm), sf, mut vm)
+    } else {
+        let sf = enter6(break_state, main_, nl, ops5, pos, state, mut vm)
+        let t3 = Basics.the(state, mut vm)?
+        let t4 = t3.a(1, vm)
+        let ss = keep(Bytes.contents(t4, mut vm)?, sf + 6, mut vm)
+        let main_2 = keep(
+            if List.null(ss, mut vm) {
+                ap_1(break_state, main_, mut vm)?
+            } else {
+                let t5 = Pretty.close_state(main_, mut vm)?
+                let t6 = ap_1(break_state, t5, mut vm)?
+                let t7 = closure1(Pretty.push_state_c1, ops5, mut vm)
+                let t8 = ap_1(t7, t6, mut vm)?
+                let t9 = closure2(Basics.fold_c2, Pretty.add_state_f, ss, mut vm)
+                let t10 = ap_1(t9, t8, mut vm)?
+                let t11 = Pretty.pop_state(t10, mut vm)?
+                let t12 = closure1(Pretty.reopen_state_c1, main_, mut vm)
+                ap_1(t12, t11, mut vm)?
+            },
+            sf + 7,
+            mut vm
+        )
+        let t13 = closure2(Basics.fold_c2, Pretty.add_state_f, ss, mut vm)
+        let t14 = ap_1(t13, vm.g(Pretty.init_state), mut vm)?
+        let t15 = closure1(Pretty.reopen_state_c1, main_, mut vm)
+        let line_ = ap_1(t15, t14, mut vm)?
+        leave(tup2(main_2, some(line_, mut vm), mut vm), sf, mut vm)
+    }
+    let main_3 = t16.a(0, vm)
+    let line_2 = t16.a(1, vm)
+    let nl2 = Int.add(nl, num(1), mut vm)
+    tup4(nl2, pos, line_2, main_3, mut vm)
+}
+
+pub const Pretty.format_tree_format_c1: u32 = 0x8010162d
+pub fn Pretty.format_tree_format(emergencypos: V, ops3: V, ops1: V, breakgain: V, no_indent_markup: bool, break_state: V, ops5: V, trees: V, before2: V, after: V, text: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let trees = trees
+    let text = text
+    loop {
+        // 'before' is the indentation context of the current block
+        // 'after' is the width of the input context until the next break
+        let pos = text.a(1, vm)
+        if trees == nil {
+            return text
+        } else if trees.ptr() && (trees.a(0, vm) == Pretty.End) {
+            let ts = trees.a(1, vm)
+            let sf = enter10(after, before2, break_state, breakgain, emergencypos, ops1, ops3, ops5, text, ts, mut vm)
+            trees = ts
+            text = Pretty.pop(text.a(0, vm), text.a(1, vm), text.a(2, vm), text.a(3, vm), mut vm)?
+            vm.sp = sf
+            continue
+        } else if trees.ptr() && trees.a(0, vm).is(Pretty.Block, vm) && trees.a(0, vm).a(5, vm).b() {
+            let body = trees.a(0, vm).a(0, vm)
+            let markup = trees.a(0, vm).a(3, vm)
+            let ts2 = trees.a(1, vm)
+            let t = closure1(Pretty.push_c1, markup, mut vm)
+            let sf = enter12(
+                after,
+                before2,
+                body,
+                break_state,
+                breakgain,
+                emergencypos,
+                ops1,
+                ops3,
+                ops5,
+                t,
+                text,
+                ts2,
+                mut vm
+            )
+            let t2 = keep(ap_1(t, text, mut vm)?, sf + 12, mut vm)
+            let t3 = closure10(
+                Pretty.format_tree_format_c1,
+                emergencypos,
+                ops3,
+                ops1,
+                breakgain,
+                vbool(no_indent_markup),
+                break_state,
+                ops5,
+                List.at(body, cons(Pretty.End, ts2, mut vm), mut vm),
+                before2,
+                after,
+                mut vm
+            )
+            vm.sp = sf
+            return ap_1(t3, t2, mut vm)?
+        } else if trees.ptr() && trees.a(0, vm).is(Pretty.Block, vm) {
+            let body2 = trees.a(0, vm).a(0, vm)
+            let indent = trees.a(0, vm).a(1, vm)
+            let blen = trees.a(0, vm).a(2, vm)
+            let markup2 = trees.a(0, vm).a(3, vm)
+            let consistent = trees.a(0, vm).a(4, vm)
+            let ts3 = trees.a(1, vm)
+            let pos_ = Int.add(pos, indent, mut vm)
+            let pos__ = LargeInt.mod(pos_, emergencypos, mut vm)?
+            let before_ = if Int.lt(pos_, emergencypos, vm) {
+                let sf = enter16(
+                    after,
+                    before2,
+                    blen,
+                    body2,
+                    break_state,
+                    breakgain,
+                    emergencypos,
+                    indent,
+                    markup2,
+                    ops1,
+                    ops3,
+                    ops5,
+                    pos,
+                    pos_,
+                    text,
+                    ts3,
+                    mut vm
+                )
+                let t4 = closure2(Pretty.format_tree_blanks_state_c1, ops3, indent, mut vm)
+                leave(
+                    tup2(
+                        Option.map(closure1(Pretty.format_tree_o_c, t4, mut vm), text.a(2, vm), mut vm)?,
+                        pos_,
+                        mut vm
+                    ),
+                    sf,
+                    mut vm
+                )
+            } else {
+                let sf = enter15(
+                    after,
+                    before2,
+                    blen,
+                    body2,
+                    break_state,
+                    breakgain,
+                    emergencypos,
+                    markup2,
+                    ops1,
+                    ops3,
+                    ops5,
+                    pos,
+                    pos__,
+                    text,
+                    ts3,
+                    mut vm
+                )
+                leave(
+                    tup2(
+                        Option.map(closure2(Pretty.format_tree_fn_c, ops3, pos__, mut vm), text.a(2, vm), mut vm)?,
+                        pos__,
+                        mut vm
+                    ),
+                    sf,
+                    mut vm
+                )
+            }
+            let sf = enter15(
+                after,
+                before2,
+                before_,
+                blen,
+                body2,
+                break_state,
+                breakgain,
+                emergencypos,
+                markup2,
+                ops1,
+                ops3,
+                ops5,
+                pos,
+                text,
+                ts3,
+                mut vm
+            )
+            let after_ = keep(Pretty.break_dist(ts3, after, mut vm), sf + 15, mut vm)
+            let t7 = if consistent.b() {
+                let t5 = Int.add(pos, blen, mut vm)
+                let t6 = Int.sub(ops1, after_, mut vm)
+                vbool(Int.gt(t5, t6, vm))
+            } else {
+                vfalse
+            }
+            let t8 = closure1(List.map_c1, Pretty.force_break_f, mut vm)
+            let body_ = keep(if t7.b() { ap_1(t8, body2, mut vm)? } else { body2 }, sf + 16, mut vm)
+            let t9 = closure1(Pretty.push_c1, markup2, mut vm)
+            let t10 = keep(ap_1(t9, text, mut vm)?, sf + 17, mut vm)
+            let t11 = closure10(
+                Pretty.format_tree_format_c1,
+                emergencypos,
+                ops3,
+                ops1,
+                breakgain,
+                vbool(no_indent_markup),
+                break_state,
+                ops5,
+                List.at(body_, cons(Pretty.End, nil, mut vm), mut vm),
+                before_,
+                after_,
+                mut vm
+            )
+            let btext = keep(ap_1(t11, t10, mut vm)?, sf + 18, mut vm)
+            let t12 = text.a(0, vm)
+            let t13 = btext.a(0, vm)
+            // if this block was broken then force the next break
+            let ts_ = if Int.lt(t12, t13, vm) { Pretty.force_next(ts3, mut vm) } else { ts3 }
+            trees = ts_
+            text = btext
+            vm.sp = sf
+            continue
+        } else if trees.ptr() && trees.a(0, vm).is(Pretty.Break, vm) {
+            let force = trees.a(0, vm).a(0, vm)
+            let wd = trees.a(0, vm).a(1, vm)
+            let ind = trees.a(0, vm).a(2, vm)
+            let ts4 = trees.a(1, vm)
+            let sf = enter13(
+                after,
+                before2,
+                break_state,
+                breakgain,
+                emergencypos,
+                ind,
+                ops1,
+                ops3,
+                ops5,
+                pos,
+                text,
+                ts4,
+                wd,
+                mut vm
+            )
+            let t24 = if if !force.b() {
+                let t14 = keep(Int.add(pos, wd, mut vm), sf + 13, mut vm)
+                let t15 = Pretty.break_dist(ts4, after, mut vm)
+                let t19 = Int.sub(ops1, t15, mut vm)
+                let t16 = before2.a(1, vm)
+                let t18 = LargeInt.max(t19, Int.add(t16, breakgain, mut vm), mut vm)
+                Int.le(t14, t18, vm)
+            } else {
+                false
+            } {
+                let t20 = Pretty.format_tree_blanks(ops3, wd, mut vm)?
+                ap_1(t20, text, mut vm)?
+            } else {
+                let t21 = closure5(
+                    Pretty.format_tree_break__c1,
+                    vbool(no_indent_markup),
+                    break_state,
+                    ops5,
+                    before2.a(0, vm),
+                    before2.a(1, vm),
+                    mut vm
+                )
+                let t22 = keep(ap_1(t21, text, mut vm)?, sf + 13, mut vm)
+                let t23 = Pretty.format_tree_blanks(ops3, ind, mut vm)?
+                ap_1(t23, t22, mut vm)?
+            }
+            trees = ts4
+            text = t24
+            vm.sp = sf
+            continue
+        } else {
+            // no break if text to next break fits on this line
+            // or if breaking would add only breakgain to space
+            // just insert wd blanks
+            let str_1 = trees.a(0, vm).a(0, vm)
+            let str_2 = trees.a(0, vm).a(1, vm)
+            let ts5 = trees.a(1, vm)
+            let str_ = tup2(str_1, str_2, mut vm)
+            let sf = enter11(
+                after,
+                before2,
+                break_state,
+                breakgain,
+                emergencypos,
+                ops1,
+                ops3,
+                ops5,
+                str_,
+                text,
+                ts5,
+                mut vm
+            )
+            trees = ts5
+            text = Pretty.string(
+                str_.a(0, vm),
+                str_.a(1, vm),
+                text.a(0, vm),
+                text.a(1, vm),
+                text.a(2, vm),
+                text.a(3, vm),
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub const Pretty.format_tree_o_c: u32 = 0x8010162e
+pub fn Pretty.format_tree_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.close_state(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+pub const Pretty.format_tree_fn_c: u32 = 0x8010162c
+pub fn Pretty.format_tree_fn(ops3: V, pos__: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.format_tree_blanks_state(ops3, pos__, vm.g(Pretty.init_state), mut vm)?
+}
+
+pub const Pretty.format_tree_c1: u32 = 0x8010162a
+/// {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output} -> T -> Bytes.T
+pub fn Pretty.format_tree(ops1: V, ops2: V, ops3: V, ops4: V, ops5: V, input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let breakgain = LargeInt.div(ops1, num(20), mut vm)?
+    let emergencypos = LargeInt.div(ops1, num(2), mut vm)?
+    let no_indent_markup = equal(ops5, vm.g(Markup.no_output), vm)
+    let sf = enter7(breakgain, emergencypos, input, ops1, ops2, ops3, ops5, mut vm)
+    let t = ap_1(ops3, S_0A, mut vm)?
+    let break_state = keep(closure1(Pretty.add_state_c1, t.a(0, vm), mut vm), sf + 7, mut vm)
+    let init = keep(if no_indent_markup { vm.g(Pretty.init_no_line) } else { vm.g(Pretty.init_line) }, sf + 8, mut vm)
+    let t2 = Pretty.format_tree_format(
+        emergencypos,
+        ops3,
+        ops1,
+        breakgain,
+        no_indent_markup,
+        break_state,
+        ops5,
+        cons(Pretty.output_tree_o(ops2, true, ops3, input, mut vm)?, nil, mut vm),
+        tup2(init.a(2, vm), num(0), mut vm),
+        num(0),
+        init,
+        mut vm
+    )?
+    let t3 = t2.a(3, vm)
+    let t4 = t3.a(1, vm)
+    leave(t4, sf, mut vm)
+}
+
+pub fn Init.pretty_ML_markup_bytes(m: V, output_body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(m, output_body, mut vm)
+    // * no formatting *
+    // symbolic output: XML markup for blocks/breaks + other markup
+    let t = ap_1(
+        keep(vm.g(Pretty.symbolic_output_ops).a(1, vm), sf + 2, mut vm),
+        YXML.output_markup(m.a(0, vm), m.a(1, vm), mut vm)?,
+        mut vm
+    )?
+    let bg = t.a(0, vm)
+    let en = t.a(1, vm)
+    let t2 = closure1(Bytes.add_substring_c1, Substring_.full(bg, mut vm)?, mut vm)
+    let t3 = closure1(Bytes.add_substring_c1, Substring_.full(en, mut vm)?, mut vm)
+    leave(closure3(Init.pretty_ML_hash_gt_2_c, t2, output_body, t3, mut vm), sf, mut vm)
+}
+
+pub const Init.pretty_ML_hash_gt_2_c: u32 = 0x80100ea8
+pub fn Init.pretty_ML_hash_gt_2(t: V, output_body: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(output_body, t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = ap_1(output_body, t4, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t5, mut vm)?
+}
+
+pub const Init.pretty_ML_output_c: u32 = 0x80100eb2
+pub const Init.pretty_ML_output_f: V = V { r: 9486 }
+pub fn Init.pretty_ML_output(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == Pretty.End {
+        Library.I_f
+    } else if x1.is(Pretty.Block, vm) && (x1.a(0, vm) == nil) {
+        let bg = x1.a(3, vm).a(0, vm)
+        let en = x1.a(3, vm).a(1, vm)
+        let t = closure1(Bytes.add_substring_c1, Substring_.full(bg, mut vm)?, mut vm)
+        let t2 = closure1(Bytes.add_substring_c1, Substring_.full(en, mut vm)?, mut vm)
+        closure2(Init.pretty_ML_hash_gt_3_c, t, t2, mut vm)
+    } else if x1.is(Pretty.Block, vm) && x1.a(5, vm).b() {
+        let body = x1.a(0, vm)
+        let bg2 = x1.a(3, vm).a(0, vm)
+        let en2 = x1.a(3, vm).a(1, vm)
+        let t3 = closure1(Bytes.add_substring_c1, Substring_.full(bg2, mut vm)?, mut vm)
+        let t4 = closure2(Basics.fold_c2, Init.pretty_ML_output_f, body, mut vm)
+        let t5 = closure1(Bytes.add_substring_c1, Substring_.full(en2, mut vm)?, mut vm)
+        closure3(Init.pretty_ML_hash_gt_4_c, t3, t4, t5, mut vm)
+    } else if x1.is(Pretty.Block, vm) {
+        let body2 = x1.a(0, vm)
+        let indent = x1.a(1, vm)
+        let bg3 = x1.a(3, vm).a(0, vm)
+        let en3 = x1.a(3, vm).a(1, vm)
+        let consistent = x1.a(4, vm)
+        let sf = enter4(bg3, body2, en3, indent, mut vm)
+        let block_markup = Markup.block(indent, consistent, mut vm)?
+        let t6 = keep(closure1(Bytes.add_substring_c1, Substring_.full(bg3, mut vm)?, mut vm), sf + 4, mut vm)
+        let t7 = Init.pretty_ML_markup_bytes(
+            block_markup,
+            closure2(Basics.fold_c2, Init.pretty_ML_output_f, body2, mut vm),
+            mut vm
+        )?
+        let t8 = closure1(Bytes.add_substring_c1, Substring_.full(en3, mut vm)?, mut vm)
+        leave(closure3(Init.pretty_ML_hash_gt_5_c, t6, t7, t8, mut vm), sf, mut vm)
+    } else if x1.is(Pretty.Break, vm) && !x1.a(0, vm).b() {
+        let wd = x1.a(1, vm)
+        let ind = x1.a(2, vm)
+        let sf = enter2(ind, wd, mut vm)
+        let t12 = keep(Markup.break_(wd, ind, mut vm)?, sf + 2, mut vm)
+        let t9 = keep(vm.g(Pretty.symbolic_output_ops).a(2, vm), sf + 3, mut vm)
+        let t10 = ap_1(t9, Symbol.spaces(wd, mut vm)?, mut vm)?
+        let t11 = t10.a(0, vm)
+        let t13 = closure1(Bytes.add_substring_c1, Substring_.full(t11, mut vm)?, mut vm)
+        vm.sp = sf
+        Init.pretty_ML_markup_bytes(t12, t13, mut vm)?
+    } else if x1.is(Pretty.Break, vm) && x1.a(0, vm).b() {
+        let t14 = vm.g(Pretty.symbolic_output_ops).a(2, vm)
+        let t15 = ap_1(t14, S_0A, mut vm)?
+        let t16 = t15.a(0, vm)
+        closure1(Bytes.add_substring_c1, Substring_.full(t16, mut vm)?, mut vm)
+    } else {
+        let s = x1.a(0, vm)
+        closure1(Bytes.add_substring_c1, Substring_.full(s, mut vm)?, mut vm)
+    }
+}
+
+pub const Init.pretty_ML_hash_gt_3_c: u32 = 0x80100ea9
+pub fn Init.pretty_ML_hash_gt_3(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t4, mut vm)?
+}
+
+pub const Init.pretty_ML_hash_gt_4_c: u32 = 0x80100eaa
+pub fn Init.pretty_ML_hash_gt_4(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = ap_1(t2, t5, mut vm)?
+    vm.sp = sf
+    ap_1(t3, t6, mut vm)?
+}
+
+pub const Init.pretty_ML_hash_gt_5_c: u32 = 0x80100eab
+pub fn Init.pretty_ML_hash_gt_5(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = ap_1(t2, t5, mut vm)?
+    vm.sp = sf
+    ap_1(t3, t6, mut vm)?
+}
+
+pub const Init.pretty_ML_o_5_c: u32 = 0x80100eb0
+pub fn Init.pretty_ML_o_5(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Init.pretty_ML_output(t3, mut vm)?
+    ap_1(t4, vm.g(Bytes.empty), mut vm)?
+}
+
+pub const Pretty.symbolic_output: u32 = 1331
+
+/// T -> string
+pub fn Pretty.symbolic_string_of(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Pretty.symbolic_output), t, mut vm)?
+    String_.concat(Bytes.contents(t2, mut vm)?, mut vm)?
+}
+
+// unformatted output: other markup only
+pub const Pretty.unformatted_output_c: u32 = 0x80101648
+pub fn Pretty.unformatted_output(ops3: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == Pretty.End {
+        Library.I_f
+    } else if x1.is(Pretty.Block, vm) {
+        let body = x1.a(0, vm)
+        let bg = x1.a(3, vm).a(0, vm)
+        let en = x1.a(3, vm).a(1, vm)
+        let t = closure1(Bytes.add_substring_c1, Substring_.full(bg, mut vm)?, mut vm)
+        let t2 = closure2(Basics.fold_c2, closure1(Pretty.unformatted_output_c, ops3, mut vm), body, mut vm)
+        let t3 = closure1(Bytes.add_substring_c1, Substring_.full(en, mut vm)?, mut vm)
+        closure3(Pretty.unformatted_hash_gt_c, t, t2, t3, mut vm)
+    } else if x1.is(Pretty.Break, vm) {
+        let wd = x1.a(1, vm)
+        let sf = enter2(ops3, wd, mut vm)
+        let t4 = ap_1(ops3, Symbol.spaces(wd, mut vm)?, mut vm)?
+        let t5 = t4.a(0, vm)
+        leave(closure1(Bytes.add_substring_c1, Substring_.full(t5, mut vm)?, mut vm), sf, mut vm)
+    } else {
+        let s = x1.a(0, vm)
+        closure1(Bytes.add_substring_c1, Substring_.full(s, mut vm)?, mut vm)
+    }
+}
+
+pub const Pretty.unformatted_hash_gt_c: u32 = 0x80101646
+pub fn Pretty.unformatted_hash_gt(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = ap_1(t2, t5, mut vm)?
+    vm.sp = sf
+    ap_1(t3, t6, mut vm)?
+}
+
+pub const Pretty.unformatted_o_c: u32 = 0x80101647
+pub fn Pretty.unformatted_o(t: V, ops3: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ops3, t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Pretty.unformatted_output(ops3, t3, mut vm)?
+    let t5 = vm.g(Bytes.empty)
+    vm.sp = sf
+    ap_1(t4, t5, mut vm)?
+}
+
+/// {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output} -> T -> Bytes.T
+pub fn Pretty.unformatted(ops1: V, ops2: V, ops3: V, ops4: V, ops5: V, mut vm: VM) -> V {
+    let t = Pretty.output_tree(ops1, ops2, ops3, ops4, ops5, false, mut vm)
+    closure2(Pretty.unformatted_o_c, t, ops3, mut vm)
+}
+
+/// T -> string
+pub fn Pretty.unformatted_string_of(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(prt, mut vm)
+    let t = Pretty.output_ops(NONE, mut vm)?
+    let t2 = ap_1(Pretty.unformatted(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), mut vm), prt, mut vm)?
+    let t3 = Bytes.contents(t2, mut vm)?
+    vm.sp = sf
+    String_.concat(t3, mut vm)?
+}
+
+// output interfaces
+/// {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output} -> T -> Bytes.T
+pub fn Pretty.output(ops1: V, ops2: V, ops3: V, ops4: V, ops5: V, mut vm: VM) -> V {
+    if ops4.b() {
+        vm.g(Pretty.symbolic_output)
+    } else {
+        closure5(Pretty.format_tree_c1, ops1, ops2, ops3, ops4, ops5, mut vm)
+    }
+}
+
+pub const Pretty.string_of_ops_o_c: u32 = 0x80101643
+pub fn Pretty.string_of_ops_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    String_.concat(Bytes.contents(t3, mut vm)?, mut vm)?
+}
+
+/// {margin: int, markup: output * output -> output * output, output: string -> output * int, symbolic: bool, indent_markup: output * output} -> T -> string
+pub fn Pretty.string_of_ops(ops1: V, ops2: V, ops3: V, ops4: V, ops5: V, mut vm: VM) -> V {
+    let t = Pretty.output(ops1, ops2, ops3, ops4, ops5, mut vm)
+    closure1(Pretty.string_of_ops_o_c, t, mut vm)
+}
+
+/// T -> string
+pub fn Pretty.string_of(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(prt, mut vm)
+    let t = Pretty.output_ops(NONE, mut vm)?
+    let t2 = Pretty.string_of_ops(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), mut vm)
+    vm.sp = sf
+    ap_1(t2, prt, mut vm)?
+}
+
+pub const Pretty.pure_string_of: u32 = 1332
+
+pub const Pretty.writeln_c: u32 = 0x80101649
+pub const Pretty.writeln_f: V = V { r: 11596 }
+/// T -> unit
+pub fn Pretty.writeln(prt: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(prt, mut vm)
+    let t = Pretty.output_ops(NONE, mut vm)?
+    let t2 = Bytes.contents(
+        ap_1(Pretty.output(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), mut vm), prt, mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    Private_Output.writelns(t2, mut vm)?
+}
+
+// chunks
+pub const Pretty.markup_chunks_o_c: u32 = 0x80101637
+pub const Pretty.markup_chunks_o_f: V = V { r: 11580 }
+pub fn Pretty.markup_chunks_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = cons(t, nil, mut vm)
+    Pretty.markup(vm.g(Markup.text_fold), t2, mut vm)?
+}
+
+/// string * (string * string) list -> T list -> T
+pub fn Pretty.markup_chunks(m: V, prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(m, prts, mut vm)
+    let t = List.map(Pretty.markup_chunks_o_f, prts, mut vm)?
+    let t2 = Library.separate(vm.g(Pretty.fbrk), t, mut vm)
+    vm.sp = sf
+    Pretty.markup(m, t2, mut vm)?
+}
+
+pub const Pretty.chunks2_fn_c: u32 = 0x80101625
+pub const Pretty.chunks2_fn_f: V = V { r: 11566 }
+pub fn Pretty.chunks2_fn(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = list([prt, vm.g(Pretty.fbrk)], mut vm)
+    list([Pretty.markup(vm.g(Markup.text_fold), t, mut vm)?, vm.g(Pretty.fbrk)], mut vm)
+}
+
+/// T list -> T
+pub fn Pretty.chunks2(prts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.try_(Library.split_last_f, prts, mut vm)?
+    if t == NONE {
+        Pretty.blk(num(0), nil, mut vm)?
+    } else {
+        let prefix = t.a(0, vm).a(0, vm)
+        let last = t.a(0, vm).a(1, vm)
+        let sf = enter2(last, prefix, mut vm)
+        let t3 = keep(Library.maps(Pretty.chunks2_fn_f, prefix, mut vm)?, sf + 2, mut vm)
+        let t2 = cons(last, nil, mut vm)
+        let t4 = List.at(t3, cons(Pretty.markup(vm.g(Markup.text_fold), t2, mut vm)?, nil, mut vm), mut vm)
+        vm.sp = sf
+        Pretty.blk(num(0), t4, mut vm)?
+    }
+}
+
+pub const Pretty.string_of_text_fold_c: u32 = 0x80101644
+pub const Pretty.string_of_text_fold_f: V = V { r: 11592 }
+/// T -> string
+pub fn Pretty.string_of_text_fold(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Pretty.string_of(prt, mut vm)?
+    let sf = enter1(t, mut vm)
+    let t2 = Markup.markup(vm.g(Markup.text_fold).a(0, vm), vm.g(Markup.text_fold).a(1, vm), mut vm)?
+    vm.sp = sf
+    ap_1(t2, t, mut vm)?
+}
+
+/// T list -> unit
+pub fn Pretty.writeln_chunks(prts: V, mut vm: VM) needs { Os } fails { Ex } {
+    Private_Output.writelns(
+        Library.separate(S_0A, List.map(Pretty.string_of_text_fold_f, prts, mut vm)?, mut vm),
+        mut vm
+    )?
+}
+
+pub const Pretty.writeln_chunks2_fn_c: u32 = 0x8010164a
+pub const Pretty.writeln_chunks2_fn_f: V = V { r: 11598 }
+pub fn Pretty.writeln_chunks2_fn(prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(prt, mut vm)
+    let t = ap_1(
+        keep(Markup.markup(vm.g(Markup.text_fold).a(0, vm), vm.g(Markup.text_fold).a(1, vm), mut vm)?, sf + 1, mut vm),
+        hat(Pretty.string_of(prt, mut vm)?, S_0A, mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    hat(t, S_0A, mut vm)?
+}
+
+/// T list -> unit
+pub fn Pretty.writeln_chunks2(prts: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = Basics.try_(Library.split_last_f, prts, mut vm)?
+    if t == NONE {
+    } else {
+        let prefix = t.a(0, vm).a(0, vm)
+        let last = t.a(0, vm).a(1, vm)
+        let sf = enter2(last, prefix, mut vm)
+        let t2 = List.at(
+            keep(List.map(Pretty.writeln_chunks2_fn_f, prefix, mut vm)?, sf + 2, mut vm),
+            cons(Pretty.string_of_text_fold(last, mut vm)?, nil, mut vm),
+            mut vm
+        )
+        vm.sp = sf
+        Private_Output.writelns(t2, mut vm)?
+    }
+}
+
+pub fn Init.pretty_ML_644_part1(mut vm: VM) {
+    vm.set_g(Pretty.fbrk, con1(Pretty.T, PolyML.PrettyLineBreak, mut vm))
+    vm.set_g(Pretty.dots, con1(Pretty.T, vm.g(ML_Pretty.dots), mut vm))
+    let t = closure1(List.map_c1, Pretty.str__f, mut vm)
+    vm.set_g(Pretty.strs, closure1(Init.pretty_ML_o_c, t, mut vm))
+    let t2 = closure1(List.map_c1, Pretty.str__f, mut vm)
+    vm.set_g(Pretty.text, closure1(Init.pretty_ML_o_2_c, t2, mut vm))
+    let t3 = closure3(Pretty.enum__c3, S_2C, S_7B, S_7D, mut vm)
+    let t4 = closure1(List.map_c1, Init.pretty_ML_o_3_f, mut vm)
+    vm.set_g(Pretty.position, closure2(Init.pretty_ML_o_4_c, t3, t4, mut vm))
+    vm.set_g(Pretty.unbreakable, Init.pretty_ML_hash_gt_f)
+    vm.set_g(Pretty.symbolic_output_ops, Pretty.make_output_ops(Library.I_f, vtrue, NONE, mut vm))
+    vm.set_g(Pretty.fbreak, con3(Pretty.Break, vtrue, num(1), num(0), mut vm))
+    vm.set_g(Pretty.init_state, con2(Pretty.State, nil, vm.g(Bytes.empty), mut vm))
+    vm.set_g(Pretty.init_no_line, tup4(num(0), num(0), NONE, vm.g(Pretty.init_state), mut vm))
+    let line = some(vm.g(Pretty.init_state), mut vm)
+    vm.set_g(Pretty.init_line, tup4(num(0), num(0), line, vm.g(Pretty.init_state), mut vm))
+    let t5 = Pretty.output_tree(
+        vm.g(Pretty.symbolic_output_ops).a(0, vm),
+        vm.g(Pretty.symbolic_output_ops).a(1, vm),
+        vm.g(Pretty.symbolic_output_ops).a(2, vm),
+        vm.g(Pretty.symbolic_output_ops).a(3, vm),
+        vm.g(Pretty.symbolic_output_ops).a(4, vm),
+        false,
+        mut vm
+    )
+    vm.set_g(Pretty.symbolic_output, closure1(Init.pretty_ML_o_5_c, t5, mut vm))
+}
+
+pub fn Init.pretty_ML_644_part2(mut vm: VM) {
+    let t = Pretty.pure_output_ops(NONE, mut vm)
+    vm.set_g(
+        Pretty.pure_string_of,
+        Pretty.string_of_ops(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), mut vm)
+    )
+}
+
+pub fn Init.pretty_ML_644(mut vm: VM) {
+    Init.pretty_ML_644_part1(mut vm)
+    Init.pretty_ML_644_part2(mut vm)
+}
+
+pub const Init.pretty_ML_fn_c: u32 = 0x80a00166
+pub const Init.pretty_ML_fn_f: V = V { r: 9472 }
+pub const Init.pretty_ML_fn_c1: u32 = 0x80100ea2
+pub fn Init.pretty_ML_fn(d: V, x1: V, mut vm: VM) -> V fails { Ex } {
+    let t = closure1(ML_Pretty.prune_c1, Fixed.add(d, num(1), mut vm)?, mut vm)
+    closure1(Init.pretty_ML_o_6_c, t, mut vm)
+}
+
+pub const Init.pretty_ML_o_6_c: u32 = 0x80100eb1
+pub fn Init.pretty_ML_o_6(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Pretty.quote_(t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+pub const Printer.Pretty.T: u32 = 1333
+
+pub fn Init.pretty_ML_646(mut vm: VM) {
+    vm.set_g(Printer.Pretty.T, Init.pretty_ML_fn_f)
+}
+
+pub const Init.pretty_ML_fn_2_c: u32 = 0x81900050
+pub const Init.pretty_ML_fn_2_f: V = V { r: 9474 }
+pub const Init.pretty_ML_fn_2_c1: u32 = 0x80a00167
+pub const Init.pretty_ML_fn_2_c2: u32 = 0x80100ea3
+pub fn Init.pretty_ML_fn_2(x1: V, x1_2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Pretty.position), t, mut vm)?
+    let t3 = t2.a(0, vm)
+    t3
+}
+
+pub const Printer.Position.T: u32 = 1334
+
+pub fn Init.pretty_ML_647(mut vm: VM) {
+    vm.set_g(Printer.Position.T, Init.pretty_ML_fn_2_f)
+}
+
+pub const Init.pretty_ML_fn_3_c: u32 = 0x81900051
+pub const Init.pretty_ML_fn_3_f: V = V { r: 9476 }
+pub const Init.pretty_ML_fn_3_c1: u32 = 0x80a00168
+pub const Init.pretty_ML_fn_3_c2: u32 = 0x80100ea4
+pub fn Init.pretty_ML_fn_3(x1: V, x1_2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Path.print_markup(t, mut vm)?
+    let t3 = Pretty.mark_str(t2.a(0, vm), t2.a(1, vm), mut vm)?
+    let t4 = t3.a(0, vm)
+    t4
+}
+
+pub const Printer.Path.T: u32 = 1335
+
+pub fn Init.pretty_ML_648(mut vm: VM) {
+    vm.set_g(Printer.Path.T, Init.pretty_ML_fn_3_f)
+}
+
+pub const Init.pretty_ML_fn_4_c: u32 = 0x81900052
+pub const Init.pretty_ML_fn_4_f: V = V { r: 9478 }
+pub const Init.pretty_ML_fn_4_c1: u32 = 0x80a00169
+pub const Init.pretty_ML_fn_4_c2: u32 = 0x80100ea5
+pub fn Init.pretty_ML_fn_4(x1: V, x1_2: V, t: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter1(t, mut vm)
+    let t2 = Isabelle_Thread.print(t, mut vm)?
+    let t3 = hat(S_thread, Library.enclose(S_22, S_22, t2, mut vm)?, mut vm)?
+    let t4 = if Rts.PolyThreadIsActive(Isabelle_Thread.get_thread(t, mut vm), mut vm).b() {
+        S_empty
+    } else {
+        S_inactive
+    }
+    let t5 = hat(hat(t3, t4, mut vm)?, S_3E, mut vm)?
+    leave(con1(PolyML.PrettyString, t5, mut vm), sf, mut vm)
+}
+
+pub const Printer.Isabelle_Thread.T: u32 = 1336
+
+pub fn Init.pretty_ML_649(mut vm: VM) {
+    vm.set_g(Printer.Isabelle_Thread.T, Init.pretty_ML_fn_4_f)
+}
+
+pub const Init.pretty_ML_fn_5_c: u32 = 0x81900053
+pub const Init.pretty_ML_fn_5_f: V = V { r: 9480 }
+pub const Init.pretty_ML_fn_5_c1: u32 = 0x80a0016a
+pub const Init.pretty_ML_fn_5_c2: u32 = 0x80100ea6
+pub fn Init.pretty_ML_fn_5(x1: V, x1_2: V, bytes: V, mut vm: VM) -> V fails { Ex } {
+    let t = if Bytes.size(bytes, mut vm) == num(0) {
+        S_Bytes_empty
+    } else {
+        hat(hat(S_Bytes_size, Library.string_of_int(Bytes.size(bytes, mut vm), mut vm)?, mut vm)?, S_7D, mut vm)?
+    }
+    con1(PolyML.PrettyString, t, mut vm)
+}
+
+pub const Printer.Bytes.T: u32 = 1337
+
+pub fn Init.pretty_ML_650(mut vm: VM) {
+    vm.set_g(Printer.Bytes.T, Init.pretty_ML_fn_5_f)
+}
+

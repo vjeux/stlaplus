@@ -1,0 +1,584 @@
+// Title:      Pure/Isar/runtime.ML
+//     Author:     Makarius
+//
+// Isar toplevel runtime support.
+namespace isabelle
+
+// signature RUNTIME =
+// sig
+//   exception UNDEF
+//   exception EXCURSION_FAIL of exn * string
+//   exception TOPLEVEL_ERROR
+//   val pretty_exn: exn -> Pretty.T
+//   val exn_context: Proof.context option -> exn -> exn
+//   val thread_context: exn -> exn
+//   type error = ((serial * string) * string option)
+//   val exn_messages: exn -> error list
+//   val exn_message_list: exn -> string list
+//   val exn_message: exn -> string
+//   val exn_error_message: exn -> unit
+//   val exn_system_message: exn -> unit
+//   val exn_trace: (unit -> 'a) -> 'a
+//   val exn_trace_system: (unit -> 'a) -> 'a
+//   val exn_debugger: (unit -> 'a) -> 'a
+//   val exn_debugger_system: (unit -> 'a) -> 'a
+//   val debugging: Context.generic option -> ('a -> 'b) -> 'a -> 'b
+//   val controlled_execution: Context.generic option -> ('a -> 'b) -> 'a -> 'b
+//   val toplevel_error: (exn -> unit) -> ('a -> 'b) -> 'a -> 'b
+//   val toplevel_program: (unit -> 'a) -> 'a
+// end;
+
+pub const Runtime.UNDEF: u32 = 1936
+
+pub const Init.runtime_ML_EXCURSION_FAIL_print_c: u32 = 0x80200308
+pub const Init.runtime_ML_EXCURSION_FAIL_print_f: V = V { r: 9746 }
+pub fn Init.runtime_ML_EXCURSION_FAIL_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(208), x, depth, mut vm)?
+}
+
+pub const Runtime.EXCURSION_FAIL: u32 = 1937
+
+pub const Runtime.TOPLEVEL_ERROR: u32 = 1938
+
+// * exceptions *
+// pretty
+/// exn -> Pretty.T
+pub fn Runtime.pretty_exn(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(exn_, mut vm)
+    let depth = FixedInt.fromInt(ML_Print_Depth.get_print_depth_2(mut vm)?, mut vm)?
+    let t = pretty_type(num(6), exn_, depth, mut vm)?
+    leave(con1(Pretty.T, t, mut vm), sf, mut vm)
+}
+
+pub const Init.runtime_ML_CONTEXT_print_c: u32 = 0x80200307
+pub const Init.runtime_ML_CONTEXT_print_f: V = V { r: 9744 }
+pub fn Init.runtime_ML_CONTEXT_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(209), x, depth, mut vm)?
+}
+
+pub const Runtime.CONTEXT: u32 = 1939
+
+// exn_context
+/// Proof.context option -> exn -> exn
+pub fn Runtime.exn_context(x1: V, exn_: V, mut vm: VM) -> V {
+    if x1 == NONE {
+        exn_
+    } else {
+        let ctxt = x1.a(0, vm)
+        if Exn.is_interrupt(exn_, mut vm) {
+            exn_
+        } else {
+            let t = tup2(ctxt, exn_, mut vm)
+            exn_value(vm.g(Runtime.CONTEXT), S_CONTEXT, t, mut vm)
+        }
+    }
+}
+
+pub const Runtime.thread_context_c: u32 = 0x80101a95
+pub const Runtime.thread_context_f: V = V { r: 12870 }
+/// exn -> exn
+pub fn Runtime.thread_context(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(exn_, mut vm)
+    let t = Option.map(Context.proof_of_f, Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?, mut vm)?
+    vm.sp = sf
+    Runtime.exn_context(t, exn_, mut vm)
+}
+
+// exn_message
+// type error = ((serial * string) * string option);
+
+pub const Runtime.robust_c1: u32 = 0x80101a93
+/// ('a -> string) -> 'a -> string
+pub fn Runtime.robust(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.try_(f, x, mut vm)?
+    if t.ptr() {
+        let s = t.a(0, vm)
+        s
+    } else {
+        ap_1(
+            Markup.markup(vm.g(Markup.intensify).a(0, vm), vm.g(Markup.intensify).a(1, vm), mut vm)?,
+            S_malformed,
+            mut vm
+        )?
+    }
+}
+
+pub const Runtime.robust_context_robust2_c: u32 = 0x80101a94
+pub fn Runtime.robust_context_robust2(f: V, ctxt: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Runtime.robust(closure3(Runtime.robust_context_fn_c, f, ctxt, t, mut vm), unit, mut vm)?
+}
+
+pub const Runtime.robust_context_fn_c: u32 = 0x80000150
+pub fn Runtime.robust_context_fn(f: V, ctxt: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1_1(f, ctxt, t, mut vm)?
+}
+
+/// 'a option -> ('a -> 'b -> string) -> 'b list -> string list
+pub fn Runtime.robust_context(x1: V, f: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == NONE {
+        nil
+    } else {
+        let ctxt = x1.a(0, vm)
+        List.map(closure2(Runtime.robust_context_robust2_c, f, ctxt, mut vm), xs, mut vm)?
+    }
+}
+
+/// exn -> (int * exn) * string option
+pub fn Runtime.identify(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let exn_2 = Exn_Properties.identify(nil, exn_, mut vm)?
+    let sf = enter1(exn_2, mut vm)
+    let t = Exn_Properties.get_(exn_2, mut vm)?
+    let exec_id = keep(AList.lookup(Prim.eq_string_f, t, vm.g(Markup.exec_idN), mut vm)?, sf + 1, mut vm)
+    let h1 = vm.sp
+    let i = try {
+        Exn_Properties.the_serial(exn_2, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Option.Option) { ap_0(vm.g(Library.serial), mut vm)? } else { fail reraise(exn2) }
+    } }
+    leave(tup2(tup2(i, exn_2, mut vm), exec_id, mut vm), sf, mut vm)
+}
+
+pub const Runtime.flatten_c1: u32 = 0x80101a91
+/// Proof.context option -> exn -> (Proof.context option * ((int * exn) * string option)) list
+pub fn Runtime.flatten(context: V, exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let context = context
+    let exn_ = exn_
+    loop {
+        poll2(context, exn_, mut vm)
+        if exn_.a(0, vm) == vm.g(Runtime.CONTEXT) {
+            let ctxt = exn_.a(2, vm).a(0, vm)
+            let exn_2 = exn_.a(2, vm).a(1, vm)
+            context = some(ctxt, mut vm)
+            exn_ = exn_2
+            continue
+        } else if exn_.a(0, vm) == vm.g(Exn.EXCEPTIONS) {
+            let exns = exn_.a(2, vm)
+            return Library.maps(closure1(Runtime.flatten_c1, context, mut vm), exns, mut vm)?
+        } else {
+            let t = Par_Exn.dest(exn_, mut vm)
+            if t.ptr() {
+                let exns2 = t.a(0, vm)
+                return Library.maps(closure1(Runtime.flatten_c1, context, mut vm), exns2, mut vm)?
+            } else {
+                let sf = enter2(context, exn_, mut vm)
+                return leave(cons(tup2(context, Runtime.identify(exn_, mut vm)?, mut vm), nil, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const Runtime.print_thy_c: u32 = 0x80101a92
+pub const Runtime.print_thy_f: V = V { r: 12868 }
+/// Context.theory -> string
+pub fn Runtime.print_thy(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.unformatted_string_of(Context.pretty_abbrev_thy(t, mut vm)?, mut vm)?
+}
+
+pub fn Runtime.exn_messages_raised(exn_: V, name: V, msgs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(exn_, msgs, name, mut vm)
+    let pos = Position.here(Exn_Properties.position(exn_, mut vm)?, mut vm)?
+    if msgs == nil {
+        let t = hat(hat(S_exception_2, name, mut vm)?, S_raised_3, mut vm)?
+        vm.sp = sf
+        hat(t, pos, mut vm)?
+    } else if msgs.ptr() && (msgs.a(1, vm) == nil) {
+        let msg = msgs.a(0, vm)
+        let t2 = hat(hat(hat(hat(S_exception_2, name, mut vm)?, S_raised_3, mut vm)?, pos, mut vm)?, S_3A20, mut vm)?
+        vm.sp = sf
+        hat(t2, msg, mut vm)?
+    } else {
+        let t3 = keep(
+            hat(hat(hat(hat(S_exception_2, name, mut vm)?, S_raised_3, mut vm)?, pos, mut vm)?, S_3A, mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        let t4 = List.map(Markup.markup(vm.g(Markup.item).a(0, vm), vm.g(Markup.item).a(1, vm), mut vm)?, msgs, mut vm)?
+        let t5 = cons(t3, t4, mut vm)
+        vm.sp = sf
+        String_.concatWith(S_0A, t5, mut vm)?
+    }
+}
+
+pub const Runtime.exn_messages_exn_msgs_c: u32 = 0x80200553
+pub const Runtime.exn_messages_exn_msgs_f: V = V { r: 12858 }
+pub fn Runtime.exn_messages_exn_msgs(context: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = x2.a(0, vm)
+    let i = t.a(0, vm)
+    let exn_ = t.a(1, vm)
+    let id = x2.a(1, vm)
+    if exn_.a(0, vm) == vm.g(Runtime.EXCURSION_FAIL) {
+        let exn_2 = exn_.a(2, vm).a(0, vm)
+        let loc = exn_.a(2, vm).a(1, vm)
+        let sf = enter3(context, exn_2, loc, mut vm)
+        let t2 = keep(closure1(Runtime.exn_messages_fn_c, loc, mut vm), sf + 3, mut vm)
+        let t3 = Runtime.exn_messages_sorted_msgs(context, exn_2, mut vm)?
+        vm.sp = sf
+        List.map(t2, t3, mut vm)?
+    } else if exn_.a(0, vm) == vm.g(Morphism.MORPHISM) {
+        let name = exn_.a(2, vm).a(0, vm)
+        let exn_3 = exn_.a(2, vm).a(1, vm)
+        let sf = enter3(context, exn_3, name, mut vm)
+        let t4 = keep(closure1(Runtime.exn_messages_fn_2_c, name, mut vm), sf + 3, mut vm)
+        let t5 = Runtime.exn_messages_sorted_msgs(context, exn_3, mut vm)?
+        vm.sp = sf
+        List.map(t4, t5, mut vm)?
+    } else {
+        let msg9 = if exn_.a(0, vm) == vm.g(Timeout.TIMEOUT) {
+            let t6 = exn_.a(2, vm)
+            let sf = enter3(i, id, t6, mut vm)
+            leave(Timeout.message(t6, mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Runtime.TOPLEVEL_ERROR) {
+            S_Error_2
+        } else if (exn_.a(0, vm) == vm.g(Exn.ERROR)) && str_eq(exn_.a(2, vm), S_empty, vm) {
+            S_Error_2
+        } else if exn_.a(0, vm) == vm.g(Exn.ERROR) {
+            let msg = exn_.a(2, vm)
+            msg
+        } else if exn_.a(0, vm) == num(2) {
+            let msg2 = exn_.a(2, vm)
+            let sf = enter4(exn_, i, id, msg2, mut vm)
+            leave(Runtime.exn_messages_raised(exn_, S_Fail, cons(msg2, nil, mut vm), mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Context.THEORY) {
+            let msg3 = exn_.a(2, vm).a(0, vm)
+            let thys = exn_.a(2, vm).a(1, vm)
+            let sf = enter5(exn_, i, id, msg3, thys, mut vm)
+            let t7 = List.map(closure1(Runtime.robust_c1, Runtime.print_thy_f, mut vm), thys, mut vm)?
+            leave(Runtime.exn_messages_raised(exn_, S_THEORY, cons(msg3, t7, mut vm), mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Ast.AST) {
+            let msg4 = exn_.a(2, vm).a(0, vm)
+            let asts = exn_.a(2, vm).a(1, vm)
+            let sf = enter5(asts, exn_, i, id, msg4, mut vm)
+            let t8 = List.map(closure1(Runtime.robust_c1, Runtime.exn_messages_o_f, mut vm), asts, mut vm)?
+            leave(Runtime.exn_messages_raised(exn_, S_AST, cons(msg4, t8, mut vm), mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Term.TYPE) {
+            let msg5 = exn_.a(2, vm).a(0, vm)
+            let Ts = exn_.a(2, vm).a(1, vm)
+            let ts = exn_.a(2, vm).a(2, vm)
+            let sf = enter7(Ts, context, exn_, i, id, msg5, ts, mut vm)
+            let t9 = List.at(
+                keep(Runtime.robust_context(context, Syntax.string_of_typ_f, Ts, mut vm)?, sf + 7, mut vm),
+                Runtime.robust_context(context, Syntax.string_of_term_f, ts, mut vm)?,
+                mut vm
+            )
+            leave(Runtime.exn_messages_raised(exn_, S_TYPE, cons(msg5, t9, mut vm), mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Term.TERM) {
+            let msg6 = exn_.a(2, vm).a(0, vm)
+            let ts2 = exn_.a(2, vm).a(1, vm)
+            let sf = enter6(context, exn_, i, id, msg6, ts2, mut vm)
+            let t10 = Runtime.robust_context(context, Syntax.string_of_term_f, ts2, mut vm)?
+            leave(Runtime.exn_messages_raised(exn_, S_TERM, cons(msg6, t10, mut vm), mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Thm.CTERM) {
+            let msg7 = exn_.a(2, vm).a(0, vm)
+            let cts = exn_.a(2, vm).a(1, vm)
+            let sf = enter6(context, cts, exn_, i, id, msg7, mut vm)
+            let t11 = Runtime.robust_context(
+                context,
+                Syntax.string_of_term_f,
+                List.map(Thm.term_of_f, cts, mut vm)?,
+                mut vm
+            )?
+            leave(Runtime.exn_messages_raised(exn_, S_CTERM, cons(msg7, t11, mut vm), mut vm)?, sf, mut vm)
+        } else if exn_.a(0, vm) == vm.g(Thm.THM) {
+            let msg8 = exn_.a(2, vm).a(0, vm)
+            let i2 = exn_.a(2, vm).a(1, vm)
+            let thms = exn_.a(2, vm).a(2, vm)
+            let sf = enter7(context, exn_, i, i2, id, msg8, thms, mut vm)
+            let t13 = keep(hat(S_THM_2, Library.string_of_int(i2, mut vm)?, mut vm)?, sf + 7, mut vm)
+            let t12 = Runtime.robust_context(context, Thm.string_of_thm_f, thms, mut vm)?
+            leave(Runtime.exn_messages_raised(exn_, t13, cons(msg8, t12, mut vm), mut vm)?, sf, mut vm)
+        } else {
+            let sf = enter3(exn_, i, id, mut vm)
+            leave(
+                Runtime.exn_messages_raised(
+                    exn_,
+                    Runtime.robust(Runtime.exn_messages_o_2_f, exn_, mut vm)?,
+                    nil,
+                    mut vm
+                )?,
+                sf,
+                mut vm
+            )
+        }
+        cons(tup2(tup2(i, msg9, mut vm), id, mut vm), nil, mut vm)
+    }
+}
+
+pub fn Runtime.exn_messages_sorted_msgs(context: V, exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Runtime.exn_messages_o_3_f
+    let sf = enter3(context, exn_, t, mut vm)
+    let t2 = Library.maps(Runtime.exn_messages_exn_msgs_f, Runtime.flatten(context, exn_, mut vm)?, mut vm)?
+    vm.sp = sf
+    Library.mergesort_o(t, true, t2, mut vm)?
+}
+
+pub const Runtime.exn_messages_fn_c: u32 = 0x80200554
+pub fn Runtime.exn_messages_fn(loc: V, x1: V, id: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let i = x1.a(0, vm)
+    let msg = x1.a(1, vm)
+    let sf = enter4(i, id, loc, msg, mut vm)
+    leave(
+        tup2(
+            tup2(
+                i,
+                hat(
+                    msg,
+                    ap_1(
+                        Markup.markup(vm.g(Markup.no_report).a(0, vm), vm.g(Markup.no_report).a(1, vm), mut vm)?,
+                        hat(S_0A, loc, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            id,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Runtime.exn_messages_fn_2_c: u32 = 0x80200555
+pub fn Runtime.exn_messages_fn_2(name: V, x1: V, id: V, mut vm: VM) -> V fails { Ex } {
+    let i = x1.a(0, vm)
+    let msg = x1.a(1, vm)
+    tup2(
+        tup2(
+            i,
+            hat(
+                hat(hat(S_MORPHISM_2, Library.enclose(S_22, S_22, name, mut vm)?, mut vm)?, S_0A, mut vm)?,
+                msg,
+                mut vm
+            )?,
+            mut vm
+        ),
+        id,
+        mut vm
+    )
+}
+
+pub const Runtime.exn_messages_o_c: u32 = 0x80101a8e
+pub const Runtime.exn_messages_o_f: V = V { r: 12860 }
+pub fn Runtime.exn_messages_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.string_of(Ast.pretty_ast(t, mut vm)?, mut vm)?
+}
+
+pub const Runtime.exn_messages_o_2_c: u32 = 0x80101a8f
+pub const Runtime.exn_messages_o_2_f: V = V { r: 12862 }
+pub fn Runtime.exn_messages_o_2(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pretty.string_of(Runtime.pretty_exn(t, mut vm)?, mut vm)?
+}
+
+pub fn Runtime.exn_messages_t(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t2.a(0, vm)
+    t3
+}
+
+pub const Runtime.exn_messages_o_3_c: u32 = 0x80101a90
+pub const Runtime.exn_messages_o_3_f: V = V { r: 12864 }
+pub fn Runtime.exn_messages_o_3(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = tup2(Runtime.exn_messages_t(t2, mut vm), Runtime.exn_messages_t(t3, mut vm), mut vm)
+    LargeInt.compare(t4.a(0, vm), t4.a(1, vm), mut vm)
+}
+
+/// exn -> ((int * string) * string option) list
+pub fn Runtime.exn_messages(e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Runtime.exn_messages_sorted_msgs(NONE, e, mut vm)?
+}
+
+pub const Runtime.exn_message_list_o_c: u32 = 0x80101a8d
+pub const Runtime.exn_message_list_o_f: V = V { r: 12856 }
+pub fn Runtime.exn_message_list_o(t: V, mut vm: VM) -> V {
+    let r = t.a(0, vm)
+    r.a(1, vm)
+}
+
+pub const Runtime.exn_message_list_c: u32 = 0x80101a8c
+pub const Runtime.exn_message_list_f: V = V { r: 12854 }
+/// exn -> string list
+pub fn Runtime.exn_message_list(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Runtime.exn_messages(exn_, mut vm)?
+    if t == nil { cons(S_Interrupt, nil, mut vm) } else { List.map(Runtime.exn_message_list_o_f, t, mut vm)? }
+}
+
+/// exn -> string
+pub fn Runtime.exn_message(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Runtime.exn_message_list(t, mut vm)?
+    String_.concatWith(S_0A, t2, mut vm)?
+}
+
+pub const Runtime.exn_error_message_c: u32 = 0x80101a8b
+pub const Runtime.exn_error_message_f: V = V { r: 12852 }
+/// exn -> unit
+pub fn Runtime.exn_error_message(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Private_Output.error_message(Runtime.exn_message(t, mut vm)?, mut vm)?
+    unit
+}
+
+// exception debugger
+pub const Runtime.print_entry_c: u32 = 0x80200556
+pub const Runtime.print_entry_f: V = V { r: 12866 }
+/// string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> string
+pub fn Runtime.print_entry(name: V, loc: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(loc, name, mut vm)
+    let t = keep(Markup.markup(vm.g(Markup.item).a(0, vm), vm.g(Markup.item).a(1, vm), mut vm)?, sf + 2, mut vm)
+    let t2 = hat(
+        name,
+        Position.here(
+            Exn_Properties.position_of_polyml_location(
+                loc.a(0, vm),
+                loc.a(1, vm),
+                loc.a(2, vm),
+                loc.a(3, vm),
+                loc.a(4, vm),
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
+    vm.sp = sf
+    ap_1(t, t2, mut vm)?
+}
+
+/// (string -> unit) -> (unit -> 'a) -> 'a
+pub fn Runtime.exception_debugger(output: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(e, output, mut vm)
+    let t = Exn_Debugger.capture_exception_trace(e, mut vm)?
+    let trace = keep(t.a(0, vm), sf + 2, mut vm)
+    let result = keep(t.a(1, vm), sf + 3, mut vm)
+    if trace.ptr() && (result.tag(vm) == Exn.Exn) {
+        let exn_ = result.a(0, vm)
+        let t2 = keep(hat(S_Exception_trace, Runtime.exn_message(exn_, mut vm)?, mut vm)?, sf + 4, mut vm)
+        let t3 = List.map(Runtime.print_entry_f, trace, mut vm)?
+        let t4 = cons(t2, t3, mut vm)
+        let _ = ap_1(output, String_.concatWith(S_0A, t4, mut vm)?, mut vm)?
+    } else {
+        ()
+    }
+    vm.sp = sf
+    Exn.release(result, mut vm)?
+}
+
+// * controlled execution *
+pub fn Runtime.debugging_t(opt_context: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, opt_context, t, mut vm)
+    if ML_Options.exception_trace_enabled(opt_context, mut vm)? {
+        vm.sp = sf
+        ap_1(f, t, mut vm)?
+    } else {
+        vm.sp = sf
+        ap_1(f, t, mut vm)?
+    }
+}
+
+pub const Runtime.debugging_debugging2_c: u32 = 0x80101a8a
+pub fn Runtime.debugging_debugging2(opt_context: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, opt_context, t, mut vm)
+    if ML_Options.exception_debugger_enabled(opt_context, mut vm)? {
+        let t2 = closure3(Runtime.debugging_fn_c, opt_context, f, t, mut vm)
+        vm.sp = sf
+        Runtime.exception_debugger(Private_Output.tracing_f, t2, mut vm)?
+    } else {
+        vm.sp = sf
+        Runtime.debugging_t(opt_context, f, t, mut vm)?
+    }
+}
+
+pub const Runtime.debugging_fn_c: u32 = 0x8000014f
+pub fn Runtime.debugging_fn(opt_context: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Runtime.debugging_t(opt_context, f, t, mut vm)?
+}
+
+pub const Runtime.debugging_c1: u32 = 0x80101a89
+/// Context.generic option -> ('a -> 'b) -> 'a -> 'b
+pub fn Runtime.debugging(opt_context: V, f: V, mut vm: VM) -> V {
+    closure2(Runtime.debugging_debugging2_c, opt_context, f, mut vm)
+}
+
+pub const Runtime.controlled_execution_interruptible_task_c: u32 = 0x80101a88
+pub fn Runtime.controlled_execution_interruptible_task(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = if Basics.is_some(Thread_Data.get_(vm.g(Future.worker_task_var), mut vm)?, mut vm) {
+        vm.g(Thread_Attributes.private_interrupts)
+    } else {
+        vm.g(Thread_Attributes.public_interrupts)
+    }
+    let t4 = keep(
+        Thread_Attributes.with_attributes(t3, closure2(Runtime.controlled_execution_fn_c, t, t2, mut vm), mut vm)?,
+        sf + 2,
+        mut vm
+    )
+    let _ = Exn.release(Isabelle_Thread.expose_interrupt_result(mut vm)?, mut vm)?
+    leave(t4, sf, mut vm)
+}
+
+pub const Runtime.controlled_execution_fn_c: u32 = 0x80101a87
+pub fn Runtime.controlled_execution_fn(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, t2, mut vm)?
+}
+
+pub const Runtime.controlled_execution_c1: u32 = 0x80a00277
+pub const Runtime.controlled_execution_c2: u32 = 0x80101a86
+/// Context.generic option -> ('a -> 'b) -> 'a -> 'b
+pub fn Runtime.controlled_execution(opt_context: V, f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(Runtime.debugging_c1, opt_context, mut vm)
+    let sf = enter3(f, t, x, mut vm)
+    let t2 = keep(ap_1(t, f, mut vm)?, sf + 3, mut vm)
+    let t3 = closure1(ML_Profiling.profile_c1, Options.default_string(S_profiling, mut vm)?, mut vm)
+    let t4 = closure1(Runtime.controlled_execution_interruptible_task_c, t2, mut vm)
+    vm.sp = sf
+    ap_1_1(t3, t4, x, mut vm)?
+}
+
+pub const Runtime.toplevel_error_fn_c: u32 = 0x80000151
+pub fn Runtime.toplevel_error_fn(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(f, x, mut vm)?
+}
+
+pub const Runtime.toplevel_error_fn_2_c: u32 = 0x80101a97
+pub fn Runtime.toplevel_error_fn_2(output_exn: V, exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(exn_, output_exn, mut vm)
+    let t = Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?
+    let opt_ctxt = if t == NONE {
+        NONE
+    } else {
+        let context = t.a(0, vm)
+        Basics.try_(Context.proof_of_f, context, mut vm)?
+    }
+    let _ = ap_1(output_exn, Runtime.exn_context(opt_ctxt, exn_, mut vm), mut vm)?
+    fail exn(vm.g(Runtime.TOPLEVEL_ERROR), S_TOPLEVEL_ERROR, unit, L_runtime_210, mut vm)
+}
+
+pub const Runtime.toplevel_error_c1: u32 = 0x80a00278
+pub const Runtime.toplevel_error_c2: u32 = 0x80101a96
+/// (exn -> 'a) -> ('b -> 'c) -> 'b -> 'c
+pub fn Runtime.toplevel_error(output_exn: V, f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Isabelle_Thread.try_catch(
+        closure2(Runtime.toplevel_error_fn_c, f, x, mut vm),
+        closure1(Runtime.toplevel_error_fn_2_c, output_exn, mut vm),
+        mut vm
+    )?
+}
+
+/// (unit -> 'a) -> 'a
+pub fn Runtime.toplevel_program(body: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(Runtime.controlled_execution_c1, NONE, mut vm)
+    let t2 = ap_1(t, body, mut vm)?
+    let t3 = closure1(Runtime.toplevel_error_c1, Runtime.exn_error_message_f, mut vm)
+    ap_1_0(t3, t2, mut vm)?
+}
+
+pub fn Init.runtime_ML_1049(mut vm: VM) {
+    vm.set_g(Runtime.UNDEF, new_exn(mut vm))
+    vm.set_g(Runtime.EXCURSION_FAIL, ref_(some(Init.runtime_ML_EXCURSION_FAIL_print_f, mut vm), mut vm))
+    vm.set_g(Runtime.TOPLEVEL_ERROR, new_exn(mut vm))
+    vm.set_g(Runtime.CONTEXT, ref_(some(Init.runtime_ML_CONTEXT_print_f, mut vm), mut vm))
+}
+

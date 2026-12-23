@@ -1,0 +1,562 @@
+// Title:      Standard Basis Library: PrimIO functor
+// Copyright   David C.J. Matthews 2000, 2005
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License as published by the Free Software Foundation; either
+// version 2.1 of the License, or (at your option) any later version.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// G&R 2004 status: Done
+pub trait PrimIO.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn Array_array(a: V, b: V, mut vm: VM) -> V fails { Ex };
+    fn Array_copyVec(a: V, b: V, c: V, mut vm: VM) fails { Ex };
+    fn Vector_length(a: V, mut vm: VM) -> V fails { Ex };
+    fn ArraySlice_base(a: V, mut vm: VM) -> V;
+    fn ArraySlice_full(a: V, mut vm: VM) -> V;
+    fn ArraySlice_slice(a: V, b: V, c: V, mut vm: VM) -> V fails { Ex };
+    fn VectorSlice_full(a: V, mut vm: VM) -> V;
+    fn ArraySlice_vector(a: V, mut vm: VM) -> V fails { Ex };
+    fn ArraySlice_copyVec(a: V, b: V, c: V, mut vm: VM) fails { Ex };
+    fn VectorSlice_length(a: V, mut vm: VM) -> V;
+    fn Array_copyVec_direct() -> bool;
+    fn Vector_length_direct() -> bool;
+    fn someElem(mut vm: VM) -> V;
+    fn Array_copyVec_v(mut vm: VM) -> V;
+    fn Vector_length_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn PrimIO.at<K: PrimIO.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn PrimIO.code<K: PrimIO.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn PrimIO.fun_<K: PrimIO.ARG>(i: u32) -> V { K.fun_(i) }
+@inline(always) pub fn PrimIO.arg_Array_copyVec<K: PrimIO.ARG>(a: V, b: V, c: V, mut vm: VM) needs { Os } fails { Ex } {
+    if K.Array_copyVec_direct() { K.Array_copyVec(a, b, c, mut vm)? } else { let _ = ap_3(K.Array_copyVec_v(mut vm), a, b, c, mut vm)? }
+}
+@inline(always) pub fn PrimIO.arg_Vector_length<K: PrimIO.ARG>(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.Vector_length_direct() { K.Vector_length(a, mut vm)? } else { ap_1(K.Vector_length_v(mut vm), a, mut vm)? }
+}
+
+// Note: this was shown as just a type in the functor arg.
+//     type array = Array.array
+//     and  vector = Vector.vector
+//     and  elem = Array.elem
+//     and  vector_slice = VectorSlice.slice
+//     and  array_slice = ArraySlice.slice
+
+//     type pos = pos
+
+//     datatype reader
+//     = RD of {
+//         name : string,
+//         chunkSize : int,
+//         readVec : (int -> vector) Option.option, (* Use Option once to ensure dependency. *)
+//         readArr : (array_slice -> int) Option.option,
+//         readVecNB : (int -> vector Option.option) Option.option,
+//         readArrNB : (array_slice -> int Option.option) Option.option,
+//         block : (unit -> unit) option,
+//         canInput : (unit -> bool) option,
+//         avail : unit -> int option,
+//         getPos : (unit -> pos) option,
+//         setPos : (pos -> unit) option,
+//         endPos : (unit -> pos) option,
+//         verifyPos : (unit -> pos) option,
+//         close : unit -> unit,
+//         ioDesc : OS.IO.iodesc option
+//     }
+pub const PrimIO.RD: u32 = 0
+
+//     datatype writer = WR of {
+//         name : string,
+//         chunkSize : int,
+//         writeVec : (vector_slice -> int) Option.option,
+//         writeArr : (array_slice -> int) Option.option,
+//         writeVecNB : (vector_slice -> int Option.option) Option.option,
+//         writeArrNB : (array_slice -> int Option.option) Option.option,
+//         block : (unit -> unit) option,
+//         canOutput : (unit -> bool) option,
+//         getPos : (unit -> pos) option,
+//         setPos : (pos -> unit) option,
+//         endPos : (unit -> pos) option,
+//         verifyPos : (unit -> pos) option,
+//         close : unit -> unit,
+//         ioDesc : OS.IO.iodesc option
+//     }
+pub const PrimIO.WR: u32 = 0
+
+// Define readVec, readArr, readVecNB, readArrNB if they are not
+// provided using the functions which are.
+pub fn PrimIO.augmentReader_fn<K: PrimIO.ARG>(chunkSize: V, ra: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // First try defining readVec in terms of readArr.
+    // If readVec exists use it.
+    // if readVec doesn't exists but readArr does
+    // Create an array initialised to zeros.
+    // We have to be careful here.  Suppose
+    // the caller was using "readVec maxInt" to mean
+    // "give me the rest of the file" knowing that it
+    // was only small. To avoid problems we
+    // only read the smaller of the size requested or
+    // the block size.
+    let v2 = K.Array_array(LargeInt.min(l, chunkSize, mut vm), K.someElem(mut vm), mut vm)?
+    let sf = enter2(ra, v2, mut vm)
+    // Read as much as we can.
+    let n = ap_1(ra, K.ArraySlice_full(v2, mut vm), mut vm)?
+    leave(K.ArraySlice_vector(K.ArraySlice_slice(v2, num(0), some(n, mut vm), mut vm)?, mut vm)?, sf, mut vm)
+}
+
+pub fn PrimIO.augmentReader_fn_2<K: PrimIO.ARG>(rv: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Return the section read.
+    // And vice-versa
+    // If readArr exists use it.
+    // if readArr doesn't exists but readVec does
+    let t = K.ArraySlice_base(slice, mut vm)
+    let buff = t.a(0, vm)
+    let i = t.a(1, vm)
+    let len = t.a(2, vm)
+    let sf = enter4(buff, i, len, rv, mut vm)
+    // Read a vector and try and put that into
+    // the array.
+    let r = keep(ap_1(rv, len, mut vm)?, sf + 4, mut vm)
+    // Copy the vector into the array.
+    // Return the number of characters read.
+    PrimIO.arg_Array_copyVec<K>(i, buff, r, mut vm)?
+    vm.sp = sf
+    PrimIO.arg_Vector_length<K>(r, mut vm)?
+}
+
+pub fn PrimIO.augmentReader_fn_3<K: PrimIO.ARG>(chunkSize: V, ra: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // We now have the blocking versions of readVec and readArr if either
+    // of them existed. Now defining the non-blocking versions using these
+    // blocking versions if we have to.
+    // If readVecNB exists use it.
+    // If readVecNB does not exist but readArrNB does
+    let v2 = K.Array_array(LargeInt.min(l, chunkSize, mut vm), K.someElem(mut vm), mut vm)?
+    let sf = enter2(ra, v2, mut vm)
+    let t = ap_1(ra, K.ArraySlice_full(v2, mut vm), mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let n = t.a(0, vm)
+        let t2 = K.ArraySlice_vector(K.ArraySlice_slice(v2, num(0), some(n, mut vm), mut vm)?, mut vm)?
+        leave(some(t2, mut vm), sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentReader_fn_4<K: PrimIO.ARG>(canIn: V, rv: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(canIn, l, rv, mut vm)
+    if ap_0(canIn, mut vm)?.b() {
+        let t = ap_1(rv, l, mut vm)?
+        leave(some(t, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentReader_fn_5<K: PrimIO.ARG>(rv: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Return the section read.
+    // Try using the blocking readVec' with canInput.
+    // We use the readVec' we defined above so that this will
+    // also try using readArr.
+    // Can't do it.
+    // If readArrNB exists use it.
+    // if readArrNB doesn't exists but readVecNB does
+    let t = K.ArraySlice_base(slice, mut vm)
+    let buff = t.a(0, vm)
+    let i = t.a(1, vm)
+    let len = t.a(2, vm)
+    let sf = enter4(buff, i, len, rv, mut vm)
+    let t2 = ap_1(rv, len, mut vm)?
+    if t2 == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        // Try reading a vector of this size.
+        let r = keep(t2.a(0, vm), sf + 4, mut vm)
+        // Copy the vector into the array.
+        // Return the number of characters read.
+        PrimIO.arg_Array_copyVec<K>(i, buff, r, mut vm)?
+        let t3 = PrimIO.arg_Vector_length<K>(r, mut vm)?
+        leave(some(t3, mut vm), sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentReader_fn_6<K: PrimIO.ARG>(canIn: V, ra: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(canIn, ra, slice, mut vm)
+    if ap_0(canIn, mut vm)?.b() {
+        let t = ap_1(ra, slice, mut vm)?
+        leave(some(t, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentReader_fn_7<K: PrimIO.ARG>(blk: V, rv: V, name: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(blk, l, name, rv, mut vm)
+    // Try using the blocking readArr' with canInput.
+    // We use the readArr' we defined above so that this will
+    // also try using readVec.
+    // Can't do it.
+    // Finally define the blocking functions in terms of the non-blocking
+    // if we have to.
+    // If readVec' exists use it. i.e. if readVec or readArr were
+    // defined.
+    // No blocking version exists - try using block and the
+    // synthesised non-blocking version.
+    let _ = ap_0(blk, mut vm)?
+    let t = ap_1(rv, l, mut vm)?
+    if t == NONE {
+        let t2 = tup3(
+            name,
+            exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+            S_readVec,
+            mut vm
+        )
+        fail raise_(exn_value(vm.g(IO.Io), S_Io, t2, mut vm), L_PrimIO_sml_239, mut vm)
+    } else {
+        // Should not occur.
+        let v2 = t.a(0, vm)
+        leave(v2, sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentReader_fn_8<K: PrimIO.ARG>(blk: V, ra: V, name: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(blk, name, ra, slice, mut vm)
+    // Can't do it.
+    // If readArr' exists use it.
+    // Try using block and the synthesised readArrNB'.
+    let _ = ap_0(blk, mut vm)?
+    let t = ap_1(ra, slice, mut vm)?
+    if t == NONE {
+        let t2 = tup3(
+            name,
+            exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+            S_readArr,
+            mut vm
+        )
+        fail raise_(exn_value(vm.g(IO.Io), S_Io, t2, mut vm), L_PrimIO_sml_262, mut vm)
+    } else {
+        let l = t.a(0, vm)
+        leave(l, sf, mut vm)
+    }
+}
+
+/// reader -> reader
+pub fn PrimIO.augmentReader<K: PrimIO.ARG>(x1: V, mut vm: VM) -> V {
+    let name = x1.a(0, vm)
+    let avail = x1.a(1, vm)
+    let block = x1.a(2, vm)
+    let close = x1.a(3, vm)
+    let endPos = x1.a(4, vm)
+    let getPos = x1.a(5, vm)
+    let ioDesc = x1.a(6, vm)
+    let setPos = x1.a(7, vm)
+    let readArr = x1.a(8, vm)
+    let readVec = x1.a(9, vm)
+    let canInput = x1.a(10, vm)
+    let chunkSize = x1.a(11, vm)
+    let readArrNB = x1.a(12, vm)
+    let readVecNB = x1.a(13, vm)
+    let verifyPos = x1.a(14, vm)
+    let readVec_ = if readVec.ptr() {
+        readVec
+    } else if (readVec == NONE) && readArr.ptr() {
+        let ra = readArr.a(0, vm)
+        some(closure2(PrimIO.code<K>(0), chunkSize, ra, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let readArr_ = if readArr.ptr() {
+        readArr
+    } else if (readArr == NONE) && readVec.ptr() {
+        let rv = readVec.a(0, vm)
+        some(closure1(PrimIO.code<K>(1), rv, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let readVecNB_ = if readVecNB.ptr() {
+        readVecNB
+    } else if (readVecNB == NONE) && readArrNB.ptr() {
+        let ra2 = readArrNB.a(0, vm)
+        some(closure2(PrimIO.code<K>(2), chunkSize, ra2, mut vm), mut vm)
+    } else if canInput.ptr() && readVec_.ptr() {
+        let canIn = canInput.a(0, vm)
+        let rv2 = readVec_.a(0, vm)
+        some(closure2(PrimIO.code<K>(3), canIn, rv2, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let readArrNB_ = if readArrNB.ptr() {
+        readArrNB
+    } else if (readArrNB == NONE) && readVecNB.ptr() {
+        let rv3 = readVecNB.a(0, vm)
+        some(closure1(PrimIO.code<K>(4), rv3, mut vm), mut vm)
+    } else if canInput.ptr() && readArr_.ptr() {
+        let canIn2 = canInput.a(0, vm)
+        let ra3 = readArr_.a(0, vm)
+        some(closure2(PrimIO.code<K>(5), canIn2, ra3, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let readVec__ = if readVec_.ptr() {
+        readVec_
+    } else if block.ptr() && readVecNB_.ptr() {
+        let blk = block.a(0, vm)
+        let rv4 = readVecNB_.a(0, vm)
+        some(closure3(PrimIO.code<K>(6), blk, rv4, name, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let readArr__ = if readArr_.ptr() {
+        readArr_
+    } else if block.ptr() && readArrNB_.ptr() {
+        let blk2 = block.a(0, vm)
+        let ra4 = readArrNB_.a(0, vm)
+        some(closure3(PrimIO.code<K>(7), blk2, ra4, name, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    con15(
+        PrimIO.RD,
+        name,
+        avail,
+        block,
+        close,
+        endPos,
+        getPos,
+        ioDesc,
+        setPos,
+        readArr__,
+        readVec__,
+        canInput,
+        chunkSize,
+        readArrNB_,
+        readVecNB_,
+        verifyPos,
+        mut vm
+    )
+}
+
+// Can't do it.
+pub fn PrimIO.augmentWriter_fn<K: PrimIO.ARG>(ra: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // First try defining writeVec in terms of writeArr.
+    // If writeVec exists use it.
+    // if writeVec doesn't exists but writeArr does
+    // Create an array to hold this slice.
+    let a = K.Array_array(K.VectorSlice_length(slice, mut vm), K.someElem(mut vm), mut vm)?
+    // Copy in the vector.
+    // write as much as we can.
+    K.ArraySlice_copyVec(num(0), a, slice, mut vm)?
+    ap_1(ra, K.ArraySlice_full(a, mut vm), mut vm)?
+}
+
+pub fn PrimIO.augmentWriter_fn_2<K: PrimIO.ARG>(wv: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // And vice-versa
+    // If writeArr exists use it.
+    // if writeArr doesn't exists but writeVec does
+    // Construct a vector from this slice.
+    let v2 = K.ArraySlice_vector(slice, mut vm)?
+    ap_1(wv, K.VectorSlice_full(v2, mut vm), mut vm)?
+}
+
+pub fn PrimIO.augmentWriter_fn_3<K: PrimIO.ARG>(wa: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Try writing this vector.
+    // We now have the blocking versions of writeVec and writeArr if either
+    // of them existed. Now defining the non-blocking versions using these
+    // blocking versions if we have to.
+    // If writeVecNB exists use it.
+    // If writeVecNB does not exist but writeArrNB does
+    let len = K.VectorSlice_length(slice, mut vm)
+    // Create an array to hold this slice.
+    let a = K.Array_array(len, K.someElem(mut vm), mut vm)?
+    // Copy in the vector.
+    // Try writing it and see what happened.
+    K.ArraySlice_copyVec(num(0), a, slice, mut vm)?
+    ap_1(wa, K.ArraySlice_full(a, mut vm), mut vm)?
+}
+
+pub fn PrimIO.augmentWriter_fn_4<K: PrimIO.ARG>(canOut: V, wv: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(canOut, slice, wv, mut vm)
+    if ap_0(canOut, mut vm)?.b() {
+        let t = ap_1(wv, slice, mut vm)?
+        leave(some(t, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentWriter_fn_5<K: PrimIO.ARG>(wv: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Try using the blocking writeVec' with canOutput.
+    // We use the writeVec' we defined above so that this will
+    // also try using writeArr.
+    // Can't do it.
+    // If writeArrNB exists use it.
+    // if writeArrNB doesn't exists but writeVecNB does
+    // Construct a vector from this slice.
+    let v2 = K.ArraySlice_vector(slice, mut vm)?
+    ap_1(wv, K.VectorSlice_full(v2, mut vm), mut vm)?
+}
+
+pub fn PrimIO.augmentWriter_fn_6<K: PrimIO.ARG>(canOut: V, wa: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(canOut, slice, wa, mut vm)
+    if ap_0(canOut, mut vm)?.b() {
+        let t = ap_1(wa, slice, mut vm)?
+        leave(some(t, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentWriter_fn_7<K: PrimIO.ARG>(blk: V, wv: V, name: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(blk, name, slice, wv, mut vm)
+    // Try writing the vector.
+    // Try using the blocking writeArr' with canOutput.
+    // We use the writeArr' we defined above so that this will
+    // also try using writeVec.
+    // Can't do it.
+    // Finally define the blocking functions in terms of the non-blocking
+    // if we have to.
+    // If writeVec' exists use it. i.e. if writeVec or writeArr were
+    // defined.
+    // No blocking version exists - try using block and the
+    // synthesised non-blocking version.
+    let _ = ap_0(blk, mut vm)?
+    let t = ap_1(wv, slice, mut vm)?
+    if t == NONE {
+        let t2 = tup3(
+            name,
+            exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+            S_writeVec,
+            mut vm
+        )
+        fail raise_(exn_value(vm.g(IO.Io), S_Io, t2, mut vm), L_PrimIO_sml_424, mut vm)
+    } else {
+        // Should not occur.
+        let l = t.a(0, vm)
+        leave(l, sf, mut vm)
+    }
+}
+
+pub fn PrimIO.augmentWriter_fn_8<K: PrimIO.ARG>(blk: V, wa: V, name: V, slice: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(blk, name, slice, wa, mut vm)
+    // Can't do it.
+    // If writeArr' exists use it.
+    // Try using block and the synthesised writeArrNB'.
+    let _ = ap_0(blk, mut vm)?
+    let t = ap_1(wa, slice, mut vm)?
+    if t == NONE {
+        let t2 = tup3(
+            name,
+            exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+            S_writeArr,
+            mut vm
+        )
+        fail raise_(exn_value(vm.g(IO.Io), S_Io, t2, mut vm), L_PrimIO_sml_447, mut vm)
+    } else {
+        let l = t.a(0, vm)
+        leave(l, sf, mut vm)
+    }
+}
+
+/// writer -> writer
+pub fn PrimIO.augmentWriter<K: PrimIO.ARG>(x1: V, mut vm: VM) -> V {
+    let name = x1.a(0, vm)
+    let block = x1.a(1, vm)
+    let close = x1.a(2, vm)
+    let endPos = x1.a(3, vm)
+    let getPos = x1.a(4, vm)
+    let ioDesc = x1.a(5, vm)
+    let setPos = x1.a(6, vm)
+    let writeArr = x1.a(7, vm)
+    let writeVec = x1.a(8, vm)
+    let canOutput = x1.a(9, vm)
+    let chunkSize = x1.a(10, vm)
+    let verifyPos = x1.a(11, vm)
+    let writeArrNB = x1.a(12, vm)
+    let writeVecNB = x1.a(13, vm)
+    let writeVec_ = if writeVec.ptr() {
+        writeVec
+    } else if (writeVec == NONE) && writeArr.ptr() {
+        let ra = writeArr.a(0, vm)
+        some(closure1(PrimIO.code<K>(8), ra, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let writeArr_ = if writeArr.ptr() {
+        writeArr
+    } else if (writeArr == NONE) && writeVec.ptr() {
+        let wv = writeVec.a(0, vm)
+        some(closure1(PrimIO.code<K>(9), wv, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let writeVecNB_ = if writeVecNB.ptr() {
+        writeVecNB
+    } else if (writeVecNB == NONE) && writeArrNB.ptr() {
+        let wa = writeArrNB.a(0, vm)
+        some(closure1(PrimIO.code<K>(10), wa, mut vm), mut vm)
+    } else if canOutput.ptr() && writeVec_.ptr() {
+        let canOut = canOutput.a(0, vm)
+        let wv2 = writeVec_.a(0, vm)
+        some(closure2(PrimIO.code<K>(11), canOut, wv2, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let writeArrNB_ = if writeArrNB.ptr() {
+        writeArrNB
+    } else if (writeArrNB == NONE) && writeVecNB.ptr() {
+        let wv3 = writeVecNB.a(0, vm)
+        some(closure1(PrimIO.code<K>(12), wv3, mut vm), mut vm)
+    } else if canOutput.ptr() && writeArr_.ptr() {
+        let canOut2 = canOutput.a(0, vm)
+        let wa2 = writeArr_.a(0, vm)
+        some(closure2(PrimIO.code<K>(13), canOut2, wa2, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let writeVec__ = if writeVec_.ptr() {
+        writeVec_
+    } else if block.ptr() && writeVecNB_.ptr() {
+        let blk = block.a(0, vm)
+        let wv4 = writeVecNB_.a(0, vm)
+        some(closure3(PrimIO.code<K>(14), blk, wv4, name, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    let writeArr__ = if writeArr_.ptr() {
+        writeArr_
+    } else if block.ptr() && writeArrNB_.ptr() {
+        let blk2 = block.a(0, vm)
+        let wa3 = writeArrNB_.a(0, vm)
+        some(closure3(PrimIO.code<K>(15), blk2, wa3, name, mut vm), mut vm)
+    } else {
+        NONE
+    }
+    con14(
+        PrimIO.WR,
+        name,
+        block,
+        close,
+        endPos,
+        getPos,
+        ioDesc,
+        setPos,
+        writeArr__,
+        writeVec__,
+        canOutput,
+        chunkSize,
+        verifyPos,
+        writeArrNB_,
+        writeVecNB_,
+        mut vm
+    )
+}
+

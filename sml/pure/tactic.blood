@@ -1,0 +1,770 @@
+// Title:      Pure/tactic.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//
+// Fundamental tactics.
+namespace isabelle
+
+// signature BASIC_TACTIC =
+// sig
+//   val trace_goalno_tac: (int -> tactic) -> int -> tactic
+//   val rule_by_tactic: Proof.context -> tactic -> thm -> thm
+//   val assume_tac: Proof.context -> int -> tactic
+//   val eq_assume_tac: int -> tactic
+//   val compose_tac: Proof.context -> (bool * thm * int) -> int -> tactic
+//   val make_elim: thm -> thm
+//   val biresolve0_tac: (bool * thm) list -> int -> tactic
+//   val biresolve_tac: Proof.context -> (bool * thm) list -> int -> tactic
+//   val resolve0_tac: thm list -> int -> tactic
+//   val resolve_tac: Proof.context -> thm list -> int -> tactic
+//   val eresolve0_tac: thm list -> int -> tactic
+//   val eresolve_tac: Proof.context -> thm list -> int -> tactic
+//   val forward_tac: Proof.context -> thm list -> int -> tactic
+//   val dresolve0_tac: thm list -> int -> tactic
+//   val dresolve_tac: Proof.context -> thm list -> int -> tactic
+//   val ares_tac: Proof.context -> thm list -> int -> tactic
+//   val solve_tac: Proof.context -> thm list -> int -> tactic
+//   val bimatch_tac: Proof.context -> (bool * thm) list -> int -> tactic
+//   val match_tac: Proof.context -> thm list -> int -> tactic
+//   val ematch_tac: Proof.context -> thm list -> int -> tactic
+//   val dmatch_tac: Proof.context -> thm list -> int -> tactic
+//   val flexflex_tac: Proof.context -> tactic
+//   val distinct_subgoals_tac: tactic
+//   val cut_tac: thm -> int -> tactic
+//   val cut_rules_tac: thm list -> int -> tactic
+//   val cut_facts_tac: thm list -> int -> tactic
+//   val filter_thms: (term * term -> bool) -> int * term * thm list -> thm list
+//   val biresolution_from_nets_tac: Proof.context ->
+//     ('a list -> (bool * thm) list) -> bool -> 'a Net.net * 'a Net.net -> int -> tactic
+//   val biresolve_from_nets_tac: Proof.context ->
+//     (int * (bool * thm)) Net.net * (int * (bool * thm)) Net.net -> int -> tactic
+//   val bimatch_from_nets_tac: Proof.context ->
+//     (int * (bool * thm)) Net.net * (int * (bool * thm)) Net.net -> int -> tactic
+//   val filt_resolve_from_net_tac: Proof.context -> int -> (int * thm) Net.net -> int -> tactic
+//   val resolve_from_net_tac: Proof.context -> (int * thm) Net.net -> int -> tactic
+//   val match_from_net_tac: Proof.context -> (int * thm) Net.net -> int -> tactic
+//   val subgoals_of_brl: bool * thm -> int
+//   val lessb: (bool * thm) * (bool * thm) -> bool
+//   val rename_tac: string list -> int -> tactic
+//   val rotate_tac: int -> int -> tactic
+//   val defer_tac: int -> tactic
+//   val prefer_tac: int -> tactic
+//   val filter_prems_tac: Proof.context -> (term -> bool) -> int -> tactic
+// end;
+
+// signature TACTIC =
+// sig
+//   include BASIC_TACTIC
+//   val insert_tagged_brl: 'a * (bool * thm) ->
+//     ('a * (bool * thm)) Net.net * ('a * (bool * thm)) Net.net ->
+//       ('a * (bool * thm)) Net.net * ('a * (bool * thm)) Net.net
+//   val delete_tagged_brl: bool * thm ->
+//     ('a * (bool * thm)) Net.net * ('a * (bool * thm)) Net.net ->
+//       ('a * (bool * thm)) Net.net * ('a * (bool * thm)) Net.net
+//   val eq_kbrl: ('a * (bool * thm)) * ('a * (bool * thm)) -> bool
+//   val build_net: thm list -> (int * thm) Net.net
+// end;
+
+// Discover which goal is chosen:  SOMEGOAL(trace_goalno_tac tac)
+// Makes a rule by applying a tactic to an existing rule
+/// Proof_Context.Proof.context -> (Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> Basic_Thm.thm -> Basic_Thm.thm
+pub fn Tactic.rule_by_tactic(ctxt: V, tac: V, rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let thy = if ctxt.ptr() {
+        // ** Basic tactics **
+        // ** The following fail if the goal number is out of range:
+        // thus (REPEAT (resolve_tac rules i)) stops once subgoal i disappears.
+        // Solve subgoal i by assumption
+        // Solve subgoal i by assumption, using no unification
+        // * Resolution/matching tactics *
+        // The composition rule/state: no lifting or var renaming.
+        // The arg = (bires_flg, orule, m);  see Thm.bicompose for explanation.
+        // Converts a "destruct" rule like P \<and> Q \<Longrightarrow> P to an "elimination" rule
+        // like \<lbrakk>P \<and> Q; P \<Longrightarrow> R\<rbrakk> \<Longrightarrow> R
+        // Attack subgoal i by resolution, using flags to indicate elimination rules
+        // Resolution: the simple case, works for introduction rules
+        // Resolution with elimination rules only
+        // Forward reasoning using destruction rules.
+        // Like forward_tac, but deletes the assumption after use.
+        // Use an assumption or some rules
+        // Matching tactics -- as above, but forbid updating of state
+        // Smash all flex-flex disagreement pairs in the proof state.
+        // Remove duplicate subgoals.
+        // ** Applications of cut_rl **
+        // The conclusion of the rule gets assumed in subgoal i,
+        // while subgoal i+1,... are the premises of the rule.
+        // "Cut" a list of rules into the goal.  Their premises will become new
+        // subgoals.
+        // As above, but inserts only facts (unconditional theorems);
+        // generates no additional subgoals.
+        // *** Indexing and filtering of theorems ***
+        // Returns the list of potentially resolvable theorems for the goal "prem",
+        //       using the predicate  could(subgoal,concl).
+        // Resulting list is no longer than "limit"
+        // delete assumptions
+        // ** biresolution and resolution using nets **
+        // * To preserve the order of the rules, tag them with increasing integers *
+        // insert one tagged brl into the pair of nets
+        // delete one kbrl from the pair of nets
+        // no major premise: ignore
+        // biresolution using a pair of nets rather than rules.
+        // function "order" must sort and possibly filter the list of brls.
+        // boolean "match" indicates matching or unification.
+        // versions taking pre-built nets.  No filtering of brls
+        // ** Simpler version for resolve_tac -- only one net, and no hyps **
+        // insert one tagged rl into the net
+        // build a net of rules for resolution
+        // resolution using a net rather than rules; pred supports filt_resolve_tac
+        // Resolve the subgoal using the rules (making a net) unless too flexible,
+        // which means more than maxr rules are unifiable.
+        // versions taking pre-built nets
+        // ** For Natural Deduction using (bires_flg, rule) pairs **
+        // The number of new subgoals produced by the brule
+        // Less-than test: for sorting to minimize number of new subgoals
+        // Renaming of parameters in a subgoal
+        // rotate_tac n i: rotate the assumptions of subgoal i by n positions, from
+        // right to left if n is positive, and from left to right if n is negative.
+        // Rotate the given subgoal to be the last.
+        // Rotate the given subgoal to be the first.
+        // Remove premises that do not satisfy pred; fails if all prems satisfy pred.
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let sf = enter4(ctxt, rl, tac, thy, mut vm)
+    let ctxt_ = keep(
+        ap_1(Thm.fold_terms(vtrue, Variable.declare_internal_f, rl, mut vm)?, ctxt, mut vm)?,
+        sf + 4,
+        mut vm
+    )
+    let t2 = Variable.import(true, cons(Thm.transfer(thy, rl, mut vm)?, nil, mut vm), ctxt_, mut vm)?
+    if t2.a(0, vm).a(1, vm).ptr() && (t2.a(0, vm).a(1, vm).a(1, vm) == nil) {
+        let st = t2.a(0, vm).a(1, vm).a(0, vm)
+        let ctxt__ = keep(t2.a(1, vm), sf + 5, mut vm)
+        let t3 = Seq.pull(ap_1(tac, st, mut vm)?, mut vm)?
+        if t3 == NONE {
+            let t4 = tup3(S_rule_by_tactic, num(0), cons(rl, nil, mut vm), mut vm)
+            fail raise_(exn_value(vm.g(Thm.THM), S_THM, t4, mut vm), L_tactic_85, mut vm)
+        } else {
+            let st_ = keep(t3.a(0, vm).a(0, vm), sf + 6, mut vm)
+            let t5 = Variable.export(ctxt__, ctxt_, mut vm)?
+            let t6 = Library.the_single(ap_1(t5, cons(st_, nil, mut vm), mut vm)?, mut vm)?
+            vm.sp = sf
+            Drule.zero_var_indexes(t6, mut vm)?
+        }
+    } else {
+        fail bind_failure(L_tactic_82, mut vm)
+    }
+}
+
+pub const Tactic.assume_tac_c1: u32 = 0x80101f60
+/// Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.assume_tac(ctxt: V, i: V, mut vm: VM) -> V {
+    closure1(Tactical.PRIMSEQ_c1, closure2(Thm.assumption_c2, some(ctxt, mut vm), i, mut vm), mut vm)
+}
+
+pub const Tactic.eq_assume_tac_PRIMITIVE_c: u32 = 0x80101f75
+pub fn Tactic.eq_assume_tac_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.PRIMSEQ(closure1(Tactic.eq_assume_tac_o_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Tactic.eq_assume_tac_o_c: u32 = 0x80101f76
+pub fn Tactic.eq_assume_tac_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+}
+
+pub const Tactic.eq_assume_tac_c: u32 = 0x80101f74
+pub const Tactic.eq_assume_tac_f: V = V { r: 14130 }
+/// int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.eq_assume_tac(i: V, mut vm: VM) -> V {
+    let t = closure1(Thm.eq_assumption_c1, i, mut vm)
+    closure1(Tactic.eq_assume_tac_PRIMITIVE_c, t, mut vm)
+}
+
+pub const Tactic.compose_tac_c2: u32 = 0x80101f67
+/// Proof.context -> bool * Thm.thm * int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.compose_tac(ctxt: V, arg1: V, arg2: V, arg3: V, i: V, mut vm: VM) -> V {
+    closure1(
+        Tactical.PRIMSEQ_c1,
+        closure8(Thm.bicompose_c4, some(ctxt, mut vm), vfalse, vtrue, vfalse, arg1, arg2, arg3, i, mut vm),
+        mut vm
+    )
+}
+
+pub const Tactic.make_elim_c: u32 = 0x80101f7e
+pub const Tactic.make_elim_f: V = V { r: 14146 }
+/// Basic_Thm.thm -> Basic_Thm.thm
+pub fn Tactic.make_elim(rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Drule.zero_var_indexes(Thm.RS(rl, vm.g(Drule.revcut_rl), mut vm)?, mut vm)?
+}
+
+pub const Tactic.biresolve0_tac_c1: u32 = 0x80101f64
+/// (bool * Thm.thm) list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.biresolve0_tac(brules: V, i: V, mut vm: VM) -> V {
+    closure1(Tactical.PRIMSEQ_c1, closure4(Thm.biresolution_c4, NONE, vfalse, brules, i, mut vm), mut vm)
+}
+
+pub const Tactic.biresolve_tac_c2: u32 = 0x80101f66
+/// Proof.context -> (bool * Thm.thm) list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.biresolve_tac(ctxt: V, brules: V, i: V, mut vm: VM) -> V {
+    closure1(Tactical.PRIMSEQ_c1, closure4(Thm.biresolution_c4, some(ctxt, mut vm), vfalse, brules, i, mut vm), mut vm)
+}
+
+pub const Tactic.resolve0_tac_pair__c: u32 = 0x80101f86
+pub const Tactic.resolve0_tac_pair__f: V = V { r: 14152 }
+pub fn Tactic.resolve0_tac_pair_(t: V, mut vm: VM) -> V {
+    tup2(vfalse, t, mut vm)
+}
+
+/// Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.resolve0_tac(rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Tactic.biresolve0_tac_c1, List.map(Tactic.resolve0_tac_pair__f, rules, mut vm)?, mut vm)
+}
+
+pub const Tactic.resolve_tac_pair__c: u32 = 0x80101f88
+pub const Tactic.resolve_tac_pair__f: V = V { r: 14156 }
+pub fn Tactic.resolve_tac_pair_(t: V, mut vm: VM) -> V {
+    tup2(vfalse, t, mut vm)
+}
+
+pub const Tactic.resolve_tac_c: u32 = 0x80a0033d
+pub const Tactic.resolve_tac_f: V = V { r: 14154 }
+pub const Tactic.resolve_tac_c1: u32 = 0x80101f87
+/// Proof.context -> Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.resolve_tac(ctxt: V, rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rules, mut vm)
+    leave(
+        closure2(Tactic.biresolve_tac_c2, ctxt, List.map(Tactic.resolve_tac_pair__f, rules, mut vm)?, mut vm),
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactic.eresolve_tac_pair__c: u32 = 0x80101f78
+pub const Tactic.eresolve_tac_pair__f: V = V { r: 14136 }
+pub fn Tactic.eresolve_tac_pair_(t: V, mut vm: VM) -> V {
+    tup2(vtrue, t, mut vm)
+}
+
+pub const Tactic.eresolve_tac_c: u32 = 0x80a0033b
+pub const Tactic.eresolve_tac_f: V = V { r: 14134 }
+pub const Tactic.eresolve_tac_c1: u32 = 0x80101f77
+/// Proof.context -> Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.eresolve_tac(ctxt: V, rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rules, mut vm)
+    leave(
+        closure2(Tactic.biresolve_tac_c2, ctxt, List.map(Tactic.eresolve_tac_pair__f, rules, mut vm)?, mut vm),
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactic.forward_tac_THEN__c: u32 = 0x80101f7b
+pub fn Tactic.forward_tac_THEN_(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = keep(ap_1(t, t3, mut vm)?, sf + 3, mut vm)
+    let t5 = ap_1(t2, t3, mut vm)?
+    leave(closure2(Tactic.forward_tac_THEN_c, t5, t4, mut vm), sf, mut vm)
+}
+
+pub const Tactic.forward_tac_THEN_c: u32 = 0x80101f7a
+pub fn Tactic.forward_tac_THEN(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub const Tactic.forward_tac_c: u32 = 0x80a0033c
+pub const Tactic.forward_tac_f: V = V { r: 14138 }
+pub const Tactic.forward_tac_c1: u32 = 0x80101f79
+/// Proof.context -> Basic_Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.forward_tac(ctxt: V, rls: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rls, mut vm)
+    let t = Tactic.resolve_tac(ctxt, List.map(Tactic.make_elim_f, rls, mut vm)?, mut vm)?
+    let t2 = closure1(Tactic.assume_tac_c1, ctxt, mut vm)
+    leave(closure2(Tactic.forward_tac_THEN__c, t, t2, mut vm), sf, mut vm)
+}
+
+pub const Tactic.dresolve_tac_c: u32 = 0x80a0033a
+pub const Tactic.dresolve_tac_f: V = V { r: 14126 }
+pub const Tactic.dresolve_tac_c1: u32 = 0x80101f72
+/// Proof.context -> Basic_Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.dresolve_tac(ctxt: V, rls: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rls, mut vm)
+    let t = List.map(Tactic.make_elim_f, rls, mut vm)?
+    vm.sp = sf
+    Tactic.eresolve_tac(ctxt, t, mut vm)?
+}
+
+/// Proof.context -> Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.solve_tac(ctxt: V, rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rules, mut vm)
+    leave(
+        closure2(
+            Tactical.THEN_ALL_NEW_c1,
+            Tactic.resolve_tac(ctxt, rules, mut vm)?,
+            closure1(Tactic.assume_tac_c1, ctxt, mut vm),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactic.bimatch_tac_c2: u32 = 0x80101f62
+/// Proof.context -> (bool * Thm.thm) list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.bimatch_tac(ctxt: V, brules: V, i: V, mut vm: VM) -> V {
+    closure1(Tactical.PRIMSEQ_c1, closure4(Thm.biresolution_c4, some(ctxt, mut vm), vtrue, brules, i, mut vm), mut vm)
+}
+
+pub const Tactic.match_tac_pair__c: u32 = 0x80101f7f
+pub const Tactic.match_tac_pair__f: V = V { r: 14148 }
+pub fn Tactic.match_tac_pair_(t: V, mut vm: VM) -> V {
+    tup2(vfalse, t, mut vm)
+}
+
+/// Proof.context -> Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.match_tac(ctxt: V, rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rules, mut vm)
+    leave(closure2(Tactic.bimatch_tac_c2, ctxt, List.map(Tactic.match_tac_pair__f, rules, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Tactic.ematch_tac_pair__c: u32 = 0x80101f73
+pub const Tactic.ematch_tac_pair__f: V = V { r: 14128 }
+pub fn Tactic.ematch_tac_pair_(t: V, mut vm: VM) -> V {
+    tup2(vtrue, t, mut vm)
+}
+
+/// Proof.context -> Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.ematch_tac(ctxt: V, rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rules, mut vm)
+    leave(
+        closure2(Tactic.bimatch_tac_c2, ctxt, List.map(Tactic.ematch_tac_pair__f, rules, mut vm)?, mut vm),
+        sf,
+        mut vm
+    )
+}
+
+/// Proof.context -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.flexflex_tac(ctxt: V, mut vm: VM) -> V {
+    closure1(Tactical.PRIMSEQ_c1, closure1(Thm.flexflex_rule_c1, some(ctxt, mut vm), mut vm), mut vm)
+}
+
+pub const Tactic.distinct_subgoals_tac_fn_c: u32 = 0x80b00052
+pub const Tactic.distinct_subgoals_tac_fn_f: V = V { r: 14120 }
+pub const Tactic.distinct_subgoals_tac_fn_c1: u32 = 0x8020064b
+pub fn Tactic.distinct_subgoals_tac_fn(ct: V, tab: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ct, i, tab, mut vm)
+    if Table.defined<Ctermtab.Table>(tab, ct, mut vm)? {
+        leave(tup2(tab, i, mut vm), sf, mut vm)
+    } else {
+        leave(tup2(Table.update<Ctermtab.Table>(ct, i, tab, mut vm)?, Int.add(i, num(1), mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactic.distinct_subgoals_tac_cert_prop_c: u32 = 0x80101f6e
+pub fn Tactic.distinct_subgoals_tac_cert_prop(thy: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(i, thy, mut vm)
+    let t = Name.bound(i, mut vm)?
+    let t2 = con2(Term.Free, t, vm.g(Term.propT), mut vm)
+    vm.sp = sf
+    Thm.global_cterm_of(thy, t2, mut vm)?
+}
+
+pub const Tactic.distinct_subgoals_tac_o_c: u32 = 0x80101f70
+pub fn Tactic.distinct_subgoals_tac_o(t: V, thy: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, thy, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Basics.the(t3, mut vm)?
+    vm.sp = sf
+    Tactic.distinct_subgoals_tac_cert_prop(thy, t4, mut vm)?
+}
+
+pub const Tactic.distinct_subgoals_tac_fn_2_c: u32 = 0x8020064c
+pub const Tactic.distinct_subgoals_tac_fn_2_f: V = V { r: 14122 }
+pub fn Tactic.distinct_subgoals_tac_fn_2(ct: V, i: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter2(ct, i, mut vm)
+    leave(
+        closure2(
+            Term_Items.code<Frees.Term_Items>(1),
+            tup2(Name.bound(i, mut vm)?, vm.g(Term.propT), mut vm),
+            ct,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactic.distinct_subgoals_tac_o_2_c: u32 = 0x80101f71
+pub const Tactic.distinct_subgoals_tac_o_2_f: V = V { r: 14124 }
+pub fn Tactic.distinct_subgoals_tac_o_2(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Thm.assume(t, mut vm)?
+    closure1(Tactic.distinct_subgoals_tac_elim_implies_c, t2, mut vm)
+}
+
+pub const Tactic.distinct_subgoals_tac_elim_implies_c: u32 = 0x80101f6f
+pub fn Tactic.distinct_subgoals_tac_elim_implies(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.implies_elim(t2, t, mut vm)?
+}
+
+pub const Tactic.distinct_subgoals_tac_c: u32 = 0x80101f6d
+pub const Tactic.distinct_subgoals_tac_f: V = V { r: 14118 }
+/// Thm.thm -> Thm.thm Seq.seq
+pub fn Tactic.distinct_subgoals_tac(st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(st, mut vm)
+    let subgoals = keep(Thm.cprems_of(st, mut vm)?, sf + 1, mut vm)
+    let t = tup2(vm.g(Table.at<Ctermtab.Table>(Table.empty)), num(0), mut vm)
+    let t2 = closure1(Basics.fold_c1, Tactic.distinct_subgoals_tac_fn_f, mut vm)
+    let t3 = ap_1_1(t2, subgoals, t, mut vm)?
+    let tab = keep(t3.a(0, vm), sf + 2, mut vm)
+    let n = keep(t3.a(1, vm), sf + 3, mut vm)
+    let st_ = if Int.eq(n, length(subgoals, mut vm), vm) {
+        st
+    } else {
+        let thy = keep(Thm.theory_of_thm(st, mut vm)?, sf + 4, mut vm)
+        let t4 = closure1(Table.code<Ctermtab.Table>(41), tab, mut vm)
+        let As = keep(
+            List.map(closure2(Tactic.distinct_subgoals_tac_o_c, t4, thy, mut vm), subgoals, mut vm)?,
+            sf + 5,
+            mut vm
+        )
+        let As_ = keep(
+            List.map(
+                keep(closure1(Tactic.distinct_subgoals_tac_cert_prop_c, thy, mut vm), sf + 6, mut vm),
+                Library.upto(num(0), Int.sub(n, num(1), mut vm), mut vm),
+                mut vm
+            )?,
+            sf + 6,
+            mut vm
+        )
+        let C = keep(Tactic.distinct_subgoals_tac_cert_prop(thy, n, mut vm)?, sf + 7, mut vm)
+        let template = keep(Drule.list_implies(As, C, mut vm)?, sf + 8, mut vm)
+        let t5 = C.a(1, vm)
+        let t6 = closure2(
+            Term_Items.code<Frees.Term_Items>(1),
+            Term.dest_Free(t5, mut vm)?,
+            Thm.cconcl_of(st, mut vm),
+            mut vm
+        )
+        let t7 = Tactic.distinct_subgoals_tac_fn_2_f
+        let t8 = keep(closure2(Table.code<Ctermtab.Table>(2), t7, tab, mut vm), sf + 9, mut vm)
+        let t9 = ap_1(t6, vm.g(Term_Items.at<Frees.Term_Items>(Term_Items.empty)), mut vm)?
+        let inst = keep(ap_1(t8, t9, mut vm)?, sf + 10, mut vm)
+        let t10 = Thm.assume(template, mut vm)?
+        let t11 = closure2(Basics.fold_c2, Tactic.distinct_subgoals_tac_o_2_f, As, mut vm)
+        let t12 = ap_1(t11, t10, mut vm)?
+        let t13 = closure2(Basics.fold_rev_c2, Thm.implies_intr_f, As_, mut vm)
+        let t14 = ap_1(t13, t12, mut vm)?
+        let t15 = closure1(Thm.implies_intr_c1, template, mut vm)
+        let t16 = ap_1(t15, t14, mut vm)?
+        let t17 = closure2(Thm.instantiate_frees_c1, vm.g(Term_Items.at<TFrees.Items>(Term_Items.empty)), inst, mut vm)
+        let t18 = ap_1(t17, t16, mut vm)?
+        Thm.implies_elim(t18, st, mut vm)?
+    }
+    let t19 = vm.g(Seq.empty)
+    vm.sp = sf
+    Seq.cons_(st_, t19, mut vm)
+}
+
+pub const Tactic.cut_tac_THEN_c: u32 = 0x80101f6a
+pub fn Tactic.cut_tac_THEN(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+/// Thm.thm -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.cut_tac(rule: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(i, rule, mut vm)
+    let t = keep(ap_1(Tactic.resolve0_tac(cons(vm.g(Drule.cut_rl), nil, mut vm), mut vm)?, i, mut vm)?, sf + 2, mut vm)
+    let t2 = ap_1(Tactic.resolve0_tac(cons(rule, nil, mut vm), mut vm)?, Int.add(i, num(1), mut vm), mut vm)?
+    leave(closure2(Tactic.cut_tac_THEN_c, t2, t, mut vm), sf, mut vm)
+}
+
+pub const Tactic.cut_rules_tac_fn_c: u32 = 0x80101f69
+pub fn Tactic.cut_rules_tac_fn(i: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactic.cut_tac(th, i, mut vm)?
+}
+
+pub const Tactic.cut_rules_tac_c: u32 = 0x80a00339
+pub const Tactic.cut_rules_tac_f: V = V { r: 14114 }
+pub const Tactic.cut_rules_tac_c1: u32 = 0x80101f68
+/// Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.cut_rules_tac(ths: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Tactical.EVERY_c1, List.map(closure1(Tactic.cut_rules_tac_fn_c, i, mut vm), ths, mut vm)?, mut vm)
+}
+
+pub const Tactic.insert_tagged_brl_K__c: u32 = 0x80101f7c
+pub const Tactic.insert_tagged_brl_K__f: V = V { r: 14142 }
+pub fn Tactic.insert_tagged_brl_K_(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Tactic.insert_tagged_brl_K__2_c: u32 = 0x80101f7d
+pub const Tactic.insert_tagged_brl_K__2_f: V = V { r: 14144 }
+pub fn Tactic.insert_tagged_brl_K__2(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Tactic.insert_tagged_brl_c: u32 = 0x80b00053
+pub const Tactic.insert_tagged_brl_f: V = V { r: 14140 }
+pub const Tactic.insert_tagged_brl_c1: u32 = 0x8020064e
+/// 'a * (bool * Thm.thm) -> ('a * (bool * Thm.thm)) Net.net * ('a * (bool * Thm.thm)) Net.net -> ('a * (bool * Thm.thm)) Net.net * ('a * (bool * Thm.thm)) Net.net
+pub fn Tactic.insert_tagged_brl(kbrl: V, inet: V, enet: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = kbrl.a(1, vm)
+    let eres = t.a(0, vm)
+    let th = t.a(1, vm)
+    if eres.b() {
+        let sf = enter4(enet, inet, kbrl, th, mut vm)
+        let t2 = Basics.try_(Thm.major_prem_of_f, th, mut vm)?
+        if t2.ptr() {
+            let prem = t2.a(0, vm)
+            leave(
+                tup2(
+                    inet,
+                    ap_1(Net.insert_term(Tactic.insert_tagged_brl_K__f, prem, kbrl, mut vm)?, enet, mut vm)?,
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        } else {
+            vm.sp = sf
+            Exn.error(S_insert_tagged_brl_elimination_ru, mut vm)?
+        }
+    } else {
+        let sf = enter4(enet, inet, kbrl, th, mut vm)
+        leave(
+            tup2(
+                ap_1(
+                    Net.insert_term(Tactic.insert_tagged_brl_K__2_f, Thm.concl_of(th, mut vm), kbrl, mut vm)?,
+                    inet,
+                    mut vm
+                )?,
+                enet,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const Tactic.eq_kbrl_c: u32 = 0x8020064d
+pub const Tactic.eq_kbrl_f: V = V { r: 14132 }
+/// ('a * ('b * Thm.thm)) * ('c * ('d * Thm.thm)) -> bool
+pub fn Tactic.eq_kbrl(x1: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let t = x1.a(1, vm)
+    let th = t.a(1, vm)
+    let t2 = x2.a(1, vm)
+    let th_ = t2.a(1, vm)
+    Thm.eq_thm_prop(th, th_, mut vm)?.b()
+}
+
+pub const Tactic.delete_tagged_brl_c: u32 = 0x80b00051
+pub const Tactic.delete_tagged_brl_f: V = V { r: 14116 }
+pub const Tactic.delete_tagged_brl_c1: u32 = 0x8020064a
+/// bool * Thm.thm -> ('a * ('b * Thm.thm)) Net.net * ('c * ('d * Thm.thm)) Net.net -> ('a * ('b * Thm.thm)) Net.net * ('c * ('d * Thm.thm)) Net.net
+pub fn Tactic.delete_tagged_brl(brl: V, inet: V, enet: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let eres = brl.a(0, vm)
+    let th = brl.a(1, vm)
+    let sf = enter4(brl, enet, inet, th, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            if eres.b() {
+                let t = Basics.try_(Thm.major_prem_of_f, th, mut vm)?
+                if t.ptr() {
+                    let prem = t.a(0, vm)
+                    tup2(
+                        inet,
+                        ap_1(Net.delete_term(Tactic.eq_kbrl_f, prem, tup2(unit, brl, mut vm), mut vm)?, enet, mut vm)?,
+                        mut vm
+                    )
+                } else {
+                    tup2(inet, enet, mut vm)
+                }
+            } else {
+                tup2(
+                    ap_1(
+                        Net.delete_term(Tactic.eq_kbrl_f, Thm.concl_of(th, mut vm), tup2(unit, brl, mut vm), mut vm)?,
+                        inet,
+                        mut vm
+                    )?,
+                    enet,
+                    mut vm
+                )
+            }
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Net.DELETE) { tup2(inet, enet, mut vm) } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactic.biresolution_from_nets_tac_fn_c: u32 = 0x80200649
+pub fn Tactic.biresolution_from_nets_tac_fn(inet: V, enet: V, ctxt: V, match_: bool, order: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    let sf = enter6(ctxt, enet, inet, order, t2, t3, mut vm)
+    let hyps = keep(Logic.strip_assums_hyp(t3, mut vm)?, sf + 6, mut vm)
+    let concl = Logic.strip_assums_concl(t3, mut vm)
+    let kbrls = List.at(
+        keep(Net.unify_term(inet, concl, mut vm)?, sf + 7, mut vm),
+        Library.maps(closure1(Net.unify_term_c1, enet, mut vm), hyps, mut vm)?,
+        mut vm
+    )
+    leave(
+        closure1(
+            Tactical.PRIMSEQ_c1,
+            closure4(
+                Thm.biresolution_c4,
+                keep(some(ctxt, mut vm), sf + 7, mut vm),
+                vbool(match_),
+                ap_1(order, kbrls, mut vm)?,
+                t2,
+                mut vm
+            ),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Tactic.biresolution_from_nets_tac_c3: u32 = 0x81d00007
+pub const Tactic.biresolution_from_nets_tac_c4: u32 = 0x80a00337
+pub const Tactic.biresolution_from_nets_tac_c5: u32 = 0x80101f63
+/// Proof.context -> ('a list -> (bool * Thm.thm) list) -> bool -> 'a Net.net * 'a Net.net -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.biresolution_from_nets_tac(ctxt: V, order: V, match_: bool, inet: V, enet: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(
+        closure5(Tactic.biresolution_from_nets_tac_fn_c, inet, enet, ctxt, vbool(match_), order, mut vm),
+        t,
+        t2,
+        mut vm
+    )?
+}
+
+pub const Tactic.biresolve_from_nets_tac_c2: u32 = 0x80a00338
+pub const Tactic.biresolve_from_nets_tac_c3: u32 = 0x80101f65
+/// Proof.context -> (int * (bool * Thm.thm)) Net.net * (int * (bool * Thm.thm)) Net.net -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.biresolve_from_nets_tac(ctxt: V, inet: V, enet: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactic.biresolution_from_nets_tac(ctxt, Library.order_list_f, false, inet, enet, t, t2, mut vm)?
+}
+
+pub const Tactic.bimatch_from_nets_tac_c2: u32 = 0x80a00336
+pub const Tactic.bimatch_from_nets_tac_c3: u32 = 0x80101f61
+/// Proof.context -> (int * (bool * Thm.thm)) Net.net * (int * (bool * Thm.thm)) Net.net -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.bimatch_from_nets_tac(ctxt: V, inet: V, enet: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactic.biresolution_from_nets_tac(ctxt, Library.order_list_f, true, inet, enet, t, t2, mut vm)?
+}
+
+/// bool * Thm.thm -> int
+pub fn Tactic.subgoals_of_brl(x1: V, rule: V, mut vm: VM) -> V {
+    if x1.b() {
+        let t = Thm.nprems_of(rule, mut vm)
+        Int.sub(t, num(1), mut vm)
+    } else {
+        Thm.nprems_of(rule, mut vm)
+    }
+}
+
+pub const Tactic.rename_tac_o_c: u32 = 0x80101f84
+pub const Tactic.rename_tac_o_f: V = V { r: 14150 }
+pub fn Tactic.rename_tac_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(!Symbol_Pos.is_identifier(t, mut vm)?)
+}
+
+pub const Tactic.rename_tac_PRIMITIVE_c: u32 = 0x80101f83
+pub fn Tactic.rename_tac_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.PRIMSEQ(closure1(Tactic.rename_tac_o_2_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Tactic.rename_tac_o_2_c: u32 = 0x80101f85
+pub fn Tactic.rename_tac_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+}
+
+pub const Tactic.rename_tac_c1: u32 = 0x80101f82
+/// string list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.rename_tac(xs: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(i, xs, mut vm)
+    let t = List.find(Tactic.rename_tac_o_f, xs, mut vm)?
+    if t.ptr() {
+        let x = t.a(0, vm)
+        let t2 = hat(S_Not_an_identifier, x, mut vm)?
+        vm.sp = sf
+        Exn.error(t2, mut vm)?
+    } else {
+        let t3 = closure2(Thm.rename_params_rule_c1, xs, i, mut vm)
+        leave(closure1(Tactic.rename_tac_PRIMITIVE_c, t3, mut vm), sf, mut vm)
+    }
+}
+
+pub const Tactic.rotate_tac_PRIMITIVE_c: u32 = 0x80101f8a
+pub fn Tactic.rotate_tac_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.PRIMSEQ(closure1(Tactic.rotate_tac_o_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Tactic.rotate_tac_o_c: u32 = 0x80101f8b
+pub fn Tactic.rotate_tac_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+}
+
+pub const Tactic.rotate_tac_c1: u32 = 0x80101f89
+/// int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.rotate_tac(k: V, i: V, mut vm: VM) -> V {
+    if k == num(0) {
+        Tactical.all_tac_f
+    } else {
+        let t = closure2(Thm.rotate_rule_c2, k, i, mut vm)
+        closure1(Tactic.rotate_tac_PRIMITIVE_c, t, mut vm)
+    }
+}
+
+pub const Tactic.defer_tac_PRIMITIVE_c: u32 = 0x80101f6b
+pub fn Tactic.defer_tac_PRIMITIVE(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.PRIMSEQ(closure1(Tactic.defer_tac_o_c, t, mut vm), t2, mut vm)?
+}
+
+pub const Tactic.defer_tac_o_c: u32 = 0x80101f6c
+pub fn Tactic.defer_tac_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    Seq.cons_(t3, vm.g(Seq.empty), mut vm)
+}
+
+/// int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.defer_tac(i: V, mut vm: VM) -> V {
+    let t = closure2(Thm.permute_prems_c2, Int.sub(i, num(1), mut vm), num(1), mut vm)
+    closure1(Tactic.defer_tac_PRIMITIVE_c, t, mut vm)
+}
+
+pub const Tactic.prefer_tac_PRIMITIVE_c: u32 = 0x80101f80
+pub fn Tactic.prefer_tac_PRIMITIVE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.PRIMSEQ(closure2(Tactic.prefer_tac_o_c, t, t2, mut vm), t3, mut vm)?
+}
+
+pub const Tactic.prefer_tac_o_c: u32 = 0x80101f81
+pub fn Tactic.prefer_tac_o(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = ap_1(t2, t4, mut vm)?
+    let t6 = vm.g(Seq.empty)
+    vm.sp = sf
+    Seq.cons_(t5, t6, mut vm)
+}
+
+/// int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Tactic.prefer_tac(i: V, mut vm: VM) -> V {
+    let t = closure2(Thm.permute_prems_c2, Int.sub(i, num(1), mut vm), num(1), mut vm)
+    let t2 = closure2(Thm.permute_prems_c2, num(0), num(-1), mut vm)
+    closure2(Tactic.prefer_tac_PRIMITIVE_c, t, t2, mut vm)
+}
+

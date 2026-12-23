@@ -145,9 +145,25 @@ fn VM.fresh(mut vm: VM) {
     vm.hl = 0
 }
 
+/// A variable of the environment, or nothing.
+fn variable(env: Vec<str>, name: str) -> str {
+    let n = name.len()
+    for e in env { if e.starts_with(name) && e.len() > n && std.bytes.of_str(e)[n] == '=' { return e[n + 1..e.len()].clone() } }
+    ""
+}
+fn set_default(mut env: Vec<str>, name: str, value: str) { if variable(env, name) == "" { env.push("${name}=${value}") } }
+/// The whole path of a directory.
+fn full_path(p: str) -> str needs { Os } {
+    if p.starts_with("/") { return p.clone() }
+    let b = std.Vec.zeroed_u8(4096)
+    let n = try { Os.readlink(zero_ended("/proc/self/cwd"), mut b)? } catch { std.os.Errno { .. } => 0 }
+    let here = try { b[0..n.to_u64()].to_str()? } catch { std.Malformed { .. } => "" }
+    "${here}/${p}"
+}
+/// A number that is set for tests.
 fn setting(env: Vec<str>, name: str) -> u32 {
     let n: u32 = 0
-    for e in env { if e.starts_with(name) { for c in std.bytes.of_str(e[name.len()..e.len()]) { n = n * 10 + (c - '0').to_u32() } } }
+    for c in std.bytes.of_str(variable(env, name)) { n = n * 10 + (c - '0').to_u32() }
     n
 }
 
@@ -179,12 +195,19 @@ pub fn main() -> u8 needs { std.sys.Env } {
     for e in std.os.environ_bytes() { let t = try { e.to_str()? } catch { std.Malformed { .. } => "" }; if t != "" { env.push(t) } }
     let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     provide { Os } {
+        // What this program is for the ML code: the version of Poly/ML that it was translated from, with numbers of 32 bits.
+        set_default(mut env, "ML_SYSTEM", "polyml-5.9.1")
+        set_default(mut env, "ML_PLATFORM", "x86_64_32-linux")
+        // `--build DIRECTORY`
+        if args.len() >= 2 && args[0] == "--build" { set_default(mut env, "ISABELLE_HOME", full_path(args[1])) }
+        let home = variable(env, "ISABELLE_HOME")
+        if home != "" { set_default(mut env, "ISABELLE_PROCESS_OPTIONS", "${home}/etc/options.yxml") }
         // For tests of the memory management: a collection after so many looks, and a trap at one of them.
-        let stress = setting(env, "SML_STRESS=")
+        let stress = setting(env, "SML_STRESS")
         let image = image_of(args)
         let vm = boot(stress, args, env)
-        vm.gc.stop = setting(env, "SML_STOP=")
-        vm.gc.trap = setting(env, "SML_TRAP=")
+        vm.gc.stop = setting(env, "SML_STOP")
+        vm.gc.trap = setting(env, "SML_TRAP")
         if image != "" {
             let wrong = vm.load_image(image)
             if wrong != "" { say(2, "${image}: ${wrong}\n"); return 1 }

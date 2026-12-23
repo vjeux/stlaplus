@@ -1,0 +1,708 @@
+// Title:      Pure/term_ord.ML
+//     Author:     Tobias Nipkow, TU Muenchen
+//     Author:     Makarius
+//
+// Term orderings.
+namespace isabelle
+
+// signature TERM_ORD =
+// sig
+//   val fast_indexname_ord: indexname ord
+//   val sort_ord: sort ord
+//   val typ_ord: typ ord
+//   val fast_term_ord: term ord
+//   val syntax_term_ord: term ord
+//   val indexname_ord: indexname ord
+//   val tvar_ord: (indexname * sort) ord
+//   val var_ord: (indexname * typ) ord
+//   val term_ord: term ord
+//   val hd_ord: term ord
+//   val term_lpo: (term -> int) -> term ord
+// end;
+
+// fast syntactic ordering -- tuned for inequalities
+pub const Term_Ord.fast_indexname_ord_c: u32 = 0x8020065e
+pub const Term_Ord.fast_indexname_ord_f: V = V { r: 14378 }
+/// (string * int) * (string * int) -> order
+pub fn Term_Ord.fast_indexname_ord(t: V, t2: V, mut vm: VM) -> V {
+    if t == t2 {
+        EQUAL
+    } else {
+        let t3 = t.a(1, vm)
+        let t4 = t2.a(1, vm)
+        let t5 = LargeInt.compare(t3, t4, mut vm)
+        if t5 == EQUAL {
+            let t6 = t.a(0, vm)
+            let t7 = t2.a(0, vm)
+            Library.fast_string_ord(t6, t7, mut vm)
+        } else {
+            t5
+        }
+    }
+}
+
+pub const Init.term_ord_ML_pointer_eq_ord_c: u32 = 0x80200327
+pub fn Init.term_ord_ML_pointer_eq_ord(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t2 == t3 { EQUAL } else { ap_2(t, t2, t3, mut vm)? }
+}
+
+pub const Term_Ord.sort_ord: u32 = 1648
+
+/// Basic_Term.typ -> int
+pub fn Term_Ord.cons_nr(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.TVar {
+        num(0)
+    } else if x1.tag(vm) == Term.TFree {
+        num(1)
+    } else {
+        num(2)
+    }
+}
+
+pub const Term_Ord.typ_ord_c: u32 = 0x80200663
+pub const Term_Ord.typ_ord_f: V = V { r: 14388 }
+/// Basic_Term.typ * Basic_Term.typ -> order
+pub fn Term_Ord.typ_ord(TU1: V, TU2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if TU1 == TU2 {
+        EQUAL
+    } else if (TU1.tag(vm) == Term.Type) && (TU2.tag(vm) == Term.Type) {
+        let a = TU1.a(0, vm)
+        let Ts = TU1.a(1, vm)
+        let b = TU2.a(0, vm)
+        let Us = TU2.a(1, vm)
+        let t = Library.fast_string_ord(a, b, mut vm)
+        if t == EQUAL { Library.dict_ord(Term_Ord.typ_ord_f, Ts, Us, mut vm)? } else { t }
+    } else if (TU1.tag(vm) == Term.TFree) && (TU2.tag(vm) == Term.TFree) {
+        let a2 = TU1.a(0, vm)
+        let S = TU1.a(1, vm)
+        let b2 = TU2.a(0, vm)
+        let S_ = TU2.a(1, vm)
+        let t2 = Library.fast_string_ord(a2, b2, mut vm)
+        if t2 == EQUAL { ap_2(vm.g(Term_Ord.sort_ord), S, S_, mut vm)? } else { t2 }
+    } else if (TU1.tag(vm) == Term.TVar) && (TU2.tag(vm) == Term.TVar) {
+        let xi = TU1.a(0, vm)
+        let S2 = TU1.a(1, vm)
+        let yj = TU2.a(0, vm)
+        let S_2 = TU2.a(1, vm)
+        let t3 = Term_Ord.fast_indexname_ord(xi, yj, mut vm)
+        if t3 == EQUAL { ap_2(vm.g(Term_Ord.sort_ord), S2, S_2, mut vm)? } else { t3 }
+    } else {
+        LargeInt.compare(Term_Ord.cons_nr(TU1, mut vm), Term_Ord.cons_nr(TU2, mut vm), mut vm)
+    }
+}
+
+/// Basic_Term.term -> int
+pub fn Term_Ord.cons_nr_2(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.Const {
+        num(0)
+    } else if x1.tag(vm) == Term.Free {
+        num(1)
+    } else if x1.tag(vm) == Term.Var {
+        num(2)
+    } else if x1.tag(vm) == Term.Bound {
+        num(3)
+    } else if x1.tag(vm) == Term.Abs {
+        num(4)
+    } else {
+        num(5)
+    }
+}
+
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.struct_ord(tu1: V, tu2: V, mut vm: VM) -> V {
+    let tu1 = tu1
+    let tu2 = tu2
+    loop {
+        if tu1 == tu2 {
+            return EQUAL
+        } else if (tu1.tag(vm) == Term.Abs) && (tu2.tag(vm) == Term.Abs) {
+            let t = tu1.a(2, vm)
+            let u = tu2.a(2, vm)
+            tu1 = t
+            tu2 = u
+            continue
+        } else if (tu1.tag(vm) == Term.dollar) && (tu2.tag(vm) == Term.dollar) {
+            let t1 = tu1.a(0, vm)
+            let t2 = tu1.a(1, vm)
+            let u1 = tu2.a(0, vm)
+            let u2 = tu2.a(1, vm)
+            let t3 = Term_Ord.struct_ord(t1, u1, mut vm)
+            if t3 == EQUAL {
+                tu1 = t2
+                tu2 = u2
+                continue
+            } else {
+                return t3
+            }
+        } else {
+            return LargeInt.compare(Term_Ord.cons_nr_2(tu1, mut vm), Term_Ord.cons_nr_2(tu2, mut vm), mut vm)
+        }
+    }
+}
+
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.atoms_ord(tu1: V, tu2: V, mut vm: VM) -> V {
+    let tu1 = tu1
+    let tu2 = tu2
+    loop {
+        if tu1 == tu2 {
+            return EQUAL
+        } else if (tu1.tag(vm) == Term.Abs) && (tu2.tag(vm) == Term.Abs) {
+            let t = tu1.a(2, vm)
+            let u = tu2.a(2, vm)
+            tu1 = t
+            tu2 = u
+            continue
+        } else if (tu1.tag(vm) == Term.dollar) && (tu2.tag(vm) == Term.dollar) {
+            let t1 = tu1.a(0, vm)
+            let t2 = tu1.a(1, vm)
+            let u1 = tu2.a(0, vm)
+            let u2 = tu2.a(1, vm)
+            let t3 = Term_Ord.atoms_ord(t1, u1, mut vm)
+            if t3 == EQUAL {
+                tu1 = t2
+                tu2 = u2
+                continue
+            } else {
+                return t3
+            }
+        } else if (tu1.tag(vm) == Term.Const) && (tu2.tag(vm) == Term.Const) {
+            let a = tu1.a(0, vm)
+            let b = tu2.a(0, vm)
+            return Library.fast_string_ord(a, b, mut vm)
+        } else if (tu1.tag(vm) == Term.Free) && (tu2.tag(vm) == Term.Free) {
+            let x = tu1.a(0, vm)
+            let y = tu2.a(0, vm)
+            return Library.fast_string_ord(x, y, mut vm)
+        } else if (tu1.tag(vm) == Term.Var) && (tu2.tag(vm) == Term.Var) {
+            let xi = tu1.a(0, vm)
+            let yj = tu2.a(0, vm)
+            return Term_Ord.fast_indexname_ord(xi, yj, mut vm)
+        } else if (tu1.tag(vm) == Term.Bound) && (tu2.tag(vm) == Term.Bound) {
+            let i = tu1.a(0, vm)
+            let j = tu2.a(0, vm)
+            return LargeInt.compare(i, j, mut vm)
+        } else {
+            return EQUAL
+        }
+    }
+}
+
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.types_ord(tu1: V, tu2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tu1 = tu1
+    let tu2 = tu2
+    loop {
+        if tu1 == tu2 {
+            return EQUAL
+        } else if (tu1.tag(vm) == Term.Abs) && (tu2.tag(vm) == Term.Abs) {
+            let T = tu1.a(1, vm)
+            let t = tu1.a(2, vm)
+            let U = tu2.a(1, vm)
+            let u = tu2.a(2, vm)
+            let sf = enter4(T, U, t, u, mut vm)
+            let t2 = Term_Ord.typ_ord(T, U, mut vm)?
+            if t2 == EQUAL {
+                tu1 = t
+                tu2 = u
+                vm.sp = sf
+                continue
+            } else {
+                return leave(t2, sf, mut vm)
+            }
+        } else if (tu1.tag(vm) == Term.dollar) && (tu2.tag(vm) == Term.dollar) {
+            let t1 = tu1.a(0, vm)
+            let t2_2 = tu1.a(1, vm)
+            let u1 = tu2.a(0, vm)
+            let u2 = tu2.a(1, vm)
+            let sf = enter4(t1, t2_2, u1, u2, mut vm)
+            let t3 = Term_Ord.types_ord(t1, u1, mut vm)?
+            if t3 == EQUAL {
+                tu1 = t2_2
+                tu2 = u2
+                vm.sp = sf
+                continue
+            } else {
+                return leave(t3, sf, mut vm)
+            }
+        } else if (tu1.tag(vm) == Term.Const) && (tu2.tag(vm) == Term.Const) {
+            let T2 = tu1.a(1, vm)
+            let U2 = tu2.a(1, vm)
+            return Term_Ord.typ_ord(T2, U2, mut vm)?
+        } else if (tu1.tag(vm) == Term.Free) && (tu2.tag(vm) == Term.Free) {
+            let T3 = tu1.a(1, vm)
+            let U3 = tu2.a(1, vm)
+            return Term_Ord.typ_ord(T3, U3, mut vm)?
+        } else if (tu1.tag(vm) == Term.Var) && (tu2.tag(vm) == Term.Var) {
+            let T4 = tu1.a(1, vm)
+            let U4 = tu2.a(1, vm)
+            return Term_Ord.typ_ord(T4, U4, mut vm)?
+        } else {
+            return EQUAL
+        }
+    }
+}
+
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.comments_ord(tu1: V, tu2: V, mut vm: VM) -> V {
+    let tu1 = tu1
+    let tu2 = tu2
+    loop {
+        if tu1 == tu2 {
+            return EQUAL
+        } else if (tu1.tag(vm) == Term.Abs) && (tu2.tag(vm) == Term.Abs) {
+            let x = tu1.a(0, vm)
+            let t = tu1.a(2, vm)
+            let y = tu2.a(0, vm)
+            let u = tu2.a(2, vm)
+            let t2 = Library.fast_string_ord(x, y, mut vm)
+            if t2 == EQUAL {
+                tu1 = t
+                tu2 = u
+                continue
+            } else {
+                return t2
+            }
+        } else if (tu1.tag(vm) == Term.dollar) && (tu2.tag(vm) == Term.dollar) {
+            let t1 = tu1.a(0, vm)
+            let t2_2 = tu1.a(1, vm)
+            let u1 = tu2.a(0, vm)
+            let u2 = tu2.a(1, vm)
+            let t3 = Term_Ord.comments_ord(t1, u1, mut vm)
+            if t3 == EQUAL {
+                tu1 = t2_2
+                tu2 = u2
+                continue
+            } else {
+                return t3
+            }
+        } else {
+            return EQUAL
+        }
+    }
+}
+
+pub const Term_Ord.fast_term_ord_c: u32 = 0x8020065f
+pub const Term_Ord.fast_term_ord_f: V = V { r: 14380 }
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.fast_term_ord(t1: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Term_Ord.struct_ord(t1, t2, mut vm)
+    if t == EQUAL {
+        let t3 = Term_Ord.atoms_ord(t1, t2, mut vm)
+        if t3 == EQUAL { Term_Ord.types_ord(t1, t2, mut vm)? } else { t3 }
+    } else {
+        t
+    }
+}
+
+pub const Term_Ord.syntax_term_ord_c: u32 = 0x80200660
+pub const Term_Ord.syntax_term_ord_f: V = V { r: 14382 }
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.syntax_term_ord(t1: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t1, t2, mut vm)
+    let t = Term_Ord.fast_term_ord(t1, t2, mut vm)?
+    if t == EQUAL {
+        vm.sp = sf
+        Term_Ord.comments_ord(t1, t2, mut vm)
+    } else {
+        leave(t, sf, mut vm)
+    }
+}
+
+pub fn Init.term_ord_ML_t(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub fn Init.term_ord_ML_t_2(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Init.term_ord_ML_bar_bar_bar_c: u32 = 0x80101016
+pub const Init.term_ord_ML_bar_bar_bar_f: V = V { r: 9962 }
+pub fn Init.term_ord_ML_bar_bar_bar(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = tup2(Init.term_ord_ML_t(t2, mut vm), Init.term_ord_ML_t(t3, mut vm), mut vm)
+    let t5 = LargeInt.compare(t4.a(0, vm), t4.a(1, vm), mut vm)
+    if t5 == EQUAL {
+        let t6 = t.a(0, vm)
+        let t7 = t.a(1, vm)
+        let t8 = tup2(Init.term_ord_ML_t_2(t6, mut vm), Init.term_ord_ML_t_2(t7, mut vm), mut vm)
+        String_.compare(t8.a(0, vm), t8.a(1, vm), mut vm)
+    } else {
+        t5
+    }
+}
+
+pub const Term_Ord.indexname_ord: u32 = 1649
+
+// term_ord
+// a linear well-founded AC-compatible ordering for terms:
+// s < t <=> 1. size(s) < size(t) or
+//           2. size(s) = size(t) and s=f(...) and t=g(...) and f<g or
+//           3. size(s) = size(t) and s=f(s1..sn) and t=f(t1..tn) and
+//              (s1..sn) < (t1..tn) (lexicographically)
+pub const Term_Ord.tvar_ord_c: u32 = 0x80200662
+pub const Term_Ord.tvar_ord_f: V = V { r: 14386 }
+/// ((string * int) * string list) * ((string * int) * string list) -> order
+pub fn Term_Ord.tvar_ord(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Lexicographic path order on terms
+    // See Baader & Nipkow, Term rewriting, CUP 1998.
+    // Without variables.  Const, Var, Bound, Free and Abs are treated all as
+    // constants.
+    //
+    // f_ord maps terms to integers and serves two purposes:
+    // - Predicate on constant symbols.  Those that are not recognised by f_ord
+    //   must be mapped to ~1.
+    // - Order on the recognised symbols.  These must be mapped to distinct
+    //   integers >= 0.
+    // The argument of f_ord is never an application.
+    // scalable collections
+    let t3 = t.a(0, vm)
+    let t4 = t.a(1, vm)
+    let t5 = t2.a(0, vm)
+    let t6 = t2.a(1, vm)
+    let sf = enter4(t3, t4, t5, t6, mut vm)
+    let t7 = ap_2(vm.g(Term_Ord.indexname_ord), t3, t5, mut vm)?
+    if t7 == EQUAL {
+        let t8 = vm.g(Term_Ord.sort_ord)
+        vm.sp = sf
+        ap_2(t8, t4, t6, mut vm)?
+    } else {
+        leave(t7, sf, mut vm)
+    }
+}
+
+pub const Term_Ord.var_ord_c: u32 = 0x80200664
+pub const Term_Ord.var_ord_f: V = V { r: 14390 }
+/// ((string * int) * Basic_Term.typ) * ((string * int) * Basic_Term.typ) -> order
+pub fn Term_Ord.var_ord(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(0, vm)
+    let t4 = t.a(1, vm)
+    let t5 = t2.a(0, vm)
+    let t6 = t2.a(1, vm)
+    let sf = enter4(t3, t4, t5, t6, mut vm)
+    let t7 = ap_2(vm.g(Term_Ord.indexname_ord), t3, t5, mut vm)?
+    if t7 == EQUAL {
+        vm.sp = sf
+        Term_Ord.typ_ord(t4, t6, mut vm)?
+    } else {
+        leave(t7, sf, mut vm)
+    }
+}
+
+/// Basic_Term.term * int -> Basic_Term.term * int
+pub fn Term_Ord.hd_depth(p: V, mut vm: VM) -> V {
+    let p = p
+    loop {
+        poll1(p, mut vm)
+        if p.a(0, vm).tag(vm) == Term.dollar {
+            let t = p.a(0, vm).a(0, vm)
+            let n = p.a(1, vm)
+            p = tup2(t, Int.add(n, num(1), mut vm), mut vm)
+            continue
+        } else {
+            return p
+        }
+    }
+}
+
+/// Basic_Term.term -> ((string * int) * Basic_Term.typ) * int
+pub fn Term_Ord.dest_hd(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.tag(vm) == Term.Const {
+        let a = x1.a(0, vm)
+        let T = x1.a(1, vm)
+        tup2(tup2(tup2(a, num(0), mut vm), T, mut vm), num(0), mut vm)
+    } else if x1.tag(vm) == Term.Free {
+        let a2 = x1.a(0, vm)
+        let T2 = x1.a(1, vm)
+        tup2(tup2(tup2(a2, num(0), mut vm), T2, mut vm), num(1), mut vm)
+    } else if x1.tag(vm) == Term.Var {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        tup2(v3, num(2), mut vm)
+    } else if x1.tag(vm) == Term.Bound {
+        let i = x1.a(0, vm)
+        tup2(tup2(tup2(S_empty, i, mut vm), vm.g(Term.dummyT), mut vm), num(3), mut vm)
+    } else if x1.tag(vm) == Term.Abs {
+        let T3 = x1.a(1, vm)
+        tup2(tup2(tup2(S_empty, num(0), mut vm), T3, mut vm), num(4), mut vm)
+    } else {
+        fail match_failure(L_term_ord_137, mut vm)
+    }
+}
+
+pub const Term_Ord.term_ord_c: u32 = 0x80200661
+pub const Term_Ord.term_ord_f: V = V { r: 14384 }
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.term_ord(tu1: V, tu2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if tu1 == tu2 {
+        EQUAL
+    } else if (tu1.tag(vm) == Term.Abs) && (tu2.tag(vm) == Term.Abs) {
+        let T = tu1.a(1, vm)
+        let t = tu1.a(2, vm)
+        let U = tu2.a(1, vm)
+        let u = tu2.a(2, vm)
+        let sf = enter4(T, U, t, u, mut vm)
+        let t2 = Term_Ord.term_ord(t, u, mut vm)?
+        if t2 == EQUAL {
+            vm.sp = sf
+            Term_Ord.typ_ord(T, U, mut vm)?
+        } else {
+            leave(t2, sf, mut vm)
+        }
+    } else {
+        let sf = enter2(tu1, tu2, mut vm)
+        let t3 = LargeInt.compare(
+            keep(Term.size_of_term(tu1, mut vm), sf + 2, mut vm),
+            Term.size_of_term(tu2, mut vm),
+            mut vm
+        )
+        if t3 == EQUAL {
+            let t4 = keep(Term_Ord.hd_depth(tup2(tu1, num(0), mut vm), mut vm), sf + 2, mut vm)
+            let t5 = Term_Ord.hd_depth(tup2(tu2, num(0), mut vm), mut vm)
+            let t6 = t4.a(0, vm)
+            let t7 = keep(t4.a(1, vm), sf + 3, mut vm)
+            let t8 = t5.a(0, vm)
+            let t9 = keep(t5.a(1, vm), sf + 4, mut vm)
+            let t10 = Term_Ord.hd_ord(t6, t8, mut vm)?
+            let t11 = if t10 == EQUAL { LargeInt.compare(t7, t9, mut vm) } else { t10 }
+            if t11 == EQUAL {
+                vm.sp = sf
+                Term_Ord.args_ord(tu1, tu2, mut vm)?
+            } else {
+                leave(t11, sf, mut vm)
+            }
+        } else {
+            leave(t3, sf, mut vm)
+        }
+    }
+}
+
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.hd_ord(f: V, g: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Term_Ord.dest_hd(f, mut vm)?
+    let t2 = Term_Ord.dest_hd(g, mut vm)?
+    let t3 = t.a(0, vm)
+    let t4 = t.a(1, vm)
+    let t5 = t2.a(0, vm)
+    let t6 = t2.a(1, vm)
+    let t7 = t3.a(0, vm)
+    let t8 = t3.a(1, vm)
+    let t9 = t5.a(0, vm)
+    let t10 = t5.a(1, vm)
+    let sf = enter6(t10, t4, t6, t7, t8, t9, mut vm)
+    let t11 = ap_2(vm.g(Term_Ord.indexname_ord), t7, t9, mut vm)?
+    let t12 = if t11 == EQUAL { Term_Ord.typ_ord(t8, t10, mut vm)? } else { t11 }
+    if t12 == EQUAL {
+        vm.sp = sf
+        LargeInt.compare(t4, t6, mut vm)
+    } else {
+        leave(t12, sf, mut vm)
+    }
+}
+
+/// Basic_Term.term * Basic_Term.term -> order
+pub fn Term_Ord.args_ord(x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x1.tag(vm) == Term.dollar) && (x2.tag(vm) == Term.dollar) {
+        let f = x1.a(0, vm)
+        let t = x1.a(1, vm)
+        let g = x2.a(0, vm)
+        let u = x2.a(1, vm)
+        let sf = enter4(f, g, t, u, mut vm)
+        let t2 = Term_Ord.args_ord(f, g, mut vm)?
+        if t2 == EQUAL {
+            vm.sp = sf
+            Term_Ord.term_ord(t, u, mut vm)?
+        } else {
+            leave(t2, sf, mut vm)
+        }
+    } else {
+        EQUAL
+    }
+}
+
+pub fn Init.term_ord_ML_856(mut vm: VM) {
+    let t = closure1(Library.dict_ord_c1, Library.fast_string_ord_f, mut vm)
+    vm.set_g(Term_Ord.sort_ord, closure1(Init.term_ord_ML_pointer_eq_ord_c, t, mut vm))
+    vm.set_g(Term_Ord.indexname_ord, Init.term_ord_ML_bar_bar_bar_f)
+}
+
+// structure Vartab = Table(type key = indexname val ord = Term_Ord.fast_indexname_ord);
+
+pub struct Vartab {}
+impl Table.ARG for Vartab {
+    fn base() -> u32 { 4404 }
+    fn code(i: u32) -> u32 { match i { 1 => 0x80a00328, 2 => 0x80101e92, 4 => 0x80101e7f, 9 => 0x80101eec, 10 => 0x80101e61, 11 => 0x80101f40, 12 => 0x80101f57, 15 => 0x80101ea2, 18 => 0x81000088, 19 => 0x80101f4d, 20 => 0x8100007b, 21 => 0x80101eae, 22 => 0x80101ebb, 23 => 0x80a00330, 24 => 0x80101f0d, 27 => 0x80101f18, 28 => 0x80101f15, 41 => 0x80101ecb, 43 => 0x80101f2b, 45 => 0x80101e75, 57 => 0x80101e9f, 59 => 0x80200604, 60 => 0x8020062f, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 9 => 14068, 10 => 13816, 18 => 14112, 59 => 13888, 60 => 13974, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        Term_Ord.fast_indexname_ord(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.fast_indexname_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_857(mut vm: VM) {
+    Table.init<Vartab>(mut vm)
+}
+
+// structure Sorttab = Table(type key = sort val ord = Term_Ord.sort_ord);
+
+pub struct Sorttab {}
+impl Table.ARG for Sorttab {
+    fn base() -> u32 { 4409 }
+    fn code(i: u32) -> u32 { match i { 59 => 0x80200605, 60 => 0x80200630, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 59 => 13890, 60 => 13976, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        unit
+    }
+}
+
+pub fn Init.term_ord_ML_858(mut vm: VM) {
+    Table.init<Sorttab>(mut vm)
+}
+
+// structure Typtab = Table(type key = typ val ord = Term_Ord.typ_ord);
+
+pub struct Typtab {}
+impl Table.ARG for Typtab {
+    fn base() -> u32 { 4414 }
+    fn code(i: u32) -> u32 { match i { 9 => 0x80101eed, 13 => 0x80101e44, 17 => 0x80101e3b, 36 => 0x80101ea5, 37 => 0x80000197, 38 => 0x80101f22, 39 => 0x80000193, 59 => 0x80200606, 60 => 0x80200631, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 9 => 14070, 59 => 13892, 60 => 13978, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.typ_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_859(mut vm: VM) {
+    Table.init<Typtab>(mut vm)
+}
+
+// structure Table = Table(type key = term val ord = Term_Ord.fast_term_ord);
+
+pub struct Termtab.Table {}
+impl Table.ARG for Termtab.Table {
+    fn base() -> u32 { 4419 }
+    fn code(i: u32) -> u32 { match i { 9 => 0x80101eee, 10 => 0x80101e62, 11 => 0x80101f41, 20 => 0x8100007c, 21 => 0x80101eaf, 22 => 0x80101ebc, 41 => 0x80101ecc, 59 => 0x80200607, 60 => 0x80200632, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 9 => 14072, 10 => 13818, 59 => 13894, 60 => 13980, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.fast_term_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_860(mut vm: VM) {
+    Table.init<Termtab.Table>(mut vm)
+}
+
+pub struct Typset {}
+impl Set.ARG for Typset {
+    fn base() -> u32 { 4424 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a002a2, 1 => 0x80101b24, 2 => 0x80a0028e, 3 => 0x80101b10, 9 => 0x80101b59, 10 => 0x80101b38, 11 => 0x80200572, 12 => 0x80a002b9, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 11 => 12968, 12 => 13016, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.typ_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_861(mut vm: VM) {
+    Set.init<Typset>(mut vm)
+}
+
+pub struct Termset {}
+impl Set.ARG for Termset {
+    fn base() -> u32 { 4429 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a002a3, 1 => 0x80101b25, 2 => 0x80a0028f, 3 => 0x80101b11, 5 => 0x80101b49, 9 => 0x80101b5a, 10 => 0x80101b39, 11 => 0x80200573, 12 => 0x80a002ba, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 11 => 12970, 12 => 13018, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.fast_term_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_862(mut vm: VM) {
+    Set.init<Termset>(mut vm)
+}
+
+pub struct Var_Graph {}
+impl Graph.ARG for Var_Graph {
+    fn base() -> u32 { 4434 }
+    fn code(i: u32) -> u32 { match i { 62 => 0x80200224, 63 => 0x8020022c, 123 => 0x802005fc, 124 => 0x80200627, 125 => 0x80a0029c, 126 => 0x80101b1e, 127 => 0x80a00288, 128 => 0x80101b0a, 134 => 0x80101b53, 135 => 0x80101b32, 136 => 0x8020056c, 137 => 0x80a002b3, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 62 => 7558, 63 => 7574, 123 => 13872, 124 => 13958, 136 => 12956, 137 => 13004, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        Term_Ord.fast_indexname_ord(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.fast_indexname_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_863(mut vm: VM) {
+    Graph.init<Var_Graph>(mut vm)
+}
+
+pub struct Typ_Graph {}
+impl Graph.ARG for Typ_Graph {
+    fn base() -> u32 { 4449 }
+    fn code(i: u32) -> u32 { match i { 62 => 0x80200225, 63 => 0x8020022d, 123 => 0x802005fd, 124 => 0x80200628, 125 => 0x80a0029d, 126 => 0x80101b1f, 127 => 0x80a00289, 128 => 0x80101b0b, 134 => 0x80101b54, 135 => 0x80101b33, 136 => 0x8020056d, 137 => 0x80a002b4, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 62 => 7560, 63 => 7576, 123 => 13874, 124 => 13960, 136 => 12958, 137 => 13006, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.typ_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_864(mut vm: VM) {
+    Graph.init<Typ_Graph>(mut vm)
+}
+
+pub struct Term_Graph {}
+impl Graph.ARG for Term_Graph {
+    fn base() -> u32 { 4464 }
+    fn code(i: u32) -> u32 { match i { 62 => 0x80200226, 63 => 0x8020022e, 123 => 0x802005fe, 124 => 0x80200629, 125 => 0x80a0029e, 126 => 0x80101b20, 127 => 0x80a0028a, 128 => 0x80101b0c, 134 => 0x80101b55, 135 => 0x80101b34, 136 => 0x8020056e, 137 => 0x80a002b5, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 62 => 7562, 63 => 7578, 123 => 13876, 124 => 13962, 136 => 12960, 137 => 13008, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Term_Ord.fast_term_ord_f
+    }
+}
+
+pub fn Init.term_ord_ML_865(mut vm: VM) {
+    Graph.init<Term_Graph>(mut vm)
+}
+

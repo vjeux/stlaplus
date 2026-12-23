@@ -1,0 +1,210 @@
+// Title:      Pure/PIDE/byte_message.ML
+//     Author:     Makarius
+//
+// Byte-oriented messages.
+namespace isabelle
+
+// signature BYTE_MESSAGE =
+// sig
+//   val write: BinIO.outstream -> Bytes.T list -> unit
+//   val write_yxml: BinIO.outstream -> XML.tree -> unit
+//   val flush: BinIO.outstream -> unit
+//   val write_line: BinIO.outstream -> Bytes.T -> unit
+//   val read: BinIO.instream -> int -> Bytes.T
+//   val read_block: BinIO.instream -> int -> Bytes.T option * int
+//   val read_line: BinIO.instream -> Bytes.T option
+//   val write_message: BinIO.outstream -> Bytes.T list -> unit
+//   val write_message_string: BinIO.outstream -> string list -> unit
+//   val write_message_yxml: BinIO.outstream -> XML.body list -> unit
+//   val read_message: BinIO.instream -> Bytes.T list option
+//   val read_message_string: BinIO.instream -> string list option
+//   val write_line_message: BinIO.outstream -> Bytes.T -> unit
+//   val read_line_message: BinIO.instream -> Bytes.T option
+// end;
+
+// output operations
+/// BinIO.outstream -> unit
+pub fn Byte_Message.flush(stream_: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = Basics.try_(BasicImperativeIO.fun_<ImperativeIO_2<BinIO.ImpIO>>(11), stream_, mut vm)?
+}
+
+/// BinIO.outstream -> Bytes.T -> unit
+pub fn Byte_Message.write_line(stream_: V, bs: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(bs, stream_, mut vm)
+    List.app(closure1(Bytes.write_stream_c1, stream_, mut vm), list([bs, vm.g(Bytes.newline)], mut vm), mut vm)?
+    vm.sp = sf
+    Byte_Message.flush(stream_, mut vm)?
+}
+
+// input operations
+/// BinIO.instream -> int -> Bytes.T option * int
+pub fn Byte_Message.read_block(stream_: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(n, stream_, mut vm)
+    let msg = Bytes.read_stream(n, stream_, mut vm)?
+    let len = Bytes.size(msg, mut vm)
+    let t = if Int.eq(len, n, vm) { some(msg, mut vm) } else { NONE }
+    leave(tup2(t, len, mut vm), sf, mut vm)
+}
+
+pub fn Byte_Message.read_line_result(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Bytes.trim_line(t, mut vm)?
+    some(t2, mut vm)
+}
+
+pub fn Byte_Message.read_line_read_body(stream_: V, bs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let bs = bs
+    loop {
+        let sf = enter2(bs, stream_, mut vm)
+        let t = BasicImperativeIO.input1<ImperativeIO_2<BinIO.ImpIO>>(stream_, mut vm)?
+        if t == NONE {
+            if Bytes.size(bs, mut vm) == num(0) {
+                return leave(NONE, sf, mut vm)
+            } else {
+                vm.sp = sf
+                return Byte_Message.read_line_result(bs, mut vm)?
+            }
+        } else {
+            let b = t.a(0, vm)
+            let t2 = b
+            if t2 == chr(10) {
+                vm.sp = sf
+                return Byte_Message.read_line_result(bs, mut vm)?
+            } else {
+                let t3 = load_word(vm.g(charMap), t2, vm)
+                bs = Bytes.add_substring(Substring_.full(t3, mut vm)?, bs, mut vm)?
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+/// BinIO.instream -> Bytes.T option
+pub fn Byte_Message.read_line(stream_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Byte_Message.read_line_read_body(stream_, vm.g(Bytes.empty), mut vm)?
+}
+
+// messages with multiple chunks (arbitrary content)
+/// int list -> Bytes.T list
+pub fn Byte_Message.make_header(ns: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    list(
+        [
+            Bytes.string(
+                String_.concatWith(S_2C, List.map(Library.signed_string_of_int_f, ns, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            vm.g(Bytes.newline)
+        ],
+        mut vm
+    )
+}
+
+pub const Byte_Message.write_message_c1: u32 = 0x801001dd
+/// BinIO.outstream -> Bytes.T list -> unit
+pub fn Byte_Message.write_message(stream_: V, chunks: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(chunks, stream_, mut vm)
+    List.app(
+        keep(closure1(Bytes.write_stream_c1, stream_, mut vm), sf + 2, mut vm),
+        List.at(Byte_Message.make_header(List.map(Bytes.size_f, chunks, mut vm)?, mut vm)?, chunks, mut vm),
+        mut vm
+    )?
+    vm.sp = sf
+    Byte_Message.flush(stream_, mut vm)?
+}
+
+pub const Byte_Message.write_message_string_o_c: u32 = 0x801001de
+pub fn Byte_Message.write_message_string_o(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+/// BinIO.outstream -> string list -> unit
+pub fn Byte_Message.write_message_string(stream_: V, mut vm: VM) -> V {
+    let t = closure1(Byte_Message.write_message_c1, stream_, mut vm)
+    let t2 = closure1(List.map_c1, Bytes.string_f, mut vm)
+    closure2(Byte_Message.write_message_string_o_c, t, t2, mut vm)
+}
+
+/// string -> int list
+pub fn Byte_Message.parse_header(line: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(line, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            List.map(Value.parse_nat_f, Library.space_explode(S_2C, line, mut vm)?, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == num(2) {
+                Exn.error(hat(S_Malformed_message_header, Library.enclose(S_22, S_22, line, mut vm)?, mut vm)?, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Byte_Message.read_chunk_c1: u32 = 0x801001da
+/// BinIO.instream -> int -> Bytes.T
+pub fn Byte_Message.read_chunk(stream_: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(n, stream_, mut vm)
+    let t = Byte_Message.read_block(stream_, n, mut vm)?
+    if t.a(0, vm).ptr() {
+        let chunk = t.a(0, vm).a(0, vm)
+        leave(chunk, sf, mut vm)
+    } else {
+        let len = t.a(1, vm)
+        let t2 = hat(
+            hat(
+                keep(
+                    hat(
+                        hat(S_Malformed_message_chunk_unexpect, Library.string_of_int(len, mut vm)?, mut vm)?,
+                        S_of_2,
+                        mut vm
+                    )?,
+                    sf + 2,
+                    mut vm
+                ),
+                Library.string_of_int(n, mut vm)?,
+                mut vm
+            )?,
+            S_bytes,
+            mut vm
+        )?
+        vm.sp = sf
+        Exn.error(t2, mut vm)?
+    }
+}
+
+pub const Byte_Message.read_message_hash_gt_c: u32 = 0x801001db
+pub fn Byte_Message.read_message_hash_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = String_.concat(Bytes.contents(t2, mut vm)?, mut vm)?
+    let t4 = Byte_Message.parse_header(t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+/// BinIO.instream -> Bytes.T list Option.option
+pub fn Byte_Message.read_message(stream_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(stream_, mut vm)
+    let t = Byte_Message.read_line(stream_, mut vm)?
+    let t2 = closure1(List.map_c1, closure1(Byte_Message.read_chunk_c1, stream_, mut vm), mut vm)
+    let t3 = closure1(Option.map_c1, closure1(Byte_Message.read_message_hash_gt_c, t2, mut vm), mut vm)
+    vm.sp = sf
+    ap_1(t3, t, mut vm)?
+}
+
+pub const Byte_Message.read_message_string_c: u32 = 0x801001dc
+pub const Byte_Message.read_message_string_f: V = V { r: 6016 }
+/// BinIO.instream -> string list Option.option
+pub fn Byte_Message.read_message_string(stream_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Byte_Message.read_message(stream_, mut vm)?
+    let t2 = closure1(Option.map_c1, closure1(List.map_c1, Bytes.content_f, mut vm), mut vm)
+    ap_1(t2, t, mut vm)?
+}
+

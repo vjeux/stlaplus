@@ -1,0 +1,303 @@
+// Title:      Pure/General/linear_set.ML
+//     Author:     Makarius
+//
+// Sets with canonical linear order, or immutable linked-lists.
+namespace isabelle
+
+// signature LINEAR_SET =
+// sig
+//   type key
+//   type 'a T
+//   exception DUPLICATE of key
+//   exception UNDEFINED of key
+//   exception NEXT_UNDEFINED of key option
+//   val empty: 'a T
+//   val is_empty: 'a T -> bool
+//   val defined: 'a T -> key -> bool
+//   val lookup: 'a T -> key -> ('a * key option) option
+//   val update: key * 'a -> 'a T -> 'a T
+//   val iterate: key option ->
+//     ((key option * key) * 'a -> 'b -> 'b option) -> 'a T -> 'b -> 'b
+//   val dest: 'a T -> (key * 'a) list
+//   val get_after: 'a T -> key option -> key option
+//   val insert_after: key option -> key * 'a -> 'a T -> 'a T
+//   val delete_after: key option -> 'a T -> 'a T
+// end;
+
+pub trait Linear_Set.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn ord(a: V, b: V, mut vm: VM) -> V;
+    fn ord_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Linear_Set.at<K: Linear_Set.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Linear_Set.code<K: Linear_Set.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Linear_Set.fun_<K: Linear_Set.ARG>(i: u32) -> V { K.fun_(i) }
+
+// type key
+// type key = Key.key;
+
+pub struct Linear_Set.Table<K> {}
+impl<K: Linear_Set.ARG> Table.ARG for Linear_Set.Table<K> {
+    @overflow(wrap) fn base() -> u32 { K.base() + 5 }
+    @overflow(wrap) fn code(i: u32) -> u32 { K.code(i + 11) }
+    @overflow(wrap) fn fun_(i: u32) -> V { K.fun_(i + 11) }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        K.ord(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        K.ord_v(mut vm)
+    }
+}
+
+pub fn Linear_Set.init_DUPLICATE_print<K: Linear_Set.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(16), x, depth, mut vm)?
+}
+
+pub const Linear_Set.DUPLICATE: u32 = 1
+
+pub fn Linear_Set.init_UNDEFINED_print<K: Linear_Set.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(16), x, depth, mut vm)?
+}
+
+pub const Linear_Set.UNDEFINED: u32 = 2
+
+pub fn Linear_Set.init_NEXT_UNDEFINED_print<K: Linear_Set.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(23), x, depth, mut vm)?
+}
+
+pub const Linear_Set.NEXT_UNDEFINED: u32 = 3
+
+// raw entries
+/// 'a Table.table -> key -> 'a
+pub fn Linear_Set.the_entry<K: Linear_Set.ARG>(entries: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(entries, key, mut vm)
+    let t = Table.lookup<Linear_Set.Table<K>>(entries, key, mut vm)?
+    if t == NONE {
+        fail exn(vm.g(Linear_Set.at<K>(Linear_Set.UNDEFINED)), S_UNDEFINED, key, L_linear_set_44, mut vm)
+    } else {
+        let entry = t.a(0, vm)
+        leave(entry, sf, mut vm)
+    }
+}
+
+/// ('a * 'b) Table.table -> key -> 'b
+pub fn Linear_Set.next_entry<K: Linear_Set.ARG>(entries: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Linear_Set.the_entry<K>(entries, key, mut vm)?
+    let t2 = t.a(1, vm)
+    t2
+}
+
+/// Table.key * 'a -> 'a Table.table -> 'a Table.table
+pub fn Linear_Set.put_entry<K: Linear_Set.ARG>(entry1: V, entry2: V, entries: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.update<Linear_Set.Table<K>>(entry1, entry2, entries, mut vm)?
+}
+
+/// Table.key * 'a -> 'a Table.table -> 'a Table.table
+pub fn Linear_Set.new_entry<K: Linear_Set.ARG>(entry1: V, entry2: V, entries: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        Table.update_new<Linear_Set.Table<K>>(entry1, entry2, entries, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(isabelle.Table.at<Linear_Set.Table<K>>(Table.DUP)) {
+            let key = exn2.a(2, vm)
+            fail exn(vm.g(Linear_Set.at<K>(Linear_Set.DUPLICATE)), S_DUPLICATE, key, L_linear_set_52, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+// set representation and basic operations
+// datatype 'a T = Set of {start: key option, entries: ('a * key option) Table.table};
+pub const Linear_Set.Set: u32 = 0
+
+pub const Linear_Set.empty: u32 = 4
+
+/// 'a T -> bool
+pub fn Linear_Set.is_empty<K: Linear_Set.ARG>(set_: V, mut vm: VM) -> bool {
+    let t = set_.a(0, vm)
+    Basics.is_none(t, mut vm)
+}
+
+/// 'a T -> Table.key -> ('a * key option) option
+pub fn Linear_Set.lookup<K: Linear_Set.ARG>(set_: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = set_.a(1, vm)
+    Table.lookup<Linear_Set.Table<K>>(t, key, mut vm)?
+}
+
+/// key * 'a -> 'a T -> 'a T
+pub fn Linear_Set.update<K: Linear_Set.ARG>(key: V, x: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let sf = enter4(key, t2, t3, x, mut vm)
+    let t4 = Linear_Set.put_entry<K>(key, tup2(x, Linear_Set.next_entry<K>(t3, key, mut vm)?, mut vm), t3, mut vm)?
+    leave(con2(Linear_Set.Set, t2, t4, mut vm), sf, mut vm)
+}
+
+// iterate entries
+/// 'a T -> key option -> key option
+pub fn Linear_Set.optional_start<K: Linear_Set.ARG>(set_: V, some_: V, mut vm: VM) -> V {
+    if some_ == NONE {
+        let t = set_.a(0, vm)
+        t
+    } else {
+        some_
+    }
+}
+
+pub fn Linear_Set.iterate_iter<K: Linear_Set.ARG>(t: V, f: V, prev: V, x2: V, y: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let prev = prev
+    let x2 = x2
+    let y = y
+    loop {
+        if x2 == NONE {
+            return y
+        } else {
+            let key = x2.a(0, vm)
+            let sf = enter5(f, key, prev, t, y, mut vm)
+            let t2 = Linear_Set.the_entry<K>(t, key, mut vm)?
+            let x = t2.a(0, vm)
+            let next = keep(t2.a(1, vm), sf + 5, mut vm)
+            let item = tup2(tup2(prev, key, mut vm), x, mut vm)
+            let t3 = ap_1_1(f, item, y, mut vm)?
+            if t3 == NONE {
+                return leave(y, sf, mut vm)
+            } else {
+                let y_ = t3.a(0, vm)
+                prev = some(key, mut vm)
+                x2 = next
+                y = y_
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+/// key option -> ((key option * key) * 'a -> 'b -> 'b option) -> 'a T -> 'b -> 'b
+pub fn Linear_Set.iterate<K: Linear_Set.ARG>(opt_start: V, f: V, set_: V, mut vm: VM) -> V {
+    let t = set_.a(1, vm)
+    closure4(Linear_Set.code<K>(0), t, f, NONE, Linear_Set.optional_start<K>(set_, opt_start, mut vm), mut vm)
+}
+
+// relative addressing
+/// 'a T -> key option -> key option
+pub fn Linear_Set.get_after<K: Linear_Set.ARG>(set_: V, hook: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if hook == NONE {
+        let t = set_.a(0, vm)
+        t
+    } else {
+        let key = hook.a(0, vm)
+        let t2 = set_.a(1, vm)
+        Linear_Set.next_entry<K>(t2, key, mut vm)?
+    }
+}
+
+/// key option -> Table.key * 'a -> 'a T -> 'a T
+pub fn Linear_Set.insert_after<K: Linear_Set.ARG>(hook: V, key: V, x: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t8 = if hook == NONE {
+        let sf = enter4(key, t2, t3, x, mut vm)
+        leave(
+            tup2(
+                keep(some(key, mut vm), sf + 4, mut vm),
+                Linear_Set.new_entry<K>(key, tup2(x, t2, mut vm), t3, mut vm)?,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        let key1 = hook.a(0, vm)
+        let sf = enter5(key, key1, t2, t3, x, mut vm)
+        let t4 = Linear_Set.the_entry<K>(t3, key1, mut vm)?
+        let x1 = t4.a(0, vm)
+        let next = keep(t4.a(1, vm), sf + 5, mut vm)
+        let t5 = closure2(Linear_Set.code<K>(1), key1, tup2(x1, some(key, mut vm), mut vm), mut vm)
+        let t6 = ap_1(t5, t3, mut vm)?
+        let t7 = closure2(Linear_Set.code<K>(2), key, tup2(x, next, mut vm), mut vm)
+        let entries_ = ap_1(t7, t6, mut vm)?
+        leave(tup2(t2, entries_, mut vm), sf, mut vm)
+    }
+    let t9 = t8.a(0, vm)
+    let t10 = t8.a(1, vm)
+    con2(Linear_Set.Set, t9, t10, mut vm)
+}
+
+/// key option -> 'a T -> 'a T
+pub fn Linear_Set.delete_after<K: Linear_Set.ARG>(hook: V, set_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = set_.a(0, vm)
+    let t2 = set_.a(1, vm)
+    let t7 = if hook == NONE {
+        if t == NONE {
+            fail exn(
+                vm.g(Linear_Set.at<K>(Linear_Set.NEXT_UNDEFINED)),
+                S_NEXT_UNDEFINED,
+                NONE,
+                L_linear_set_123,
+                mut vm
+            )
+        } else {
+            let key1 = t.a(0, vm)
+            let sf = enter2(key1, t2, mut vm)
+            leave(
+                tup2(
+                    keep(Linear_Set.next_entry<K>(t2, key1, mut vm)?, sf + 2, mut vm),
+                    Table.delete_safe<Linear_Set.Table<K>>(key1, t2, mut vm)?,
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        }
+    } else {
+        let key1_2 = hook.a(0, vm)
+        let sf = enter3(key1_2, t, t2, mut vm)
+        let t3 = Linear_Set.the_entry<K>(t2, key1_2, mut vm)?
+        leave(
+            if t3.a(1, vm) == NONE {
+                let t4 = some(key1_2, mut vm)
+                fail raise_(
+                    exn_value(vm.g(Linear_Set.at<K>(Linear_Set.NEXT_UNDEFINED)), S_NEXT_UNDEFINED, t4, mut vm),
+                    L_linear_set_127,
+                    mut vm
+                )
+            } else {
+                let x1 = keep(t3.a(0, vm), sf + 3, mut vm)
+                let key2 = keep(t3.a(1, vm).a(0, vm), sf + 4, mut vm)
+                let t5 = closure2(
+                    Linear_Set.code<K>(1),
+                    key1_2,
+                    tup2(x1, Linear_Set.next_entry<K>(t2, key2, mut vm)?, mut vm),
+                    mut vm
+                )
+                let t6 = ap_1(t5, t2, mut vm)?
+                let entries_ = Table.delete_safe<Linear_Set.Table<K>>(key2, t6, mut vm)?
+                tup2(t, entries_, mut vm)
+            },
+            sf,
+            mut vm
+        )
+    }
+    let t8 = t7.a(0, vm)
+    let t9 = t7.a(1, vm)
+    con2(Linear_Set.Set, t8, t9, mut vm)
+}
+
+pub fn Linear_Set.init<K: Linear_Set.ARG>(mut vm: VM) {
+    Table.init<Linear_Set.Table<K>>(mut vm)
+    vm.set_g(Linear_Set.at<K>(Linear_Set.DUPLICATE), ref_(some(Linear_Set.fun_<K>(8), mut vm), mut vm))
+    vm.set_g(Linear_Set.at<K>(Linear_Set.UNDEFINED), ref_(some(Linear_Set.fun_<K>(9), mut vm), mut vm))
+    vm.set_g(Linear_Set.at<K>(Linear_Set.NEXT_UNDEFINED), ref_(some(Linear_Set.fun_<K>(10), mut vm), mut vm))
+    vm.set_g(
+        Linear_Set.at<K>(Linear_Set.empty),
+        con2(Linear_Set.Set, NONE, vm.g(isabelle.Table.at<Linear_Set.Table<K>>(Table.empty)), mut vm)
+    )
+}
+

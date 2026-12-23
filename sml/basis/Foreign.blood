@@ -1,0 +1,690 @@
+// Title:      Foreign Function Interface: main part
+// Author:     David Matthews
+// Copyright   David Matthews 2015-16, 2018-20
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// signature FOREIGN =
+// sig
+//     exception Foreign of string
+//
+//     structure Memory:
+//     sig
+//         eqtype volatileRef
+//         val volatileRef: SysWord.word -> volatileRef
+//         val setVolatileRef: volatileRef * SysWord.word -> unit
+//         val getVolatileRef: volatileRef -> SysWord.word
+//
+//         eqtype voidStar
+//         val voidStar2Sysword: voidStar -> SysWord.word
+//         val sysWord2VoidStar: SysWord.word -> voidStar
+//         val null: voidStar
+//
+//         val ++ : voidStar * word -> voidStar
+//         val -- : voidStar * word -> voidStar
+//
+//         (* Remember an address except across loads. *)
+//         val memoise: ('a -> voidStar) ->'a -> unit -> voidStar
+//
+//         exception Memory
+//
+//         (* malloc - allocate memory.  N.B. argument is the number of bytes.
+//            Raises Memory exception if it cannot allocate. *)
+//         val malloc: word -> voidStar
+//         (* free - free allocated memory. *)
+//         val free: voidStar -> unit
+//
+//         (* alloca: allocate temporary memory on the C-stack and call the function.
+//            The memory is deallocated when the function returns or raises and exception. *)
+//         val alloca: word * (voidStar -> 'a) -> 'a
+//
+//         val get8:  voidStar * Word.word -> Word8.word
+//         val get16: voidStar * Word.word -> Word.word
+//         val get32: voidStar * Word.word -> Word32.word
+//         val get64: voidStar * Word.word -> SysWord.word
+//         val set8:  voidStar * Word.word * Word8.word -> unit
+//         val set16: voidStar * Word.word * Word.word -> unit
+//         val set32: voidStar * Word.word * Word32.word -> unit
+//         val set64: voidStar * Word.word * SysWord.word -> unit
+//
+//         val getFloat:   voidStar * Word.word -> real
+//         val getDouble:  voidStar * Word.word -> real
+//         val setFloat:   voidStar * Word.word * real -> unit
+//         val setDouble:  voidStar * Word.word * real -> unit
+//
+//         val getAddress: voidStar * Word.word -> voidStar
+//         val setAddress: voidStar * Word.word * voidStar -> unit
+//     end
+//
+//     structure System:
+//     sig
+//         type voidStar = Memory.voidStar
+//         type externalSymbol
+//         val loadLibrary: string -> voidStar
+//         and loadExecutable: unit -> voidStar
+//         and freeLibrary: voidStar -> unit
+//         and getSymbol: voidStar * string -> voidStar
+//         and externalFunctionSymbol: string -> externalSymbol
+//         and externalDataSymbol: string -> externalSymbol
+//         and addressOfExternal: externalSymbol -> voidStar
+//     end
+//
+//     structure Error:
+//     sig
+//         type syserror = LibrarySupport.syserror
+//         val getLastError: unit -> SysWord.word
+//         val setLastError: SysWord.word -> unit
+//         val fromWord: SysWord.word -> syserror
+//         and toWord: syserror -> SysWord.word
+//     end
+//
+//     type library
+//     type symbol
+//     (** Provide the path to a library.  The library will only be opened when a symbol is actually
+//         used to call a function.  If the library cannot be found the Foreign exception will be
+//         raised. **)
+//     val loadLibrary: string -> library
+//     (** Load a library.  The path to the library is provided by a function that is called when
+//         the library is actually accessed.  Normally this will be the first time that a foreign
+//         function is used from the library in the session. **)
+//     val loadLibraryIndirect: (unit->string) -> library
+//     val loadExecutable: unit -> library
+//     (** Provide a symbol to be looked up in a library.  This will only actually look up the
+//         symbol when the symbol is used, typically in a call to a foreign function. **)
+//     val getSymbol: library -> string -> symbol
+//     (** Get the address of a symbol.  If the symbol is in a library the library will actually
+//         be loaded and the symbol looked up. **)
+//     val symbolAsAddress: symbol -> Memory.voidStar
+//     (** Create an external reference and return the value as a symbol.  This is only useful
+//         when the code is to be exported as an object file using `PolyML.export`.  When used
+//         with the buildCall functions it can be used to call a function in a library that
+//         will be linked with the object file.  On most platforms `externalFunctionSymbol`
+//         and `externalDataSymbol` can be used interchangeably however there are a few
+//         platforms that treat external references to code and data differently.  **)
+//     val externalFunctionSymbol: string -> symbol
+//     and externalDataSymbol: string -> symbol
+//
+//     structure LowLevel:
+//     sig
+//         datatype cTypeForm =
+//             CTypeFloatingPt | CTypePointer | CTypeSignedInt | CTypeUnsignedInt
+//         |   CTypeStruct of cType list | CTypeVoid
+//         withtype cType = { typeForm: cTypeForm, align: word, size: word }
+//
+//         eqtype abi
+//
+//         val abiList: (string * abi) list
+//         val abiDefault: abi
+//
+//         val cTypeVoid: cType
+//         and cTypePointer: cType
+//         and cTypeInt8: cType
+//         and cTypeChar: cType
+//         and cTypeUint8: cType
+//         and cTypeUchar: cType
+//         and cTypeInt16: cType
+//         and cTypeUint16: cType
+//         and cTypeInt32: cType
+//         and cTypeUint32: cType
+//         and cTypeInt64: cType
+//         and cTypeUint64: cType
+//         and cTypeInt: cType
+//         and cTypeUint: cType
+//         and cTypeLong: cType
+//         and cTypeUlong: cType
+//         and cTypeSsize: cType
+//         and cTypeSize: cType
+//         and cTypeFloat: cType
+//         and cTypeDouble: cType
+//
+//         val cStruct: cType list -> cType
+//
+//         val callwithAbi: abi -> cType list -> cType -> symbol -> Memory.voidStar * Memory.voidStar -> unit
+//         val call: cType list -> cType -> symbol -> Memory.voidStar * Memory.voidStar -> unit
+//
+//         val cFunctionWithAbi:
+//             abi -> cType list -> cType -> (Memory.voidStar * Memory.voidStar -> unit) -> Memory.voidStar
+//         val cFunction:
+//             cType list -> cType -> (Memory.voidStar * Memory.voidStar -> unit) -> Memory.voidStar
+//
+//         (** Create a symbol value from a function that returns an address.  The function will
+//             be called each time the address is required.  Often this will use `Memory.memoise` to
+//             remember the value so that it can be reused.  **)
+//         val symbolFromAddress: (unit -> Memory.voidStar) -> symbol
+//     end
+//
+//     type 'a conversion
+//
+//     val makeConversion:
+//         {
+//             load: Memory.voidStar -> 'a, (* Load a value from C memory *)
+//             store: Memory.voidStar * 'a -> unit -> unit, (* Store value and return free function. *)
+//             ctype: LowLevel.cType
+//         } -> 'a conversion
+//
+//     val breakConversion:
+//         'a conversion ->
+//         {
+//             load: Memory.voidStar -> 'a, (* Load a value from C memory *)
+//             store: Memory.voidStar * 'a -> unit -> unit, (* Store value and return free function. *)
+//             ctype: LowLevel.cType
+//         }
+//
+//     val cVoid: unit conversion
+//     val cPointer: Memory.voidStar conversion
+//     val cInt8: int conversion
+//     val cUint8: int conversion
+//     val cChar: char conversion
+//     val cUchar: Word8.word conversion
+//     val cInt16: int conversion
+//     val cUint16: int conversion
+//     val cInt32: int conversion
+//     val cUint32: int conversion
+//     val cInt64: int conversion
+//     val cUint64: int conversion
+//     val cInt32Large: LargeInt.int conversion
+//     val cUint32Large: LargeInt.int conversion
+//     val cInt64Large: LargeInt.int conversion
+//     val cUint64Large: LargeInt.int conversion
+//     val cShort: int conversion
+//     val cUshort: int conversion
+//     val cInt: int conversion
+//     val cUint: int conversion
+//     val cLong: int conversion
+//     val cUlong: int conversion
+//     val cLonglong: int conversion
+//     val cUlonglong: int conversion
+//     val cIntLarge: LargeInt.int conversion
+//     val cUintLarge: LargeInt.int conversion
+//     val cLongLarge: LargeInt.int conversion
+//     val cUlongLarge: LargeInt.int conversion
+//     val cLonglongLarge: LargeInt.int conversion
+//     val cUlonglongLarge: LargeInt.int conversion
+//     val cSsize: int conversion
+//     val cSize: int conversion
+//     val cPtrdiff : int conversion
+//     val cIntptr : int conversion
+//     val cUintptr : int conversion
+//     val cSsizeLarge: LargeInt.int conversion
+//     val cSizeLarge: LargeInt.int conversion
+//     val cPtrdiffLarge : LargeInt.int conversion
+//     val cIntptrLarge : LargeInt.int conversion
+//     val cUintptrLarge : LargeInt.int conversion
+//     val cString: string conversion
+//     val cByteArray: Word8Vector.vector conversion
+//     val cFloat: real conversion
+//     val cDouble: real conversion
+//
+//     (* When a pointer e.g. a string may be null. *)
+//     val cOptionPtr: 'a conversion -> 'a option conversion
+//
+//     type 'a closure
+//
+//     val cFunction: ('a->'b) closure conversion
+//
+//     (** Build a callback (closure).  The first application creates a piece of code that handles type
+//         conversion; the second captures an ML function.  The second application is relatively light-weight
+//         but still involves generating a small piece of code.  Callbacks are garbage-collected if they
+//         are not referenced from ML.  If necessary call touchClosure at the end of any possible use
+//         to ensure that it cannot be garbage-collected earlier.  **)
+//     val buildCallback0withAbi: LowLevel.abi * unit * 'a conversion -> (unit -> 'a) -> (unit -> 'a) closure
+//     val buildCallback0: unit * 'a conversion -> (unit -> 'a) -> (unit -> 'a) closure
+//     val buildCallback1withAbi: LowLevel.abi * 'a conversion * 'b conversion -> ('a -> 'b) -> ('a -> 'b) closure
+//     val buildCallback1: 'a conversion * 'b conversion -> ('a -> 'b) -> ('a -> 'b) closure
+//     val buildCallback2withAbi:
+//          LowLevel.abi * ('a conversion * 'b conversion) * 'c conversion -> ('a * 'b -> 'c) -> ('a * 'b -> 'c) closure
+//     val buildCallback2: ('a conversion * 'b conversion) * 'c conversion -> ('a * 'b -> 'c) -> ('a * 'b -> 'c) closure
+//     val buildCallback3withAbi:
+//          LowLevel.abi * ('a conversion * 'b conversion * 'c conversion) * 'd conversion ->
+//             ('a * 'b *'c -> 'd) -> ('a * 'b *'c -> 'd) closure
+//     val buildCallback3: ('a conversion * 'b conversion * 'c conversion) * 'd conversion ->
+//             ('a * 'b *'c -> 'd) -> ('a * 'b *'c -> 'd) closure
+//     val buildCallback4withAbi:
+//          LowLevel.abi * ('a conversion * 'b conversion * 'c conversion* 'd conversion) * 'e conversion ->
+//             ('a * 'b * 'c  * 'd -> 'e) -> ('a * 'b * 'c * 'd -> 'e) closure
+//     val buildCallback4:
+//         ('a conversion * 'b conversion * 'c conversion* 'd conversion) * 'e conversion ->
+//             ('a * 'b * 'c  * 'd -> 'e) -> ('a * 'b * 'c * 'd -> 'e) closure
+//     val buildCallback5withAbi:
+//         LowLevel.abi * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion) * 'f conversion ->
+//             ('a * 'b * 'c * 'd * 'e -> 'f) -> ('a * 'b * 'c * 'd * 'e -> 'f) closure
+//     val buildCallback5:
+//         ('a conversion * 'b conversion * 'c conversion* 'd conversion * 'e conversion) * 'f conversion ->
+//             ('a * 'b * 'c * 'd * 'e -> 'f) -> ('a * 'b * 'c * 'd * 'e -> 'f) closure
+//     val buildCallback6withAbi:
+//         LowLevel.abi *
+//             ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion) * 'g conversion ->
+//             ('a * 'b * 'c * 'd * 'e * 'f -> 'g) -> ('a * 'b * 'c * 'd * 'e * 'f -> 'g) closure
+//     val buildCallback6:
+//         ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion) * 'g conversion ->
+//             ('a * 'b * 'c * 'd * 'e * 'f -> 'g) ->
+//             ('a * 'b * 'c * 'd * 'e * 'f -> 'g) closure
+//
+//     (** This ensures that a value can be referenced at the point it is called.  It has no
+//         other effect. **)
+//     val touchClosure: 'a closure -> unit
+//
+//     (** Closure functions provided for backwards compatibility.  These are not garbage-collected and
+//         once created will persist until the end of the session.  **)
+//     val buildClosure0: (unit -> 'a) * unit * 'a conversion -> (unit -> 'a) closure
+//     val buildClosure1:  ('a -> 'b) * 'a conversion * 'b conversion -> ('a -> 'b) closure
+//     val buildClosure2: ('a * 'b -> 'c) * ('a conversion * 'b conversion) * 'c conversion -> ('a * 'b -> 'c) closure
+//     val buildClosure3: ('a * 'b *'c -> 'd) * ('a conversion * 'b conversion * 'c conversion) * 'd conversion ->
+//             ('a * 'b *'c -> 'd) closure
+//     val buildClosure4:
+//         ('a * 'b * 'c  * 'd -> 'e) * ('a conversion * 'b conversion * 'c conversion* 'd conversion) * 'e conversion ->
+//             ('a * 'b * 'c * 'd -> 'e) closure
+//     val buildClosure5:
+//         ('a * 'b * 'c * 'd * 'e -> 'f) *
+//         ('a conversion * 'b conversion * 'c conversion* 'd conversion * 'e conversion) * 'f conversion ->
+//             ('a * 'b * 'c * 'd * 'e -> 'f) closure
+//     val buildClosure6:
+//         ('a * 'b * 'c * 'd * 'e * 'f -> 'g) *
+//             ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion) * 'g conversion ->
+//             ('a * 'b * 'c * 'd * 'e * 'f -> 'g) closure
+//
+//     (* Remove the "free" from a conversion.  Used if extra memory allocated
+//        by the argument must not be freed when the function returns.  *)
+//     val permanent: 'a conversion -> 'a conversion
+//
+//     (* Call by reference.  *)
+//     val cStar: 'a conversion -> 'a ref conversion
+//     (* Pass a const pointer *)
+//     val cConstStar: 'a conversion -> 'a conversion
+//
+//     (* Fixed size vector.  It is treated as a struct and passed by value or embedded in a structure. *)
+//     val cVectorFixedSize: int * 'a conversion -> 'a vector conversion
+//     (* Pass an ML vector as a pointer to a C array. *)
+//     and cVectorPointer: 'a conversion -> 'a vector conversion
+//     (* Pass an ML array as a pointer to a C array and, on return, update each element of
+//        the ML array from the C array. *)
+//     and cArrayPointer: 'a conversion -> 'a array conversion
+//
+//     (* structs. *)
+//     val cStruct2: 'a conversion * 'b conversion -> ('a * 'b) conversion
+//     val cStruct3: 'a conversion * 'b conversion * 'c conversion -> ('a*'b*'c)conversion
+//     val cStruct4: 'a conversion * 'b conversion * 'c conversion * 'd conversion -> ('a*'b*'c*'d)conversion
+//     val cStruct5: 'a conversion * 'b conversion * 'c conversion * 'd conversion *
+//                       'e conversion -> ('a*'b*'c*'d*'e)conversion
+//     val cStruct6: 'a conversion * 'b conversion * 'c conversion * 'd conversion *
+//                       'e conversion * 'f conversion -> ('a*'b*'c*'d*'e*'f)conversion
+//     val cStruct7: 'a conversion * 'b conversion * 'c conversion * 'd conversion *
+//                       'e conversion * 'f conversion * 'g conversion -> ('a*'b*'c*'d*'e*'f*'g)conversion
+//     val cStruct8: 'a conversion * 'b conversion * 'c conversion * 'd conversion *
+//                       'e conversion * 'f conversion * 'g conversion * 'h conversion -> ('a*'b*'c*'d*'e*'f*'g*'h)conversion
+//     val cStruct9: 'a conversion * 'b conversion * 'c conversion * 'd conversion *
+//                        'e conversion * 'f conversion * 'g conversion * 'h conversion * 'i conversion ->
+//                        ('a*'b*'c*'d*'e*'f*'g*'h*'i)conversion
+//     val cStruct10: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion -> ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j)conversion
+//     val cStruct11: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion -> ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k)conversion
+//     val cStruct12: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion ->
+//                    ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l)conversion
+//     val cStruct13: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion ->
+//                    ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m)conversion
+//     val cStruct14: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion ->
+//                    ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n)conversion
+//     val cStruct15: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion *
+//                    'o conversion -> ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n*'o)conversion
+//     val cStruct16: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion *
+//                    'o conversion * 'p conversion -> ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n*'o*'p)conversion
+//     val cStruct17: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion *
+//                    'o conversion * 'p conversion * 'q conversion ->
+//                     ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n*'o*'p*'q)conversion
+//     val cStruct18: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion *
+//                    'o conversion * 'p conversion * 'q conversion * 'r conversion ->
+//                     ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n*'o*'p*'q*'r)conversion
+//     val cStruct19: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion *
+//                    'o conversion * 'p conversion * 'q conversion * 'r conversion * 's conversion ->
+//                     ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n*'o*'p*'q*'r*'s)conversion
+//     val cStruct20: 'a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion * 'g conversion *
+//                    'h conversion * 'i conversion * 'j conversion * 'k conversion * 'l conversion * 'm conversion * 'n conversion *
+//                    'o conversion * 'p conversion * 'q conversion * 'r conversion * 's conversion * 't conversion ->
+//                     ('a*'b*'c*'d*'e*'f*'g*'h*'i*'j*'k*'l*'m*'n*'o*'p*'q*'r*'s*'t)conversion
+//
+//     val buildCall0withAbi: LowLevel.abi * symbol * unit * 'a conversion -> unit -> 'a
+//     val buildCall0: symbol * unit * 'a conversion -> unit -> 'a
+//     val buildCall1withAbi: LowLevel.abi * symbol * 'a conversion * 'b conversion -> 'a -> 'b
+//     val buildCall1: symbol * 'a conversion * 'b conversion -> 'a -> 'b
+//     val buildCall2withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion) * 'c conversion -> 'a * 'b -> 'c
+//     val buildCall2:
+//         symbol * ('a conversion * 'b conversion) * 'c conversion -> 'a * 'b -> 'c
+//     val buildCall3withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion) * 'd conversion -> 'a * 'b * 'c -> 'd
+//     val buildCall3:
+//         symbol * ('a conversion * 'b conversion * 'c conversion) * 'd conversion -> 'a * 'b * 'c -> 'd
+//     val buildCall4withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion) * 'e conversion ->
+//             'a * 'b * 'c * 'd -> 'e
+//     val buildCall4:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion) * 'e conversion ->
+//             'a * 'b * 'c * 'd -> 'e
+//     val buildCall5withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion) * 'f conversion ->
+//             'a * 'b * 'c * 'd * 'e -> 'f
+//     val buildCall5:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion) * 'f conversion ->
+//             'a * 'b * 'c * 'd * 'e -> 'f
+//     val buildCall6withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion) *
+//                 'g conversion -> 'a * 'b * 'c * 'd * 'e * 'f -> 'g
+//     val buildCall6:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion * 'f conversion) *
+//                 'g conversion -> 'a * 'b * 'c * 'd * 'e * 'f -> 'g
+//     val buildCall7withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion) *
+//                 'h conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g -> 'h
+//     val buildCall7:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion) *
+//                 'h conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g -> 'h
+//     val buildCall8withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion) *
+//                 'i conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h -> 'i
+//     val buildCall8:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion) *
+//                 'i conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h -> 'i
+//     val buildCall9withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion) *
+//                 'j conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i -> 'j
+//     val buildCall9:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion) *
+//                 'j conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i -> 'j
+//     val buildCall10withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion) *
+//                 'k conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j -> 'k
+//     val buildCall10:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion) *
+//                 'k conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j -> 'k
+//     val buildCall11withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion) *
+//                 'l conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k -> 'l
+//     val buildCall11:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion) *
+//              'l conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k  -> 'l
+//     val buildCall12withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion *
+//              'l conversion) * 'm conversion ->
+//                 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k * 'l -> 'm
+//     val buildCall12:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion *
+//              'l conversion) * 'm conversion ->
+//              'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k * 'l -> 'm
+//     val buildCall13withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion *
+//              'l conversion * 'm conversion) *
+//             'n conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k * 'l * 'm -> 'n
+//     val buildCall13:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion *
+//              'l conversion * 'm conversion) *
+//             'n conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k * 'l * 'm -> 'n
+//     val buildCall14withAbi:
+//         LowLevel.abi * symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion *
+//              'l conversion * 'm conversion * 'n conversion) *
+//             'o conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k * 'l * 'm * 'n -> 'o
+//     val buildCall14:
+//         symbol * ('a conversion * 'b conversion * 'c conversion * 'd conversion * 'e conversion *
+//              'f conversion * 'g conversion * 'h conversion * 'i conversion * 'j conversion * 'k conversion *
+//              'l conversion * 'm conversion * 'n conversion) *
+//             'o conversion -> 'a * 'b * 'c * 'd * 'e * 'f * 'g * 'h * 'i * 'j * 'k * 'l * 'm * 'n -> 'o
+// end;
+
+//     infix 6 ++ --
+
+// Internal utility function.
+//         type voidStar = Memory.voidStar
+
+//         type externalSymbol = voidStar
+
+// Create an external symbol object.  The first word of this is filled in with the
+// address after the code is exported and linked.
+// On a small number of platforms different relocations are required for functions
+// and for data.
+// An external symbol is a memory cell containing the value in the first word
+// followed by the symbol name.  Because the first word is the value it can
+// be treated as a Sysword.word value.
+// When it is created the value is zero and the address of the target is only
+// set once the symbol has been exported and the value set by the linker.
+//         type syserror = LibrarySupport.syserror
+
+//     type library = unit -> Memory.voidStar
+
+//     type symbol = unit -> Memory.voidStar
+
+// Load the library but memoise it so if we reference the library in another
+// session we will reload it.  We load the library immediately so that if
+// there is an error we get the error immediately.
+// To get a symbol we memoise a function that forces a library load if necessary
+// and then gets the symbol.
+// This forces the symbol to be loaded.  The result is NOT memoised.
+// Create an external symbol.  This can only be used after linking.
+// This must match the type in ForeignCall.
+//         datatype cTypeForm =
+//             CTypeFloatingPt | CTypePointer | CTypeSignedInt | CTypeUnsignedInt
+//         |   CTypeStruct of cType list | CTypeVoid
+//         withtype cType = { typeForm: cTypeForm, align: word, size: word }
+pub const Foreign.LowLevel.CTypeFloatingPt: V = V { r: 0x80000000 }
+pub const Foreign.LowLevel.CTypePointer: V = V { r: 0x80000001 }
+pub const Foreign.LowLevel.CTypeSignedInt: V = V { r: 0x80000002 }
+pub const Foreign.LowLevel.CTypeStruct: u32 = 0
+pub const Foreign.LowLevel.CTypeUnsignedInt: V = V { r: 0x80000003 }
+pub const Foreign.LowLevel.CTypeVoid: V = V { r: 0x80000004 }
+
+//         type abi = Foreign.abi
+
+pub const Foreign.LowLevel.abiDefault: u32 = 267
+pub const Foreign.LowLevel.cTypeInt8: u32 = 268
+pub const Foreign.LowLevel.cTypeUint8: u32 = 269
+pub const Foreign.LowLevel.cTypeInt16: u32 = 270
+pub const Foreign.LowLevel.cTypeUint16: u32 = 271
+pub const Foreign.LowLevel.cTypeInt32: u32 = 272
+pub const Foreign.LowLevel.cTypeUint32: u32 = 273
+pub const Foreign.LowLevel.cTypeInt64: u32 = 274
+pub const Foreign.LowLevel.cTypeUint64: u32 = 275
+pub const Foreign.LowLevel.cTypeVoid: u32 = 276
+pub const Foreign.LowLevel.cTypePointer: u32 = 277
+pub const Foreign.LowLevel.cTypeInt: u32 = 278
+pub const Foreign.LowLevel.cTypeUint: u32 = 279
+pub const Foreign.LowLevel.cTypeLong: u32 = 280
+pub const Foreign.LowLevel.cTypeUlong: u32 = 281
+pub const Foreign.LowLevel.cTypeLonglong: u32 = 282
+pub const Foreign.LowLevel.cTypeUlonglong: u32 = 283
+pub const Foreign.LowLevel.cTypeSsize: u32 = 284
+pub const Foreign.LowLevel.cTypeSize: u32 = 285
+pub const Foreign.LowLevel.cTypePtrdiff: u32 = 286
+pub const Foreign.LowLevel.cTypeIntptr: u32 = 287
+pub const Foreign.LowLevel.cTypeUintptr: u32 = 288
+pub const Foreign.LowLevel.cTypeFloat: u32 = 289
+pub const Foreign.LowLevel.cTypeDouble: u32 = 290
+// One of the items in the list should be ("default", abi)
+// Fixed size int-like types.
+// Apparently C99 defines sizeof(char) to be 1
+// Void: doesn't really have a size but GCC treats it as 1.
+// Pointer - this is the same as the size of SysWord.word.
+// int: always size 4 on X86 but could be different on other platforms.
+// long: 8 bytes on X86/64 Unix but 4 on X86 Windows.
+// long long
+// ssize_t
+// size_t
+// ptrdiff_t
+// intptr_t
+// uintptr_t
+// Float: 4 on X86
+// Double: 8 on X86
+// The total alignment is the maximum alignment of the fields.
+// Each field needs to be on its alignment.  Finally we round up the size
+// to the total alignment.
+// Compile the intermediate function.
+// Foreign.
+// The result function.
+// Have to make it a fun to avoid value restriction
+// Build a call-back function.  Returns a function to take the actual ML function,
+// create a callback and then return the address.
+// Foreign.
+//     type 'a conversion =
+//     {
+//         load: Memory.voidStar -> 'a, (* Load a value from C memory *)
+//         store: Memory.voidStar * 'a -> unit -> unit, (* Store a value in C memory *)
+//         updateML: Memory.voidStar * 'a -> unit, (* Update ML value after call - only used in cStar. *)
+//         updateC: Memory.voidStar * 'a -> unit,  (* Update C value after callback - only used in cStar. *)
+//         ctype: LowLevel.cType
+//     }
+
+pub const Foreign.cVoid: u32 = 291
+pub const Foreign.cPointer: u32 = 292
+pub const Foreign.cInt8: u32 = 293
+pub const Foreign.cChar: u32 = 294
+pub const Foreign.cUchar: u32 = 295
+pub const Foreign.cUint8: u32 = 296
+pub const Foreign.cInt16: u32 = 297
+pub const Foreign.cUint16: u32 = 298
+pub const Foreign.checkRange: u32 = 299
+pub const Foreign.cInt32: u32 = 300
+pub const Foreign.cInt32Large: u32 = 301
+pub const Foreign.checkRange_2: u32 = 302
+pub const Foreign.cUint32: u32 = 303
+pub const Foreign.cUint32Large: u32 = 304
+pub const Foreign.max: u32 = 305
+pub const Foreign.min: u32 = 306
+pub const Foreign.cInt64: u32 = 307
+pub const Foreign.cInt64Large: u32 = 308
+pub const Foreign.max_2: u32 = 309
+pub const Foreign.cUint64: u32 = 310
+pub const Foreign.cUint64Large: u32 = 311
+pub const Foreign.cFloat: u32 = 312
+pub const Foreign.cDouble: u32 = 313
+pub const Foreign.cShort: u32 = 314
+pub const Foreign.cUshort: u32 = 315
+pub const Foreign.cInt: u32 = 316
+pub const Foreign.cIntLarge: u32 = 317
+pub const Foreign.cUint: u32 = 318
+pub const Foreign.cUintLarge: u32 = 319
+pub const Foreign.cLong: u32 = 320
+pub const Foreign.cLongLarge: u32 = 321
+pub const Foreign.cUlong: u32 = 322
+pub const Foreign.cUlongLarge: u32 = 323
+pub const Foreign.cLonglong: u32 = 324
+pub const Foreign.cLonglongLarge: u32 = 325
+pub const Foreign.cUlonglong: u32 = 326
+pub const Foreign.cUlonglongLarge: u32 = 327
+pub const Foreign.cSsize: u32 = 328
+pub const Foreign.cSsizeLarge: u32 = 329
+pub const Foreign.cSize: u32 = 330
+pub const Foreign.cSizeLarge: u32 = 331
+pub const Foreign.cPtrdiff: u32 = 332
+pub const Foreign.cPtrdiffLarge: u32 = 333
+pub const Foreign.cIntptr: u32 = 334
+pub const Foreign.cIntptrLarge: u32 = 335
+pub const Foreign.cUintptr: u32 = 336
+pub const Foreign.cUintptrLarge: u32 = 337
+pub const Foreign.cString: u32 = 338
+pub const Foreign.cByteArray: u32 = 339
+// Conversions
+// Previously there was a "noFree" function and that was used for the fn _ => () cases.
+// For some reason it wasn't optimised away so explicit fn values are used now.
+// cPointer should only be used to base other conversions on.
+// Char is signed in C but unsigned in ML.
+// Uchar - convert as Word8.word.
+// Because the word length is greater than the length returned by
+// get16 we have to do something special to get the sign bit correct.
+// That isn't necessary in the other cases.
+// Could be done with shifts
+// We're using fixed precision 31-bit - no check necessary.
+// These will overflow on fixed precision 31-bit.
+// Fixed precision 31-bit
+// This will overflow on fixed precision 31-bit.
+// 32-bit or arbitrary precision.
+// Fixed precision 64-bit - no need for a range check.
+// 32-bit or arbitrary precision.
+// Fixed precision 64-bit - just check it's not negative.
+// The location contains the address of the string.
+// This is used if we want to pass NULL rather than a pointer in some cases.
+// Do we have update here?
+// Word8Vector.vector to C array of bytes.  It is only possible to
+// do this one way because conversion from a C array requires
+// us to know the size.
+// Remove the free part from the store fn.  This is intended for situations
+// where an argument should not be deleted once the function completes.
+// structs.  These are also used when preparing arguments for function calls.
+// The usual case is to apply these to existing conversions.  We want the sizes and alignments
+// to be compile-time constants and that means avoiding folds that will be compiled into loops.
+// These are frequently constants but if we use LowLevel.cStruct we use foldl and that doesn't
+// reduce constants.
+//     nonfix o
+
+// Conversion for call-by-reference.
+// When we pass a ref X into a cStar cX function we need to
+// allocate a memory cell big enough for a cX value.  Then
+// we copy the current value of the ML into this.  We set
+// the argument, a pointer, to the address of the cell.
+// Called to update the ML value when the C .
+// Used when an ML callback receives a cStar argument.
+// Used when a callback has returned to update the C value.
+// If storea allocates then there's nothing we can do.
+// Similar to cStar but without the need to update the result.
+// Do we have to do anything here?  Could we pass a const pointer
+// to a structure with variable fields?
+// Fixed size vector.  It is treated as a struct and passed by value or embedded in a structure.
+// Store the values.  Make a list of the free fns in case they allocate
+// If we have a ref in here we need to update
+// Pass an ML vector as a pointer to a C array.
+// We can't determine the size so can't construct a suitable ML value.
+// Store the values.  Make a list of the free fns in case they allocate
+// This is only appropriate if the elements are refs.
+// updateC can't actually be used because we can't load a suitable value
+// Pass an ML array as a pointer to a C array and, on return, update each element of
+// the ML array from the C array.
+// We can't determine the size so can't construct a suitable ML value.
+// Store the values.  Make a list of the free fns in case they allocate
+// updateML is used after a C function returns.  It needs to update each element.
+// updateC can't actually be used because we can't load a suitable value
+// Calls with conversion.
+// Note: it may be possible to have general functions to compute offsets
+// but we don't do that because this way the compiler can compute the offsets
+// as constants during inline expansion.
+// Allocate space for argument and result.
+// A closure is now a "closure cell" (in 32-in-64) or a single word cell containing
+// the address of a code (in native address versions).  It can be used exactly like
+// a SysWord.word except that the code can be garbage-collected if the cell is no
+// longer reachable.
+//     type 'a closure = Memory.voidStar
+
+pub const Foreign.cFunction: u32 = 340
+pub const Foreign.closures: u32 = 341
+pub const Foreign.closureLock: u32 = 342

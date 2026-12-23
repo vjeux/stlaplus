@@ -1,0 +1,192 @@
+// Title:      Standard Basis Library: Support functions
+// Copyright   David C.J. Matthews 2000, 2015-20
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+pub const MachineConstants.bigEndian: u32 = 35
+
+pub const MachineConstants.sysWordSize: u32 = 36
+
+pub fn Init.LibrarySupport_sml_31(mut vm: VM) {
+    vm.set_g(MachineConstants.bigEndian, Rts.PolyIsBigEndian(mut vm))
+    vm.set_g(MachineConstants.sysWordSize, Word.mul(cell_length(Word.to_large(word(0), mut vm), vm), word(4)))
+}
+
+// We need to execute these calls BEFORE compiling LibrarySupport if
+// we want them to be compiled in as constants.
+// This is the same as wordSize in native 32-bit and 64-bit but different in 32-in-64.
+// eqtype so we can compare vectors.
+// Create a mutable string.
+// This is picked up by InitialPolyML
+// This is picked up by OS.Process
+// An address is the address of a vector in memory.
+//     type address = Bootstrap.byteArray (* This forces pointer equality. *)
+
+// Add a pretty printer to avoid crashes during debugging.
+pub const LibrarySupport.prettyAddress_c: u32 = 0x81900065
+pub const LibrarySupport.prettyAddress_f: V = V { r: 10312 }
+pub const LibrarySupport.prettyAddress_c1: u32 = 0x80a001ac
+pub const LibrarySupport.prettyAddress_c2: u32 = 0x80101196
+/// 'a -> 'b -> address -> pretty
+pub fn LibrarySupport.prettyAddress(x1: V, x2: V, x3: V, mut vm: VM) -> V {
+    con1(PolyML.PrettyString, S_byteArray, mut vm)
+}
+
+pub const Printer.address: u32 = 37
+
+// This is always a short non-negative integer so can be cast as word or int.
+pub const LibrarySupport.sizeAsWord_c: u32 = 0x80101197
+pub const LibrarySupport.sizeAsWord_f: V = V { r: 10314 }
+/// string -> word
+pub fn LibrarySupport.sizeAsWord(s: V, mut vm: VM) -> V {
+    load_untagged(s, word(0), vm)
+}
+
+// Provide the implementation of CharArray.array, Word8Array.array
+// and Word8Array.vector (= Word8Vector.vector) here so that they
+// are available to the IO routines.
+//         datatype array = Array of word*address
+pub const LibrarySupport.CharArray.Array: u32 = 0
+
+// Using the Array constructor here does not add any overhead since it is compiled
+// as an identity function.
+//         datatype array = Array of word*address
+pub const LibrarySupport.Word8Array.Array: u32 = 0
+
+// The representation of Word8Vector.vector is the same as that of string.  We
+// define it as "string" here so that it inherits the same equality function.
+// The representation is assumed by the RTS.
+//         type vector = string
+
+pub const LibrarySupport.F_mutable_bytes: u32 = 38
+
+pub const LibrarySupport.maxAllocation: u32 = 39
+
+pub const LibrarySupport.maxString: u32 = 40
+
+// Identity functions to provide convertions.
+// There are circumstances when we want to pass the address of a string where
+// we expect an address.
+// This is put in by Initialise and filtered out later.
+// Get the maximum allocation size.  This is the maximum value that can
+// fit in the length field of a segment.
+// Check that we have a short int.  This is only necessary if
+// int is arbitrary precision.  If int is fixed precision it will
+// always be true.
+/// int -> bool
+pub fn LibrarySupport.isShortInt(i: V, mut vm: VM) -> bool {
+    !true || !i.ptr()
+}
+
+// Test whether a large int will fit in the short format.
+/// int -> word
+pub fn LibrarySupport.unsignedShortOrRaiseSize(i: V, mut vm: VM) -> V fails { Ex } {
+    if LibrarySupport.isShortInt(i, mut vm) && Int.ge(i, num(0), vm) {
+        i
+    } else {
+        fail exn(num(7), S_Size, unit, L_LibrarySupport_sml_152, mut vm)
+    }
+}
+
+/// int -> word
+pub fn LibrarySupport.unsignedShortOrRaiseSubscript(i: V, mut vm: VM) -> V fails { Ex } {
+    if LibrarySupport.isShortInt(i, mut vm) && Int.ge(i, num(0), vm) {
+        i
+    } else {
+        fail exn(num(8), S_Subscript, unit, L_LibrarySupport_sml_157, mut vm)
+    }
+}
+
+/// word -> address
+pub fn LibrarySupport.allocBytes(bytes: V, mut vm: VM) -> V fails { Ex } {
+    let words = if Word.gt(bytes, vm.g(LibrarySupport.maxString)) {
+        fail exn(num(7), S_Size, unit, L_LibrarySupport_sml_163, mut vm)
+    } else {
+        Word.div(Word.sub(Word.add(bytes, word(4)), word(1)), word(4), mut vm)?
+    }
+    // The maximum string size is slightly smaller than the
+    // maximum array size because strings have a length word.
+    // It seems best to use the same maximum size for CharArray/Word8Array.
+    let mem = new_bytes(words, vm.g(LibrarySupport.F_mutable_bytes), mut vm)
+    // Zero the last word.
+    if words == word(0) { () } else { store_untagged(mem, Word.sub(words, word(1)), word(0), vm) }
+    mem
+}
+
+// Allocate store for the string and set the first word to contain
+// the length and the rest zero.
+/// word -> string
+pub fn LibrarySupport.allocString(charsW: V, mut vm: VM) -> V fails { Ex } {
+    // The space is the number of characters plus space for the length word
+    // plus rounding.
+    let words = Word.div(Word.sub(Word.add(charsW, Word.mul(word(2), word(4))), word(1)), word(4), mut vm)?
+    if Word.le(words, vm.g(LibrarySupport.maxAllocation)) {
+        ()
+    } else {
+        fail exn(num(7), S_Size, unit, L_LibrarySupport_sml_183, mut vm)
+    }
+    let vec = new_bytes(words, vm.g(LibrarySupport.F_mutable_bytes), mut vm)
+    // Zero any extra bytes we've needed for rounding to a number of words.
+    // This isn't essential but ensures that RTS sharing passes will
+    // merge strings that are otherwise the same.
+    store_untagged(vec, Word.sub(words, word(1)), word(0), vm)
+    // Set the length word.  Since this is untagged we can't simply
+    // use assign_word.
+    store_untagged(vec, word(0), charsW, vm)
+    vec
+}
+
+pub const LibrarySupport.emptyVector: u32 = 41
+
+// Volatile refs.  They are cleared to 0/nil/NONE in an exported or saved state
+// and their current value is not written to a child state, unlike normal refs.
+// They are used for things like mutexes, condition variables and the list of
+// currently open streams which should always be reset.
+// Create an empty vector.  This is used wherever we want an empty vector.
+// It can't be 'a vector which is what we want because of the value restriction.
+// syserror is the same as SysWord.word and these are needed in Posix at least.
+//     type syserror = LargeWord.word
+
+pub const LibrarySupport.onEntryList: u32 = 42
+
+// The onEntry list.  PolyML.onEntry adds a mutex here.
+/// (unit -> unit) -> unit
+pub fn LibrarySupport.addOnEntry(f: V, mut vm: VM) {
+    // The atExit list - This is a volatile since it should be reset
+    // at the start, unlike the onEntry list.
+    let t = get(vm.g(LibrarySupport.onEntryList), vm)
+    let t2 = cons(f, t, mut vm)
+    set(vm.g(LibrarySupport.onEntryList), t2, mut vm)
+}
+
+pub const LibrarySupport.atExitList: u32 = 43
+
+/// (unit -> unit) -> unit
+pub fn LibrarySupport.addAtExit(f: V, mut vm: VM) {
+    let t = get(vm.g(LibrarySupport.atExitList), vm)
+    let t2 = cons(f, t, mut vm)
+    set(vm.g(LibrarySupport.atExitList), t2, mut vm)
+}
+
+pub fn Init.LibrarySupport_sml_32(mut vm: VM) {
+    vm.set_g(Printer.address, LibrarySupport.prettyAddress_f)
+    vm.set_g(LibrarySupport.F_mutable_bytes, word(65))
+    vm.set_g(LibrarySupport.maxAllocation, Rts.PolyGetMaxAllocationSize(mut vm))
+    vm.set_g(LibrarySupport.maxString, Rts.PolyGetMaxStringSize(mut vm))
+    vm.set_g(LibrarySupport.emptyVector, new_words(word(0), word(0), word(0), mut vm))
+    vm.set_g(LibrarySupport.onEntryList, ref_(nil, mut vm))
+    vm.set_g(LibrarySupport.atExitList, new_words(word(1), word(72), word(0), mut vm))
+}
+

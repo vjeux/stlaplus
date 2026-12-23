@@ -1,0 +1,1232 @@
+// Title:      Pure/General/scan.ML
+//     Author:     Markus Wenzel and Tobias Nipkow, TU Muenchen
+//
+// Generic scanners (for potentially infinite input).
+namespace isabelle
+
+// infix 5 -- :-- :|-- |-- --| ^^;
+
+// infixr 5 ::: @@@;
+
+// infix 3 >>;
+
+// infixr 0 ||;
+
+// signature BASIC_SCAN =
+// sig
+//   type message = unit -> string
+//   (*error msg handler*)
+//   val !! : ('a * message option -> message) -> ('a -> 'b) -> 'a -> 'b
+//   val !!! : string -> ('a -> string option) -> ('a -> 'b) -> 'a -> 'b
+//   (*apply function*)
+//   val >> : ('a -> 'b * 'c) * ('b -> 'd) -> 'a -> 'd * 'c
+//   (*alternative*)
+//   val || : ('a -> 'b) * ('a -> 'b) -> 'a -> 'b
+//   (*sequential pairing*)
+//   val -- : ('a -> 'b * 'c) * ('c -> 'd * 'e) -> 'a -> ('b * 'd) * 'e
+//   (*dependent pairing*)
+//   val :-- : ('a -> 'b * 'c) * ('b -> 'c -> 'd * 'e) -> 'a -> ('b * 'd) * 'e
+//   (*projections*)
+//   val :|-- : ('a -> 'b * 'c) * ('b -> 'c -> 'd * 'e) -> 'a -> 'd * 'e
+//   val |-- : ('a -> 'b * 'c) * ('c -> 'd * 'e) -> 'a -> 'd * 'e
+//   val --| : ('a -> 'b * 'c) * ('c -> 'd * 'e) -> 'a -> 'b * 'e
+//   (*concatenation*)
+//   val ^^ : ('a -> string * 'b) * ('b -> string * 'c) -> 'a -> string * 'c
+//   val ::: : ('a -> 'b * 'c) * ('c -> 'b list * 'd) -> 'a -> 'b list * 'd
+//   val @@@ : ('a -> 'b list * 'c) * ('c -> 'b list * 'd) -> 'a -> 'b list * 'd
+//   (*one element literal*)
+//   val $$ : string -> string list -> string * string list
+//   val ~$$ : string -> string list -> string * string list
+// end;
+
+// signature SCAN =
+// sig
+//   include BASIC_SCAN
+//   val permissive: ('a -> 'b) -> 'a -> 'b
+//   val error: ('a -> 'b) -> 'a -> 'b
+//   val catch: ('a -> 'b) -> 'a -> 'b    (*exception Fail*)
+//   val recover: ('a -> 'b) -> (string -> 'a -> 'b) -> 'a -> 'b
+//   val triple1: ('a * 'b) * 'c -> 'a * 'b * 'c
+//   val triple2: 'a * ('b * 'c) -> 'a * 'b * 'c
+//   val fail: 'a -> 'b
+//   val fail_with: ('a -> message) -> 'a -> 'b
+//   val succeed: 'a -> 'b -> 'a * 'b
+//   val some: ('a -> 'b option) -> 'a list -> 'b * 'a list
+//   val one: ('a -> bool) -> 'a list -> 'a * 'a list
+//   val this: string list -> string list -> string list * string list
+//   val this_string: string -> string list -> string * string list
+//   val many: ('a -> bool) -> 'a list -> 'a list * 'a list
+//   val many1: ('a -> bool) -> 'a list -> 'a list * 'a list
+//   val optional: ('a -> 'b * 'a) -> 'b -> 'a -> 'b * 'a
+//   val option: ('a -> 'b * 'a) -> 'a -> 'b option * 'a
+//   val repeat: ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+//   val repeat1: ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+//   val repeats: ('a -> 'b list * 'a) -> 'a -> 'b list * 'a
+//   val repeats1: ('a -> 'b list * 'a) -> 'a -> 'b list * 'a
+//   val single: ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+//   val bulk: ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+//   val max: ('a * 'a -> bool) -> ('b -> 'a * 'b) -> ('b -> 'a * 'b) -> 'b -> 'a * 'b
+//   val ahead: ('a -> 'b * 'c) -> 'a -> 'b * 'a
+//   val unless: ('a -> 'b * 'a) -> ('a -> 'c * 'd) -> 'a -> 'c * 'd
+//   val first: ('a -> 'b) list -> 'a -> 'b
+//   val state: 'a * 'b -> 'a * ('a * 'b)
+//   val depend: ('a -> 'b -> ('c * 'd) * 'e) -> 'a * 'b -> 'd * ('c * 'e)
+//   val peek: ('a -> 'b -> 'c * 'd) -> 'a * 'b -> 'c * ('a * 'd)
+//   val provide: ('a -> bool) -> 'b -> ('b * 'c -> 'd * ('a * 'e)) -> 'c -> 'd * 'e
+//   val pass: 'a -> ('a * 'b -> 'c * ('d * 'e)) -> 'b -> 'c * 'e
+//   val lift: ('a -> 'b * 'c) -> 'd * 'a -> 'b * ('d * 'c)
+//   val unlift: (unit * 'a -> 'b * ('c * 'd)) -> 'a -> 'b * 'd
+//   val trace: ('a list -> 'b * 'c list) -> 'a list -> ('b * 'a list) * 'c list
+//   type 'a stopper
+//   val stopper: ('a list -> 'a) -> ('a -> bool) -> 'a stopper
+//   val is_stopper: 'a stopper -> 'a -> bool
+//   val finite': 'a stopper -> ('b * 'a list -> 'c * ('d * 'a list))
+//     -> 'b * 'a list -> 'c * ('d * 'a list)
+//   val finite: 'a stopper -> ('a list -> 'b * 'a list) -> 'a list -> 'b * 'a list
+//   val read: 'a stopper -> ('a list -> 'b * 'a list) -> 'a list -> 'b option
+//   val drain: ('a -> 'b list * 'a) -> 'b stopper -> ('c * 'b list -> 'd * ('e * 'b list)) ->
+//     ('c * 'b list) * 'a -> ('d * ('e * 'b list)) * 'a
+//   type lexicon
+//   val is_literal: lexicon -> string list -> bool
+//   val literal: lexicon -> (string * 'a) list -> (string * 'a) list * (string * 'a) list
+//   val empty_lexicon: lexicon
+//   val build_lexicon: (lexicon -> lexicon) -> lexicon
+//   val extend_lexicon: string list -> lexicon -> lexicon
+//   val make_lexicon: string list list -> lexicon
+//   val dest_lexicon: lexicon -> string list
+//   val merge_lexicons: lexicon * lexicon -> lexicon
+// end;
+
+// * scanners *
+// exceptions
+// type message = unit -> string;
+
+pub const Init.scan_ML_MORE_print_c: u32 = 0x8020030f
+pub const Init.scan_ML_MORE_print_f: V = V { r: 9774 }
+pub fn Init.scan_ML_MORE_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(20), x, depth, mut vm)?
+}
+
+pub const Scan.MORE: u32 = 1175
+
+pub const Init.scan_ML_FAIL_print_c: u32 = 0x8020030e
+pub const Init.scan_ML_FAIL_print_f: V = V { r: 9772 }
+pub fn Init.scan_ML_FAIL_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(21), x, depth, mut vm)?
+}
+
+pub const Scan.FAIL: u32 = 1176
+
+pub const Init.scan_ML_ABORT_print_c: u32 = 0x8020030d
+pub const Init.scan_ML_ABORT_print_f: V = V { r: 9770 }
+pub fn Init.scan_ML_ABORT_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(22), x, depth, mut vm)?
+}
+
+pub const Scan.ABORT: u32 = 1177
+
+// need more input
+// try alternatives (reason of failure)
+// dead end
+pub const Scan.bang_bang_c2: u32 = 0x80101aad
+/// ('a * (unit -> string) option -> unit -> string) -> ('a -> 'b) -> 'a -> 'b
+pub fn Scan.bang_bang(err: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(err, scan2, xs, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            ap_1(scan2, xs, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Scan.FAIL) {
+                let msg = exn2.a(2, vm)
+                let t = ap_2(err, xs, msg, mut vm)?
+                fail raise_(exn_value(vm.g(Scan.ABORT), S_ABORT, t, mut vm), L_scan_111, mut vm)
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Scan.bang_bang_bang_print_position(input_position: V, inp: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.the_default(S_end_of_input, ap_1(input_position, inp, mut vm)?, mut vm)
+}
+
+pub const Scan.bang_bang_bang_err_c: u32 = 0x8020055a
+pub fn Scan.bang_bang_bang_err(prefix: V, input_position: V, inp: V, x2: V, mut vm: VM) -> V {
+    if x2 == NONE {
+        closure3(Scan.bang_bang_bang_fn_c, prefix, input_position, inp, mut vm)
+    } else {
+        let msg = x2.a(0, vm)
+        closure4(Scan.bang_bang_bang_fn_2_c, msg, prefix, input_position, inp, mut vm)
+    }
+}
+
+pub const Scan.bang_bang_bang_fn_c: u32 = 0x80000154
+pub fn Scan.bang_bang_bang_fn(prefix: V, input_position: V, inp: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(inp, input_position, prefix, mut vm)
+    let t = Scan.bang_bang_bang_print_position(input_position, inp, mut vm)?
+    vm.sp = sf
+    hat(prefix, t, mut vm)?
+}
+
+pub const Scan.bang_bang_bang_fn_2_c: u32 = 0x80000155
+pub fn Scan.bang_bang_bang_fn_2(msg: V, prefix: V, input_position: V, inp: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(inp, input_position, msg, prefix, mut vm)
+    let s = keep(ap_0(msg, mut vm)?, sf + 4, mut vm)
+    if String_.isPrefix(prefix, s, mut vm) {
+        leave(s, sf, mut vm)
+    } else {
+        let t = hat(
+            hat(prefix, Scan.bang_bang_bang_print_position(input_position, inp, mut vm)?, mut vm)?,
+            S_3A20,
+            mut vm
+        )?
+        vm.sp = sf
+        hat(t, s, mut vm)?
+    }
+}
+
+/// string -> ('a -> string option) -> ('a -> 'b) -> 'a -> 'b
+pub fn Scan.bang_bang_bang(prefix: V, input_position: V, scan2: V, mut vm: VM) -> V {
+    closure2(Scan.bang_bang_c2, closure2(Scan.bang_bang_bang_err_c, prefix, input_position, mut vm), scan2, mut vm)
+}
+
+pub const Scan.permissive_c1: u32 = 0x80101acd
+/// ('a -> 'b) -> 'a -> 'b
+pub fn Scan.permissive(scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        ap_1(scan2, xs, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Scan.MORE) {
+            fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_126, mut vm)
+        } else if exn2.a(0, vm) == vm.g(Scan.ABORT) {
+            fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_126_2, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub const Scan.strict_c1: u32 = 0x80101ad7
+/// ('a -> 'b) -> 'a -> 'b
+pub fn Scan.strict(scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        ap_1(scan2, xs, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Scan.MORE) {
+            fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_127, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub const Scan.error_c1: u32 = 0x80101ab8
+/// ('a -> 'b) -> 'a -> 'b
+pub fn Scan.error(scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        ap_1(scan2, xs, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Scan.ABORT) {
+            let msg = exn2.a(2, vm)
+            Exn.error(ap_0(msg, mut vm)?, mut vm)?
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+/// ('a -> 'b) -> 'a -> 'b
+pub fn Scan.catch_(scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        ap_1(scan2, xs, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Scan.ABORT) {
+            let msg = exn2.a(2, vm)
+            let t = ap_0(msg, mut vm)?
+            fail raise_(exn_value(num(2), S_Fail, t, mut vm), L_scan_131, mut vm)
+        } else if exn2.a(0, vm) == vm.g(Scan.FAIL) {
+            let msg2 = exn2.a(2, vm)
+            let t2 = if msg2 == NONE {
+                S_Syntax_error
+            } else {
+                let m = msg2.a(0, vm)
+                ap_0(m, mut vm)?
+            }
+            fail raise_(exn_value(num(2), S_Fail, t2, mut vm), L_scan_132, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub const Scan.recover_c2: u32 = 0x80101ad3
+/// ('a -> 'b) -> (string -> 'a -> 'b) -> 'a -> 'b
+pub fn Scan.recover(scan1: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(scan1, scan2, xs, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            Scan.catch_(scan1, xs, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == num(2) {
+                let msg = exn2.a(2, vm)
+                ap_1_1(scan2, msg, xs, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+// utils
+/// ('a * 'b) * 'c -> 'a * 'b * 'c
+pub fn Scan.triple1(x1: V, z: V, mut vm: VM) -> V {
+    let x = x1.a(0, vm)
+    let y = x1.a(1, vm)
+    tup3(x, y, z, mut vm)
+}
+
+/// 'a * ('b * 'c) -> 'a * 'b * 'c
+pub fn Scan.triple2(x: V, x2: V, mut vm: VM) -> V {
+    let y = x2.a(0, vm)
+    let z = x2.a(1, vm)
+    tup3(x, y, z, mut vm)
+}
+
+// scanner combinators
+pub const Scan.bar_bar_c1: u32 = 0x80101aae
+/// ('a -> 'b) * ('a -> 'b) -> 'a -> 'b
+pub fn Scan.bar_bar(scan1: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(scan1, scan2, xs, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            ap_1(scan1, xs, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Scan.FAIL) { ap_1(scan2, xs, mut vm)? } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Scan.colon_minus_minus_c1: u32 = 0x80101ab3
+/// ('a -> 'b * 'c) * ('b -> 'c -> 'd * 'e) -> 'a -> ('b * 'd) * 'e
+pub fn Scan.colon_minus_minus(scan1: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(scan1, scan2, xs, mut vm)
+    let t = ap_1(scan1, xs, mut vm)?
+    let x = keep(t.a(0, vm), sf + 3, mut vm)
+    let ys = t.a(1, vm)
+    let t2 = ap_1_1(scan2, x, ys, mut vm)?
+    let y = t2.a(0, vm)
+    let zs = t2.a(1, vm)
+    leave(tup2(tup2(x, y, mut vm), zs, mut vm), sf, mut vm)
+}
+
+pub const Scan.minus_minus_fn_c: u32 = 0x80101ac7
+pub fn Scan.minus_minus_fn(scan2: V, x1: V, mut vm: VM) -> V {
+    scan2
+}
+
+pub const Scan.minus_minus_c1: u32 = 0x80101ac5
+/// ('a -> 'b * 'c) * ('c -> 'd * 'e) -> 'a -> ('b * 'd) * 'e
+pub fn Scan.minus_minus(scan1: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.colon_minus_minus(scan1, closure1(Scan.minus_minus_fn_c, scan2, mut vm), xs, mut vm)?
+}
+
+pub const Scan.colon_bar_minus_minus_gt_gt_c: u32 = 0x80101ab1
+pub fn Scan.colon_bar_minus_minus_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(t4.a(1, vm), t5, mut vm)
+}
+
+/// ('a -> 'b * 'c) * ('b -> 'c -> 'd * 'e) -> 'a -> 'd * 'e
+pub fn Scan.colon_bar_minus_minus(scan1: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.colon_minus_minus_c1, scan1, scan2, mut vm)
+    closure1(Scan.colon_bar_minus_minus_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.bar_minus_minus_gt_gt_c: u32 = 0x80101aaf
+pub fn Scan.bar_minus_minus_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(t4.a(1, vm), t5, mut vm)
+}
+
+/// ('a -> 'b * 'c) * ('c -> 'd * 'e) -> 'a -> 'd * 'e
+pub fn Scan.bar_minus_minus(scan1: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.minus_minus_c1, scan1, scan2, mut vm)
+    closure1(Scan.bar_minus_minus_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.minus_minus_bar_gt_gt_c: u32 = 0x80101ac6
+pub fn Scan.minus_minus_bar_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(t4.a(0, vm), t5, mut vm)
+}
+
+/// ('a -> 'b * 'c) * ('c -> 'd * 'e) -> 'a -> 'b * 'e
+pub fn Scan.minus_minus_bar(scan1: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.minus_minus_c1, scan1, scan2, mut vm)
+    closure1(Scan.minus_minus_bar_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.hat_hat_gt_gt_c: u32 = 0x80101abd
+pub fn Scan.hat_hat_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(hat(t4.a(0, vm), t4.a(1, vm), mut vm)?, t5, mut vm)
+}
+
+/// ('a -> string * 'b) * ('b -> string * 'c) -> 'a -> string * 'c
+pub fn Scan.hat_hat(scan1: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.minus_minus_c1, scan1, scan2, mut vm)
+    closure1(Scan.hat_hat_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.colon_colon_colon_gt_gt_c: u32 = 0x80101ab2
+pub fn Scan.colon_colon_colon_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let t6 = t4.a(0, vm)
+    let t7 = t4.a(1, vm)
+    tup2(cons(t6, t7, mut vm), t5, mut vm)
+}
+
+/// ('a -> 'b * 'c) * ('c -> 'b list * 'd) -> 'a -> 'b list * 'd
+pub fn Scan.colon_colon_colon(scan1: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.minus_minus_c1, scan1, scan2, mut vm)
+    closure1(Scan.colon_colon_colon_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.at_at_at_gt_gt_c: u32 = 0x80101aac
+pub fn Scan.at_at_at_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    leave(tup2(List.at(t4.a(0, vm), t4.a(1, vm), mut vm), t5, mut vm), sf, mut vm)
+}
+
+/// ('a -> 'b list * 'c) * ('c -> 'b list * 'd) -> 'a -> 'b list * 'd
+pub fn Scan.at_at_at(scan1: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.minus_minus_c1, scan1, scan2, mut vm)
+    closure1(Scan.at_at_at_gt_gt_c, t, mut vm)
+}
+
+// generic scanners
+pub const Scan.fail__c: u32 = 0x80101aba
+pub const Scan.fail__f: V = V { r: 12888 }
+/// 'a -> 'b
+pub fn Scan.fail_(x1: V, mut vm: VM) -> V fails { Ex } {
+    fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_167, mut vm)
+}
+
+pub const Scan.fail_with__c1: u32 = 0x80101abb
+/// ('a -> unit -> string) -> 'a -> 'b
+pub fn Scan.fail_with_(msg_of: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ap_1(msg_of, xs, mut vm)?
+    let t2 = some(t, mut vm)
+    fail raise_(exn_value(vm.g(Scan.FAIL), S_FAIL, t2, mut vm), L_scan_168, mut vm)
+}
+
+/// ('a -> 'b option) -> 'a list -> 'b * 'a list
+pub fn Scan.some_(f: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        fail exn(vm.g(Scan.MORE), S_MORE, unit, L_scan_171, mut vm)
+    } else {
+        let x = x2.a(0, vm)
+        let xs = x2.a(1, vm)
+        let sf = enter3(f, x, xs, mut vm)
+        let t = ap_1(f, x, mut vm)?
+        if t.ptr() {
+            let y = t.a(0, vm)
+            leave(tup2(y, xs, mut vm), sf, mut vm)
+        } else {
+            fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_173, mut vm)
+        }
+    }
+}
+
+pub const Scan.one_c1: u32 = 0x80101ac8
+/// ('a -> bool) -> 'a list -> 'a * 'a list
+pub fn Scan.one(pred: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        fail exn(vm.g(Scan.MORE), S_MORE, unit, L_scan_175, mut vm)
+    } else {
+        let x = x2.a(0, vm)
+        let xs = x2.a(1, vm)
+        let sf = enter3(pred, x, xs, mut vm)
+        if ap_1(pred, x, mut vm)?.b() {
+            leave(tup2(x, xs, mut vm), sf, mut vm)
+        } else {
+            fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_177, mut vm)
+        }
+    }
+}
+
+pub const Scan.dollar_dollar_fn_c: u32 = 0x80101ab7
+pub fn Scan.dollar_dollar_fn(a: V, s: V, mut vm: VM) -> bool {
+    str_eq(s, a, vm)
+}
+
+pub const Scan.dollar_dollar_c1: u32 = 0x80101ab6
+/// string -> string list -> string * string list
+pub fn Scan.dollar_dollar(a: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.one(closure1(Scan.dollar_dollar_fn_c, a, mut vm), x2, mut vm)?
+}
+
+pub fn Scan.this_drop_prefix(x1: V, xs: V, mut vm: VM) -> V fails { Ex } {
+    let x1 = x1
+    let xs = xs
+    loop {
+        poll2(x1, xs, mut vm)
+        if x1 == nil {
+            return xs
+        } else if x1.ptr() && (xs == nil) {
+            fail exn(vm.g(Scan.MORE), S_MORE, unit, L_scan_185, mut vm)
+        } else {
+            let y = x1.a(0, vm)
+            let ys = x1.a(1, vm)
+            let x = xs.a(0, vm)
+            let xs2 = xs.a(1, vm)
+            if str_eq(y, x, vm) {
+                x1 = ys
+                xs = xs2
+                continue
+            } else {
+                fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_187, mut vm)
+            }
+        }
+    }
+}
+
+pub const Scan.this_c1: u32 = 0x80101ad8
+/// string list -> string list -> string list * string list
+pub fn Scan.this(ys: V, xs: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter2(xs, ys, mut vm)
+    leave(tup2(ys, Scan.this_drop_prefix(ys, xs, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Scan.this_string_gt_gt_c: u32 = 0x80101ad9
+pub fn Scan.this_string_gt_gt(t: V, s: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(s, t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(1, vm)
+    leave(tup2(s, t4, mut vm), sf, mut vm)
+}
+
+/// string -> string list -> string * string list
+pub fn Scan.this_string(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    let t = closure1(Scan.this_c1, SML90.explode(s, mut vm)?, mut vm)
+    leave(closure2(Scan.this_string_gt_gt_c, t, s, mut vm), sf, mut vm)
+}
+
+// primitive string -- no symbols here!
+pub const Scan.many_c1: u32 = 0x80101abf
+/// ('a -> bool) -> 'a list -> 'a list * 'a list
+pub fn Scan.many(pred: V, lst: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if lst == nil {
+        fail exn(vm.g(Scan.MORE), S_MORE, unit, L_scan_192, mut vm)
+    } else {
+        let x = lst.a(0, vm)
+        let xs = lst.a(1, vm)
+        let sf = enter4(lst, pred, x, xs, mut vm)
+        if ap_1(pred, x, mut vm)?.b() {
+            let t = Scan.many(pred, xs, mut vm)?
+            let t2 = t.a(0, vm)
+            let t3 = t.a(1, vm)
+            leave(tup2(cons(x, t2, mut vm), t3, mut vm), sf, mut vm)
+        } else {
+            leave(tup2(nil, lst, mut vm), sf, mut vm)
+        }
+    }
+}
+
+/// ('a -> bool) -> 'a list -> 'a list * 'a list
+pub fn Scan.many1(pred: V, mut vm: VM) -> V {
+    Scan.colon_colon_colon(closure1(Scan.one_c1, pred, mut vm), closure1(Scan.many_c1, pred, mut vm), mut vm)
+}
+
+pub const Scan.optional_succeed_c: u32 = 0x80101aca
+pub fn Scan.optional_succeed(def: V, t: V, mut vm: VM) -> V {
+    tup2(def, t, mut vm)
+}
+
+pub const Scan.optional_c2: u32 = 0x80101ac9
+/// ('a -> 'b * 'a) -> 'b -> 'a -> 'b * 'a
+pub fn Scan.optional(scan2: V, def: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.bar_bar(scan2, closure1(Scan.optional_succeed_c, def, mut vm), xs, mut vm)?
+}
+
+pub const Scan.repeat_rep_c1: u32 = 0x80101ad4
+pub fn Scan.repeat_rep(scan2: V, ys: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ys = ys
+    let xs = xs
+    loop {
+        let sf = enter3(scan2, xs, ys, mut vm)
+        let h1 = vm.sp
+        let t2 = try {
+            let t = ap_1(scan2, xs, mut vm)?
+            some(t, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Scan.FAIL) { NONE } else { fail reraise(exn2) }
+        } }
+        if t2 == NONE {
+            return leave(tup2(List.revAppend(ys, nil, mut vm), xs, mut vm), sf, mut vm)
+        } else {
+            let y = t2.a(0, vm).a(0, vm)
+            let xs_ = t2.a(0, vm).a(1, vm)
+            ys = cons(y, ys, mut vm)
+            xs = xs_
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+pub fn Scan.repeat(scan2: V, mut vm: VM) -> V {
+    closure2(Scan.repeat_rep_c1, scan2, nil, mut vm)
+}
+
+/// ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+pub fn Scan.repeat1(scan2: V, mut vm: VM) -> V {
+    Scan.colon_colon_colon(scan2, Scan.repeat(scan2, mut vm), mut vm)
+}
+
+pub const Scan.repeats_gt_gt_c: u32 = 0x80101ad6
+pub fn Scan.repeats_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    leave(tup2(List.concat(t4, mut vm), t5, mut vm), sf, mut vm)
+}
+
+/// ('a -> 'b list * 'a) -> 'a -> 'b list * 'a
+pub fn Scan.repeats(scan2: V, mut vm: VM) -> V {
+    let t = Scan.repeat(scan2, mut vm)
+    closure1(Scan.repeats_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.repeats1_gt_gt_c: u32 = 0x80101ad5
+pub fn Scan.repeats1_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let sf = enter2(t4, t5, mut vm)
+    leave(tup2(List.concat(t4, mut vm), t5, mut vm), sf, mut vm)
+}
+
+/// ('a -> 'b list * 'a) -> 'a -> 'b list * 'a
+pub fn Scan.repeats1(scan2: V, mut vm: VM) -> V {
+    let t = Scan.repeat1(scan2, mut vm)
+    closure1(Scan.repeats1_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.bulk_gt_gt_c: u32 = 0x80101ab0
+pub fn Scan.bulk_gt_gt(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let t6 = t4.a(0, vm)
+    let t7 = t4.a(1, vm)
+    tup2(cons(t6, t7, mut vm), t5, mut vm)
+}
+
+/// ('a -> 'b * 'a) -> 'a -> 'b list * 'a
+pub fn Scan.bulk(scan2: V, mut vm: VM) -> V {
+    let t = closure2(
+        Scan.minus_minus_c1,
+        scan2,
+        Scan.repeat(closure1(Scan.permissive_c1, scan2, mut vm), mut vm),
+        mut vm
+    )
+    closure1(Scan.bulk_gt_gt_c, t, mut vm)
+}
+
+pub const Scan.max_gt_gt_c: u32 = 0x80101ac1
+pub fn Scan.max_gt_gt(scan1: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(scan1, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(some(t3, mut vm), t4, mut vm)
+}
+
+pub const Scan.max_succeed_c: u32 = 0x80101ac3
+pub const Scan.max_succeed_f: V = V { r: 12894 }
+pub fn Scan.max_succeed(t: V, mut vm: VM) -> V {
+    tup2(NONE, t, mut vm)
+}
+
+pub const Scan.max_gt_gt_2_c: u32 = 0x80101ac2
+pub fn Scan.max_gt_gt_2(scan2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(scan2, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(some(t3, mut vm), t4, mut vm)
+}
+
+pub const Scan.max_succeed_2_c: u32 = 0x80101ac4
+pub const Scan.max_succeed_2_f: V = V { r: 12896 }
+pub fn Scan.max_succeed_2(t: V, mut vm: VM) -> V {
+    tup2(NONE, t, mut vm)
+}
+
+pub const Scan.max_c3: u32 = 0x80101ac0
+/// ('a * 'a -> bool) -> ('b -> 'a * 'b) -> ('b -> 'a * 'b) -> 'b -> 'a * 'b
+pub fn Scan.max(leq: V, scan1: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(leq, scan1, scan2, xs, mut vm)
+    let t = keep(
+        Scan.bar_bar(closure1(Scan.max_gt_gt_c, scan1, mut vm), Scan.max_succeed_f, xs, mut vm)?,
+        sf + 4,
+        mut vm
+    )
+    let t2 = Scan.bar_bar(closure1(Scan.max_gt_gt_2_c, scan2, mut vm), Scan.max_succeed_2_f, xs, mut vm)?
+    if (t.a(0, vm) == NONE) && (t2.a(0, vm) == NONE) {
+        fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_220, mut vm)
+    } else if t.a(0, vm).ptr() && (t2.a(0, vm) == NONE) {
+        // looses FAIL msg!
+        let tok1 = t.a(0, vm).a(0, vm)
+        let xs_ = t.a(1, vm)
+        leave(tup2(tok1, xs_, mut vm), sf, mut vm)
+    } else if (t.a(0, vm) == NONE) && t2.a(0, vm).ptr() {
+        let tok2 = t2.a(0, vm).a(0, vm)
+        let xs_2 = t2.a(1, vm)
+        leave(tup2(tok2, xs_2, mut vm), sf, mut vm)
+    } else {
+        let tok1_2 = keep(t.a(0, vm).a(0, vm), sf + 5, mut vm)
+        let xs1_ = keep(t.a(1, vm), sf + 6, mut vm)
+        let tok2_2 = keep(t2.a(0, vm).a(0, vm), sf + 7, mut vm)
+        let xs2_ = keep(t2.a(1, vm), sf + 8, mut vm)
+        if ap_2(leq, tok2_2, tok1_2, mut vm)?.b() {
+            leave(tup2(tok1_2, xs1_, mut vm), sf, mut vm)
+        } else {
+            leave(tup2(tok2_2, xs2_, mut vm), sf, mut vm)
+        }
+    }
+}
+
+pub const Scan.unless_ahead_c: u32 = 0x80101adb
+pub fn Scan.unless_ahead(test_: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, test_, mut vm)
+    let t2 = Scan.bar_bar(closure1(Scan.unless_gt_gt_c, test_, mut vm), Scan.unless_succeed_f, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    leave(tup2(t3, t, mut vm), sf, mut vm)
+}
+
+pub const Scan.unless_gt_gt_c: u32 = 0x80101add
+pub fn Scan.unless_gt_gt(test_: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(test_, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(some(t3, mut vm), t4, mut vm)
+}
+
+pub const Scan.unless_succeed_c: u32 = 0x80101adf
+pub const Scan.unless_succeed_f: V = V { r: 12904 }
+pub fn Scan.unless_succeed(t: V, mut vm: VM) -> V {
+    tup2(NONE, t, mut vm)
+}
+
+pub const Scan.unless_fn_c: u32 = 0x80101adc
+pub fn Scan.unless_fn(scan2: V, x1: V, mut vm: VM) -> V {
+    if x1 == NONE { scan2 } else { Scan.fail__f }
+}
+
+pub const Scan.unless_gt_gt_2_c: u32 = 0x80101ade
+pub fn Scan.unless_gt_gt_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    tup2(t4.a(1, vm), t5, mut vm)
+}
+
+/// ('a -> 'b * 'a) -> ('a -> 'c * 'd) -> 'a -> 'c * 'd
+pub fn Scan.unless(test_: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(
+        Scan.colon_minus_minus_c1,
+        closure1(Scan.unless_ahead_c, test_, mut vm),
+        closure1(Scan.unless_fn_c, scan2, mut vm),
+        mut vm
+    )
+    closure1(Scan.unless_gt_gt_2_c, t, mut vm)
+}
+
+/// ('a -> 'b) list -> 'a -> 'b
+pub fn Scan.first(x1: V, mut vm: VM) -> V {
+    if x1 == nil {
+        Scan.fail__f
+    } else {
+        let scan2 = x1.a(0, vm)
+        let scans = x1.a(1, vm)
+        let sf = enter2(scan2, scans, mut vm)
+        leave(closure2(Scan.bar_bar_c1, scan2, Scan.first(scans, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+// state based scanners
+pub const Scan.state_c: u32 = 0x80200560
+pub const Scan.state_f: V = V { r: 12902 }
+/// 'a * 'b -> 'a * ('a * 'b)
+pub fn Scan.state(st: V, xs: V, mut vm: VM) -> V {
+    tup2(st, tup2(st, xs, mut vm), mut vm)
+}
+
+pub const Scan.provide__c3: u32 = 0x80101ace
+/// ('a -> bool) -> 'b -> ('b * 'c -> 'd * ('a * 'e)) -> 'c -> 'd * 'e
+pub fn Scan.provide_(pred: V, st: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(pred, scan2, st, xs, mut vm)
+    let t = ap_2(scan2, st, xs, mut vm)?
+    let y = keep(t.a(0, vm), sf + 4, mut vm)
+    let t2 = t.a(1, vm)
+    let st_ = t2.a(0, vm)
+    let xs_ = keep(t2.a(1, vm), sf + 5, mut vm)
+    if ap_1(pred, st_, mut vm)?.b() {
+        leave(tup2(y, xs_, mut vm), sf, mut vm)
+    } else {
+        vm.sp = sf
+        Scan.fail_(unit, mut vm)?
+    }
+}
+
+pub const Scan.pass_K__c: u32 = 0x80101acc
+pub const Scan.pass_K__f: V = V { r: 12898 }
+pub fn Scan.pass_K_(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Scan.pass_c2: u32 = 0x80101acb
+/// 'a -> ('a * 'b -> 'c * ('d * 'e)) -> 'b -> 'c * 'e
+pub fn Scan.pass(st: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.provide_(Scan.pass_K__f, st, scan2, xs, mut vm)?
+}
+
+// trace input
+pub const Scan.trace_c1: u32 = 0x80101ada
+/// ('a list -> 'b * 'c list) -> 'a list -> ('b * 'a list) * 'c list
+pub fn Scan.trace(scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(scan2, xs, mut vm)
+    let t = ap_1(scan2, xs, mut vm)?
+    let y = keep(t.a(0, vm), sf + 2, mut vm)
+    let xs_ = keep(t.a(1, vm), sf + 3, mut vm)
+    let t2 = keep(length(xs, mut vm), sf + 4, mut vm)
+    let t3 = length(xs_, mut vm)
+    leave(tup2(tup2(y, Library.take(Int.sub(t2, t3, mut vm), xs, mut vm), mut vm), xs_, mut vm), sf, mut vm)
+}
+
+// stopper
+// datatype 'a stopper = Stopper of ('a list -> 'a) * ('a -> bool);
+pub const Scan.Stopper: u32 = 0
+
+// finite scans
+pub fn Scan.finite__lost(mut vm: VM) -> V fails { Ex } {
+    fail exn(vm.g(Scan.ABORT), S_ABORT, Scan.finite__fn_f, L_scan_277, mut vm)
+}
+
+pub const Scan.finite__fn_c: u32 = 0x80000156
+pub const Scan.finite__fn_f: V = V { r: 12890 }
+pub fn Scan.finite__fn(mut vm: VM) -> V {
+    S_Bad_scanner_lost_stopper_of_fini
+}
+
+pub fn Scan.finite__stop(is_stopper: V, lst: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if lst == nil {
+        Scan.finite__lost(mut vm)?
+    } else {
+        let sf = enter2(is_stopper, lst, mut vm)
+        let t = Library.split_last(lst, mut vm)?
+        let xs = keep(t.a(0, vm), sf + 2, mut vm)
+        let x = t.a(1, vm)
+        if ap_1(is_stopper, x, mut vm)?.b() {
+            leave(tup2(unit, xs, mut vm), sf, mut vm)
+        } else {
+            vm.sp = sf
+            Scan.finite__lost(mut vm)?
+        }
+    }
+}
+
+pub const Scan.finite__fn_2_c: u32 = 0x80000157
+pub const Scan.finite__fn_2_f: V = V { r: 12892 }
+pub fn Scan.finite__fn_2(mut vm: VM) -> V {
+    S_Stopper_may_not_occur_in_input_o
+}
+
+pub const Scan.finite__lift_c: u32 = 0x8020055e
+pub fn Scan.finite__lift(is_stopper: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(is_stopper, t, t2, mut vm)
+    let t3 = Scan.finite__stop(is_stopper, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    leave(tup2(t4, tup2(t, t5, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Scan.finite__c2: u32 = 0x8020055d
+/// 'a stopper -> ('b * 'a list -> 'c * ('d * 'a list)) -> 'b * 'a list -> 'c * ('d * 'a list)
+pub fn Scan.finite_(x1: V, scan2: V, state: V, input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mk_stopper = x1.a(0, vm)
+    let is_stopper = x1.a(1, vm)
+    let sf = enter5(input, is_stopper, mk_stopper, scan2, state, mut vm)
+    if List.exists(is_stopper, input, mut vm)? {
+        fail exn(vm.g(Scan.ABORT), S_ABORT, Scan.finite__fn_2_f, L_scan_285, mut vm)
+    } else {
+        let t = keep(
+            Scan.minus_minus_bar(
+                closure1(Scan.strict_c1, scan2, mut vm),
+                closure1(Scan.finite__lift_c, is_stopper, mut vm),
+                mut vm
+            ),
+            sf + 5,
+            mut vm
+        )
+        let t2 = List.at(input, cons(ap_1(mk_stopper, input, mut vm)?, nil, mut vm), mut vm)
+        vm.sp = sf
+        ap_2(t, state, t2, mut vm)?
+    }
+}
+
+pub const Scan.finite_lift_c: u32 = 0x8020055f
+pub fn Scan.finite_lift(scan2: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(scan2, t, t2, mut vm)
+    let t3 = ap_1(scan2, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    leave(tup2(t4, tup2(t, t5, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Scan.finite_unlift_c: u32 = 0x80101abc
+pub fn Scan.finite_unlift(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.pass(unit, t, t2, mut vm)?
+}
+
+/// 'a stopper -> ('a list -> 'b * 'a list) -> 'a list -> 'b * 'a list
+pub fn Scan.finite(stopper: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Scan.finite__c2, stopper, closure1(Scan.finite_lift_c, scan2, mut vm), mut vm)
+    closure1(Scan.finite_unlift_c, t, mut vm)
+}
+
+pub const Scan.read_option_c: u32 = 0x80101ad1
+pub fn Scan.read_option(scan2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.bar_bar(closure1(Scan.read_gt_gt_c, scan2, mut vm), Scan.read_succeed_f, t, mut vm)?
+}
+
+pub const Scan.read_gt_gt_c: u32 = 0x80101ad0
+pub fn Scan.read_gt_gt(scan2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(scan2, t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(some(t3, mut vm), t4, mut vm)
+}
+
+pub const Scan.read_succeed_c: u32 = 0x80101ad2
+pub const Scan.read_succeed_f: V = V { r: 12900 }
+pub fn Scan.read_succeed(t: V, mut vm: VM) -> V {
+    tup2(NONE, t, mut vm)
+}
+
+pub const Scan.read_c2: u32 = 0x80101acf
+/// 'a stopper -> ('a list -> 'b * 'a list) -> 'a list -> 'b option
+pub fn Scan.read(stopper: V, scan2: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Scan.error(Scan.finite(stopper, closure1(Scan.read_option_c, scan2, mut vm), mut vm), xs, mut vm)?
+    if t.a(0, vm).ptr() && (t.a(1, vm) == nil) {
+        let y = t.a(0, vm)
+        y
+    } else {
+        NONE
+    }
+}
+
+// infinite scans -- draining state-based source
+pub const Scan.drain_c2: u32 = 0x80b0004a
+pub const Scan.drain_c3: u32 = 0x8020055c
+/// ('a -> 'b list * 'a) -> 'b stopper -> ('c * 'b list -> 'd * ('e * 'b list)) -> ('c * 'b list) * 'a -> ('d * ('e * 'b list)) * 'a
+pub fn Scan.drain(get_: V, stopper: V, scan2: V, x4: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let state = x4.a(0, vm)
+    let xs = x4.a(1, vm)
+    let sf = enter6(get_, scan2, src, state, stopper, xs, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            tup2(ap_2(scan2, state, xs, mut vm)?, src, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Scan.MORE) {
+                let t = ap_1(get_, src, mut vm)?
+                if t.a(0, vm) == nil {
+                    tup2(Scan.finite_(stopper, scan2, state, xs, mut vm)?, src, mut vm)
+                } else {
+                    let xs_ = t.a(0, vm)
+                    let src_ = keep(t.a(1, vm), sf + 6, mut vm)
+                    Scan.drain(get_, stopper, scan2, tup2(state, List.at(xs, xs_, mut vm), mut vm), src_, mut vm)?
+                }
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+// * datatype lexicon -- position tree *
+// datatype lexicon = Lexicon of (bool * lexicon) Symtab.table;
+pub const Scan.Lexicon: u32 = 0
+
+pub const Scan.empty_lexicon: u32 = 1178
+
+/// lexicon -> bool
+pub fn Scan.is_empty_lexicon(x1: V, mut vm: VM) -> bool {
+    let tab = x1.a(0, vm)
+    Table.is_empty<Symtab>(tab, mut vm)
+}
+
+/// lexicon -> Symtab.key list -> bool
+pub fn Scan.is_literal(x1: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if x2 == nil {
+            return false
+        } else {
+            let tab = x1.a(0, vm)
+            let c = x2.a(0, vm)
+            let cs = x2.a(1, vm)
+            let sf = enter3(c, cs, tab, mut vm)
+            let t = Table.lookup<Symtab>(tab, c, mut vm)?
+            if t.ptr() {
+                let tip = t.a(0, vm).a(0, vm)
+                let lex = t.a(0, vm).a(1, vm)
+                if tip.b() && List.null(cs, mut vm) {
+                    return leave(true, sf, mut vm)
+                } else {
+                    x1 = lex
+                    x2 = cs
+                    vm.sp = sf
+                    continue
+                }
+            } else {
+                return leave(false, sf, mut vm)
+            }
+        }
+    }
+}
+
+// scan longest match
+pub fn Scan.literal_finish(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.ptr() {
+        let res = x1.a(0, vm).a(0, vm)
+        let rest = x1.a(0, vm).a(1, vm)
+        let sf = enter2(res, rest, mut vm)
+        leave(tup2(List.revAppend(res, nil, mut vm), rest, mut vm), sf, mut vm)
+    } else {
+        fail exn(vm.g(Scan.FAIL), S_FAIL, NONE, L_scan_329, mut vm)
+    }
+}
+
+pub const Scan.literal_scan_c3: u32 = 0x80101abe
+pub fn Scan.literal_scan(path: V, res: V, x3: V, x4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let path = path
+    let res = res
+    let x3 = x3
+    let x4 = x4
+    loop {
+        if x4 == nil {
+            let tab = x3.a(0, vm)
+            if Table.is_empty<Symtab>(tab, mut vm) {
+                return Scan.literal_finish(res, mut vm)?
+            } else {
+                fail exn(vm.g(Scan.MORE), S_MORE, unit, L_scan_331, mut vm)
+            }
+        } else {
+            let tab2 = x3.a(0, vm)
+            let c = x4.a(0, vm)
+            let cs = x4.a(1, vm)
+            let sf = enter5(c, cs, path, res, tab2, mut vm)
+            let t = c.a(0, vm)
+            let t2 = Table.lookup<Symtab>(tab2, t, mut vm)?
+            if t2.ptr() {
+                let tip = t2.a(0, vm).a(0, vm)
+                let lex = t2.a(0, vm).a(1, vm)
+                let path_ = cons(c, path, mut vm)
+                let t4 = if tip.b() {
+                    let t3 = tup2(path_, cs, mut vm)
+                    some(t3, mut vm)
+                } else {
+                    res
+                }
+                path = path_
+                res = t4
+                x3 = lex
+                x4 = cs
+                vm.sp = sf
+                continue
+            } else {
+                vm.sp = sf
+                return Scan.literal_finish(res, mut vm)?
+            }
+        }
+    }
+}
+
+/// lexicon -> (Symtab.key * 'a) list -> (Symtab.key * 'a) list * (Symtab.key * 'a) list
+pub fn Scan.literal(lexicon: V, mut vm: VM) -> V {
+    closure3(Scan.literal_scan_c3, nil, NONE, lexicon, mut vm)
+}
+
+// build lexicons
+pub fn Scan.extend_lexicon_ext(x1: V, lex: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        lex
+    } else {
+        let c = x1.a(0, vm)
+        let cs = x1.a(1, vm)
+        let tab = lex.a(0, vm)
+        let sf = enter3(c, cs, tab, mut vm)
+        let t = Table.lookup<Symtab>(tab, c, mut vm)?
+        if t.ptr() {
+            let tip = t.a(0, vm).a(0, vm)
+            let lex2 = t.a(0, vm).a(1, vm)
+            let t2 = Table.update<Symtab>(
+                c,
+                tup2(
+                    keep(vbool(tip.b() || List.null(cs, mut vm)), sf + 3, mut vm),
+                    Scan.extend_lexicon_ext(cs, lex2, mut vm)?,
+                    mut vm
+                ),
+                tab,
+                mut vm
+            )?
+            leave(con1(Scan.Lexicon, t2, mut vm), sf, mut vm)
+        } else {
+            let t3 = Table.update<Symtab>(
+                c,
+                tup2(
+                    keep(vbool(List.null(cs, mut vm)), sf + 3, mut vm),
+                    Scan.extend_lexicon_ext(cs, vm.g(Scan.empty_lexicon), mut vm)?,
+                    mut vm
+                ),
+                tab,
+                mut vm
+            )?
+            leave(con1(Scan.Lexicon, t3, mut vm), sf, mut vm)
+        }
+    }
+}
+
+pub const Scan.extend_lexicon_c: u32 = 0x80a00279
+pub const Scan.extend_lexicon_f: V = V { r: 12886 }
+pub const Scan.extend_lexicon_c1: u32 = 0x80101ab9
+/// Symtab.key list -> lexicon -> lexicon
+pub fn Scan.extend_lexicon(chrs: V, lexicon: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(chrs, lexicon, mut vm)
+    if Scan.is_literal(lexicon, chrs, mut vm)? {
+        leave(lexicon, sf, mut vm)
+    } else {
+        vm.sp = sf
+        Scan.extend_lexicon_ext(chrs, lexicon, mut vm)?
+    }
+}
+
+// merge lexicons
+pub const Scan.dest_fn_c: u32 = 0x8020055b
+pub fn Scan.dest_fn(path: V, d: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tip = x2.a(0, vm)
+    let lex = x2.a(1, vm)
+    let path_ = cons(d, path, mut vm)
+    let sf = enter2(lex, path_, mut vm)
+    let content = keep(Scan.dest(path_, lex, mut vm)?, sf + 2, mut vm)
+    let t2 = if tip.b() {
+        let t = List.revAppend(path_, nil, mut vm)
+        cons(t, content, mut vm)
+    } else {
+        content
+    }
+    leave(closure1(Scan.dest_append_c, t2, mut vm), sf, mut vm)
+}
+
+pub const Scan.dest_append_c: u32 = 0x80101ab5
+pub fn Scan.dest_append(t: V, t2: V, mut vm: VM) -> V {
+    List.at(t, t2, mut vm)
+}
+
+pub const Scan.dest_c1: u32 = 0x80101ab4
+/// Symtab.key list -> lexicon -> Symtab.key list list
+pub fn Scan.dest(path: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tab = x2.a(0, vm)
+    let t = closure1(Scan.dest_fn_c, path, mut vm)
+    Table.fold_table_fold<Symtab>(t, tab, nil, mut vm)?
+}
+
+pub const Init.scan_ML_o_c: u32 = 0x80100f70
+pub fn Init.scan_ML_o(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = vm.g(Library.sort_strings)
+    let t6 = ap_1(t2, t4, mut vm)?
+    vm.sp = sf
+    ap_1(t5, t6, mut vm)?
+}
+
+pub const Scan.dest_lexicon: u32 = 1179
+
+/// lexicon * lexicon -> lexicon
+pub fn Scan.merge_lexicons(lex1: V, lex2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if lex1 == lex2 {
+        lex1
+    } else if Scan.is_empty_lexicon(lex1, mut vm) {
+        lex2
+    } else {
+        let sf = enter2(lex1, lex2, mut vm)
+        let t = Scan.dest(nil, lex2, mut vm)?
+        vm.sp = sf
+        Basics.fold(Scan.extend_lexicon_f, t, lex1, mut vm)?
+    }
+}
+
+pub fn Init.scan_ML_568(mut vm: VM) {
+    vm.set_g(Scan.MORE, ref_(some(Init.scan_ML_MORE_print_f, mut vm), mut vm))
+    vm.set_g(Scan.FAIL, ref_(some(Init.scan_ML_FAIL_print_f, mut vm), mut vm))
+    vm.set_g(Scan.ABORT, ref_(some(Init.scan_ML_ABORT_print_f, mut vm), mut vm))
+    vm.set_g(Scan.empty_lexicon, con1(Scan.Lexicon, vm.g(Table.at<Symtab>(Table.empty)), mut vm))
+    let t = closure1(List.map_c1, String_.concat_f, mut vm)
+    let t2 = closure1(Scan.dest_c1, nil, mut vm)
+    vm.set_g(Scan.dest_lexicon, closure2(Init.scan_ML_o_c, t2, t, mut vm))
+}
+

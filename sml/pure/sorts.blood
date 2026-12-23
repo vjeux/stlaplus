@@ -1,0 +1,1398 @@
+// Title:      Pure/sorts.ML
+//     Author:     Markus Wenzel and Stefan Berghofer, TU Muenchen
+//
+// The order-sorted algebra of type classes.
+//
+// Classes denote (possibly empty) collections of types that are
+// partially ordered by class inclusion. They are represented
+// symbolically by strings.
+//
+// Sorts are intersections of finitely many classes. They are represented
+// by lists of classes.  Normal forms of sorts are sorted lists of
+// minimal classes (wrt. current class inclusion).
+namespace isabelle
+
+// signature SORTS =
+// sig
+//   val make: sort list -> sort Ord_List.T
+//   val subset: sort Ord_List.T * sort Ord_List.T -> bool
+//   val union: sort Ord_List.T -> sort Ord_List.T -> sort Ord_List.T
+//   val unions: sort Ord_List.T list -> sort Ord_List.T
+//   val subtract: sort Ord_List.T -> sort Ord_List.T -> sort Ord_List.T
+//   val remove_sort: sort -> sort Ord_List.T -> sort Ord_List.T
+//   val insert_sort: sort -> sort Ord_List.T -> sort Ord_List.T
+//   val insert_typ: typ -> sort Ord_List.T -> sort Ord_List.T
+//   val insert_typs: typ list -> sort Ord_List.T -> sort Ord_List.T
+//   val insert_term: term -> sort Ord_List.T -> sort Ord_List.T
+//   val insert_terms: term list -> sort Ord_List.T -> sort Ord_List.T
+//   type algebra
+//   val classes_of: algebra -> serial Graph.T
+//   val arities_of: algebra -> (class * sort list) list Symtab.table
+//   val all_classes: algebra -> class list
+//   val super_classes: algebra -> class -> class list
+//   val cert_class: algebra -> class -> class
+//   val cert_sort: algebra -> sort -> sort
+//   val class_less: algebra -> class * class -> bool
+//   val class_le: algebra -> class * class -> bool
+//   val sort_eq: algebra -> sort * sort -> bool
+//   val sort_le: algebra -> sort * sort -> bool
+//   val sorts_le: algebra -> sort list * sort list -> bool
+//   val inter_sort: algebra -> sort * sort -> sort
+//   val minimize_sort: algebra -> sort -> sort
+//   val complete_sort: algebra -> sort -> sort
+//   val add_class: Context.generic -> class * class list -> algebra -> algebra
+//   val add_classrel: Context.generic -> class * class -> algebra -> algebra
+//   val add_arities: Context.generic -> string * (class * sort list) list -> algebra -> algebra
+//   val empty_algebra: algebra
+//   val merge_algebra: Context.generic -> algebra * algebra -> algebra
+//   val dest_algebra: algebra list -> algebra ->
+//     {classrel: (class * class list) list,
+//      arities: (string * sort list * class) list}
+//   val subalgebra: Context.generic -> (class -> bool) -> (class * string -> sort list option)
+//     -> algebra -> (sort -> sort) * algebra
+//   type class_error
+//   val class_error: Context.generic -> class_error -> string
+//   exception CLASS_ERROR of class_error
+//   val has_instance: algebra -> string -> sort -> bool
+//   val mg_domain: algebra -> string -> sort -> sort list   (*exception CLASS_ERROR*)
+//   val meet_sort: algebra -> typ * sort
+//     -> sort Vartab.table -> sort Vartab.table   (*exception CLASS_ERROR*)
+//   val meet_sort_typ: algebra -> typ * sort -> typ -> typ   (*exception CLASS_ERROR*)
+//   val of_sort: algebra -> typ * sort -> bool
+//   val of_sort_derivation: algebra ->
+//     {class_relation: typ -> bool -> 'a * class -> class -> 'a,
+//      type_constructor: string * typ list -> ('a * class) list list -> class -> 'a,
+//      type_variable: typ -> ('a * class) list} ->
+//     typ * sort -> 'a list   (*exception CLASS_ERROR*)
+//   val classrel_derivation: algebra ->
+//     ('a * class -> class -> 'a) -> 'a * class -> class -> 'a  (*exception CLASS_ERROR*)
+//   val witness_sorts: algebra -> string list ->
+//     (typ * sort) list -> sort Ord_List.T ->
+//     (typ * sort) list * sort Ord_List.T
+// end;
+
+pub const Sorts.make: u32 = 1651
+
+// * ordered lists of sorts *
+/// class list T * class list T -> bool
+pub fn Sorts.subset(list1: V, list2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Ord_List.subset(vm.g(Term_Ord.sort_ord), list1, list2, mut vm)?
+}
+
+pub const Sorts.insert_typ_c1: u32 = 0x80101c3c
+/// Basic_Term.typ -> class list T -> class list T
+pub fn Sorts.insert_typ(x1: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll2(x1, Ss, mut vm)
+    if x1.tag(vm) == Term.TFree {
+        let S = x1.a(1, vm)
+        Ord_List.insert(vm.g(Term_Ord.sort_ord), S, Ss, mut vm)?
+    } else if x1.tag(vm) == Term.TVar {
+        let S2 = x1.a(1, vm)
+        Ord_List.insert(vm.g(Term_Ord.sort_ord), S2, Ss, mut vm)?
+    } else {
+        let Ts = x1.a(1, vm)
+        Sorts.insert_typs(Ts, Ss, mut vm)?
+    }
+}
+
+/// Basic_Term.typ list -> class list T -> class list T
+pub fn Sorts.insert_typs(x1: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let Ss = Ss
+    loop {
+        if x1 == nil {
+            return Ss
+        } else {
+            let T = x1.a(0, vm)
+            let Ts = x1.a(1, vm)
+            let sf = enter3(Ss, T, Ts, mut vm)
+            x1 = Ts
+            Ss = Sorts.insert_typ(T, Ss, mut vm)?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub const Sorts.insert_term_c: u32 = 0x80a002d7
+pub const Sorts.insert_term_f: V = V { r: 13192 }
+pub const Sorts.insert_term_c1: u32 = 0x80101c3b
+/// Basic_Term.term -> class list T -> class list T
+pub fn Sorts.insert_term(x1: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let Ss = Ss
+    loop {
+        if x1.tag(vm) == Term.Const {
+            let T = x1.a(1, vm)
+            return Sorts.insert_typ(T, Ss, mut vm)?
+        } else if x1.tag(vm) == Term.Free {
+            let T2 = x1.a(1, vm)
+            return Sorts.insert_typ(T2, Ss, mut vm)?
+        } else if x1.tag(vm) == Term.Var {
+            let T3 = x1.a(1, vm)
+            return Sorts.insert_typ(T3, Ss, mut vm)?
+        } else if x1.tag(vm) == Term.Bound {
+            return Ss
+        } else if x1.tag(vm) == Term.Abs {
+            let T4 = x1.a(1, vm)
+            let t = x1.a(2, vm)
+            let sf = enter3(Ss, T4, t, mut vm)
+            x1 = t
+            Ss = Sorts.insert_typ(T4, Ss, mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            let t2 = x1.a(0, vm)
+            let u = x1.a(1, vm)
+            let sf = enter3(Ss, t2, u, mut vm)
+            x1 = t2
+            Ss = Sorts.insert_term(u, Ss, mut vm)?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+// * order-sorted algebra *
+// classes: graph representing class declarations together with proper
+//   subclass relation, which needs to be transitive and acyclic.
+//
+// arities: table of association lists of all type arities; (t, ars)
+//   means that type constructor t has the arities ars; an element
+//   (c, Ss) of ars represents the arity t::(Ss)c.  "Coregularity" of
+//   the arities structure requires that for any two declarations
+//   t::(Ss1)c1 and t::(Ss2)c2 such that c1 <= c2 holds Ss1 <= Ss2.
+// datatype algebra = Algebra of
+//  {classes: serial Graph.T,
+//   arities: (class * sort list) list Symtab.table};
+pub const Sorts.Algebra: u32 = 0
+
+// classes
+/// algebra -> Graph.key list
+pub fn Sorts.all_classes(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let classes = x1.a(1, vm)
+    let sf = enter1(classes, mut vm)
+    let t = keep(Graph.all_preds<Graph_2>(classes, mut vm), sf + 1, mut vm)
+    let t2 = Graph.maximals<Graph_2>(classes, mut vm)?
+    vm.sp = sf
+    ap_1(t, t2, mut vm)?
+}
+
+/// algebra -> Graph.key -> Graph.key list
+pub fn Sorts.super_classes(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    Graph.immediate_succs<Graph_2>(t2, mut vm)
+}
+
+pub const Sorts.cert_class_c1: u32 = 0x80101c29
+/// algebra -> Graph.key -> Graph.key
+pub fn Sorts.cert_class(x1: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let classes = x1.a(1, vm)
+    let sf = enter2(c, classes, mut vm)
+    if ap_1(Graph.defined<Graph_2>(classes, mut vm), c, mut vm)?.b() {
+        leave(c, sf, mut vm)
+    } else {
+        let t = tup3(hat(S_Undeclared_class, Library.enclose(S_22, S_22, c, mut vm)?, mut vm)?, nil, nil, mut vm)
+        fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t, mut vm), L_sorts_142, mut vm)
+    }
+}
+
+pub const Sorts.cert_sort_o_c: u32 = 0x80101c2b
+pub fn Sorts.cert_sort_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let _ = ap_1(t, t2, mut vm)?
+    unit
+}
+
+pub const Sorts.cert_sort_c1: u32 = 0x80101c2a
+/// algebra -> Graph.key list -> Graph.key list
+pub fn Sorts.cert_sort(algebra: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(S, algebra, mut vm)
+    let t = closure1(Sorts.cert_class_c1, algebra, mut vm)
+    List.app(closure1(Sorts.cert_sort_o_c, t, mut vm), S, mut vm)?
+    leave(S, sf, mut vm)
+}
+
+// class relations
+/// algebra -> class * class -> bool
+pub fn Sorts.class_less(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    closure1(Graph.code<Graph_2>(55), t2, mut vm)
+}
+
+/// algebra -> class * class -> bool
+pub fn Sorts.class_le(algebra: V, c1: V, c2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    str_eq(c1, c2, vm) || ap_2(Sorts.class_less(algebra, mut vm), c1, c2, mut vm)?.b()
+}
+
+// sort relations
+pub const Sorts.sort_le_fn_c: u32 = 0x80101c4a
+pub fn Sorts.sort_le_fn(algebra: V, S1: V, c2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    List.exists(closure2(Sorts.sort_le_fn_2_c, algebra, c2, mut vm), S1, mut vm)?
+}
+
+pub const Sorts.sort_le_fn_2_c: u32 = 0x80101c4b
+pub fn Sorts.sort_le_fn_2(algebra: V, c2: V, c1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Sorts.class_le(algebra, c1, c2, mut vm)?
+}
+
+pub const Sorts.sort_le_c1: u32 = 0x8020059e
+/// algebra -> class list * class list -> bool
+pub fn Sorts.sort_le(algebra: V, S1: V, S2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    equal(S1, S2, vm) || List.all_(closure2(Sorts.sort_le_fn_c, algebra, S1, mut vm), S2, mut vm)?
+}
+
+/// algebra -> class list list * class list list -> bool
+pub fn Sorts.sorts_le(algebra: V, Ss1: V, Ss2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    ListPair.all_(closure1(Sorts.sort_le_c1, algebra, mut vm), Ss1, Ss2, mut vm)?
+}
+
+pub const Sorts.sort_eq_c1: u32 = 0x8020059d
+/// algebra -> class list * class list -> bool
+pub fn Sorts.sort_eq(algebra: V, S1: V, S2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(S1, S2, algebra, mut vm)
+    leave(Sorts.sort_le(algebra, S1, S2, mut vm)? && Sorts.sort_le(algebra, S2, S1, mut vm)?, sf, mut vm)
+}
+
+// intersection
+pub fn Sorts.inter_class_intr(c: V, algebra: V, S_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let S_ = S_
+    loop {
+        if S_ == nil {
+            return cons(c, nil, mut vm)
+        } else {
+            let c_ = S_.a(0, vm)
+            let c_s = S_.a(1, vm)
+            let sf = enter5(S_, algebra, c, c_, c_s, mut vm)
+            if Sorts.class_le(algebra, c_, c, mut vm)? {
+                return leave(S_, sf, mut vm)
+            } else if Sorts.class_le(algebra, c, c_, mut vm)? {
+                S_ = c_s
+                vm.sp = sf
+                continue
+            } else {
+                let t = Sorts.inter_class_intr(c, algebra, c_s, mut vm)?
+                return leave(cons(c_, t, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const Sorts.inter_class_c1: u32 = 0x80a002d8
+pub const Sorts.inter_class_c2: u32 = 0x80101c3d
+/// algebra -> class -> class list -> class list
+pub fn Sorts.inter_class(algebra: V, c: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Sorts.inter_class_intr(c, algebra, S, mut vm)?
+}
+
+pub const Sorts.inter_sort_c1: u32 = 0x80200596
+/// algebra -> class list * class list -> string list
+pub fn Sorts.inter_sort(algebra: V, S1: V, S2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(
+        vm.g(Library.sort_strings),
+        Basics.fold(closure1(Sorts.inter_class_c1, algebra, mut vm), S1, S2, mut vm)?,
+        mut vm
+    )?
+}
+
+// normal forms
+pub const Sorts.minimize_sort_fn_c: u32 = 0x80101c44
+pub fn Sorts.minimize_sort_fn(algebra: V, S: V, c: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !List.exists(closure2(Sorts.minimize_sort_fn_2_c, algebra, c, mut vm), S, mut vm)?
+}
+
+pub const Sorts.minimize_sort_fn_2_c: u32 = 0x80101c45
+pub fn Sorts.minimize_sort_fn_2(algebra: V, c: V, c_: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    ap_2(Sorts.class_less(algebra, mut vm), c_, c, mut vm)?.b()
+}
+
+pub const Sorts.minimize_sort_c1: u32 = 0x80101c43
+/// algebra -> class list -> class list
+pub fn Sorts.minimize_sort(algebra: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if S == nil {
+        nil
+    } else if S.ptr() && (S.a(1, vm) == nil) {
+        S
+    } else {
+        let t = List.filter(closure2(Sorts.minimize_sort_fn_c, algebra, S, mut vm), S, mut vm)?
+        let t2 = Library.mergesort(true, String_.compare_f, mut vm)
+        ap_1(t2, t, mut vm)?
+    }
+}
+
+pub const Sorts.complete_sort_o_c: u32 = 0x80101c2e
+pub fn Sorts.complete_sort_o(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+/// algebra -> class list -> Graph.key list
+pub fn Sorts.complete_sort(algebra: V, mut vm: VM) -> V {
+    let t = algebra.a(1, vm)
+    let t2 = Graph.all_succs<Graph_2>(t, mut vm)
+    let t3 = closure1(Sorts.minimize_sort_c1, algebra, mut vm)
+    closure2(Sorts.complete_sort_o_c, t2, t3, mut vm)
+}
+
+// * build algebras *
+// classes
+/// string -> 'a
+pub fn Sorts.err_dup_class(c: V, mut vm: VM) -> V fails { Ex } {
+    Exn.error(hat(S_Duplicate_declaration_of_class, Library.enclose(S_22, S_22, c, mut vm)?, mut vm)?, mut vm)?
+}
+
+pub const Sorts.err_cyclic_classes_fn_c: u32 = 0x80101c37
+pub fn Sorts.err_cyclic_classes_fn(context: V, cs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(context, cs, mut vm)
+    let t = Syntax.string_of_classrel(
+        Context.cases(vm.g(Syntax.init_pretty_global), Library.I_f, context, mut vm)?,
+        cs,
+        mut vm
+    )?
+    vm.sp = sf
+    hat(S_Cycle_in_class_relation, t, mut vm)?
+}
+
+/// Context.generic -> class list list -> 'a
+pub fn Sorts.err_cyclic_classes(context: V, css: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = List.map(closure1(Sorts.err_cyclic_classes_fn_c, context, mut vm), css, mut vm)?
+    Exn.error(String_.concatWith(S_0A, t, mut vm)?, mut vm)?
+}
+
+pub const Sorts.add_class_pair__c: u32 = 0x80101c27
+pub fn Sorts.add_class_pair_(c: V, t: V, mut vm: VM) -> V {
+    tup2(c, t, mut vm)
+}
+
+pub const Sorts.add_class_c2: u32 = 0x80101c26
+/// Context.generic -> Graph.key * Graph.key list -> algebra -> algebra
+pub fn Sorts.add_class(context: V, c: V, cs: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let sf = enter5(c, context, cs, t2, t3, mut vm)
+    let h1 = vm.sp
+    let classes_ = keep(
+        try {
+            let t4 = closure2(Graph.code<Graph_2>(52), c, ap_0(vm.g(Library.serial), mut vm)?, mut vm)
+            ap_1(t4, t3, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Table.at<Graph.Table<Graph_2>>(Table.DUP)) {
+                let dup = exn2.a(2, vm)
+                Sorts.err_dup_class(dup, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 5,
+        mut vm
+    )
+    let h1_2 = vm.sp
+    let classes__ = try {
+        let t5 = closure2(
+            Basics.fold_c2,
+            Graph.fun_<Graph_2>(46),
+            List.map(closure1(Sorts.add_class_pair__c, c, mut vm), cs, mut vm)?,
+            mut vm
+        )
+        ap_1(t5, classes_, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1_2
+        let exn3 = closed(v)
+        if exn3.a(0, vm) == vm.g(Graph.at<Graph_2>(Graph.CYCLES)) {
+            let css = exn3.a(2, vm)
+            Sorts.err_cyclic_classes(context, css, mut vm)?
+        } else {
+            fail reraise(exn3)
+        }
+    } }
+    leave(con2(Sorts.Algebra, t2, classes__, mut vm), sf, mut vm)
+}
+
+// arities
+/// Proof.context -> (class * class) option -> string
+pub fn Sorts.for_classes(ctxt: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == NONE {
+        S_empty
+    } else {
+        let c1 = x2.a(0, vm).a(0, vm)
+        let c2 = x2.a(0, vm).a(1, vm)
+        hat(S_for_classes, Syntax.string_of_classrel(ctxt, list([c1, c2], mut vm), mut vm)?, mut vm)?
+    }
+}
+
+/// Context.generic -> string -> (class * class) option -> class * class list list -> class * class list list -> 'a
+pub fn Sorts.err_conflict(context: V, t: V, cc: V, c: V, Ss: V, c_: V, Ss_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(Ss, Ss_, c, c_, cc, context, t, mut vm)
+    let ctxt = keep(Context.cases(vm.g(Syntax.init_pretty_global), Library.I_f, context, mut vm)?, sf + 7, mut vm)
+    let t2 = hat(
+        keep(
+            hat(
+                hat(
+                    keep(
+                        hat(
+                            hat(S_Conflict_of_type_arities, Sorts.for_classes(ctxt, cc, mut vm)?, mut vm)?,
+                            S_3A0A2020,
+                            mut vm
+                        )?,
+                        sf + 8,
+                        mut vm
+                    ),
+                    Syntax.string_of_arity(ctxt, tup3(t, Ss, cons(c, nil, mut vm), mut vm), mut vm)?,
+                    mut vm
+                )?,
+                S_and_3,
+                mut vm
+            )?,
+            sf + 8,
+            mut vm
+        ),
+        Syntax.string_of_arity(ctxt, tup3(t, Ss_, cons(c_, nil, mut vm), mut vm), mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    Exn.error(t2, mut vm)?
+}
+
+pub const Sorts.coregular_conflict_c: u32 = 0x80200592
+pub fn Sorts.coregular_conflict(algebra: V, c: V, Ss: V, c_: V, Ss_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(Ss, Ss_, algebra, c, c_, mut vm)
+    if Sorts.class_le(algebra, c, c_, mut vm)? && !Sorts.sorts_le(algebra, Ss, Ss_, mut vm)? {
+        let t = tup2(tup2(c, c_, mut vm), tup2(c_, Ss_, mut vm), mut vm)
+        leave(some(t, mut vm), sf, mut vm)
+    } else if Sorts.class_le(algebra, c_, c, mut vm)? && !Sorts.sorts_le(algebra, Ss_, Ss, mut vm)? {
+        let t2 = tup2(tup2(c_, c, mut vm), tup2(c_, Ss_, mut vm), mut vm)
+        leave(some(t2, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+/// Context.generic -> algebra -> string -> class * class list list -> (class * class list list) list -> (class * class list list) list
+pub fn Sorts.coregular(context: V, algebra: V, t: V, c: V, Ss: V, ars: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(Ss, algebra, ars, c, context, t, mut vm)
+    let t2 = Library.get_first(closure3(Sorts.coregular_conflict_c, algebra, c, Ss, mut vm), ars, mut vm)?
+    if t2.ptr() {
+        let c1 = t2.a(0, vm).a(0, vm).a(0, vm)
+        let c2 = t2.a(0, vm).a(0, vm).a(1, vm)
+        let c_ = t2.a(0, vm).a(1, vm).a(0, vm)
+        let Ss_ = t2.a(0, vm).a(1, vm).a(1, vm)
+        let t3 = tup2(c1, c2, mut vm)
+        let t4 = some(t3, mut vm)
+        vm.sp = sf
+        Sorts.err_conflict(context, t, t4, c, Ss, c_, Ss_, mut vm)?
+    } else {
+        let t5 = tup2(c, Ss, mut vm)
+        leave(cons(t5, ars, mut vm), sf, mut vm)
+    }
+}
+
+pub const Sorts.complete_rpair_c: u32 = 0x80101c2d
+pub fn Sorts.complete_rpair(Ss: V, t: V, mut vm: VM) -> V {
+    tup2(t, Ss, mut vm)
+}
+
+pub const Sorts.complete_c1: u32 = 0x80200591
+/// algebra -> Graph.key * 'a -> (Graph.key * 'a) list
+pub fn Sorts.complete(algebra: V, c: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(Ss, algebra, c, mut vm)
+    let t2 = keep(closure1(Sorts.complete_rpair_c, Ss, mut vm), sf + 3, mut vm)
+    let t = ap_1(Sorts.super_classes(algebra, mut vm), c, mut vm)?
+    let t3 = cons(c, t, mut vm)
+    vm.sp = sf
+    List.map(t2, t3, mut vm)?
+}
+
+pub const Sorts.insert_o_c: u32 = 0x80101c3a
+pub fn Sorts.insert_o(t: V, t2: V, mut vm: VM) -> V {
+    vbool(!equal(t, t2, vm))
+}
+
+pub const Sorts.insert_c3: u32 = 0x8100006c
+pub const Sorts.insert_c4: u32 = 0x80101c38
+/// Context.generic -> algebra -> string -> class * class list list -> (class * class list list) list -> (class * class list list) list
+pub fn Sorts.insert(context: V, algebra: V, t: V, c: V, Ss: V, ars: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(Ss, algebra, ars, c, context, t, mut vm)
+    let t2 = AList.lookup(Prim.eq_string_f, ars, c, mut vm)?
+    if t2 == NONE {
+        vm.sp = sf
+        Sorts.coregular(context, algebra, t, c, Ss, ars, mut vm)?
+    } else {
+        let Ss_ = keep(t2.a(0, vm), sf + 6, mut vm)
+        if Sorts.sorts_le(algebra, Ss, Ss_, mut vm)? {
+            leave(ars, sf, mut vm)
+        } else if Sorts.sorts_le(algebra, Ss_, Ss, mut vm)? {
+            let t3 = keep(tup2(c, Ss_, mut vm), sf + 7, mut vm)
+            let t4 = if Library.member(Prim.eq_2_f, ars, t3, mut vm)? {
+                List.filter(closure1(Sorts.insert_o_c, t3, mut vm), ars, mut vm)?
+            } else {
+                ars
+            }
+            vm.sp = sf
+            Sorts.coregular(context, algebra, t, c, Ss, t4, mut vm)?
+        } else {
+            vm.sp = sf
+            Sorts.err_conflict(context, t, NONE, c, Ss, c, Ss_, mut vm)?
+        }
+    }
+}
+
+/// Context.generic -> algebra -> string -> (class * class list list) list -> (class * class list list) list -> (class * class list list) list
+pub fn Sorts.insert_ars(context: V, algebra: V, t: V, mut vm: VM) -> V {
+    closure1(Basics.fold_rev_c1, closure3(Sorts.insert_c3, context, algebra, t, mut vm), mut vm)
+}
+
+pub const Sorts.insert_complete_ars_c3: u32 = 0x80101c39
+/// Context.generic -> algebra -> Symtab.key * (Graph.key * class list list) list -> (class * class list list) list Symtab.table -> (class * class list list) list Symtab.table
+pub fn Sorts.insert_complete_ars(context: V, algebra: V, t: V, ars: V, arities: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(algebra, arities, ars, context, t, mut vm)
+    let t2 = keep(Table.lookup_list<Symtab>(arities, t, mut vm)?, sf + 5, mut vm)
+    let t3 = closure2(
+        Basics.fold_rev_c2,
+        keep(Sorts.insert_ars(context, algebra, t, mut vm), sf + 6, mut vm),
+        List.map(closure1(Sorts.complete_c1, algebra, mut vm), ars, mut vm)?,
+        mut vm
+    )
+    let ars_ = ap_1(t3, t2, mut vm)?
+    vm.sp = sf
+    Table.update<Symtab>(t, ars_, arities, mut vm)?
+}
+
+pub const Sorts.add_arities_c2: u32 = 0x80101c24
+/// Context.generic -> Symtab.key * (Graph.key * class list list) list -> algebra -> algebra
+pub fn Sorts.add_arities(context: V, arg1: V, arg2: V, algebra: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure4(Sorts.insert_complete_ars_c3, context, algebra, arg1, arg2, mut vm)
+    let t2 = algebra.a(0, vm)
+    let t3 = algebra.a(1, vm)
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t2, mut vm)?
+    leave(con2(Sorts.Algebra, t4, t3, mut vm), sf, mut vm)
+}
+
+pub const Sorts.add_arities_table_fn_c: u32 = 0x8100006b
+pub const Sorts.add_arities_table_fn_c1: u32 = 0x80101c25
+pub fn Sorts.add_arities_table_fn(context: V, algebra: V, t: V, ars: V, arities: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Sorts.insert_complete_ars(context, algebra, t, ars, arities, mut vm)?
+}
+
+/// Context.generic -> algebra -> (Graph.key * class list list) list Symtab.table -> (class * class list list) list Symtab.table -> (class * class list list) list Symtab.table
+pub fn Sorts.add_arities_table(context: V, algebra: V, mut vm: VM) -> V {
+    Table.fold_table<Symtab>(closure2(Sorts.add_arities_table_fn_c, context, algebra, mut vm), mut vm)
+}
+
+// classrel
+pub const Sorts.rebuild_arities_c1: u32 = 0x80101c49
+/// Context.generic -> algebra -> algebra
+pub fn Sorts.rebuild_arities(context: V, algebra: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Sorts.add_arities_table(context, algebra, mut vm)
+    let t2 = algebra.a(0, vm)
+    let t3 = algebra.a(1, vm)
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t2, mut vm)?
+    let t5 = ap_1(t4, vm.g(Table.at<Symtab>(Table.empty)), mut vm)?
+    leave(con2(Sorts.Algebra, t5, t3, mut vm), sf, mut vm)
+}
+
+pub const Sorts.add_classrel_o_c: u32 = 0x80101c28
+pub fn Sorts.add_classrel_o(t: V, rel1: V, rel2: V, context: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(context, rel1, rel2, t, t2, mut vm)
+    let t3 = keep(t2.a(0, vm), sf + 5, mut vm)
+    let t4 = t2.a(1, vm)
+    let h1 = vm.sp
+    let t6 = try {
+        let t5 = closure2(Graph.code<Graph_2>(47), rel1, rel2, mut vm)
+        ap_1(t5, t4, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Graph.at<Graph_2>(Graph.CYCLES)) {
+            let css = exn2.a(2, vm)
+            Sorts.err_cyclic_classes(context, css, mut vm)?
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+    let t7 = con2(Sorts.Algebra, t3, t6, mut vm)
+    vm.sp = sf
+    ap_1(t, t7, mut vm)?
+}
+
+/// Context.generic -> Graph.key * Graph.key -> algebra -> algebra
+pub fn Sorts.add_classrel(context: V, rel1: V, rel2: V, mut vm: VM) -> V {
+    let t = closure1(Sorts.rebuild_arities_c1, context, mut vm)
+    closure4(Sorts.add_classrel_o_c, t, rel1, rel2, context, mut vm)
+}
+
+pub const Sorts.empty_algebra: u32 = 1652
+
+// empty and merge
+pub const Sorts.merge_algebra_fn_c: u32 = 0x80b0004b
+pub const Sorts.merge_algebra_fn_c1: u32 = 0x80200598
+pub fn Sorts.merge_algebra_fn(context: V, algebra0: V, t: V, ars1: V, ars2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if ars1 == ars2 {
+        fail exn(vm.g(Table.at<Symtab>(Table.SAME)), S_SAME, unit, L_sorts_297, mut vm)
+    } else {
+        ap_1_1(Sorts.insert_ars(context, algebra0, t, mut vm), ars2, ars1, mut vm)?
+    }
+}
+
+/// Context.generic -> algebra * algebra -> algebra
+pub fn Sorts.merge_algebra(context: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let arities1 = x2.a(0, vm)
+    let classes1 = x2.a(1, vm)
+    let arities2 = x3.a(0, vm)
+    let classes2 = x3.a(1, vm)
+    let sf = enter5(arities1, arities2, classes1, classes2, context, mut vm)
+    let h1 = vm.sp
+    let classes_ = keep(
+        try {
+            Graph.merge_trans_acyclic<Graph_2>(Prim.eq_int_f, classes1, classes2, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Table.at<Graph.Table<Graph_2>>(Table.DUP)) {
+                let c = exn2.a(2, vm)
+                Sorts.err_dup_class(c, mut vm)?
+            } else if exn2.a(0, vm) == vm.g(Graph.at<Graph_2>(Graph.CYCLES)) {
+                let css = exn2.a(2, vm)
+                Sorts.err_cyclic_classes(context, css, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 5,
+        mut vm
+    )
+    let algebra0 = keep(con2(Sorts.Algebra, vm.g(Table.at<Symtab>(Table.empty)), classes_, mut vm), sf + 6, mut vm)
+    let t = vbool(classes1 == classes2)
+    let t2 = vbool(arities1 == arities2)
+    let arities_ = if t.b() && t2.b() {
+        arities1
+    } else if t.b() && !t2.b() {
+        let t3 = tup2(arities1, arities2, mut vm)
+        let t4 = closure1(Table.code<Symtab>(51), closure2(Sorts.merge_algebra_fn_c, context, algebra0, mut vm), mut vm)
+        ap_1(t4, t3, mut vm)?
+    } else if !t.b() && t2.b() {
+        let t5 = ap_1(Sorts.add_arities_table(context, algebra0, mut vm), arities1, mut vm)?
+        ap_1(t5, vm.g(Table.at<Symtab>(Table.empty)), mut vm)?
+    } else {
+        let t6 = keep(ap_1(Sorts.add_arities_table(context, algebra0, mut vm), arities1, mut vm)?, sf + 7, mut vm)
+        let t7 = keep(ap_1(Sorts.add_arities_table(context, algebra0, mut vm), arities2, mut vm)?, sf + 8, mut vm)
+        let t8 = ap_1(t6, vm.g(Table.at<Symtab>(Table.empty)), mut vm)?
+        ap_1(t7, t8, mut vm)?
+    }
+    leave(con2(Sorts.Algebra, arities_, classes_, mut vm), sf, mut vm)
+}
+
+// no completion
+// unary completion
+// binary completion
+// destruct
+pub fn Sorts.dest_algebra_new_classrel(parents: V, rel: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !List.exists(closure1(Sorts.dest_algebra_fn_c, rel, mut vm), parents, mut vm)?
+}
+
+pub const Sorts.dest_algebra_fn_c: u32 = 0x80101c30
+pub fn Sorts.dest_algebra_fn(rel: V, algebra: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    ap_1(Sorts.class_less(algebra, mut vm), rel, mut vm)?.b()
+}
+
+pub const Sorts.dest_algebra_fn_2_c: u32 = 0x80200594
+pub fn Sorts.dest_algebra_fn_2(parents: V, c: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = x2.a(1, vm)
+    let ds = t.a(1, vm)
+    let sf = enter3(c, ds, parents, mut vm)
+    let t2 = List.filter(
+        keep(closure2(Sorts.dest_algebra_fn_3_c, parents, c, mut vm), sf + 3, mut vm),
+        ap_1(Graph.Keys.fold_rev<Graph_2>(Basics.cons__f, ds, mut vm), nil, mut vm)?,
+        mut vm
+    )?
+    if t2 == nil {
+        leave(Library.I_f, sf, mut vm)
+    } else {
+        let t3 = tup2(c, ap_1(vm.g(Library.sort_strings), t2, mut vm)?, mut vm)
+        leave(closure1(Sorts.dest_algebra_cons__c, t3, mut vm), sf, mut vm)
+    }
+}
+
+pub const Sorts.dest_algebra_fn_3_c: u32 = 0x80101c31
+pub fn Sorts.dest_algebra_fn_3(parents: V, c: V, d: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Sorts.dest_algebra_new_classrel(parents, tup2(c, d, mut vm), mut vm)?
+}
+
+pub const Sorts.dest_algebra_cons__c: u32 = 0x80101c2f
+pub fn Sorts.dest_algebra_cons_(t: V, t2: V, mut vm: VM) -> V {
+    cons(t, t2, mut vm)
+}
+
+pub fn Sorts.dest_algebra_t(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Sorts.dest_algebra_o_c: u32 = 0x80101c33
+pub const Sorts.dest_algebra_o_f: V = V { r: 13186 }
+pub fn Sorts.dest_algebra_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = tup2(Sorts.dest_algebra_t(t2, mut vm), Sorts.dest_algebra_t(t3, mut vm), mut vm)
+    String_.compare(t4.a(0, vm), t4.a(1, vm), mut vm)
+}
+
+pub const Sorts.dest_algebra_is_arity_c2: u32 = 0x80101c32
+pub fn Sorts.dest_algebra_is_arity(t: V, ar: V, algebra: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(algebra, ar, t, mut vm)
+    let t2 = algebra.a(0, vm)
+    let t3 = Table.lookup_list<Symtab>(t2, t, mut vm)?
+    vm.sp = sf
+    Library.member(Prim.eq_2_f, t3, ar, mut vm)?
+}
+
+pub const Sorts.dest_algebra_add_arity_c1: u32 = 0x80200593
+pub fn Sorts.dest_algebra_add_arity(parents: V, t: V, c: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(Ss, c, parents, t, mut vm)
+    let t2 = vbool(
+        !List.exists(closure2(Sorts.dest_algebra_is_arity_c2, t, tup2(c, Ss, mut vm), mut vm), parents, mut vm)?
+    )
+    let t3 = tup3(t, Ss, c, mut vm)
+    leave(closure2(Sorts.dest_algebra_quest_c, t2, t3, mut vm), sf, mut vm)
+}
+
+pub const Sorts.dest_algebra_quest_c: u32 = 0x80101c36
+pub fn Sorts.dest_algebra_quest(t: V, t2: V, t3: V, mut vm: VM) -> V {
+    if t.b() { cons(t2, t3, mut vm) } else { t3 }
+}
+
+pub const Sorts.dest_algebra_fn_4_c: u32 = 0x80200595
+pub fn Sorts.dest_algebra_fn_4(parents: V, t: V, ars: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ars, parents, t, mut vm)
+    let t3 = keep(closure2(Sorts.dest_algebra_add_arity_c1, parents, t, mut vm), sf + 3, mut vm)
+    let t2 = Sorts.dest_algebra_o_2_f
+    leave(closure2(Basics.fold_rev_c2, t3, Library.mergesort_o(t2, false, ars, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub fn Sorts.dest_algebra_t_2(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Sorts.dest_algebra_o_2_c: u32 = 0x80101c34
+pub const Sorts.dest_algebra_o_2_f: V = V { r: 13188 }
+pub fn Sorts.dest_algebra_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = tup2(Sorts.dest_algebra_t_2(t2, mut vm), Sorts.dest_algebra_t_2(t3, mut vm), mut vm)
+    String_.compare(t4.a(0, vm), t4.a(1, vm), mut vm)
+}
+
+pub fn Sorts.dest_algebra_t_3(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Sorts.dest_algebra_o_3_c: u32 = 0x80101c35
+pub const Sorts.dest_algebra_o_3_f: V = V { r: 13190 }
+pub fn Sorts.dest_algebra_o_3(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = tup2(Sorts.dest_algebra_t_3(t2, mut vm), Sorts.dest_algebra_t_3(t3, mut vm), mut vm)
+    String_.compare(t4.a(0, vm), t4.a(1, vm), mut vm)
+}
+
+/// algebra list -> algebra -> {arities: (Symtab.key * class list list * class) list, classrel: (class * string list) list}
+pub fn Sorts.dest_algebra(parents: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let arities = x2.a(0, vm)
+    let classes = x2.a(1, vm)
+    let t = closure1(Graph.code<Graph_2>(56), closure1(Sorts.dest_algebra_fn_2_c, parents, mut vm), mut vm)
+    let sf = enter4(arities, classes, parents, t, mut vm)
+    let t2 = ap_1(t, classes, mut vm)?
+    let t3 = ap_1(t2, nil, mut vm)?
+    let t4 = Sorts.dest_algebra_o_f
+    let classrel = keep(Library.mergesort_o(t4, false, t3, mut vm)?, sf + 4, mut vm)
+    let t5 = Table.fold_table<Symtab>(closure1(Sorts.dest_algebra_fn_4_c, parents, mut vm), mut vm)
+    let t6 = ap_1(t5, arities, mut vm)?
+    let t7 = ap_1(t6, nil, mut vm)?
+    let t8 = Sorts.dest_algebra_o_3_f
+    let arities2 = Library.mergesort_o(t8, false, t7, mut vm)?
+    leave(tup2(arities2, classrel, mut vm), sf, mut vm)
+}
+
+// algebra projections
+// FIXME potentially violates abstract type integrity
+pub const Sorts.subalgebra_restrict_sort_c: u32 = 0x80101c4f
+pub fn Sorts.subalgebra_restrict_sort(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    let t6 = ap_1(t3, t5, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t6, mut vm)?
+}
+
+pub const Sorts.subalgebra_restrict_arity_c1: u32 = 0x802005a0
+pub fn Sorts.subalgebra_restrict_arity(P: V, sargs: V, algebra: V, t: V, t2: V, t3: V, t4: V, c: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter9(P, Ss, algebra, c, sargs, t, t2, t3, t4, mut vm)
+    if ap_1(P, c, mut vm)?.b() {
+        let t5 = ap_2(sargs, c, t4, mut vm)?
+        if t5.ptr() {
+            let sorts = t5.a(0, vm)
+            let t6 = closure1(Sorts.inter_sort_c1, algebra, mut vm)
+            let t7 = closure2(Library.map2_c2, closure1(Sorts.subalgebra_curry_c, t6, mut vm), sorts, mut vm)
+            let t8 = ap_1(t7, Ss, mut vm)?
+            let t9 = closure1(List.map_c1, closure3(Sorts.subalgebra_restrict_sort_c, t, t2, t3, mut vm), mut vm)
+            let t10 = tup2(c, ap_1(t9, t8, mut vm)?, mut vm)
+            leave(some(t10, mut vm), sf, mut vm)
+        } else {
+            leave(NONE, sf, mut vm)
+        }
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub const Sorts.subalgebra_curry_c: u32 = 0x80a002dc
+pub const Sorts.subalgebra_curry_c1: u32 = 0x80101c4c
+pub fn Sorts.subalgebra_curry(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_2(t, t2, t3, mut vm)?
+}
+
+pub const Sorts.subalgebra_fn_c: u32 = 0x8020059f
+pub fn Sorts.subalgebra_fn(P: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(P, t, mut vm)
+    let t3 = vbool(!ap_1(P, t, mut vm)?.b())
+    let t4 = closure1(Graph.code<Graph_2>(57), t, mut vm)
+    leave(closure2(Sorts.subalgebra_quest_c, t3, t4, mut vm), sf, mut vm)
+}
+
+pub const Sorts.subalgebra_quest_c: u32 = 0x80101c4e
+pub fn Sorts.subalgebra_quest(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.b() { ap_1(t2, t3, mut vm)? } else { t3 }
+}
+
+pub const Sorts.subalgebra_o_c: u32 = 0x80101c4d
+pub fn Sorts.subalgebra_o(P: V, sargs: V, algebra: V, t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V {
+    closure1(
+        List.mapPartial_c1,
+        closure7(Sorts.subalgebra_restrict_arity_c1, P, sargs, algebra, t, t2, t3, t4, mut vm),
+        mut vm
+    )
+}
+
+/// Context.generic -> (class -> bool) -> (class * Symtab.key -> class list list option) -> algebra -> (Graph.key list -> class list) * algebra
+pub fn Sorts.subalgebra(context: V, P: V, sargs: V, algebra: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let arities = algebra.a(0, vm)
+    let classes = algebra.a(1, vm)
+    let t = closure1(Sorts.minimize_sort_c1, algebra, mut vm)
+    let t2 = closure1(List.filter_c1, P, mut vm)
+    let t3 = Graph.all_succs<Graph_2>(classes, mut vm)
+    let sf = enter9(P, algebra, arities, classes, context, sargs, t, t2, t3, mut vm)
+    let classes_ = keep(
+        ap_1(Graph.fold_graph<Graph_2>(closure1(Sorts.subalgebra_fn_c, P, mut vm), classes, mut vm), classes, mut vm)?,
+        sf + 9,
+        mut vm
+    )
+    let t4 = Table.map_table<Symtab>(closure6(Sorts.subalgebra_o_c, P, sargs, algebra, t3, t, t2, mut vm), mut vm)
+    let arities_ = ap_1(t4, arities, mut vm)?
+    leave(
+        tup2(
+            keep(closure3(Sorts.subalgebra_restrict_sort_c, t3, t, t2, mut vm), sf + 10, mut vm),
+            Sorts.rebuild_arities(context, con2(Sorts.Algebra, arities_, classes_, mut vm), mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+// * sorts of types *
+// errors -- performance tuning via delayed message composition
+// datatype class_error =
+//   No_Classrel of class * class |
+//   No_Arity of string * class |
+//   No_Subsort of sort * sort;
+pub const Sorts.No_Arity: u32 = 0
+pub const Sorts.No_Classrel: u32 = 1
+pub const Sorts.No_Subsort: u32 = 2
+
+pub const Sorts.class_error_fn_c: u32 = 0x80101c2c
+pub fn Sorts.class_error_fn(ctxt: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Sorts.No_Classrel {
+        let c1 = x1.a(0, vm)
+        let c2 = x1.a(1, vm)
+        hat(S_No_class_relation, Syntax.string_of_classrel(ctxt, list([c1, c2], mut vm), mut vm)?, mut vm)?
+    } else if x1.tag(vm) == Sorts.No_Arity {
+        let a = x1.a(0, vm)
+        let c = x1.a(1, vm)
+        hat(S_No_type_arity, Syntax.string_of_arity(ctxt, tup3(a, nil, cons(c, nil, mut vm), mut vm), mut vm)?, mut vm)?
+    } else {
+        let S1 = x1.a(0, vm)
+        let S2 = x1.a(1, vm)
+        let sf = enter3(S1, S2, ctxt, mut vm)
+        let t = keep(
+            hat(
+                hat(S_Cannot_derive_subsort_relation, Syntax.string_of_sort(ctxt, S1, mut vm)?, mut vm)?,
+                S_203C20,
+                mut vm
+            )?,
+            sf + 3,
+            mut vm
+        )
+        let t2 = Syntax.string_of_sort(ctxt, S2, mut vm)?
+        vm.sp = sf
+        hat(t, t2, mut vm)?
+    }
+}
+
+/// Context.generic -> class_error -> string
+pub fn Sorts.class_error(context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ctxt = Context.cases(vm.g(Syntax.init_pretty_global), Library.I_f, context, mut vm)?
+    closure1(Sorts.class_error_fn_c, ctxt, mut vm)
+}
+
+pub const Init.sorts_ML_CLASS_ERROR_print_c: u32 = 0x8020031c
+pub const Init.sorts_ML_CLASS_ERROR_print_f: V = V { r: 9822 }
+pub fn Init.sorts_ML_CLASS_ERROR_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(76), x, depth, mut vm)?
+}
+
+pub const Sorts.CLASS_ERROR: u32 = 1653
+
+// instances
+pub fn Sorts.mg_domain_dom(ars: V, a: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(a, ars, c, mut vm)
+    let t = AList.lookup(Prim.eq_string_f, ars, c, mut vm)?
+    if t == NONE {
+        let t2 = con2(Sorts.No_Arity, a, c, mut vm)
+        fail raise_(exn_value(vm.g(Sorts.CLASS_ERROR), S_CLASS_ERROR, t2, mut vm), L_sorts_377, mut vm)
+    } else {
+        let Ss = t.a(0, vm)
+        leave(Ss, sf, mut vm)
+    }
+}
+
+pub const Sorts.mg_domain_dom_inter_c: u32 = 0x80a002da
+pub const Sorts.mg_domain_dom_inter_c1: u32 = 0x80101c42
+pub fn Sorts.mg_domain_dom_inter(algebra: V, ars: V, a: V, c: V, Ss: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(Ss, a, algebra, ars, c, mut vm)
+    let t = keep(closure1(Sorts.inter_sort_c1, algebra, mut vm), sf + 5, mut vm)
+    let t2 = Sorts.mg_domain_dom(ars, a, c, mut vm)?
+    vm.sp = sf
+    ListPair.map(t, t2, Ss, mut vm)?
+}
+
+/// algebra -> Symtab.key -> class list -> class list list
+pub fn Sorts.mg_domain(algebra: V, a: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(S, a, algebra, mut vm)
+    let t = algebra.a(0, vm)
+    let ars = Table.lookup_list<Symtab>(t, a, mut vm)?
+    if S == nil {
+        fail exn(num(2), S_Fail, S_Unknown_domain_of_empty_intersec, L_sorts_382, mut vm)
+    } else {
+        let c = S.a(0, vm)
+        let cs = keep(S.a(1, vm), sf + 3, mut vm)
+        let t2 = keep(closure3(Sorts.mg_domain_dom_inter_c, algebra, ars, a, mut vm), sf + 4, mut vm)
+        let t3 = Sorts.mg_domain_dom(ars, a, c, mut vm)?
+        vm.sp = sf
+        Basics.fold(t2, cs, t3, mut vm)?
+    }
+}
+
+// meet_sort
+pub const Sorts.meet_sort_inters_c1: u32 = 0x80101c3f
+pub fn Sorts.meet_sort_inters(algebra: V, S: V, S_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Sorts.inter_sort(algebra, S, S_, mut vm)?
+}
+
+pub const Sorts.meet_sort_meet_c: u32 = 0x80a002d9
+pub const Sorts.meet_sort_meet_c1: u32 = 0x80101c41
+pub fn Sorts.meet_sort_meet(algebra: V, x1: V, S_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if S_ == nil {
+        Library.I_f
+    } else if x1.tag(vm) == Term.TFree {
+        let S = x1.a(1, vm)
+        let sf = enter3(S, S_, algebra, mut vm)
+        if Sorts.sort_le(algebra, S, S_, mut vm)? {
+            leave(Library.I_f, sf, mut vm)
+        } else {
+            let t = con2(Sorts.No_Subsort, S, S_, mut vm)
+            fail raise_(exn_value(vm.g(Sorts.CLASS_ERROR), S_CLASS_ERROR, t, mut vm), L_sorts_395, mut vm)
+        }
+    } else if x1.tag(vm) == Term.TVar {
+        let v2 = x1.a(0, vm)
+        let S2 = x1.a(1, vm)
+        let sf = enter4(S2, S_, algebra, v2, mut vm)
+        if Sorts.sort_le(algebra, S2, S_, mut vm)? {
+            leave(Library.I_f, sf, mut vm)
+        } else {
+            let t2 = closure2(Sorts.meet_sort_inters_c1, algebra, S_, mut vm)
+            leave(closure3(Sorts.meet_sort_map_default_c, v2, t2, S2, mut vm), sf, mut vm)
+        }
+    } else {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let sf = enter4(S_, Ts, a, algebra, mut vm)
+        leave(
+            closure3(
+                Library.fold2_c3,
+                keep(closure1(Sorts.meet_sort_meet_c, algebra, mut vm), sf + 4, mut vm),
+                Ts,
+                Sorts.mg_domain(algebra, a, S_, mut vm)?,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const Sorts.meet_sort_map_default_c: u32 = 0x80101c40
+pub fn Sorts.meet_sort_map_default(v2: V, t: V, S: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<Vartab>(v2, closure2(Sorts.meet_sort_fn_c, t, S, mut vm), t2, mut vm)?
+}
+
+pub const Sorts.meet_sort_fn_c: u32 = 0x80101c3e
+pub fn Sorts.meet_sort_fn(t: V, S: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t2 == NONE {
+        ap_1(t, S, mut vm)?
+    } else {
+        // of_sort
+        let t3 = t2.a(0, vm)
+        ap_1(t, t3, mut vm)?
+    }
+}
+
+pub const Sorts.meet_sort_uncurry_c: u32 = 0x80200597
+pub fn Sorts.meet_sort_uncurry(algebra: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Sorts.meet_sort_meet(algebra, t, t2, mut vm)?
+}
+
+/// algebra -> Basic_Term.typ * class list -> class list Vartab.table -> class list Vartab.table
+pub fn Sorts.meet_sort(algebra: V, mut vm: VM) -> V {
+    closure1(Sorts.meet_sort_uncurry_c, algebra, mut vm)
+}
+
+pub const Sorts.of_sort_ofS_c: u32 = 0x8020059c
+pub fn Sorts.of_sort_ofS(algebra: V, x1: V, S_: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if S_ == nil {
+        true
+    } else if x1.tag(vm) == Term.TFree {
+        let S = x1.a(1, vm)
+        Sorts.sort_le(algebra, S, S_, mut vm)?
+    } else if x1.tag(vm) == Term.TVar {
+        let S2 = x1.a(1, vm)
+        Sorts.sort_le(algebra, S2, S_, mut vm)?
+    } else {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let h1 = vm.sp
+        try {
+            let sf = enter4(S_, Ts, a, algebra, mut vm)
+            let Ss = Sorts.mg_domain(algebra, a, S_, mut vm)?
+            leave(ListPair.all_(closure1(Sorts.of_sort_ofS_c, algebra, mut vm), Ts, Ss, mut vm)?, sf, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Sorts.CLASS_ERROR) { false } else { fail reraise(exn2) }
+        } }
+    }
+}
+
+/// algebra -> Basic_Term.typ * class list -> bool
+pub fn Sorts.of_sort(algebra: V, mut vm: VM) -> V {
+    closure1(Sorts.of_sort_ofS_c, algebra, mut vm)
+}
+
+// animating derivations
+pub fn Sorts.of_sort_derivation_weaken(algebra: V, class_relation: V, T: V, D1: V, S2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(D1, S2, T, algebra, class_relation, mut vm)
+    let S1 = List.map(Library.snd_f, D1, mut vm)?
+    if equal(S1, S2, vm) {
+        vm.sp = sf
+        List.map(Library.fst_f, D1, mut vm)?
+    } else {
+        let t = closure1(
+            List.map_c1,
+            closure6(Sorts.of_sort_derivation_fn_c, algebra, D1, class_relation, T, S1, S2, mut vm),
+            mut vm
+        )
+        vm.sp = sf
+        ap_1(t, S2, mut vm)?
+    }
+}
+
+pub const Sorts.of_sort_derivation_fn_c: u32 = 0x80101c46
+pub fn Sorts.of_sort_derivation_fn(algebra: V, D1: V, class_relation: V, T: V, S1: V, S2: V, c2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(List.filter_c1, closure2(Sorts.of_sort_derivation_fn_2_c, algebra, c2, mut vm), mut vm)
+    let sf = enter7(D1, S1, S2, T, c2, class_relation, t, mut vm)
+    let t2 = ap_1(t, D1, mut vm)?
+    if t2.ptr() && (t2.a(1, vm) == nil) {
+        let d1 = t2.a(0, vm)
+        vm.sp = sf
+        ap_1_1_1_1(class_relation, T, vtrue, d1, c2, mut vm)?
+    } else if t2.ptr() && t2.a(1, vm).ptr() {
+        let d1_2 = t2.a(0, vm)
+        vm.sp = sf
+        ap_1_1_1_1(class_relation, T, vfalse, d1_2, c2, mut vm)?
+    } else {
+        let t3 = con2(Sorts.No_Subsort, S1, S2, mut vm)
+        fail raise_(exn_value(vm.g(Sorts.CLASS_ERROR), S_CLASS_ERROR, t3, mut vm), L_sorts_435, mut vm)
+    }
+}
+
+pub const Sorts.of_sort_derivation_fn_2_c: u32 = 0x8020059a
+pub fn Sorts.of_sort_derivation_fn_2(algebra: V, c2: V, x1: V, c1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Sorts.class_le(algebra, c1, c2, mut vm)?
+}
+
+pub const Sorts.of_sort_derivation_derive_c: u32 = 0x80200599
+pub fn Sorts.of_sort_derivation_derive(algebra: V, t: V, class_relation: V, type_constructor: V, type_variable: V, T: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if S == nil {
+        nil
+    } else if T.tag(vm) == Term.Type {
+        let a = T.a(0, vm)
+        let Us = T.a(1, vm)
+        let sf = enter8(S, Us, a, algebra, class_relation, t, type_constructor, type_variable, mut vm)
+        let Ss = Sorts.mg_domain(algebra, a, S, mut vm)?
+        let dom = Library.map2(
+            closure5(
+                Sorts.of_sort_derivation_fn_3_c,
+                algebra,
+                t,
+                class_relation,
+                type_constructor,
+                type_variable,
+                mut vm
+            ),
+            Us,
+            Ss,
+            mut vm
+        )?
+        let t2 = closure1(
+            List.map_c1,
+            closure7(Sorts.of_sort_derivation_fn_4_c, t, a, algebra, class_relation, Us, dom, type_constructor, mut vm),
+            mut vm
+        )
+        vm.sp = sf
+        ap_1(t2, S, mut vm)?
+    } else {
+        let sf = enter5(S, T, algebra, class_relation, type_variable, mut vm)
+        let t3 = ap_1(type_variable, T, mut vm)?
+        vm.sp = sf
+        Sorts.of_sort_derivation_weaken(algebra, class_relation, T, t3, S, mut vm)?
+    }
+}
+
+pub const Sorts.of_sort_derivation_fn_3_c: u32 = 0x80a002db
+pub const Sorts.of_sort_derivation_fn_3_c1: u32 = 0x80101c47
+pub fn Sorts.of_sort_derivation_fn_3(algebra: V, t: V, class_relation: V, type_constructor: V, type_variable: V, U: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(S, U, algebra, class_relation, t, type_constructor, type_variable, mut vm)
+    let t2 = Sorts.of_sort_derivation_derive(algebra, t, class_relation, type_constructor, type_variable, U, S, mut vm)?
+    vm.sp = sf
+    Library.tilde_tilde(t2, S, mut vm)?
+}
+
+pub const Sorts.of_sort_derivation_fn_4_c: u32 = 0x80101c48
+pub fn Sorts.of_sort_derivation_fn_4(t: V, a: V, algebra: V, class_relation: V, Us: V, dom: V, type_constructor: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter8(Us, a, algebra, c, class_relation, dom, t, type_constructor, mut vm)
+    let Ss_ = keep(
+        Basics.the(AList.lookup(Prim.eq_string_f, Table.lookup_list<Symtab>(t, a, mut vm)?, c, mut vm)?, mut vm)?,
+        sf + 8,
+        mut vm
+    )
+    let dom_ = List.map(
+        keep(closure2(Sorts.of_sort_derivation_fn_5_c, algebra, class_relation, mut vm), sf + 9, mut vm),
+        Library.tilde_tilde(Library.tilde_tilde(Us, dom, mut vm)?, Ss_, mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    ap_2_1_1(type_constructor, a, Us, dom_, c, mut vm)?
+}
+
+pub const Sorts.of_sort_derivation_fn_5_c: u32 = 0x8020059b
+pub fn Sorts.of_sort_derivation_fn_5(algebra: V, class_relation: V, x1: V, S_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let U = x1.a(0, vm)
+    let d = x1.a(1, vm)
+    let sf = enter5(S_, U, algebra, class_relation, d, mut vm)
+    let t = Sorts.of_sort_derivation_weaken(algebra, class_relation, U, d, S_, mut vm)?
+    vm.sp = sf
+    Library.tilde_tilde(t, S_, mut vm)?
+}
+
+/// algebra -> {type_variable: Basic_Term.typ -> ('a * class) list, class_relation: Basic_Term.typ -> bool -> 'a * class -> class -> 'a, type_constructor: string * Basic_Term.typ list -> ('a * class) list list -> class -> 'a} -> Basic_Term.typ * class list -> 'a list
+pub fn Sorts.of_sort_derivation(algebra: V, type_variable: V, class_relation: V, type_constructor: V, mut vm: VM) -> V {
+    let t = algebra.a(0, vm)
+    closure5(Sorts.of_sort_derivation_derive_c, algebra, t, class_relation, type_constructor, type_variable, mut vm)
+}
+
+// witness_sorts
+pub const Sorts.witness_sorts_le_c1: u32 = 0x80101c53
+pub fn Sorts.witness_sorts_le(algebra: V, S1: V, S2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Sorts.sort_le(algebra, S1, S2, mut vm)?
+}
+
+pub const Sorts.witness_sorts_get__c1: u32 = 0x802005a1
+pub fn Sorts.witness_sorts_get_(algebra: V, S2: V, T: V, S1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(S1, S2, T, algebra, mut vm)
+    if Sorts.witness_sorts_le(algebra, S1, S2, mut vm)? {
+        let t = tup2(T, S2, mut vm)
+        leave(some(t, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn Sorts.witness_sorts_mg_dom(algebra: V, t: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t2 = Sorts.mg_domain(algebra, t, S, mut vm)?
+        some(t2, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Sorts.CLASS_ERROR) { NONE } else { fail reraise(exn2) }
+    } }
+}
+
+pub const Sorts.witness_sorts_witn_sort_c1: u32 = 0x80a002de
+pub const Sorts.witness_sorts_witn_sort_c2: u32 = 0x80101c56
+pub fn Sorts.witness_sorts_witn_sort(algebra: V, hyps: V, ground_types: V, path: V, S: V, solved_failed: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if S == nil {
+        let t = tup2(vm.g(Term.propT), nil, mut vm)
+        tup2(some(t, mut vm), solved_failed, mut vm)
+    } else {
+        let solved = solved_failed.a(0, vm)
+        let failed = solved_failed.a(1, vm)
+        let sf = enter7(S, algebra, failed, ground_types, hyps, path, solved, mut vm)
+        if List.exists(closure2(Sorts.witness_sorts_le_c1, algebra, S, mut vm), failed, mut vm)? {
+            leave(tup2(NONE, tup2(solved, failed, mut vm), mut vm), sf, mut vm)
+        } else {
+            let t2 = Library.get_first(closure2(Sorts.witness_sorts_get__c1, algebra, S, mut vm), solved, mut vm)?
+            if t2.ptr() {
+                let w = t2.a(0, vm)
+                leave(tup2(some(w, mut vm), tup2(solved, failed, mut vm), mut vm), sf, mut vm)
+            } else {
+                let t3 = Library.get_first(closure2(Sorts.witness_sorts_get__c1, algebra, S, mut vm), hyps, mut vm)?
+                if t3.ptr() {
+                    let w2 = t3.a(0, vm)
+                    leave(tup2(some(w2, mut vm), tup2(cons(w2, solved, mut vm), failed, mut vm), mut vm), sf, mut vm)
+                } else {
+                    let t4 = tup2(solved, failed, mut vm)
+                    vm.sp = sf
+                    Sorts.witness_sorts_witn_types(algebra, hyps, ground_types, path, ground_types, S, t4, mut vm)?
+                }
+            }
+        }
+    }
+}
+
+pub fn Sorts.witness_sorts_witn_sorts(algebra: V, hyps: V, ground_types: V, path: V, x: V, mut vm: VM) -> V {
+    closure2(
+        Basics.fold_map_c2,
+        closure4(Sorts.witness_sorts_witn_sort_c1, algebra, hyps, ground_types, path, mut vm),
+        x,
+        mut vm
+    )
+}
+
+pub fn Sorts.witness_sorts_witn_types(algebra: V, hyps: V, ground_types: V, path: V, x2: V, S: V, solved_failed: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    let solved_failed = solved_failed
+    loop {
+        if x2 == nil {
+            let solved = solved_failed.a(0, vm)
+            let failed = solved_failed.a(1, vm)
+            return tup2(NONE, tup2(solved, cons(S, failed, mut vm), mut vm), mut vm)
+        } else {
+            let t = x2.a(0, vm)
+            let ts = x2.a(1, vm)
+            let sf = enter8(S, algebra, ground_types, hyps, path, solved_failed, t, ts, mut vm)
+            let t2 = Sorts.witness_sorts_mg_dom(algebra, t, S, mut vm)?
+            if t2.ptr() {
+                let SS = keep(t2.a(0, vm), sf + 8, mut vm)
+                if List.exists(closure3(Sorts.witness_sorts_fn_c, algebra, S, path, mut vm), SS, mut vm)? {
+                    x2 = ts
+                    vm.sp = sf
+                    continue
+                } else {
+                    // do not descend into stronger args (achieving termination)
+                    let t3 = ap_1(
+                        Sorts.witness_sorts_witn_sorts(algebra, hyps, ground_types, cons(S, path, mut vm), SS, mut vm),
+                        solved_failed,
+                        mut vm
+                    )?
+                    let ws = keep(t3.a(0, vm), sf + 9, mut vm)
+                    let t4 = t3.a(1, vm)
+                    let solved_ = keep(t4.a(0, vm), sf + 10, mut vm)
+                    let failed_ = keep(t4.a(1, vm), sf + 11, mut vm)
+                    if List.all_(Basics.is_some_f, ws, mut vm)? {
+                        let t5 = List.map(Sorts.witness_sorts_o_f, ws, mut vm)?
+                        let w = tup2(con2(Term.Type, t, t5, mut vm), S, mut vm)
+                        return leave(
+                            tup2(some(w, mut vm), tup2(cons(w, solved_, mut vm), failed_, mut vm), mut vm),
+                            sf,
+                            mut vm
+                        )
+                    } else {
+                        x2 = ts
+                        solved_failed = tup2(solved_, failed_, mut vm)
+                        vm.sp = sf
+                        continue
+                    }
+                }
+            } else {
+                x2 = ts
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub const Sorts.witness_sorts_fn_c: u32 = 0x80101c52
+pub fn Sorts.witness_sorts_fn(algebra: V, S: V, path: V, D: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter4(D, S, algebra, path, mut vm)
+    leave(
+        Sorts.witness_sorts_le(algebra, D, S, mut vm)?
+            || List.exists(closure2(Sorts.witness_sorts_le_c1, algebra, D, mut vm), path, mut vm)?,
+        sf,
+        mut vm
+    )
+}
+
+pub const Sorts.witness_sorts_o_c: u32 = 0x80101c54
+pub const Sorts.witness_sorts_o_f: V = V { r: 13194 }
+pub fn Sorts.witness_sorts_o(t: V, mut vm: VM) -> V fails { Ex } {
+    let r = Basics.the(t, mut vm)?
+    r.a(0, vm)
+}
+
+pub const Sorts.witness_sorts_o_2_c: u32 = 0x80101c55
+pub const Sorts.witness_sorts_o_2_f: V = V { r: 13196 }
+pub fn Sorts.witness_sorts_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    closure1(Sorts.witness_sorts_Ord_List.remove_c, t2, mut vm)
+}
+
+pub const Sorts.witness_sorts_Ord_List.remove_c: u32 = 0x80101c51
+pub fn Sorts.witness_sorts_Ord_List.remove(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Ord_List.remove(vm.g(Term_Ord.sort_ord), t, t2, mut vm)?
+}
+
+pub const Sorts.witness_sorts_c2: u32 = 0x80a002dd
+pub const Sorts.witness_sorts_c3: u32 = 0x80101c50
+/// algebra -> string list -> (Basic_Term.typ * class list) list -> class list list -> (Basic_Term.typ * class list) list * class list T
+pub fn Sorts.witness_sorts(algebra: V, ground_types: V, hyps: V, sorts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(algebra, ground_types, hyps, sorts, mut vm)
+    let r = ap_2(Sorts.witness_sorts_witn_sorts(algebra, hyps, ground_types, nil, sorts, mut vm), nil, nil, mut vm)?
+    let witnessed = keep(List.mapPartial(Library.I_f, r.a(0, vm), mut vm)?, sf + 4, mut vm)
+    let non_witnessed = Basics.fold(Sorts.witness_sorts_o_2_f, witnessed, sorts, mut vm)?
+    leave(tup2(witnessed, non_witnessed, mut vm), sf, mut vm)
+}
+
+pub fn Init.sorts_ML_881(mut vm: VM) {
+    vm.set_g(Sorts.make, Library.mergesort(true, vm.g(Term_Ord.sort_ord), mut vm))
+    vm.set_g(
+        Sorts.empty_algebra,
+        con2(Sorts.Algebra, vm.g(Table.at<Symtab>(Table.empty)), vm.g(Graph.at<Graph_2>(Graph.empty)), mut vm)
+    )
+    vm.set_g(Sorts.CLASS_ERROR, ref_(some(Init.sorts_ML_CLASS_ERROR_print_f, mut vm), mut vm))
+}
+

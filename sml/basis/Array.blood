@@ -1,0 +1,382 @@
+// Title:      Standard Basis Library: Array Structure
+// Author:     David Matthews
+// Copyright   David Matthews 1999, 2005, 2015-16
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+//     type 'a array = 'a array (* Predeclared in the basis with special equality props. *)
+
+// Unsafe subscript and update functions used internally for cases
+// where we've already checked the range.
+/// 'a array * int * 'a -> unit
+pub fn unsafeUpdate_2(v2: V, i: V, new: V, mut vm: VM) {
+    store_word(v2, i, new, mut vm)
+}
+
+// "vector" creates a vector from an array so the representation of a
+// zero-length object is different.  Locking the resultant object turns
+// into an immutable object and changes the equality function from pointer
+// equality to value equality.
+/// 'a array * Int.int * Int.int -> 'a vector
+pub fn makeVector(v2: V, start: V, length2: V, mut vm: VM) -> V {
+    if length2 == num(0) {
+        vm.g(LibrarySupport.emptyVector)
+    } else {
+        // Special case for zero
+        // The size must have already been checked.
+        // Make a vector initialised to zero.
+        let new_vec = new_words(wordFromInt(length2, mut vm), word(64), word(0), mut vm)
+        move_words(v2, new_vec, wordFromInt(start, mut vm), word(0), wordFromInt(length2, mut vm), mut vm)
+        freeze(new_vec, vm)
+        new_vec
+    }
+}
+
+//     type 'a array = 'a array
+
+//     type 'a vector = 'a Vector.vector
+
+pub const Array.maxLen: u32 = 94
+
+// Internal function: Construct an array initialised to zero.
+/// Int.int -> 'a
+pub fn Array.alloc(len: V, mut vm: VM) -> V fails { Ex } {
+    if Int.ge(len, vm.g(Array.maxLen), vm) { fail exn(num(7), S_Size, unit, L_Array_sml_62, mut vm) } else { () }
+    let vec = new_words(wordFromInt(len, mut vm), word(64), word(0), mut vm)
+    vec
+}
+
+/// Int.int * 'a -> 'b
+pub fn Array.array(len: V, a: V, mut vm: VM) -> V fails { Ex } {
+    if Int.lt(len, num(0), vm) || Int.ge(len, vm.g(Array.maxLen), vm) {
+        fail exn(num(7), S_Size, unit, L_Array_sml_70, mut vm)
+    } else {
+        ()
+    }
+    let vec = new_words(wordFromInt(len, mut vm), word(64), a, mut vm)
+    vec
+}
+
+// Pick this up from the prelude.
+/// 'a array * int -> 'a
+pub fn Array.sub(vec: V, i: V, mut vm: VM) -> V fails { Ex } {
+    if !LibrarySupport.isShortInt(i, mut vm) || Word.ge(i, cell_length(vec, vm)) {
+        fail exn(num(8), S_Subscript, unit, L_Array_sml_81, mut vm)
+    } else {
+        load_word(vec, i, vm)
+    }
+}
+
+/// 'a array * int * 'a -> unit
+pub fn Array.update(vec: V, i: V, new: V, mut vm: VM) fails { Ex } {
+    if !LibrarySupport.isShortInt(i, mut vm) || Word.ge(i, cell_length(vec, vm)) {
+        fail exn(num(8), S_Subscript, unit, L_Array_sml_86, mut vm)
+    } else {
+        store_word(vec, i, new, mut vm)
+    }
+}
+
+// Create an array from a list.
+pub fn Array.fromList_init(v2: V, i: V, x3: V, mut vm: VM) {
+    let i = i
+    let x3 = x3
+    loop {
+        poll3(v2, i, x3, mut vm)
+        if x3.ptr() {
+            // Make a array initialised to zero.
+            // Copy the list elements into the array.
+            let a = x3.a(0, vm)
+            let l = x3.a(1, vm)
+            unsafeUpdate_2(v2, i, a, mut vm)
+            i = Int.add(i, num(1), mut vm)
+            x3 = l
+            continue
+        } else {
+            return ()
+        }
+    }
+}
+
+/// 'a list -> 'a array
+pub fn Array.fromList(l: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter1(l, mut vm)
+    let length2 = isabelle.length(l, mut vm)
+    let vec = keep(Array.alloc(length2, mut vm)?, sf + 1, mut vm)
+    Array.fromList_init(vec, num(0), l, mut vm)
+    leave(vec, sf, mut vm)
+}
+
+pub fn Array.tabulate_init(length2: V, vec: V, f: V, i: V, mut vm: VM) needs { Os } fails { Ex } {
+    let i = i
+    loop {
+        if Int.le(length2, i, vm) {
+            return ()
+        } else {
+            let sf = enter4(f, i, length2, vec, mut vm)
+            // Initialise it to the function values.
+            unsafeUpdate_2(vec, i, ap_1(f, i, mut vm)?, mut vm)
+            i = Int.add(i, num(1), mut vm)
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// int * (int -> 'a) -> 'a array
+pub fn Array.tabulate(length2: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let vec = if Int.lt(length2, num(0), vm) {
+        fail exn(num(7), S_Size, unit, L_Array_sml_113, mut vm)
+    } else {
+        Array.alloc(length2, mut vm)?
+    }
+    let sf = enter3(f, length2, vec, mut vm)
+    Array.tabulate_init(length2, vec, f, num(0), mut vm)?
+    leave(vec, sf, mut vm)
+}
+
+// "vector" creates a vector from an array so the representation of a
+// zero-length object is different.  Locking the resultant object turns
+// into an immutable object and changes the equality function from pointer
+// equality to value equality.
+/// 'a array -> 'a vector
+pub fn Array.vector(vec: V, mut vm: VM) -> V {
+    makeVector(vec, num(0), cell_length(vec, vm), mut vm)
+}
+
+// Copy one array into another.  It's possible for the arrays
+// to be the same but in that case di would have to be zero otherwise the length
+// check would fail.
+// Copy a vector into an array.
+// Create the other functions.
+//                 type 'a vector = 'a array
+
+pub const Array.VectorOps.length_c: u32 = 0x8010005a
+pub const Array.VectorOps.length_f: V = V { r: 5540 }
+/// 'a array -> word
+pub fn Array.VectorOps.length(v2: V, mut vm: VM) -> V {
+    cell_length(v2, vm)
+}
+
+pub const Array.VectorOps.unsafeSub_c: u32 = 0x80200017
+pub const Array.VectorOps.unsafeSub_f: V = V { r: 5544 }
+/// 'a array * word -> 'a
+pub fn Array.VectorOps.unsafeSub(v2: V, i: V, mut vm: VM) -> V {
+    let t = i
+    load_word(v2, t, vm)
+}
+
+pub const Array.VectorOps.unsafeSet_c: u32 = 0x80300000
+pub const Array.VectorOps.unsafeSet_f: V = V { r: 5542 }
+/// 'a array * word * 'a -> unit
+pub fn Array.VectorOps.unsafeSet(v2: V, i: V, e: V, mut vm: VM) {
+    unsafeUpdate_2(v2, i, e, mut vm)
+}
+
+pub struct Array.VectorOps {}
+impl PolyVectorOperations.ARG for Array.VectorOps {
+    fn base() -> u32 { 3581 }
+    fn code(i: u32) -> u32 { 0 }
+    fn fun_(i: u32) -> V { V { r: 0 } }
+    fn length(a: V, mut vm: VM) -> V {
+        cell_length(a, vm)
+    }
+    fn unsafeSet(a: V, b: V, c: V, mut vm: VM) fails { Ex } {
+        Array.VectorOps.unsafeSet(a, b, c, mut vm)
+    }
+    fn unsafeSub(a: V, b: V, mut vm: VM) -> V {
+        Array.VectorOps.unsafeSub(a, b, mut vm)
+    }
+}
+
+// Install the pretty printer for arrays
+// We may have to do this outside the structure if we
+// have opaque signature matching.
+pub const Array.pretty_put_elem_c: u32 = 0x80300001
+pub fn Array.pretty_put_elem(printElem: V, last: V, index: V, w: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let l = x3.a(0, vm)
+    let d = x3.a(1, vm)
+    if d == num(0) {
+        tup2(cons(con1(PolyML.PrettyString, S_2E2E2E5D, mut vm), nil, mut vm), Fixed.add(d, num(1), mut vm)?, mut vm)
+    } else if Fixed.lt(d, num(0)) {
+        tup2(nil, Fixed.add(d, num(1), mut vm)?, mut vm)
+    } else {
+        let sf = enter5(index, l, last, printElem, w, mut vm)
+        let t = ap_2(printElem, w, Fixed.sub(d, num(1), mut vm)?, mut vm)?
+        let t5 = if !Int.eq(index, last, vm) {
+            let t2 = con1(PolyML.PrettyString, S_2C, mut vm)
+            let t3 = con2(PolyML.PrettyBreak, num(1), num(0), mut vm)
+            let t4 = cons(t3, l, mut vm)
+            cons(t2, t4, mut vm)
+        } else {
+            l
+        }
+        leave(tup2(cons(t, t5, mut vm), Fixed.add(d, num(1), mut vm)?, mut vm), sf, mut vm)
+    }
+}
+
+pub const Array.pretty_c: u32 = 0x81900000
+pub const Array.pretty_f: V = V { r: 5546 }
+pub const Array.pretty_c1: u32 = 0x80a00006
+pub const Array.pretty_c2: u32 = 0x8010005b
+/// FixedInt.int -> ('a * FixedInt.int -> pretty) -> 'a array -> pretty
+pub fn Array.pretty(depth: V, printElem: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = cell_length(x, vm)
+    let last = Int.sub(t, num(1), mut vm)
+    let t2 = con1(PolyML.PrettyString, S_fromList, mut vm)
+    let t3 = if Fixed.le(depth, num(0)) {
+        cons(con1(PolyML.PrettyString, S_2E2E2E5D, mut vm), nil, mut vm)
+    } else {
+        let sf = enter4(last, printElem, t2, x, mut vm)
+        let r = PolyVectorOperations.foldri<Array.VectorOps>(
+            closure2(Array.pretty_put_elem_c, printElem, last, mut vm),
+            tup2(
+                cons(con1(PolyML.PrettyString, S_5D, mut vm), nil, mut vm),
+                Fixed.sub(depth, FixedInt.fromInt(last, mut vm)?, mut vm)?,
+                mut vm
+            ),
+            x,
+            mut vm
+        )?
+        leave(r.a(0, vm), sf, mut vm)
+    }
+    let t4 = cons(t2, t3, mut vm)
+    con4(PolyML.PrettyBlock, num(3), vfalse, nil, t4, mut vm)
+}
+
+pub const Printer.array_2: u32 = 95
+
+// Array
+//     datatype 'a slice = Slice of { array: 'a Array.array,  start: int, length: int };
+pub const ArraySlice.Slice: u32 = 0
+
+// Create a slice, checking the sizes so that the resulting slice is always valid.
+// Length is rest of array.
+// Length is as given.
+// Slice from the whole array.
+// Slice from existing slice
+// Length is rest of array.
+// Length is as given.
+// Copy one array into another.  It's possible for the arrays
+// to be the same and for the source and destinations to overlap so we
+// have to take care of that.  If they are not the same we could simply
+// use a WordMove.
+// Copy a vector into an array.
+// Return the first item of the slice and the rest of the slice.
+// Create the other functions.
+//                 type 'a vector = 'a slice
+
+pub const ArraySlice.VectorOps.length_c: u32 = 0x8010005e
+pub const ArraySlice.VectorOps.length_f: V = V { r: 5550 }
+/// 'a slice -> word
+pub fn ArraySlice.VectorOps.length(x1: V, mut vm: VM) -> V {
+    let length2 = x1.a(2, vm)
+    length2
+}
+
+pub const ArraySlice.VectorOps.unsafeSub_c: u32 = 0x80200018
+pub const ArraySlice.VectorOps.unsafeSub_f: V = V { r: 5552 }
+/// 'a slice * word -> 'a
+pub fn ArraySlice.VectorOps.unsafeSub(x1: V, i: V, mut vm: VM) -> V {
+    let array = x1.a(0, vm)
+    let start = x1.a(1, vm)
+    let t = i
+    let t2 = Int.add(t, start, mut vm)
+    load_word(array, t2, vm)
+}
+
+pub struct ArraySlice.VectorOps {}
+impl PolyVectorOperations.ARG for ArraySlice.VectorOps {
+    fn base() -> u32 { 3584 }
+    fn code(i: u32) -> u32 { 0 }
+    fn fun_(i: u32) -> V { V { r: 0 } }
+    fn length(a: V, mut vm: VM) -> V {
+        a.a(2, vm)
+    }
+    fn unsafeSet(a: V, b: V, c: V, mut vm: VM) fails { Ex } {
+        let _ = panic("not used")
+    }
+    fn unsafeSub(a: V, b: V, mut vm: VM) -> V {
+        ArraySlice.VectorOps.unsafeSub(a, b, mut vm)
+    }
+}
+
+pub fn Init.Array_sml_118(mut vm: VM) {
+    vm.set_g(Array.maxLen, vm.g(LibrarySupport.maxAllocation))
+    vm.set_g(Printer.array_2, Array.pretty_f)
+}
+
+// ArraySlice
+// Local in end
+// Install the pretty printer for array slices
+// We may have to do this outside the structure if we
+// have opaque signature matching.
+pub const pretty_4_put_elem_c: u32 = 0x803000d7
+pub fn pretty_4_put_elem(printElem: V, last: V, index: V, w: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let l = x3.a(0, vm)
+    let d = x3.a(1, vm)
+    if d == num(0) {
+        tup2(cons(con1(PolyML.PrettyString, S_2E2E2E5D, mut vm), nil, mut vm), Fixed.add(d, num(1), mut vm)?, mut vm)
+    } else if Fixed.lt(d, num(0)) {
+        tup2(nil, Fixed.add(d, num(1), mut vm)?, mut vm)
+    } else {
+        let sf = enter5(index, l, last, printElem, w, mut vm)
+        let t = ap_2(printElem, w, Fixed.sub(d, num(1), mut vm)?, mut vm)?
+        let t5 = if !Int.eq(index, last, vm) {
+            let t2 = con1(PolyML.PrettyString, S_2C, mut vm)
+            let t3 = con2(PolyML.PrettyBreak, num(1), num(0), mut vm)
+            let t4 = cons(t3, l, mut vm)
+            cons(t2, t4, mut vm)
+        } else {
+            l
+        }
+        leave(tup2(cons(t, t5, mut vm), Fixed.add(d, num(1), mut vm)?, mut vm), sf, mut vm)
+    }
+}
+
+pub const pretty_4_c: u32 = 0x819000d0
+pub const pretty_4_f: V = V { r: 16050 }
+pub const pretty_4_c1: u32 = 0x80a003d9
+pub const pretty_4_c2: u32 = 0x801025c3
+/// FixedInt.int -> ('a * FixedInt.int -> pretty) -> 'a ArraySlice.slice -> pretty
+pub fn pretty_4(depth: V, printElem: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = x.a(2, vm)
+    let last = Int.sub(t, num(1), mut vm)
+    let t2 = con1(PolyML.PrettyString, S_fromList, mut vm)
+    let t3 = if Fixed.le(depth, num(0)) {
+        cons(con1(PolyML.PrettyString, S_2E2E2E5D, mut vm), nil, mut vm)
+    } else {
+        let sf = enter4(last, printElem, t2, x, mut vm)
+        let r = PolyVectorOperations.foldri<ArraySlice.VectorOps>(
+            closure2(pretty_4_put_elem_c, printElem, last, mut vm),
+            tup2(
+                cons(con1(PolyML.PrettyString, S_5D, mut vm), nil, mut vm),
+                Fixed.sub(depth, FixedInt.fromInt(last, mut vm)?, mut vm)?,
+                mut vm
+            ),
+            x,
+            mut vm
+        )?
+        leave(r.a(0, vm), sf, mut vm)
+    }
+    let t4 = cons(t2, t3, mut vm)
+    con4(PolyML.PrettyBlock, num(3), vfalse, nil, t4, mut vm)
+}
+
+pub const Printer.ArraySlice.slice: u32 = 96
+
+pub fn Init.Array_sml_120(mut vm: VM) {
+    vm.set_g(Printer.ArraySlice.slice, pretty_4_f)
+}
+

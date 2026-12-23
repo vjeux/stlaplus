@@ -1,0 +1,431 @@
+// Copyright (c) 2000-2010, 2016-17, 2019 David C.J. Matthews
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// infix  7  * / div mod
+
+// infix  6  + - ^
+
+// infixr 5  :: @
+
+// infix  4  = <> > >= < <=
+
+// infix  3  := o
+
+// infix  0  before
+
+// Include this for the moment.  TODO: Check why Real, at any rate, requires
+// the "redundant" structure binding in order for the built-ins to be
+// properly inlined.
+// Types and values from the initial Bool structure.
+// datatype bool = datatype Bool.bool
+
+// Types and values from the initial FixedInt structure.
+// Inherit built-in functions.
+// Comparison does not need to allocate memory so is a fast call.
+// Negation.  Just use 0 - X.
+// N.B.  div and mod are added on a bit further down.
+// and () = RunCall.addOverload LargeInt.abs  "abs"
+// Now add div and mod.
+// There's some duplication.  This is also in Int.sml.
+/// int -> int -> int
+pub fn power2_(n: V, i: V, mut vm: VM) -> V {
+    let n = n
+    let i = i
+    loop {
+        poll2(n, i, mut vm)
+        if i == num(0) {
+            return n
+        } else {
+            n = Int.mul(num(2), n, mut vm)
+            i = Int.sub(i, num(1), mut vm)
+            continue
+        }
+    }
+}
+
+pub const bitsInWord: u32 = 16
+
+pub const wordSize: u32 = 17
+
+pub const maxIntP1: u32 = 18
+
+pub const FixedInt.smallestInt: u32 = 19
+
+// 31 or 63 bits
+//             infix 7 quot rem
+
+/// int * int -> int
+pub fn FixedInt.quot(x: V, y: V, mut vm: VM) -> V fails { Ex } {
+    if y == num(0) {
+        fail exn(num(5), S_Div, unit, L_InitialBasis_125, mut vm)
+    } else if (y == num(-1)) && (x == vm.g(FixedInt.smallestInt)) {
+        fail exn(num(6), S_Overflow, unit, L_InitialBasis_128, mut vm)
+    } else {
+        Fixed.quot(x, y, mut vm)?
+    }
+}
+
+// This should return zero when dividing minInt by ~1.  Since we
+// are working with 31/63 bits this won't overflow and will return
+// the correct answer.
+/// int * int -> int
+pub fn FixedInt.rem(x: V, y: V, mut vm: VM) -> V fails { Ex } {
+    if y == num(0) { fail exn(num(5), S_Div, unit, L_InitialBasis_134, mut vm) } else { Fixed.rem(x, y, mut vm)? }
+}
+
+// mod adjusts the result of rem to give the correcly signed result.
+// If the remainder was zero the result is zero.
+// If the signs are the same there's no adjustment.
+// Have to add in the divisor.
+// div adjusts the result to round towards -infinity.
+// raises Div or Overflow as appropriate.
+//             infix 7 quot rem
+
+pub const LargeInt.smallestInt: u32 = 20
+
+pub const LargeInt.zero: u32 = 21
+
+/// int * int -> int
+pub fn LargeInt.quot(i: V, j: V, mut vm: VM) -> V fails { Ex } {
+    if j == num(0) {
+        fail exn(num(5), S_Div, unit, L_InitialBasis_184, mut vm)
+    } else if !i.ptr() && !j.ptr() && !((j == num(-1)) && Int.eq(i, vm.g(LargeInt.smallestInt), vm)) {
+        FixedInt.quot(i, j, mut vm)?
+    } else {
+        Rts.PolyDivideArbitrary(i, j, mut vm)?
+    }
+}
+
+// We don't have to worry about overflow here because we will
+// get the correct result if we divide the smallest int by -1 and
+// because we're actually using 31/63 bits rather than true 32/64 bits
+// we won't get a hardware trap.
+/// int * int -> int
+pub fn LargeInt.rem(i: V, j: V, mut vm: VM) -> V fails { Ex } {
+    if j == num(0) {
+        fail exn(num(5), S_Div, unit, L_InitialBasis_195, mut vm)
+    } else if !i.ptr() && !j.ptr() {
+        FixedInt.rem(i, j, mut vm)?
+    } else {
+        Rts.PolyRemainderArbitrary(i, j, mut vm)?
+    }
+}
+
+/// int * int -> int
+pub fn LargeInt.mod(x: V, y: V, mut vm: VM) -> V fails { Ex } {
+    let r = LargeInt.rem(x, y, mut vm)?
+    if Int.eq(r, vm.g(LargeInt.zero), vm)
+        || (Int.ge(y, vm.g(LargeInt.zero), vm) == Int.ge(r, vm.g(LargeInt.zero), vm)) {
+        r
+    } else {
+        Int.add(r, y, mut vm)
+    }
+}
+
+/// int * int -> int
+pub fn LargeInt.div(x: V, y: V, mut vm: VM) -> V fails { Ex } {
+    // If the signs differ the normal quot operation will give the wrong
+    // answer. We have to round the result down by subtracting either y-1 or
+    // y+1. This will round down because it will have the opposite sign to x
+    // ...
+    // val d = x - (if (y >= 0) = (x >= 0) then 0 else if y > 0 then y-1 else y+1)
+    // ...
+    let xpos = Int.ge(x, vm.g(LargeInt.zero), vm)
+    let ypos = Int.ge(y, vm.g(LargeInt.zero), vm)
+    let d = if xpos == ypos {
+        x
+    } else if ypos {
+        let t = Int.sub(y, num(1), mut vm)
+        Int.sub(x, t, mut vm)
+    } else {
+        let t2 = Int.add(y, num(1), mut vm)
+        Int.sub(x, t2, mut vm)
+    }
+    LargeInt.quot(d, y, mut vm)?
+}
+
+// may raise Div for divide-by-zero
+// This should end up in IntInf not LargeInt so it gets picked up by LibrarySupport.
+/// int * int -> int * int
+pub fn LargeInt.quotRem(i: V, j: V, mut vm: VM) -> V fails { Ex } {
+    if !i.ptr() && !j.ptr() && !((j == num(-1)) && Int.eq(i, vm.g(LargeInt.smallestInt), vm)) {
+        tup2(FixedInt.quot(i, j, mut vm)?, FixedInt.rem(i, j, mut vm)?, mut vm)
+    } else {
+        Rts.PolyQuotRemArbitraryPair(i, j, mut vm)?
+    }
+}
+
+pub fn Init.InitialBasis_ML_8(mut vm: VM) {
+    vm.set_g(bitsInWord, Int.mul(word(4), num(8), mut vm))
+    vm.set_g(wordSize, Int.sub(vm.g(bitsInWord), num(1), mut vm))
+    vm.set_g(maxIntP1, power2_(num(1), Int.sub(vm.g(wordSize), num(1), mut vm), mut vm))
+    vm.set_g(FixedInt.smallestInt, Int.sub(num(0), vm.g(maxIntP1), mut vm))
+    vm.set_g(LargeInt.smallestInt, Int.sub(num(0), vm.g(maxIntP1), mut vm))
+    vm.set_g(LargeInt.zero, num(0))
+}
+
+//     infix 8 << >> ~>> (* The shift operations are not infixed in the global basis. *)
+
+// Redefine div and mod to include checks for zero.
+/// word * word -> word
+pub fn Word.div(x: V, y: V, mut vm: VM) -> V fails { Ex } {
+    if y == word(0) { fail exn(num(5), S_Div, unit, L_InitialBasis_252, mut vm) } else { Word.quot(x, y) }
+}
+
+/// word * word -> word
+pub fn Word.mod(x: V, y: V, mut vm: VM) -> V fails { Ex } {
+    if y == word(0) { fail exn(num(5), S_Div, unit, L_InitialBasis_253, mut vm) } else { Word.rem(x, y) }
+}
+
+pub const Word.maxBits: u32 = 22
+
+// The X86 masks the shift value but ML defines a shift greater than the
+// word length as returning zero except that a negative number with an
+// arithmetic shift returns ~1.  The tests will all be optimised away
+// if the shift is a constant.
+/// word * word -> word
+pub fn Word.lt_lt(a: V, b: V, mut vm: VM) -> V {
+    if Word.ge(b, vm.g(Word.maxBits)) { word(0) } else { Word.shl(a, b) }
+}
+
+/// word * word -> word
+pub fn Word.gt_gt(a: V, b: V, mut vm: VM) -> V {
+    if Word.ge(b, vm.g(Word.maxBits)) { word(0) } else { Word.shr(a, b) }
+}
+
+pub fn Init.InitialBasis_ML_10(mut vm: VM) {
+    vm.set_g(Word.maxBits, Word.sub(Word.mul(word(4), word(8)), word(1)))
+}
+
+// N.B.  abs is not overloaded on word
+//         infix 8 << >> ~>> (* The shift operations are not infixed in the global basis. *)
+
+pub const LargeWord.zero: u32 = 23
+
+pub const LargeWord.sysWordSize: u32 = 24
+
+pub const LargeWord.maxBits: u32 = 25
+
+// As with Word.word shifts we have to check that the shift does not exceed the
+// word length.  N.B.  The shift amount is always a Word.word value.
+// This is the same as wordSize in native 32-bit and 64-bit but different in 32-in-64.
+// 32 or 64-bits.
+/// word * word -> word
+pub fn LargeWord.lt_lt(a: V, b: V, mut vm: VM) -> V {
+    if Word.ge(b, vm.g(LargeWord.maxBits)) { vm.g(LargeWord.zero) } else { LargeWord.shl(a, b, mut vm) }
+}
+
+/// word * word -> word
+pub fn LargeWord.gt_gt(a: V, b: V, mut vm: VM) -> V {
+    if Word.ge(b, vm.g(LargeWord.maxBits)) { vm.g(LargeWord.zero) } else { LargeWord.shr(a, b, mut vm) }
+}
+
+pub const LargeWord.zero_2: u32 = 26
+
+pub fn Init.InitialBasis_ML_12(mut vm: VM) {
+    vm.set_g(LargeWord.zero, Word.to_large(word(0), mut vm))
+    vm.set_g(LargeWord.sysWordSize, Word.mul(cell_length(vm.g(LargeWord.zero), vm), word(4)))
+    vm.set_g(LargeWord.maxBits, Word.mul(vm.g(LargeWord.sysWordSize), word(8)))
+    vm.set_g(LargeWord.zero_2, Word.to_large(word(0), mut vm))
+}
+
+// We seem to need to have these apparently redundant structures to
+// make sure the built-ins are inlined.
+// We want these overloads in String.
+// Overloads for String are added in String.sml
+// It seems this is sometimes required to ensure that a structure defined in
+// Initialise is properly built.  It doesn't do any harm.
+// Add wrappers to these functions so that they raise exceptions if they are called.
+// This needs to be defined for StringSignatures but must not be defined in
+// that file because that conflicts with building the IntAsIntInf module.
+// structure StringCvt = struct type  ('a, 'b) reader = 'b -> ('a * 'b) option end;
+
+// We need to use the same identifier for this that we used when
+// compiling the compiler, particularly "make".
+// A few useful functions which are in the top-level environment.
+// Others are added later.
+// The following version of "o" currently gets optimised better.
+// functional composition
+pub fn length_len(x1: V, i: V, mut vm: VM) -> V {
+    let x1 = x1
+    let i = i
+    loop {
+        poll2(x1, i, mut vm)
+        if x1 == nil {
+            return i
+        } else {
+            // Tail-recursive function.
+            let l = x1.a(1, vm)
+            x1 = l
+            i = Int.add(i, num(1), mut vm)
+            continue
+        }
+    }
+}
+
+pub const length_c: u32 = 0x801025a8
+pub const length_f: V = V { r: 16002 }
+/// 'a list -> int
+pub fn length(l: V, mut vm: VM) -> V {
+    length_len(l, num(0), mut vm)
+}
+
+// This is needed for the 5.8.2 bootstrap only because a
+// conversion function for char is not installed in Initialise.
+// Temporary conversion function for characters. This is replaced in
+// the Char structure.
+// String.lengthWordAsWord convS = 0w1
+// Print functions.  Some of these are replaced by functions in the Basis library and
+// are installed here merely so that we can get useful output if we get a failure while
+// compiling it.
+pub const print_bool_c: u32 = 0x819000da
+pub const print_bool_f: V = V { r: 16072 }
+pub const print_bool_c1: u32 = 0x80a003e3
+pub const print_bool_c2: u32 = 0x801025ce
+/// 'a -> 'b -> bool -> pretty
+pub fn print_bool(x1: V, x2: V, b: bool, mut vm: VM) -> V {
+    let t = if b { S_true } else { S_false }
+    con1(PolyML.PrettyString, t, mut vm)
+}
+
+pub const print_string_c: u32 = 0x819000e0
+pub const print_string_f: V = V { r: 16084 }
+pub const print_string_c1: u32 = 0x80a003e9
+pub const print_string_c2: u32 = 0x801025d5
+/// 'a -> 'b -> string -> pretty
+pub fn print_string(x1: V, x2: V, s: V, mut vm: VM) -> V {
+    con1(PolyML.PrettyString, s, mut vm)
+}
+
+// Not escaped at the moment.
+pub const print_char_c: u32 = 0x819000db
+pub const print_char_f: V = V { r: 16074 }
+pub const print_char_c1: u32 = 0x80a003e4
+pub const print_char_c2: u32 = 0x801025cf
+/// 'a -> 'b -> char -> pretty
+pub fn print_char(x1: V, x2: V, c: V, mut vm: VM) -> V {
+    let t2 = con1(PolyML.PrettyString, S_23, mut vm)
+    let t = c
+    let t3 = list([t2, con1(PolyML.PrettyString, t, mut vm)], mut vm)
+    con4(PolyML.PrettyBlock, num(0), vfalse, nil, t3, mut vm)
+}
+
+/// 'a list * 'a list -> 'a list
+pub fn at_2(x1: V, y: V, mut vm: VM) -> V {
+    if x1 == nil {
+        y
+    } else {
+        // This is redefined later.
+        let a = x1.a(0, vm)
+        let b = x1.a(1, vm)
+        let sf = enter3(a, b, y, mut vm)
+        let t = at_2(b, y, mut vm)
+        leave(cons(a, t, mut vm), sf, mut vm)
+    }
+}
+
+pub fn print_list_plist(printEl: V, x1: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        nil
+    } else if depth == num(0) {
+        cons(con1(PolyML.PrettyString, S_2E2E2E, mut vm), nil, mut vm)
+    } else if x1.ptr() && (x1.a(1, vm) == nil) {
+        // Print the list as [<elem>, <elem>, etc ]. Replace the
+        // rest of the list by ... once the depth reaches zero.
+        let h2 = x1.a(0, vm)
+        cons(ap_2(printEl, h2, depth, mut vm)?, nil, mut vm)
+    } else {
+        let h3 = x1.a(0, vm)
+        let t = x1.a(1, vm)
+        let sf = enter3(h3, printEl, t, mut vm)
+        let t2 = keep(ap_2(printEl, h3, depth, mut vm)?, sf + 3, mut vm)
+        let t3 = keep(con1(PolyML.PrettyString, S_2C, mut vm), sf + 4, mut vm)
+        let t4 = keep(con2(PolyML.PrettyBreak, num(1), num(0), mut vm), sf + 5, mut vm)
+        let t5 = print_list_plist(printEl, t, Fixed.sub(depth, num(1), mut vm)?, mut vm)?
+        let t6 = cons(t4, t5, mut vm)
+        let t7 = cons(t3, t6, mut vm)
+        leave(cons(t2, t7, mut vm), sf, mut vm)
+    }
+}
+
+pub const print_list_c: u32 = 0x819000dd
+pub const print_list_f: V = V { r: 16078 }
+pub const print_list_c1: u32 = 0x80a003e6
+pub const print_list_c2: u32 = 0x801025d1
+/// int -> ('a * int -> pretty) -> 'a list -> pretty
+pub fn print_list(depth: V, printEl: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = con1(PolyML.PrettyString, S_5B, mut vm)
+    let sf = enter3(l, printEl, t, mut vm)
+    let t2 = if Fixed.le(depth, num(0)) {
+        cons(con1(PolyML.PrettyString, S_2E2E2E, mut vm), nil, mut vm)
+    } else {
+        print_list_plist(printEl, l, depth, mut vm)?
+    }
+    let t3 = at_2(t2, cons(con1(PolyML.PrettyString, S_5D, mut vm), nil, mut vm), mut vm)
+    let t4 = cons(t, t3, mut vm)
+    leave(con4(PolyML.PrettyBlock, num(1), vfalse, nil, t4, mut vm), sf, mut vm)
+}
+
+// Wrap this in a begin-end block to keep it together.
+pub fn print_int_pr(i: V, mut vm: VM) -> V fails { Ex } {
+    if Int.lt(i, num(0), vm) {
+        let t = con1(PolyML.PrettyString, S_7E, mut vm)
+        let sf = enter2(i, t, mut vm)
+        let t2 = print_int_pr(Int.sub(num(0), i, mut vm), mut vm)?
+        leave(cons(t, t2, mut vm), sf, mut vm)
+    } else if Int.lt(i, num(10), vm) {
+        let t3 = chr('0')
+        let t4 = Int.add(i, t3, mut vm)
+        cons(con1(PolyML.PrettyString, t4, mut vm), nil, mut vm)
+    } else {
+        let sf = enter1(i, mut vm)
+        let t7 = print_int_pr(LargeInt.div(i, num(10), mut vm)?, mut vm)?
+        let t5 = LargeInt.mod(i, num(10), mut vm)?
+        let t6 = Int.add(t5, num(48), mut vm)
+        let t8 = cons(con1(PolyML.PrettyString, t6, mut vm), nil, mut vm)
+        vm.sp = sf
+        at_2(t7, t8, mut vm)
+    }
+}
+
+pub const print_int_c: u32 = 0x819000dc
+pub const print_int_f: V = V { r: 16076 }
+pub const print_int_c1: u32 = 0x80a003e5
+pub const print_int_c2: u32 = 0x801025d0
+/// 'a -> 'b -> int -> pretty
+pub fn print_int(x1: V, x2: V, i: V, mut vm: VM) -> V fails { Ex } {
+    let t = print_int_pr(i, mut vm)?
+    con4(PolyML.PrettyBlock, num(1), vfalse, nil, t, mut vm)
+}
+
+pub const Printer.bool_: u32 = 27
+
+pub const Printer.string: u32 = 28
+
+pub const Printer.char: u32 = 29
+
+pub const Printer.list_: u32 = 30
+
+pub const Printer.int: u32 = 31
+
+pub fn Init.InitialBasis_ML_24(mut vm: VM) {
+    vm.set_g(Printer.bool_, print_bool_f)
+    vm.set_g(Printer.string, print_string_f)
+    vm.set_g(Printer.char, print_char_f)
+    vm.set_g(Printer.list_, print_list_f)
+    vm.set_g(Printer.int, print_int_f)
+}
+

@@ -1,0 +1,4069 @@
+// Title:      Pure/Syntax/syntax_phases.ML
+//     Author:     Makarius
+//
+// Main phases of inner syntax processing, with standard implementations
+// of parse/unparse operations.
+namespace isabelle
+
+// signature SYNTAX_PHASES =
+// sig
+//   val markup_free: Proof.context -> string -> Markup.T list
+//   val reports_of_scope: Position.T list -> Position.report list
+//   val decode_sort: term -> sort
+//   val decode_typ: term -> typ
+//   val decode_term: Proof.context ->
+//     Position.report_text list * term Exn.result -> Position.report_text list * term Exn.result
+//   val term_of_typ: Proof.context -> typ -> term
+//   val print_checks: Proof.context -> unit
+//   val typ_check: int -> string -> (Proof.context -> typ list -> typ list) ->
+//     Context.generic -> Context.generic
+//   val term_check: int -> string -> (Proof.context -> term list -> term list) ->
+//     Context.generic -> Context.generic
+//   val typ_uncheck: int -> string -> (Proof.context -> typ list -> typ list) ->
+//     Context.generic -> Context.generic
+//   val term_uncheck: int -> string -> (Proof.context -> term list -> term list) ->
+//     Context.generic -> Context.generic
+//   val typ_check': int -> string ->
+//     (typ list -> Proof.context -> (typ list * Proof.context) option) ->
+//     Context.generic -> Context.generic
+//   val term_check': int -> string ->
+//     (term list -> Proof.context -> (term list * Proof.context) option) ->
+//     Context.generic -> Context.generic
+//   val typ_uncheck': int -> string ->
+//     (typ list -> Proof.context -> (typ list * Proof.context) option) ->
+//     Context.generic -> Context.generic
+//   val term_uncheck': int -> string ->
+//     (term list -> Proof.context -> (term list * Proof.context) option) ->
+//     Context.generic -> Context.generic
+// end
+
+// * markup logical entities *
+pub const Syntax_Phases.markup_class_c1: u32 = 0x80101dcd
+/// Proof.context -> string -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_class(ctxt: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(c, ctxt, mut vm)
+    let t = Type.class_space(Proof_Context.tsig_of(ctxt, mut vm)?, mut vm)
+    leave(list([Name_Space.gen_markup(vfalse, t, c, mut vm)?, vm.g(Markup.tclass)], mut vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.markup_type_c1: u32 = 0x80101dd2
+/// Proof.context -> string -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_type(ctxt: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(c, ctxt, mut vm)
+    let t = Type.type_space(Proof_Context.tsig_of(ctxt, mut vm)?, mut vm)
+    leave(list([Name_Space.gen_markup(vfalse, t, c, mut vm)?, vm.g(Markup.tconst)], mut vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.markup_const_c1: u32 = 0x80101dce
+/// Proof.context -> string -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_const(ctxt: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(c, ctxt, mut vm)
+    let t = Consts.space_of(Proof_Context.consts_of(ctxt, mut vm)?, mut vm)
+    leave(list([Name_Space.gen_markup(vfalse, t, c, mut vm)?, vm.g(Markup.const_)], mut vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.markup_free_c1: u32 = 0x80101dd1
+/// Proof.context -> string -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_free(ctxt: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, x, mut vm)
+    let strict = ap_1(vm.g(Variable.is_body), ctxt, mut vm)?.b()
+        && !ap_1(vm.g(Syntax.is_pretty_global), ctxt, mut vm)?.b()
+    let m1 = keep(
+        if Name_Space.defined(Variable.fixes_of(ctxt, mut vm)?, x, mut vm)? || strict {
+            cons(Variable.markup_fixed(ctxt, x, mut vm)?, nil, mut vm)
+        } else {
+            nil
+        },
+        sf + 2,
+        mut vm
+    )
+    let m2 = Variable.markup(ctxt, x, mut vm)?
+    let t = cons(m2, nil, mut vm)
+    vm.sp = sf
+    List.at(m1, t, mut vm)
+}
+
+pub const Syntax_Phases.markup_var_c: u32 = 0x802005e1
+pub const Syntax_Phases.markup_var_f: V = V { r: 13670 }
+/// string * int -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_var(xi1: V, xi2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Term.string_of_vname(xi1, xi2, mut vm)?
+    cons(Markup.name(t, vm.g(Markup.var).a(0, vm), vm.g(Markup.var).a(1, vm), mut vm)?, nil, mut vm)
+}
+
+pub const Syntax_Phases.markup_bound_fn_c: u32 = 0x802005e0
+pub fn Syntax_Phases.markup_bound_fn(def: V, id: V, name: V, pos: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Position.make_entity_markup(def, id, vm.g(Markup.boundN), name, pos, mut vm)?
+}
+
+pub const Syntax_Phases.markup_bound_c2: u32 = 0x802005df
+/// {def: bool} -> {pos: Position.T, syntax: bool} list -> string * serial -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_bound(def: V, ps: V, name: V, id: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = List.map(closure3(Syntax_Phases.markup_bound_fn_c, def, id, name, mut vm), ps, mut vm)?
+    cons(vm.g(Markup.bound), t, mut vm)
+}
+
+pub const Syntax_Phases.markup_entity_case_default_c: u32 = 0x80101dd0
+pub const Syntax_Phases.markup_entity_case_default_f: V = V { r: 13668 }
+pub fn Syntax_Phases.markup_entity_case_default(t: V, mut vm: VM) -> V {
+    nil
+}
+
+pub const Syntax_Phases.markup_entity_c1: u32 = 0x80101dcf
+/// Proof.context -> string -> (string * (string * string) list) list
+pub fn Syntax_Phases.markup_entity(ctxt: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(c, ctxt, mut vm)
+    let t = Syntax.get_consts(Proof_Context.syntax_of(ctxt, mut vm)?, c, mut vm)?
+    let case_class = closure1(Syntax_Phases.markup_class_c1, ctxt, mut vm)
+    let case_type = closure1(Syntax_Phases.markup_type_c1, ctxt, mut vm)
+    let case_const = closure1(Syntax_Phases.markup_const_c1, ctxt, mut vm)
+    let case_fixed = closure1(Syntax_Phases.markup_free_c1, ctxt, mut vm)
+    let t2 = tup5(case_type, case_class, case_const, case_fixed, Syntax_Phases.markup_entity_case_default_f, mut vm)
+    let t3 = closure1(
+        Library.maps_c1,
+        closure5(Lexicon.unmark_entity_c1, t2.a(0, vm), t2.a(1, vm), t2.a(2, vm), t2.a(3, vm), t2.a(4, vm), mut vm),
+        mut vm
+    )
+    vm.sp = sf
+    ap_1(t3, t, mut vm)?
+}
+
+// * reports of implicit variable scope *
+pub fn Syntax_Phases.reports_of_scope_entity(id: V, def_pos: V, def: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Position.make_entity_markup(def, id, S_empty, S_empty, def_pos, mut vm)?
+}
+
+pub const Syntax_Phases.reports_of_scope_rpair_c: u32 = 0x80101de9
+pub const Syntax_Phases.reports_of_scope_rpair_f: V = V { r: 13688 }
+pub fn Syntax_Phases.reports_of_scope_rpair(t: V, mut vm: VM) -> V {
+    tup2(t, vm.g(Markup.bound), mut vm)
+}
+
+pub const Syntax_Phases.reports_of_scope_rpair_2_c: u32 = 0x80101dea
+pub fn Syntax_Phases.reports_of_scope_rpair_2(t: V, t2: V, mut vm: VM) -> V {
+    tup2(t2, t, mut vm)
+}
+
+/// Position.T list -> (Position.T * (string * (string * string) list)) list
+pub fn Syntax_Phases.reports_of_scope(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        nil
+    } else {
+        let def_pos = x1.a(0, vm)
+        let ps = x1.a(1, vm)
+        let sf = enter2(def_pos, ps, mut vm)
+        let id = keep(ap_0(vm.g(Library.serial), mut vm)?, sf + 2, mut vm)
+        let t4 = keep(
+            List.map(Syntax_Phases.reports_of_scope_rpair_f, cons(def_pos, ps, mut vm), mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        let t = keep(
+            tup2(def_pos, Syntax_Phases.reports_of_scope_entity(id, def_pos, vtrue, mut vm)?, mut vm),
+            sf + 4,
+            mut vm
+        )
+        let t2 = Syntax_Phases.reports_of_scope_entity(id, def_pos, vfalse, mut vm)?
+        let t3 = List.map(closure1(Syntax_Phases.reports_of_scope_rpair_2_c, t2, mut vm), ps, mut vm)?
+        let t5 = cons(t, t3, mut vm)
+        vm.sp = sf
+        List.at(t4, t5, mut vm)
+    }
+}
+
+// * decode parse trees *
+// decode_sort
+pub fn Syntax_Phases.decode_sort_err(tm: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup2(S_decode_sort_bad_encoding_of_clas, cons(tm, nil, mut vm), mut vm)
+    fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t, mut vm), L_syntax_phases_98, mut vm)
+}
+
+pub fn Syntax_Phases.decode_sort_class(tm: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(s, tm, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            ap_1(vm.g(Lexicon.unmark_class), s, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == num(2) { Syntax_Phases.decode_sort_err(tm, mut vm)? } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Syntax_Phases.decode_sort_classes(tm: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Const {
+        let s = x1.a(0, vm)
+        cons(Syntax_Phases.decode_sort_class(tm, s, mut vm)?, nil, mut vm)
+    } else if (x1.tag(vm) == Term.dollar)
+        && (x1.a(0, vm).tag(vm) == Term.dollar)
+        && (x1.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+        && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_classes_2, vm)
+        && (x1.a(0, vm).a(1, vm).tag(vm) == Term.Const) {
+        let s2 = x1.a(0, vm).a(1, vm).a(0, vm)
+        let cs = x1.a(1, vm)
+        let sf = enter3(cs, s2, tm, mut vm)
+        let t = keep(Syntax_Phases.decode_sort_class(tm, s2, mut vm)?, sf + 3, mut vm)
+        let t2 = Syntax_Phases.decode_sort_classes(tm, cs, mut vm)?
+        leave(cons(t, t2, mut vm), sf, mut vm)
+    } else {
+        Syntax_Phases.decode_sort_err(tm, mut vm)?
+    }
+}
+
+pub fn Syntax_Phases.decode_sort_sort(tm: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x1.tag(vm) == Term.Const) && str_eq(x1.a(0, vm), S_dummy_sort, vm) {
+        vm.g(Term.dummyS)
+    } else if (x1.tag(vm) == Term.Const) && str_eq(x1.a(0, vm), S_topsort, vm) {
+        nil
+    } else if (x1.tag(vm) == Term.dollar)
+        && (x1.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(x1.a(0, vm).a(0, vm), S_sort_2, vm) {
+        let cs = x1.a(1, vm)
+        Syntax_Phases.decode_sort_classes(tm, cs, mut vm)?
+    } else if x1.tag(vm) == Term.Const {
+        let s = x1.a(0, vm)
+        cons(Syntax_Phases.decode_sort_class(tm, s, mut vm)?, nil, mut vm)
+    } else {
+        Syntax_Phases.decode_sort_err(tm, mut vm)?
+    }
+}
+
+/// Basic_Term.term -> class list
+pub fn Syntax_Phases.decode_sort(tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.decode_sort_sort(tm, tm, mut vm)?
+}
+
+// decode_typ
+/// Basic_Term.term -> string option
+pub fn Syntax_Phases.decode_pos(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.Free {
+        let x = x1.a(0, vm)
+        if String_.isPrefix(vm.g(Term_Position.encode_prefix), x, mut vm) { some(x, mut vm) } else { NONE }
+    } else {
+        NONE
+    }
+}
+
+pub fn Syntax_Phases.decode_typ_err(tm: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup2(S_decode_typ_bad_encoding_of_type, cons(tm, nil, mut vm), mut vm)
+    fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t, mut vm), L_syntax_phases_121, mut vm)
+}
+
+pub const Syntax_Phases.decode_typ_typ_c2: u32 = 0x80101dc8
+pub fn Syntax_Phases.decode_typ_typ(tm: V, ps: V, sort: V, tm2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ps = ps
+    let sort = sort
+    let tm2 = tm2
+    loop {
+        poll4(tm, ps, sort, tm2, mut vm)
+        if (tm2.tag(vm) == Term.dollar)
+            && (tm2.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(tm2.a(0, vm).a(0, vm), S_tfree_2, vm) {
+            let t = tm2.a(1, vm)
+            tm2 = t
+            continue
+        } else if (tm2.tag(vm) == Term.dollar)
+            && (tm2.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(tm2.a(0, vm).a(0, vm), S_tvar_2, vm) {
+            let t2 = tm2.a(1, vm)
+            tm2 = t2
+            continue
+        } else if (tm2.tag(vm) == Term.dollar)
+            && (tm2.a(0, vm).tag(vm) == Term.dollar)
+            && (tm2.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+            && str_eq(tm2.a(0, vm).a(0, vm).a(0, vm), S_ofsort, vm) {
+            let t3 = tm2.a(0, vm).a(1, vm)
+            let s = tm2.a(1, vm)
+            let t4 = Syntax_Phases.decode_pos(s, mut vm)
+            if t4.ptr() {
+                let p = t4.a(0, vm)
+                ps = cons(p, ps, mut vm)
+                tm2 = t3
+                continue
+            } else if Basics.is_none(sort, mut vm) {
+                let sf = enter4(ps, s, t3, tm, mut vm)
+                let t5 = Syntax_Phases.decode_sort(s, mut vm)?
+                sort = some(t5, mut vm)
+                tm2 = t3
+                vm.sp = sf
+                continue
+            } else {
+                return Syntax_Phases.decode_typ_err(tm, mut vm)?
+            }
+        } else if (tm2.tag(vm) == Term.dollar)
+            && (tm2.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(tm2.a(0, vm).a(0, vm), S_dummy_ofsort, vm) {
+            let s2 = tm2.a(1, vm)
+            let t6 = Syntax_Phases.decode_sort(s2, mut vm)?
+            return con2(Term.TFree, S_dummy_4, t6, mut vm)
+        } else if tm2.tag(vm) == Term.Free {
+            let x = tm2.a(0, vm)
+            let sf = enter3(ps, sort, x, mut vm)
+            let t7 = List.at(ps, Basics.the_default(vm.g(Term.dummyS), sort, mut vm), mut vm)
+            return leave(con2(Term.TFree, x, t7, mut vm), sf, mut vm)
+        } else if tm2.tag(vm) == Term.Var {
+            let xi = tm2.a(0, vm)
+            let sf = enter3(ps, sort, xi, mut vm)
+            let t8 = List.at(ps, Basics.the_default(vm.g(Term.dummyS), sort, mut vm), mut vm)
+            return leave(con2(Term.TVar, xi, t8, mut vm), sf, mut vm)
+        } else if List.null(ps, mut vm) && Basics.is_none(sort, mut vm) {
+            let sf = enter2(tm, tm2, mut vm)
+            let t9 = Term.strip_comb(tm2, mut vm)
+            let head = t9.a(0, vm)
+            let args2 = keep(t9.a(1, vm), sf + 2, mut vm)
+            let a = keep(
+                if head.tag(vm) == Term.Const {
+                    let c = head.a(0, vm)
+                    let h1 = vm.sp
+                    try {
+                        ap_1(vm.g(Lexicon.unmark_type), c, mut vm)?
+                    } catch { Ex { v } => {
+                        vm.sp = h1
+                        let exn2 = closed(v)
+                        if exn2.a(0, vm) == num(2) {
+                            Syntax_Phases.decode_typ_err(tm, mut vm)?
+                        } else {
+                            fail reraise(exn2)
+                        }
+                    } }
+                } else {
+                    Syntax_Phases.decode_typ_err(tm, mut vm)?
+                },
+                sf + 3,
+                mut vm
+            )
+            let t10 = List.map(closure3(Syntax_Phases.decode_typ_typ_c2, tm, nil, NONE, mut vm), args2, mut vm)?
+            return leave(con2(Term.Type, a, t10, mut vm), sf, mut vm)
+        } else {
+            return Syntax_Phases.decode_typ_err(tm, mut vm)?
+        }
+    }
+}
+
+/// Basic_Term.term -> Basic_Term.typ
+pub fn Syntax_Phases.decode_typ(tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.decode_typ_typ(tm, nil, NONE, tm, mut vm)?
+}
+
+// parsetree_to_ast
+pub const Syntax_Phases.parsetree_literals_c: u32 = 0x80101ddf
+pub const Syntax_Phases.parsetree_literals_f: V = V { r: 13682 }
+/// Parser.tree -> Position.T list
+pub fn Syntax_Phases.parsetree_literals(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Parser.Markup {
+        let ts = x1.a(1, vm)
+        Library.maps(Syntax_Phases.parsetree_literals_f, ts, mut vm)?
+    } else if x1.tag(vm) == Parser.Node {
+        nil
+    } else {
+        let tok = x1.a(0, vm)
+        if if Lexicon.is_literal(tok, mut vm) {
+            let sf = enter1(tok, mut vm)
+            let t = tok.a(1, vm)
+            leave(!List.null(Lexicon.literal_markup(t, mut vm)?, mut vm), sf, mut vm)
+        } else {
+            false
+        } {
+            let t2 = tok.a(2, vm)
+            List.filter(Position.is_reported_f, cons(t2.a(0, vm), nil, mut vm), mut vm)?
+        } else {
+            nil
+        }
+    }
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_report(reports: V, pos: V, markup: V, x: V, mut vm: VM) needs { Os } fails { Ex } {
+    Term_Position.store_reports(reports, cons(pos, nil, mut vm), markup, x, mut vm)?
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_report_pos(tok: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if if Lexicon.is_literal(tok, mut vm) {
+        let sf = enter1(tok, mut vm)
+        let t = tok.a(1, vm)
+        leave(List.null(Lexicon.literal_markup(t, mut vm)?, mut vm), sf, mut vm)
+    } else {
+        false
+    } {
+        vm.g(Position.none)
+    } else {
+        let t2 = tok.a(2, vm)
+        t2.a(0, vm)
+    }
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_ast_of_pos(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Term_Position.encode(t, mut vm)?
+    con1(Ast.Variable, t2, mut vm)
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_ast_of_position(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Syntax_Phases.parsetree_to_ast_report_pos(t, mut vm)?
+    let t3 = cons(t2, nil, mut vm)
+    let t4 = ap_1(vm.g(Term_Position.encode_no_syntax), t3, mut vm)?
+    con1(Ast.Variable, t4, mut vm)
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_syntax_ast_of_pos(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Term_Position.encode_syntax), t, mut vm)?
+    con1(Ast.Variable, t2, mut vm)
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_syntax_ast_of_position(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Syntax_Phases.parsetree_to_ast_report_pos(t, mut vm)?
+    Syntax_Phases.parsetree_to_ast_syntax_ast_of_pos(cons(t2, nil, mut vm), mut vm)?
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_syntax_ast_of_position_(a: V, mut vm: VM) -> V {
+    let t = closure1(Ast.constrain_c1, con1(Ast.Constant, a, mut vm), mut vm)
+    closure1(Syntax_Phases.parsetree_to_ast_o_c, t, mut vm)
+}
+
+pub const Syntax_Phases.parsetree_to_ast_o_c: u32 = 0x80101de4
+pub fn Syntax_Phases.parsetree_to_ast_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Syntax_Phases.parsetree_to_ast_syntax_ast_of_position(t2, mut vm)?
+    vm.sp = sf
+    ap_1(t, t3, mut vm)?
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_asts_of_token(tok: V, mut vm: VM) -> V {
+    if Lexicon.valued_token(tok, mut vm) {
+        let t = tok.a(1, vm)
+        cons(con1(Ast.Variable, t, mut vm), nil, mut vm)
+    } else {
+        nil
+    }
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_asts_of_position(append_reports: V, ctxt: V, reports: V, markup_cache: V, trf: V, c: V, tok: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(append_reports, c, ctxt, markup_cache, reports, tok, trf, mut vm)
+    let t = list(
+        [
+            keep(con1(Ast.Constant, c, mut vm), sf + 7, mut vm),
+            keep(
+                Syntax_Phases.parsetree_to_ast_ast_of(
+                    append_reports,
+                    ctxt,
+                    reports,
+                    markup_cache,
+                    trf,
+                    con1(Parser.Tip, tok, mut vm),
+                    mut vm
+                )?,
+                sf + 8,
+                mut vm
+            ),
+            Syntax_Phases.parsetree_to_ast_ast_of_position(tok, mut vm)?
+        ],
+        mut vm
+    )
+    leave(cons(con1(Ast.Appl, t, mut vm), nil, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.parsetree_to_ast_asts_of_c: u32 = 0x80101de2
+pub fn Syntax_Phases.parsetree_to_ast_asts_of(append_reports: V, ctxt: V, reports: V, markup_cache: V, trf: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll6(append_reports, ctxt, reports, markup_cache, trf, x1, mut vm)
+    if x1.tag(vm) == Parser.Markup {
+        let pos = x1.a(0, vm).a(0, vm).a(0, vm)
+        let markup = x1.a(0, vm).a(1, vm)
+        let pts = x1.a(1, vm)
+        let sf = enter8(append_reports, ctxt, markup, markup_cache, pos, pts, reports, trf, mut vm)
+        let asts = keep(
+            Library.maps(
+                closure5(
+                    Syntax_Phases.parsetree_to_ast_asts_of_c,
+                    append_reports,
+                    ctxt,
+                    reports,
+                    markup_cache,
+                    trf,
+                    mut vm
+                ),
+                pts,
+                mut vm
+            )?,
+            sf + 8,
+            mut vm
+        )
+        let _ = ap_1(
+            append_reports,
+            List.map(closure1(Syntax_Phases.parsetree_to_ast_pair__c, pos, mut vm), markup, mut vm)?,
+            mut vm
+        )?
+        leave(asts, sf, mut vm)
+    } else if (x1.tag(vm) == Parser.Node) && str_eq(x1.a(0, vm).a(0, vm), S_empty, vm) {
+        let pts2 = x1.a(1, vm)
+        Library.maps(
+            closure5(
+                Syntax_Phases.parsetree_to_ast_asts_of_c,
+                append_reports,
+                ctxt,
+                reports,
+                markup_cache,
+                trf,
+                mut vm
+            ),
+            pts2,
+            mut vm
+        )?
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_class_name_2, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let tok = x1.a(1, vm).a(0, vm).a(0, vm)
+        let sf = enter3(append_reports, ctxt, tok, mut vm)
+        let pos2 = Syntax_Phases.parsetree_to_ast_report_pos(tok, mut vm)?
+        let t = tok.a(1, vm)
+        let t2 = Proof_Context.check_class(ctxt, t, pos2, mut vm)?
+        let c = keep(t2.a(0, vm), sf + 3, mut vm)
+        let rs = t2.a(1, vm)
+        let _ = ap_1(append_reports, rs, mut vm)?
+        let t3 = ap_1(vm.g(Lexicon.mark_class), c, mut vm)?
+        leave(cons(con1(Ast.Constant, t3, mut vm), nil, mut vm), sf, mut vm)
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_type_name_2, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let tok2 = x1.a(1, vm).a(0, vm).a(0, vm)
+        let sf = enter3(append_reports, ctxt, tok2, mut vm)
+        let pos3 = Syntax_Phases.parsetree_to_ast_report_pos(tok2, mut vm)?
+        let t4 = tok2.a(1, vm)
+        let t5 = Proof_Context.check_type_name(vtrue, vfalse, ctxt, t4, pos3, mut vm)?
+        let t6 = t5.a(0, vm)
+        let t7 = t5.a(1, vm)
+        let t8 = keep(Term.dest_Type_name(t6, mut vm)?, sf + 3, mut vm)
+        let _ = ap_1(append_reports, t7, mut vm)?
+        let t9 = ap_1(vm.g(Lexicon.mark_type), t8, mut vm)?
+        leave(cons(con1(Ast.Constant, t9, mut vm), nil, mut vm), sf, mut vm)
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_DDDOT, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let tok3 = x1.a(1, vm).a(0, vm).a(0, vm)
+        let sf = enter1(tok3, mut vm)
+        leave(
+            cons(
+                Ast.constrain(
+                    keep(con1(Ast.Variable, vm.g(Auto_Bind.dddot_vname), mut vm), sf + 1, mut vm),
+                    Syntax_Phases.parsetree_to_ast_syntax_ast_of_position(tok3, mut vm)?,
+                    mut vm
+                ),
+                nil,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_position_3, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let tok4 = x1.a(1, vm).a(0, vm).a(0, vm)
+        Syntax_Phases.parsetree_to_ast_asts_of_position(
+            append_reports,
+            ctxt,
+            reports,
+            markup_cache,
+            trf,
+            S_constrain,
+            tok4,
+            mut vm
+        )?
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_position_sort, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let tok5 = x1.a(1, vm).a(0, vm).a(0, vm)
+        Syntax_Phases.parsetree_to_ast_asts_of_position(
+            append_reports,
+            ctxt,
+            reports,
+            markup_cache,
+            trf,
+            S_ofsort,
+            tok5,
+            mut vm
+        )?
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_const_Pure_dummy_pattern, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let a = x1.a(0, vm).a(0, vm)
+        let tok6 = x1.a(1, vm).a(0, vm).a(0, vm)
+        cons(ap_1(Syntax_Phases.parsetree_to_ast_syntax_ast_of_position_(a, mut vm), tok6, mut vm)?, nil, mut vm)
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_idtdummy, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && (x1.a(1, vm).a(1, vm) == nil) {
+        let a2 = x1.a(0, vm).a(0, vm)
+        let tok7 = x1.a(1, vm).a(0, vm).a(0, vm)
+        cons(ap_1(Syntax_Phases.parsetree_to_ast_syntax_ast_of_position_(a2, mut vm), tok7, mut vm)?, nil, mut vm)
+    } else if (x1.tag(vm) == Parser.Node)
+        && str_eq(x1.a(0, vm).a(0, vm), S_idtypdummy, vm)
+        && x1.a(1, vm).ptr()
+        && (x1.a(1, vm).a(0, vm).tag(vm) == Parser.Tip)
+        && x1.a(1, vm).a(1, vm).ptr()
+        && x1.a(1, vm).a(1, vm).a(1, vm).ptr()
+        && (x1.a(1, vm).a(1, vm).a(1, vm).a(1, vm) == nil) {
+        let pts3 = x1.a(1, vm)
+        let tok8 = x1.a(1, vm).a(0, vm).a(0, vm)
+        let sf = enter7(append_reports, ctxt, markup_cache, pts3, reports, tok8, trf, mut vm)
+        let args2 = keep(
+            Library.maps(
+                closure5(
+                    Syntax_Phases.parsetree_to_ast_asts_of_c,
+                    append_reports,
+                    ctxt,
+                    reports,
+                    markup_cache,
+                    trf,
+                    mut vm
+                ),
+                pts3,
+                mut vm
+            )?,
+            sf + 7,
+            mut vm
+        )
+        let t10 = keep(con1(Ast.Constant, S_constrain, mut vm), sf + 8, mut vm)
+        let t11 = ap_1(Syntax_Phases.parsetree_to_ast_syntax_ast_of_position_(S_idtdummy, mut vm), tok8, mut vm)?
+        let t12 = cons(t11, args2, mut vm)
+        let t13 = cons(t10, t12, mut vm)
+        leave(cons(con1(Ast.Appl, t13, mut vm), nil, mut vm), sf, mut vm)
+    } else if x1.tag(vm) == Parser.Node {
+        let a3 = x1.a(0, vm).a(0, vm)
+        let pts4 = x1.a(1, vm)
+        let sf = enter7(a3, append_reports, ctxt, markup_cache, pts4, reports, trf, mut vm)
+        let ps = keep(
+            List.map(Term_Position.syntax_f, Library.maps(Syntax_Phases.parsetree_literals_f, pts4, mut vm)?, mut vm)?,
+            sf + 7,
+            mut vm
+        )
+        let args3 = keep(
+            Library.maps(
+                closure5(
+                    Syntax_Phases.parsetree_to_ast_asts_of_c,
+                    append_reports,
+                    ctxt,
+                    reports,
+                    markup_cache,
+                    trf,
+                    mut vm
+                ),
+                pts4,
+                mut vm
+            )?,
+            sf + 8,
+            mut vm
+        )
+        List.app(closure3(Syntax_Phases.parsetree_to_ast_fn_c, reports, markup_cache, a3, mut vm), ps, mut vm)?
+        let t14 = ap_1(trf, a3, mut vm)?
+        let t15 = if t14.ptr() {
+            let f = t14.a(0, vm)
+            ap_1_1(f, ctxt, args3, mut vm)?
+        } else {
+            Ast.mk_appl(Syntax_Phases.parsetree_to_ast_head(ps, a3, mut vm)?, args3, mut vm)
+        }
+        leave(cons(t15, nil, mut vm), sf, mut vm)
+    } else {
+        let tok9 = x1.a(0, vm)
+        Syntax_Phases.parsetree_to_ast_asts_of_token(tok9, mut vm)
+    }
+}
+
+pub const Syntax_Phases.parsetree_to_ast_ast_of_c: u32 = 0x80101de1
+pub fn Syntax_Phases.parsetree_to_ast_ast_of(append_reports: V, ctxt: V, reports: V, markup_cache: V, trf: V, pt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll6(append_reports, ctxt, reports, markup_cache, trf, pt, mut vm)
+    let t = Syntax_Phases.parsetree_to_ast_asts_of(append_reports, ctxt, reports, markup_cache, trf, pt, mut vm)?
+    if t.ptr() && (t.a(1, vm) == nil) {
+        let ast = t.a(0, vm)
+        ast
+    } else {
+        let t2 = tup2(S_parsetree_to_ast_malformed_parse, t, mut vm)
+        fail raise_(exn_value(vm.g(Ast.AST), S_AST, t2, mut vm), L_syntax_phases_238, mut vm)
+    }
+}
+
+pub const Syntax_Phases.parsetree_to_ast_pair__c: u32 = 0x80101de5
+pub fn Syntax_Phases.parsetree_to_ast_pair_(pos: V, t: V, mut vm: VM) -> V {
+    tup2(pos, t, mut vm)
+}
+
+pub fn Syntax_Phases.parsetree_to_ast_head(ps: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if if !List.null(ps, mut vm) {
+        let sf = enter2(a, ps, mut vm)
+        leave(ap_1(vm.g(Lexicon.is_fixed), a, mut vm)?.b() || ap_1(vm.g(Lexicon.is_const), a, mut vm)?.b(), sf, mut vm)
+    } else {
+        false
+    } {
+        let sf = enter2(a, ps, mut vm)
+        let t = keep(con1(Ast.Constant, a, mut vm), sf + 2, mut vm)
+        let t2 = Syntax_Phases.parsetree_to_ast_ast_of_pos(ps, mut vm)?
+        vm.sp = sf
+        Ast.constrain(t, t2, mut vm)
+    } else {
+        con1(Ast.Constant, a, mut vm)
+    }
+}
+
+pub const Syntax_Phases.parsetree_to_ast_fn_c: u32 = 0x80101de3
+pub fn Syntax_Phases.parsetree_to_ast_fn(reports: V, markup_cache: V, a: V, pos: V, mut vm: VM) needs { Os } fails { Ex } {
+    Syntax_Phases.parsetree_to_ast_report(reports, pos, markup_cache, a, mut vm)?
+}
+
+pub const Syntax_Phases.parsetree_to_ast_c2: u32 = 0x80101de0
+/// Proof.context -> (string -> (Proof.context -> Ast.ast list -> Ast.ast) option) -> Parser.tree -> ((Position.T * (string * (string * string) list)) * string) list * Ast.ast Exn.result
+pub fn Syntax_Phases.parsetree_to_ast(ctxt: V, trf: V, parsetree2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let reports = ref_(nil, mut vm)
+    let append_reports = closure1(Position.append_reports_c1, reports, mut vm)
+    let markup_cache = Table.apply_unsynchronized_cache<Symtab>(
+        closure1(Syntax_Phases.markup_entity_c1, ctxt, mut vm),
+        mut vm
+    )
+    let sf = enter6(append_reports, ctxt, markup_cache, parsetree2, reports, trf, mut vm)
+    let ast = Exn.result(
+        closure5(Syntax_Phases.parsetree_to_ast_ast_of_c, append_reports, ctxt, reports, markup_cache, trf, mut vm),
+        parsetree2,
+        mut vm
+    )?
+    // ast_to_term
+    // decode_term -- transform parse tree into raw term
+    // * parse *
+    // results
+    // parse raw asts
+    // parse logical entities
+    let t = get(reports, vm)
+    leave(tup2(t, ast, mut vm), sf, mut vm)
+}
+
+pub fn Syntax_Phases.ast_to_term_trans(trf: V, ctxt: V, a: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(a, args2, ctxt, trf, mut vm)
+    let t = ap_1(trf, a, mut vm)?
+    if t == NONE {
+        let t2 = vm.g(Term.list_comb)
+        let t3 = con2(Term.Const, a, vm.g(Term.dummyT), mut vm)
+        vm.sp = sf
+        ap_2(t2, t3, args2, mut vm)?
+    } else {
+        let f = t.a(0, vm)
+        vm.sp = sf
+        ap_1_1(f, ctxt, args2, mut vm)?
+    }
+}
+
+pub const Syntax_Phases.ast_to_term_term_of_c: u32 = 0x80101db4
+pub fn Syntax_Phases.ast_to_term_term_of(trf: V, ctxt: V, ast: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if ast.tag(vm) == Ast.Constant {
+        let a = ast.a(0, vm)
+        Syntax_Phases.ast_to_term_trans(trf, ctxt, a, nil, mut vm)?
+    } else if ast.tag(vm) == Ast.Variable {
+        let x = ast.a(0, vm)
+        Lexicon.read_var(x, mut vm)?
+    } else if (ast.tag(vm) == Ast.Appl)
+        && ast.a(0, vm).ptr()
+        && (ast.a(0, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && ast.a(0, vm).a(1, vm).ptr() {
+        let a2 = ast.a(0, vm).a(0, vm).a(0, vm)
+        let asts = ast.a(0, vm).a(1, vm)
+        let sf = enter4(a2, asts, ctxt, trf, mut vm)
+        let t = List.map(closure2(Syntax_Phases.ast_to_term_term_of_c, trf, ctxt, mut vm), asts, mut vm)?
+        vm.sp = sf
+        Syntax_Phases.ast_to_term_trans(trf, ctxt, a2, t, mut vm)?
+    } else if (ast.tag(vm) == Ast.Appl) && ast.a(0, vm).ptr() && ast.a(0, vm).a(1, vm).ptr() {
+        let ast2 = ast.a(0, vm).a(0, vm)
+        let asts2 = ast.a(0, vm).a(1, vm)
+        let sf = enter4(ast2, asts2, ctxt, trf, mut vm)
+        let t2 = vm.g(Term.list_comb)
+        let t3 = keep(Syntax_Phases.ast_to_term_term_of(trf, ctxt, ast2, mut vm)?, sf + 4, mut vm)
+        let t4 = List.map(closure2(Syntax_Phases.ast_to_term_term_of_c, trf, ctxt, mut vm), asts2, mut vm)?
+        vm.sp = sf
+        ap_2(t2, t3, t4, mut vm)?
+    } else {
+        let t5 = tup2(S_ast_to_term_malformed_ast, cons(ast, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Ast.AST), S_AST, t5, mut vm), L_syntax_phases_259, mut vm)
+    }
+}
+
+/// 'a -> (string -> ('a -> Term.term list -> Term.term) option) -> Ast.ast -> Term.term
+pub fn Syntax_Phases.ast_to_term(ctxt: V, trf: V, mut vm: VM) -> V {
+    closure2(Syntax_Phases.ast_to_term_term_of_c, trf, ctxt, mut vm)
+}
+
+/// Proof.context -> xstring * Position.T list -> string * (Position.T * (string * (string * string) list)) list
+pub fn Syntax_Phases.decode_const(ctxt: V, c: V, ps: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Proof_Context.check_const(vtrue, vfalse, ctxt, c, ps, mut vm)?
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    tup2(Term.dest_Const_name(t2, mut vm)?, t3, mut vm)
+}
+
+pub const Syntax_Phases.decode_term_decode_c: u32 = 0x80101dc3
+pub fn Syntax_Phases.decode_term_decode(ctxt: V, markup_const_cache: V, markup_free_cache: V, result: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if result.a(1, vm).tag(vm) == Exn.Exn {
+        result
+    } else {
+        let reports0 = result.a(0, vm)
+        let tm = result.a(1, vm).a(0, vm)
+        let reports = ref_(reports0, mut vm)
+        let append_reports = closure1(Position.append_reports_c1, reports, mut vm)
+        let sf = enter6(append_reports, ctxt, markup_const_cache, markup_free_cache, reports, tm, mut vm)
+        let tm_ = Exn.result(
+            closure6(
+                Syntax_Phases.decode_term_fn_c,
+                reports,
+                ctxt,
+                markup_const_cache,
+                markup_free_cache,
+                append_reports,
+                tm,
+                mut vm
+            ),
+            unit,
+            mut vm
+        )?
+        let t = get(reports, vm)
+        leave(tup2(t, tm_, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Syntax_Phases.decode_term_report(reports: V, ps: V, markup: V, x: V, mut vm: VM) needs { Os } fails { Ex } {
+    Term_Position.store_reports(reports, ps, markup, x, mut vm)?
+}
+
+pub fn Syntax_Phases.decode_term_decode_2(reports: V, ctxt: V, markup_const_cache: V, markup_free_cache: V, append_reports: V, ps: V, qs: V, bs: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.dollar)
+        && (t.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm).a(0, vm), S_constrain, vm) {
+        let t2 = t.a(0, vm).a(1, vm)
+        let typ = t.a(1, vm)
+        let sf = enter10(
+            append_reports,
+            bs,
+            ctxt,
+            markup_const_cache,
+            markup_free_cache,
+            ps,
+            qs,
+            reports,
+            t2,
+            typ,
+            mut vm
+        )
+        let t3 = Term_Position.decode_position(typ, mut vm)?
+        if t3.ptr() {
+            let ps_ = t3.a(0, vm).a(0, vm)
+            let T = keep(t3.a(0, vm).a(1, vm), sf + 10, mut vm)
+            let t4 = Syntax_Phases.decode_term_decode_2(
+                reports,
+                ctxt,
+                markup_const_cache,
+                markup_free_cache,
+                append_reports,
+                List.at(ps_, ps, mut vm),
+                qs,
+                bs,
+                t2,
+                mut vm
+            )?
+            vm.sp = sf
+            Type.constraint(T, t4, mut vm)
+        } else {
+            let t5 = keep(Syntax_Phases.decode_typ(typ, mut vm)?, sf + 10, mut vm)
+            let t6 = Syntax_Phases.decode_term_decode_2(
+                reports,
+                ctxt,
+                markup_const_cache,
+                markup_free_cache,
+                append_reports,
+                ps,
+                qs,
+                bs,
+                t2,
+                mut vm
+            )?
+            vm.sp = sf
+            Type.constraint(t5, t6, mut vm)
+        }
+    } else if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.dollar)
+        && (t.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm).a(0, vm), S_constrainAbs, vm) {
+        let t7 = t.a(0, vm).a(1, vm)
+        let typ2 = t.a(1, vm)
+        let sf = enter10(
+            append_reports,
+            bs,
+            ctxt,
+            markup_const_cache,
+            markup_free_cache,
+            ps,
+            qs,
+            reports,
+            t7,
+            typ2,
+            mut vm
+        )
+        let t8 = Term_Position.decode_position(typ2, mut vm)?
+        if t8.ptr() {
+            let qs_ = t8.a(0, vm).a(0, vm)
+            let T2 = t8.a(0, vm).a(1, vm)
+            let t9 = keep(Term.minus_minus_gt(T2, vm.g(Term.dummyT), mut vm), sf + 10, mut vm)
+            let t10 = Syntax_Phases.decode_term_decode_2(
+                reports,
+                ctxt,
+                markup_const_cache,
+                markup_free_cache,
+                append_reports,
+                ps,
+                List.at(qs_, qs, mut vm),
+                bs,
+                t7,
+                mut vm
+            )?
+            vm.sp = sf
+            Type.constraint(t9, t10, mut vm)
+        } else {
+            let t11 = keep(
+                Term.minus_minus_gt(Syntax_Phases.decode_typ(typ2, mut vm)?, vm.g(Term.dummyT), mut vm),
+                sf + 10,
+                mut vm
+            )
+            let t12 = Syntax_Phases.decode_term_decode_2(
+                reports,
+                ctxt,
+                markup_const_cache,
+                markup_free_cache,
+                append_reports,
+                ps,
+                qs,
+                bs,
+                t7,
+                mut vm
+            )?
+            vm.sp = sf
+            Type.constraint(t11, t12, mut vm)
+        }
+    } else if t.tag(vm) == Term.Abs {
+        let x = t.a(0, vm)
+        let T3 = t.a(1, vm)
+        let t13 = t.a(2, vm)
+        let sf = enter10(
+            T3,
+            append_reports,
+            bs,
+            ctxt,
+            markup_const_cache,
+            markup_free_cache,
+            qs,
+            reports,
+            t13,
+            x,
+            mut vm
+        )
+        let id = keep(ap_0(vm.g(Library.serial), mut vm)?, sf + 10, mut vm)
+        Syntax_Phases.decode_term_report(
+            reports,
+            qs,
+            closure2(Syntax_Phases.markup_bound_c2, vtrue, qs, mut vm),
+            tup2(x, id, mut vm),
+            mut vm
+        )?
+        let t14 = tup2(qs, tup2(x, id, mut vm), mut vm)
+        let t15 = Syntax_Phases.decode_term_decode_2(
+            reports,
+            ctxt,
+            markup_const_cache,
+            markup_free_cache,
+            append_reports,
+            nil,
+            nil,
+            cons(t14, bs, mut vm),
+            t13,
+            mut vm
+        )?
+        leave(con3(Term.Abs, x, T3, t15, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.dollar {
+        let t16 = t.a(0, vm)
+        let u = t.a(1, vm)
+        let sf = enter8(append_reports, bs, ctxt, markup_const_cache, markup_free_cache, reports, t16, u, mut vm)
+        let t17 = keep(
+            Syntax_Phases.decode_term_decode_2(
+                reports,
+                ctxt,
+                markup_const_cache,
+                markup_free_cache,
+                append_reports,
+                nil,
+                nil,
+                bs,
+                t16,
+                mut vm
+            )?,
+            sf + 8,
+            mut vm
+        )
+        let t18 = Syntax_Phases.decode_term_decode_2(
+            reports,
+            ctxt,
+            markup_const_cache,
+            markup_free_cache,
+            append_reports,
+            nil,
+            nil,
+            bs,
+            u,
+            mut vm
+        )?
+        leave(con2(Term.dollar, t17, t18, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.Const {
+        let a = t.a(0, vm)
+        let T4 = t.a(1, vm)
+        let sf = enter6(T4, a, ctxt, markup_const_cache, ps, reports, mut vm)
+        let t19 = Basics.try_(vm.g(Lexicon.unmark_fixed), a, mut vm)?
+        if t19.ptr() {
+            let x2 = t19.a(0, vm)
+            leave(con2(Term.Free, x2, T4, mut vm), sf, mut vm)
+        } else {
+            let t20 = Basics.try_(vm.g(Lexicon.unmark_const), a, mut vm)?
+            if t20.ptr() {
+                let c = t20.a(0, vm)
+                leave(con2(Term.Const, c, T4, mut vm), sf, mut vm)
+            } else {
+                let r = Syntax_Phases.decode_const(ctxt, a, nil, mut vm)?
+                let c2 = keep(r.a(0, vm), sf + 6, mut vm)
+                Syntax_Phases.decode_term_report(reports, ps, markup_const_cache, c2, mut vm)?
+                leave(con2(Term.Const, c2, T4, mut vm), sf, mut vm)
+            }
+        }
+    } else if t.tag(vm) == Term.Free {
+        let a2 = t.a(0, vm)
+        let T5 = t.a(1, vm)
+        let sf = enter7(T5, a2, append_reports, ctxt, markup_free_cache, ps, reports, mut vm)
+        let h1 = vm.sp
+        try {
+            Name.reject_internal(a2, List.map(Syntax_Phases.decode_term_sel_f, ps, mut vm)?, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = keep(exn2.a(2, vm), sf + 7, mut vm)
+                let _ = Exn.error(
+                    hat(
+                        msg,
+                        Proof_Context.consts_completion_message(
+                            ctxt,
+                            a2,
+                            List.map(Syntax_Phases.decode_term_sel_2_f, ps, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?
+            } else {
+                fail reraise(exn2)
+            }
+        } }
+        let t21 = Proof_Context.lookup_free(ctxt, a2, mut vm)?
+        if t21.ptr() {
+            let x3 = keep(t21.a(0, vm), sf + 7, mut vm)
+            Syntax_Phases.decode_term_report(reports, ps, markup_free_cache, x3, mut vm)?
+            leave(con2(Term.Free, x3, T5, mut vm), sf, mut vm)
+        } else {
+            let t22 = Syntax_Phases.decode_const(
+                ctxt,
+                a2,
+                List.map(Syntax_Phases.decode_term_sel_3_f, ps, mut vm)?,
+                mut vm
+            )?
+            let c3 = keep(t22.a(0, vm), sf + 7, mut vm)
+            let rs = t22.a(1, vm)
+            let _ = ap_1(append_reports, rs, mut vm)?
+            leave(con2(Term.Const, c3, T5, mut vm), sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Var {
+        let xi = t.a(0, vm)
+        let T6 = t.a(1, vm)
+        let sf = enter4(T6, ps, reports, xi, mut vm)
+        Syntax_Phases.decode_term_report(reports, ps, Syntax_Phases.markup_var_f, xi, mut vm)?
+        leave(con2(Term.Var, xi, T6, mut vm), sf, mut vm)
+    } else {
+        let i = t.a(0, vm)
+        let sf = enter5(bs, i, ps, reports, t, mut vm)
+        let t23 = Basics.try_(closure1(Syntax_Phases.decode_term_nth_c, bs, mut vm), i, mut vm)?
+        if t23.ptr() {
+            let qs2 = t23.a(0, vm).a(0, vm)
+            let x4 = t23.a(0, vm).a(1, vm).a(0, vm)
+            let id2 = t23.a(0, vm).a(1, vm).a(1, vm)
+            Syntax_Phases.decode_term_report(
+                reports,
+                ps,
+                closure2(Syntax_Phases.markup_bound_c2, vfalse, qs2, mut vm),
+                tup2(x4, id2, mut vm),
+                mut vm
+            )?
+            leave(t, sf, mut vm)
+        } else {
+            leave(t, sf, mut vm)
+        }
+    }
+}
+
+pub const Syntax_Phases.decode_term_sel_c: u32 = 0x80101dc5
+pub const Syntax_Phases.decode_term_sel_f: V = V { r: 13658 }
+pub fn Syntax_Phases.decode_term_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Phases.decode_term_sel_2_c: u32 = 0x80101dc6
+pub const Syntax_Phases.decode_term_sel_2_f: V = V { r: 13660 }
+pub fn Syntax_Phases.decode_term_sel_2(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Phases.decode_term_sel_3_c: u32 = 0x80101dc7
+pub const Syntax_Phases.decode_term_sel_3_f: V = V { r: 13662 }
+pub fn Syntax_Phases.decode_term_sel_3(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Phases.decode_term_nth_c: u32 = 0x80101dc4
+pub fn Syntax_Phases.decode_term_nth(bs: V, t: V, mut vm: VM) -> V fails { Ex } {
+    List.nth(bs, t, mut vm)?
+}
+
+pub const Syntax_Phases.decode_term_fn_c: u32 = 0x80000190
+pub fn Syntax_Phases.decode_term_fn(reports: V, ctxt: V, markup_const_cache: V, markup_free_cache: V, append_reports: V, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.decode_term_decode_2(
+        reports,
+        ctxt,
+        markup_const_cache,
+        markup_free_cache,
+        append_reports,
+        nil,
+        nil,
+        nil,
+        tm,
+        mut vm
+    )?
+}
+
+/// Proof.context -> ((Position.T * (string * (string * string) list)) * string) list * Basic_Term.term Exn.result -> ((Position.T * (string * (string * string) list)) * string) list * Basic_Term.term Exn.result
+pub fn Syntax_Phases.decode_term(ctxt: V, mut vm: VM) -> V {
+    let markup_free_cache = Table.apply_unsynchronized_cache<Symtab>(
+        closure1(Syntax_Phases.markup_free_c1, ctxt, mut vm),
+        mut vm
+    )
+    let markup_const_cache = Table.apply_unsynchronized_cache<Symtab>(
+        closure1(Syntax_Phases.markup_const_c1, ctxt, mut vm),
+        mut vm
+    )
+    closure3(Syntax_Phases.decode_term_decode_c, ctxt, markup_const_cache, markup_free_cache, mut vm)
+}
+
+pub const Syntax_Phases.proper_results_fn_c: u32 = 0x802005e8
+pub const Syntax_Phases.proper_results_fn_f: V = V { r: 13686 }
+pub fn Syntax_Phases.proper_results_fn(y: V, x2: V, mut vm: VM) -> V {
+    if x2.tag(vm) == Exn.Res {
+        let x = x2.a(0, vm)
+        let t = tup2(y, x, mut vm)
+        some(t, mut vm)
+    } else {
+        NONE
+    }
+}
+
+/// ('a * 'b Exn.result) list -> ('a * 'b) list
+pub fn Syntax_Phases.proper_results(results: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    List.mapPartial(Syntax_Phases.proper_results_fn_f, results, mut vm)?
+}
+
+pub const Syntax_Phases.failed_results_fn_c: u32 = 0x802005de
+pub const Syntax_Phases.failed_results_fn_f: V = V { r: 13664 }
+pub fn Syntax_Phases.failed_results_fn(y: V, x2: V, mut vm: VM) -> V {
+    if x2.tag(vm) == Exn.Exn {
+        let e = x2.a(0, vm)
+        let t = tup2(y, e, mut vm)
+        some(t, mut vm)
+    } else {
+        NONE
+    }
+}
+
+/// ('a * 'b Exn.result) list -> ('a * exn) list
+pub fn Syntax_Phases.failed_results(results: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    List.mapPartial(Syntax_Phases.failed_results_fn_f, results, mut vm)?
+}
+
+pub const Syntax_Phases.report_result_c2: u32 = 0x80a00314
+pub const Syntax_Phases.report_result_c3: u32 = 0x80101de8
+/// Proof.context -> Position.T -> string list -> (((Position.T * (string * (string * string) list)) * string) list * 'a Exn.result) list -> 'a
+pub fn Syntax_Phases.report_result(ctxt: V, pos: V, ambig_msgs: V, results: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ambig_msgs, ctxt, pos, results, mut vm)
+    let t = keep(Syntax_Phases.proper_results(results, mut vm)?, sf + 4, mut vm)
+    let t2 = Syntax_Phases.failed_results(results, mut vm)?
+    if (t == nil) && t2.ptr() {
+        let reports = t2.a(0, vm).a(0, vm)
+        let exn_ = keep(t2.a(0, vm).a(1, vm), sf + 5, mut vm)
+        Context_Position.reports_text(ctxt, reports, mut vm)?
+        vm.sp = sf
+        PolyML.Exception.reraise_(exn_, mut vm)?
+    } else if t.ptr() && (t.a(1, vm) == nil) {
+        let reports2 = t.a(0, vm).a(0, vm)
+        let x = keep(t.a(0, vm).a(1, vm), sf + 5, mut vm)
+        Context_Position.reports_text(ctxt, reports2, mut vm)?
+        leave(x, sf, mut vm)
+    } else if List.null(ambig_msgs, mut vm) {
+        let t3 = hat(S_Parse_error_ambiguous_syntax, Position.here(pos, mut vm)?, mut vm)?
+        vm.sp = sf
+        Exn.error(t3, mut vm)?
+    } else {
+        let t4 = String_.concatWith(S_0A, ambig_msgs, mut vm)?
+        vm.sp = sf
+        Exn.error(t4, mut vm)?
+    }
+}
+
+pub const Syntax_Phases.parse_asts_o_c: u32 = 0x80101dd3
+pub const Syntax_Phases.parse_asts_o_f: V = V { r: 13672 }
+pub fn Syntax_Phases.parse_asts_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Parser.pretty_tree(t, mut vm)?
+    Pretty.string_of(Pretty.markup(vm.g(Markup.item), t2, mut vm)?, mut vm)?
+}
+
+/// Proof.context -> {raw: bool} -> string -> (symbol * Position.T) list * Position.T -> string list * (((Position.T * (string * (string * string) list)) * string) list * Ast.ast Exn.result) list
+pub fn Syntax_Phases.parse_asts(ctxt: V, raw: V, root: V, syms: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt, pos, raw, root, syms, mut vm)
+    let syn = keep(Proof_Context.syntax_of(ctxt, mut vm)?, sf + 5, mut vm)
+    let ast_tr = keep(Syntax.parse_ast_translation(syn, mut vm), sf + 6, mut vm)
+    let toks = keep(ap_1_1(Syntax.tokenize(syn, mut vm)?, raw, syms, mut vm)?, sf + 7, mut vm)
+    let t = Library.maps(Lexicon.reports_of_token_f, toks, mut vm)?
+    Context_Position.reports_generic(con1(Context.Proof, ctxt, mut vm), t, mut vm)?
+    let h1 = vm.sp
+    let pts = keep(
+        try {
+            ap_1(
+                keep(ap_1(Syntax.parse(syn, mut vm)?, root, mut vm)?, sf + 8, mut vm),
+                List.filter(Lexicon.is_proper_f, toks, mut vm)?,
+                mut vm
+            )?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = keep(exn2.a(2, vm), sf + 8, mut vm)
+                Exn.error(
+                    hat(
+                        msg,
+                        Markup.markup_report(
+                            String_.concat(
+                                List.map(closure1(Lexicon.reported_token_range_c1, ctxt, mut vm), toks, mut vm)?,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 8,
+        mut vm
+    )
+    let len = keep(length(pts, mut vm), sf + 9, mut vm)
+    let limit = keep(
+        Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Syntax.ambiguity_limit), mut vm)?,
+        sf + 10,
+        mut vm
+    )
+    let ambig_msgs = keep(
+        if Int.le(len, num(1), vm) {
+            nil
+        } else {
+            let t2 = keep(
+                hat(
+                    hat(
+                        keep(
+                            hat(
+                                hat(
+                                    S_Ambiguous_input,
+                                    Position.here(Position.no_range_position(pos, mut vm), mut vm)?,
+                                    mut vm
+                                )?,
+                                S_produces,
+                                mut vm
+                            )?,
+                            sf + 11,
+                            mut vm
+                        ),
+                        Library.string_of_int(len, mut vm)?,
+                        mut vm
+                    )?,
+                    S_parse_trees,
+                    mut vm
+                )?,
+                sf + 11,
+                mut vm
+            )
+            let t3 = if Int.le(len, limit, vm) {
+                S_empty
+            } else {
+                hat(hat(S_2028, Library.string_of_int(limit, mut vm)?, mut vm)?, S_displayed, mut vm)?
+            }
+            let t4 = keep(hat(hat(t2, t3, mut vm)?, S_3A, mut vm)?, sf + 11, mut vm)
+            let t5 = List.map(Syntax_Phases.parse_asts_o_f, Library.take(limit, pts, mut vm), mut vm)?
+            let t6 = cons(t4, t5, mut vm)
+            cons(String_.concatWith(S_0A, t6, mut vm)?, nil, mut vm)
+        },
+        sf + 11,
+        mut vm
+    )
+    leave(
+        tup2(
+            ambig_msgs,
+            List.map(closure2(Syntax_Phases.parsetree_to_ast_c2, ctxt, ast_tr, mut vm), pts, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Syntax_Phases.parse_tree_hash_gt_c: u32 = 0x80101ddb
+pub fn Syntax_Phases.parse_tree_hash_gt(normalize: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(normalize, t, t2, mut vm)
+    let t3 = ap_1(normalize, t2, mut vm)?
+    vm.sp = sf
+    ap_1(t, t3, mut vm)?
+}
+
+pub const Syntax_Phases.parse_tree_apsnd_c: u32 = 0x802005e5
+pub fn Syntax_Phases.parse_tree_apsnd(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(t2, ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+/// Proof.context -> string -> (symbol * Position.T) list * Position.T -> string list * (((Position.T * (string * (string * string) list)) * string) list * Term.term Exn.result) list
+pub fn Syntax_Phases.parse_tree(ctxt: V, root: V, input1: V, input2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, input1, input2, root, mut vm)
+    let syn = Proof_Context.syntax_of(ctxt, mut vm)?
+    let tr = keep(Syntax.parse_translation(syn, mut vm), sf + 4, mut vm)
+    let normalize = keep(
+        closure3(Ast.normalize_c3, ctxt, vfalse, Syntax.parse_rules(syn, mut vm), mut vm),
+        sf + 5,
+        mut vm
+    )
+    let t = Syntax_Phases.parse_asts(ctxt, vfalse, root, input1, input2, mut vm)?
+    let ambig_msgs = keep(t.a(0, vm), sf + 6, mut vm)
+    let asts = t.a(1, vm)
+    let t2 = closure1(Exn.result_c1, Syntax_Phases.ast_to_term(ctxt, tr, mut vm), mut vm)
+    let t3 = Exn.maps_res(closure2(Syntax_Phases.parse_tree_hash_gt_c, normalize, t2, mut vm), mut vm)
+    let results = List.map(closure1(Syntax_Phases.parse_tree_apsnd_c, t3, mut vm), asts, mut vm)?
+    leave(tup2(ambig_msgs, results, mut vm), sf, mut vm)
+}
+
+/// Proof.context -> Position.T -> string -> string -> 'a
+pub fn Syntax_Phases.parse_failed(ctxt: V, pos: V, msg: V, kind: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, kind, msg, pos, mut vm)
+    let t2 = keep(hat(S_Failed_to_parse, kind, mut vm)?, sf + 4, mut vm)
+    let t = Markup.bad(mut vm)?
+    let t3 = hat(
+        t2,
+        Markup.markup_report(
+            Context_Position.reported_text(ctxt, pos, t.a(0, vm), t.a(1, vm), S_empty, mut vm)?,
+            mut vm
+        )?,
+        mut vm
+    )?
+    vm.sp = sf
+    Exn.cat_error(msg, t3, mut vm)?
+}
+
+pub const Syntax_Phases.parse_sort_fn_c: u32 = 0x802005e2
+pub fn Syntax_Phases.parse_sort_fn(ctxt: V, syms: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, pos, syms, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = Syntax_Phases.parse_tree(ctxt, S_sort, syms, pos, mut vm)?
+            let t2 = closure2(Syntax_Phases.report_result_c2, ctxt, pos, mut vm)
+            let t3 = t.a(0, vm)
+            let t4 = t.a(1, vm)
+            let t5 = ap_1_1(t2, t3, t4, mut vm)?
+            let t6 = keep(Syntax_Phases.decode_sort(t5, mut vm)?, sf + 3, mut vm)
+            let t7 = Type.minimize_sort(Proof_Context.tsig_of(ctxt, mut vm)?, mut vm)
+            ap_1(t7, t6, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = exn2.a(2, vm)
+                Syntax_Phases.parse_failed(ctxt, pos, msg, S_sort, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Syntax_Phases.parse_sort_c: u32 = 0x80a00311
+pub const Syntax_Phases.parse_sort_f: V = V { r: 13674 }
+pub const Syntax_Phases.parse_sort_c1: u32 = 0x80101dd4
+/// Proof.context -> string -> class list
+pub fn Syntax_Phases.parse_sort(ctxt: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax.parse_input(
+        ctxt,
+        Term_XML.Decode.sort_f,
+        Markup.language_sort_f,
+        closure1(Syntax_Phases.parse_sort_fn_c, ctxt, mut vm),
+        str_,
+        mut vm
+    )?
+}
+
+pub const Syntax_Phases.parse_typ_fn_c: u32 = 0x802005e7
+pub fn Syntax_Phases.parse_typ_fn(ctxt: V, syms: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, pos, syms, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = Syntax_Phases.parse_tree(ctxt, S_type, syms, pos, mut vm)?
+            let t2 = closure2(Syntax_Phases.report_result_c2, ctxt, pos, mut vm)
+            let t3 = t.a(0, vm)
+            let t4 = t.a(1, vm)
+            let t5 = ap_1_1(t2, t3, t4, mut vm)?
+            Syntax_Phases.decode_typ(t5, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = exn2.a(2, vm)
+                Syntax_Phases.parse_failed(ctxt, pos, msg, S_type, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Syntax_Phases.parse_typ_c: u32 = 0x80a00313
+pub const Syntax_Phases.parse_typ_f: V = V { r: 13680 }
+pub const Syntax_Phases.parse_typ_c1: u32 = 0x80101dde
+/// Proof.context -> string -> Basic_Term.typ
+pub fn Syntax_Phases.parse_typ(ctxt: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax.parse_input(
+        ctxt,
+        Term_XML.Decode.typ_f,
+        Markup.language_type_f,
+        closure1(Syntax_Phases.parse_typ_fn_c, ctxt, mut vm),
+        str_,
+        mut vm
+    )?
+}
+
+pub const Syntax_Phases.parse_term_decode_c: u32 = 0x80101dd7
+pub fn Syntax_Phases.parse_term_decode(constrain: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(constrain, t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    vm.sp = sf
+    ap_1(constrain, t3, mut vm)?
+}
+
+pub const Syntax_Phases.parse_term_fn_c: u32 = 0x802005e4
+pub fn Syntax_Phases.parse_term_fn(ctxt: V, root: V, constrain: V, kind: V, syms: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(constrain, ctxt, kind, pos, root, syms, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = Syntax_Phases.parse_tree(ctxt, root, syms, pos, mut vm)?
+            let t2 = closure1(List.map_c1, Syntax_Phases.decode_term(ctxt, mut vm), mut vm)
+            let t3 = keep(t.a(0, vm), sf + 6, mut vm)
+            let t4 = t.a(1, vm)
+            let t5 = keep(ap_1(t2, t4, mut vm)?, sf + 7, mut vm)
+            let parsed_len = keep(length(Syntax_Phases.proper_results(t5, mut vm)?, mut vm), sf + 8, mut vm)
+            let ambiguity_warning = Config.get_generic(
+                con1(Context.Proof, ctxt, mut vm),
+                vm.g(Syntax.ambiguity_warning),
+                mut vm
+            )?.b()
+            let limit = keep(
+                Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Syntax.ambiguity_limit), mut vm)?,
+                sf + 9,
+                mut vm
+            )
+            // brute-force disambiguation via type-inference
+            let results_ = keep(
+                if Int.gt(parsed_len, num(1), vm) {
+                    let t6 = Exn.maps_res(closure2(Syntax_Phases.parse_term_check_c, ctxt, constrain, mut vm), mut vm)
+                    let t7 = closure1(Library.chop_groups_c1, num(10), mut vm)
+                    let t8 = keep(
+                        closure1(
+                            Syntax_Phases.parse_term_par_map_c1,
+                            closure1(List.map_c1, closure1(Syntax_Phases.parse_term_apsnd_c, t6, mut vm), mut vm),
+                            mut vm
+                        ),
+                        sf + 10,
+                        mut vm
+                    )
+                    let t9 = ap_1(t7, t5, mut vm)?
+                    let t10 = ap_1(t8, t9, mut vm)?
+                    List.concat(t10, mut vm)
+                } else {
+                    t5
+                },
+                sf + 10,
+                mut vm
+            )
+            let t11 = List.hd(results_, mut vm)?
+            let t12 = keep(t11.a(0, vm), sf + 11, mut vm)
+            let errs = keep(
+                List.map(Library.snd_f, Syntax_Phases.failed_results(results_, mut vm)?, mut vm)?,
+                sf + 12,
+                mut vm
+            )
+            let checked = keep(
+                List.map(Library.snd_f, Syntax_Phases.proper_results(results_, mut vm)?, mut vm)?,
+                sf + 13,
+                mut vm
+            )
+            let checked_len = keep(length(checked, mut vm), sf + 14, mut vm)
+            if checked_len == num(0) {
+                let t13 = List.at(List.map(Syntax_Phases.parse_term_exn_f, t3, mut vm)?, errs, mut vm)
+                let t14 = exn_value(vm.g(Exn.EXCEPTIONS), S_EXCEPTIONS, t13, mut vm)
+                Syntax_Phases.report_result(
+                    ctxt,
+                    pos,
+                    nil,
+                    cons(tup2(t12, con1(Exn.Exn, t14, mut vm), mut vm), nil, mut vm),
+                    mut vm
+                )?
+            } else if checked_len == num(1) {
+                if !List.null(t3, mut vm)
+                    && ambiguity_warning
+                    && ap_1(vm.g(Context_Position.is_visible), ctxt, mut vm)?.b() {
+                    let t15 = List.at(t3, cons(S_Fortunately_only_one_parse_tree_, nil, mut vm), mut vm)
+                    Private_Output.warning(String_.concatWith(S_0A, t15, mut vm)?, mut vm)?
+                } else {
+                    ()
+                }
+                Syntax_Phases.report_result(ctxt, pos, nil, results_, mut vm)?
+            } else {
+                let t16 = keep(
+                    hat(
+                        hat(S_Ambiguous_input_2, Library.string_of_int(checked_len, mut vm)?, mut vm)?,
+                        S_terms_are_type_correct,
+                        mut vm
+                    )?,
+                    sf + 15,
+                    mut vm
+                )
+                let t17 = if Int.le(checked_len, limit, vm) {
+                    S_empty
+                } else {
+                    hat(hat(S_2028, Library.string_of_int(limit, mut vm)?, mut vm)?, S_displayed, mut vm)?
+                }
+                let t18 = keep(hat(hat(t16, t17, mut vm)?, S_3A, mut vm)?, sf + 15, mut vm)
+                let t19 = Syntax.pretty_term(ctxt, mut vm)
+                let t20 = List.map(
+                    keep(closure1(Syntax_Phases.parse_term_o_c, t19, mut vm), sf + 16, mut vm),
+                    Library.take(limit, checked, mut vm),
+                    mut vm
+                )?
+                let t21 = List.at(t3, cons(t18, t20, mut vm), mut vm)
+                let t22 = String_.concatWith(S_0A, t21, mut vm)?
+                let t23 = exn_value(vm.g(Exn.ERROR), S_ERROR, t22, mut vm)
+                Syntax_Phases.report_result(
+                    ctxt,
+                    pos,
+                    nil,
+                    cons(tup2(t12, con1(Exn.Exn, t23, mut vm), mut vm), nil, mut vm),
+                    mut vm
+                )?
+            }
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = exn2.a(2, vm)
+                Syntax_Phases.parse_failed(ctxt, pos, msg, kind, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Syntax_Phases.parse_term_check_c: u32 = 0x80101dd6
+pub fn Syntax_Phases.parse_term_check(ctxt: V, constrain: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let sf = enter3(constrain, ctxt, t, mut vm)
+        let _ = ap_1(
+            keep(Syntax.check_term(ap_1(vm.g(Proof_Context.allow_dummies), ctxt, mut vm)?, mut vm), sf + 3, mut vm),
+            ap_1(constrain, t, mut vm)?,
+            mut vm
+        )?
+        leave(con1(Exn.Res, t, mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Exn.ERROR) { con1(Exn.Exn, exn2, mut vm) } else { fail reraise(exn2) }
+    } }
+}
+
+pub const Syntax_Phases.parse_term_par_map_c1: u32 = 0x80101dda
+pub fn Syntax_Phases.parse_term_par_map(xs: V, xs2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Par_List.map_(S_Syntax_Phases_parse_term, vfalse, xs, xs2, mut vm)?
+}
+
+pub const Syntax_Phases.parse_term_apsnd_c: u32 = 0x802005e3
+pub fn Syntax_Phases.parse_term_apsnd(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(t2, ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.parse_term_exn_c: u32 = 0x80101dd8
+pub const Syntax_Phases.parse_term_exn_f: V = V { r: 13676 }
+pub fn Syntax_Phases.parse_term_exn(t: V, mut vm: VM) -> V {
+    exn_value(vm.g(Exn.ERROR), S_ERROR, t, mut vm)
+}
+
+pub const Syntax_Phases.parse_term_o_c: u32 = 0x80101dd9
+pub fn Syntax_Phases.parse_term_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = cons(t3, nil, mut vm)
+    Pretty.string_of(Pretty.markup(vm.g(Markup.item), t4, mut vm)?, mut vm)?
+}
+
+pub const Syntax_Phases.parse_term_c1: u32 = 0x80101dd5
+/// bool -> Proof.context -> string -> Basic_Term.term
+pub fn Syntax_Phases.parse_term(is_prop: bool, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if is_prop {
+        tup4(Markup.language_prop_f, S_prop, S_prop, closure1(Type.constraint_c1, vm.g(Term.propT), mut vm), mut vm)
+    } else {
+        let sf = enter1(ctxt, mut vm)
+        leave(
+            tup4(
+                Markup.language_term_f,
+                S_term,
+                Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Syntax.root), mut vm)?,
+                Library.I_f,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+    let markup = t.a(0, vm)
+    let kind = t.a(1, vm)
+    let root = t.a(2, vm)
+    let constrain = t.a(3, vm)
+    let sf = enter5(constrain, ctxt, kind, markup, root, mut vm)
+    let t2 = closure1(Term_XML.Decode.term_c1, Proof_Context.consts_of(ctxt, mut vm)?, mut vm)
+    leave(
+        closure4(
+            Syntax.parse_input_c4,
+            ctxt,
+            closure2(Syntax_Phases.parse_term_decode_c, constrain, t2, mut vm),
+            markup,
+            closure4(Syntax_Phases.parse_term_fn_c, ctxt, root, constrain, kind, mut vm),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+// translation rules
+pub const Syntax_Phases.parse_trrule_fn_c: u32 = 0x802005e6
+pub fn Syntax_Phases.parse_trrule_fn(ctxt: V, raw_root: V, raw_pattern: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure3(Proof_Context.read_type_name_c2, vtrue, vfalse, ctxt, mut vm)
+    let sf = enter4(ctxt, raw_pattern, raw_root, t, mut vm)
+    let t2 = ap_1(t, raw_root, mut vm)?
+    let root = keep(Term.dest_Type_name(t2, mut vm)?, sf + 4, mut vm)
+    let syn = keep(Proof_Context.syntax_of(ctxt, mut vm)?, sf + 5, mut vm)
+    let reports = keep(ref_(nil, mut vm), sf + 6, mut vm)
+    let markup_cache = keep(
+        Table.apply_unsynchronized_cache<Symtab>(closure1(Syntax_Phases.markup_entity_c1, ctxt, mut vm), mut vm),
+        sf + 7,
+        mut vm
+    )
+    let source = Syntax.read_input(raw_pattern, mut vm)?
+    let pos = keep(Input.pos_of(source, mut vm), sf + 8, mut vm)
+    let syms = Input.source_explode(source, mut vm)?
+    let t3 = Syntax_Phases.parse_asts(ctxt, vtrue, root, syms, pos, mut vm)?
+    let t4 = closure2(Syntax_Phases.report_result_c2, ctxt, pos, mut vm)
+    let t5 = t3.a(0, vm)
+    let t6 = t3.a(1, vm)
+    let t7 = ap_1_1(t4, t5, t6, mut vm)?
+    let t8 = closure4(Syntax_Phases.parse_trrule_decode_c1, syn, reports, markup_cache, nil, mut vm)
+    let ast = keep(ap_1(t8, t7, mut vm)?, sf + 9, mut vm)
+    let t9 = get(reports, vm)
+    Context_Position.reports_text(ctxt, t9, mut vm)?
+    leave(ast, sf, mut vm)
+}
+
+pub fn Syntax_Phases.parse_trrule_report(reports: V, ps: V, markup: V, x: V, mut vm: VM) needs { Os } fails { Ex } {
+    Term_Position.store_reports(reports, ps, markup, x, mut vm)?
+}
+
+pub fn Syntax_Phases.parse_trrule_decode_const(reports: V, markup_cache: V, ps: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(c, markup_cache, ps, reports, mut vm)
+    Syntax_Phases.parse_trrule_report(reports, ps, markup_cache, c, mut vm)?
+    leave(con1(Ast.Constant, c, mut vm), sf, mut vm)
+}
+
+pub fn Syntax_Phases.parse_trrule_decode_var(reports: V, ps: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ps, reports, x, mut vm)
+    Syntax_Phases.parse_trrule_report(
+        reports,
+        ps,
+        closure1(Syntax_Phases.parse_trrule_fn_2_c, x, mut vm),
+        unit,
+        mut vm
+    )?
+    leave(con1(Ast.Variable, x, mut vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.parse_trrule_fn_2_c: u32 = 0x80000191
+pub fn Syntax_Phases.parse_trrule_fn_2(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    cons(Markup.name(x, vm.g(Markup.free).a(0, vm), vm.g(Markup.free).a(1, vm), mut vm)?, nil, mut vm)
+}
+
+pub fn Syntax_Phases.parse_trrule_decode_appl(syn: V, reports: V, markup_cache: V, ps: V, asts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = List.map(
+        closure4(Syntax_Phases.parse_trrule_decode_c1, syn, reports, markup_cache, ps, mut vm),
+        asts,
+        mut vm
+    )?
+    con1(Ast.Appl, t, mut vm)
+}
+
+pub const Syntax_Phases.parse_trrule_decode_c1: u32 = 0x80101ddd
+pub fn Syntax_Phases.parse_trrule_decode(syn: V, reports: V, markup_cache: V, ps: V, ast: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if ast.tag(vm) == Ast.Constant {
+        ast
+    } else if ast.tag(vm) == Ast.Variable {
+        let x = ast.a(0, vm)
+        let sf = enter5(markup_cache, ps, reports, syn, x, mut vm)
+        if Syntax.is_const(syn, x, mut vm)? || Long_Name.is_qualified(x, mut vm)? {
+            vm.sp = sf
+            Syntax_Phases.parse_trrule_decode_const(reports, markup_cache, ps, x, mut vm)?
+        } else {
+            vm.sp = sf
+            Syntax_Phases.parse_trrule_decode_var(reports, ps, x, mut vm)?
+        }
+    } else if (ast.tag(vm) == Ast.Appl)
+        && ast.a(0, vm).ptr()
+        && (ast.a(0, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && ast.a(0, vm).a(1, vm).ptr()
+        && ast.a(0, vm).a(1, vm).a(1, vm).ptr()
+        && (ast.a(0, vm).a(1, vm).a(1, vm).a(0, vm).tag(vm) == Ast.Variable) {
+        let asts = ast.a(0, vm)
+        let c = ast.a(0, vm).a(0, vm).a(0, vm)
+        let ast2 = ast.a(0, vm).a(1, vm).a(0, vm)
+        let x2 = ast.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(0, vm)
+        let args2 = ast.a(0, vm).a(1, vm).a(1, vm).a(1, vm)
+        let sf = enter9(args2, ast2, asts, c, markup_cache, ps, reports, syn, x2, mut vm)
+        if Library.member(Prim.eq_string_f, vm.g(Term_Position.markers), c, mut vm)? {
+            let t = Term_Position.decode(x2, mut vm)?
+            if t == nil {
+                vm.sp = sf
+                Syntax_Phases.parse_trrule_decode_appl(syn, reports, markup_cache, ps, asts, mut vm)?
+            } else {
+                let t2 = keep(
+                    Syntax_Phases.parse_trrule_decode(
+                        syn,
+                        reports,
+                        markup_cache,
+                        List.at(t, ps, mut vm),
+                        ast2,
+                        mut vm
+                    )?,
+                    sf + 9,
+                    mut vm
+                )
+                let t3 = List.map(
+                    closure4(Syntax_Phases.parse_trrule_decode_c1, syn, reports, markup_cache, ps, mut vm),
+                    args2,
+                    mut vm
+                )?
+                vm.sp = sf
+                Ast.mk_appl(t2, t3, mut vm)
+            }
+        } else {
+            vm.sp = sf
+            Syntax_Phases.parse_trrule_decode_appl(syn, reports, markup_cache, ps, asts, mut vm)?
+        }
+    } else {
+        let asts2 = ast.a(0, vm)
+        Syntax_Phases.parse_trrule_decode_appl(syn, reports, markup_cache, ps, asts2, mut vm)?
+    }
+}
+
+pub const Syntax_Phases.parse_trrule_c: u32 = 0x80a00312
+pub const Syntax_Phases.parse_trrule_f: V = V { r: 13678 }
+pub const Syntax_Phases.parse_trrule_c1: u32 = 0x80101ddc
+/// Proof.context -> (string * string) Syntax.trrule -> Ast.ast Syntax.trrule
+pub fn Syntax_Phases.parse_trrule(ctxt: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax.map_trrule(closure1(Syntax_Phases.parse_trrule_fn_c, ctxt, mut vm), x2, mut vm)?
+}
+
+// * encode parse trees *
+// term_of_sort
+pub fn Syntax_Phases.term_of_sort_class(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Lexicon.mark_class), t, mut vm)?
+    con2(Term.Const, t2, vm.g(Term.dummyT), mut vm)
+}
+
+pub fn Syntax_Phases.term_of_sort_classes(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.ptr() && (x1.a(1, vm) == nil) {
+        let c = x1.a(0, vm)
+        Syntax_Phases.term_of_sort_class(c, mut vm)?
+    } else if x1.ptr() {
+        let c2 = x1.a(0, vm)
+        let cs = x1.a(1, vm)
+        let t = con2(Term.Const, S_classes_2, vm.g(Term.dummyT), mut vm)
+        let sf = enter3(c2, cs, t, mut vm)
+        let t2 = Syntax_Phases.term_of_sort_class(c2, mut vm)?
+        let t3 = keep(con2(Term.dollar, t, t2, mut vm), sf + 3, mut vm)
+        let t4 = Syntax_Phases.term_of_sort_classes(cs, mut vm)?
+        leave(con2(Term.dollar, t3, t4, mut vm), sf, mut vm)
+    } else {
+        fail match_failure(L_syntax_phases_510, mut vm)
+    }
+}
+
+/// class list -> Basic_Term.term
+pub fn Syntax_Phases.term_of_sort(S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if equal(S, vm.g(Term.dummyS), vm) {
+        con2(Term.Const, S_dummy_sort, vm.g(Term.dummyT), mut vm)
+    } else if S == nil {
+        con2(Term.Const, S_topsort, vm.g(Term.dummyT), mut vm)
+    } else if S.ptr() && (S.a(1, vm) == nil) {
+        let c = S.a(0, vm)
+        Syntax_Phases.term_of_sort_class(c, mut vm)?
+    } else {
+        let t = con2(Term.Const, S_sort_2, vm.g(Term.dummyT), mut vm)
+        let sf = enter2(S, t, mut vm)
+        let t2 = Syntax_Phases.term_of_sort_classes(S, mut vm)?
+        leave(con2(Term.dollar, t, t2, mut vm), sf, mut vm)
+    }
+}
+
+// term_of_typ
+pub fn Syntax_Phases.term_of_typ_ofsort(show_sorts: bool, t: V, raw_S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if show_sorts {
+        let sf = enter2(raw_S, t, mut vm)
+        let r = Term_Position.decode_positionS(raw_S, mut vm)?
+        let S = r.a(1, vm)
+        if equal(S, vm.g(Term.dummyS), vm) {
+            leave(t, sf, mut vm)
+        } else {
+            let t2 = con2(Term.Const, S_ofsort, vm.g(Term.dummyT), mut vm)
+            let t3 = keep(con2(Term.dollar, t2, t, mut vm), sf + 2, mut vm)
+            let t4 = Syntax_Phases.term_of_sort(S, mut vm)?
+            leave(con2(Term.dollar, t3, t4, mut vm), sf, mut vm)
+        }
+    } else {
+        t
+    }
+}
+
+pub const Syntax_Phases.term_of_typ_term_of_c: u32 = 0x80101ded
+pub fn Syntax_Phases.term_of_typ_term_of(show_sorts: bool, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Type {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let sf = enter2(Ts, a, mut vm)
+        let t2 = vm.g(Term.list_comb)
+        let t = ap_1(vm.g(Lexicon.mark_type), a, mut vm)?
+        let t3 = keep(con2(Term.Const, t, vm.g(Term.dummyT), mut vm), sf + 2, mut vm)
+        let t4 = List.map(closure1(Syntax_Phases.term_of_typ_term_of_c, vbool(show_sorts), mut vm), Ts, mut vm)?
+        vm.sp = sf
+        ap_2(t2, t3, t4, mut vm)?
+    } else if x1.tag(vm) == Term.TFree {
+        let x = x1.a(0, vm)
+        let S = x1.a(1, vm)
+        if String_.isPrefix(vm.g(Term_Position.encode_prefix), x, mut vm) {
+            con2(Term.Free, x, vm.g(Term.dummyT), mut vm)
+        } else {
+            let t5 = con2(Term.Const, S_tfree_2, vm.g(Term.dummyT), mut vm)
+            let t6 = con2(Term.Free, x, vm.g(Term.dummyT), mut vm)
+            Syntax_Phases.term_of_typ_ofsort(show_sorts, con2(Term.dollar, t5, t6, mut vm), S, mut vm)?
+        }
+    } else {
+        let xi = x1.a(0, vm)
+        let S2 = x1.a(1, vm)
+        let t7 = con2(Term.Const, S_tvar_2, vm.g(Term.dummyT), mut vm)
+        let t8 = con2(Term.Var, xi, vm.g(Term.dummyT), mut vm)
+        Syntax_Phases.term_of_typ_ofsort(show_sorts, con2(Term.dollar, t7, t8, mut vm), S2, mut vm)?
+    }
+}
+
+/// Proof.context -> Basic_Term.typ -> Term.term
+pub fn Syntax_Phases.term_of_typ(ctxt: V, ty: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, ty, mut vm)
+    let show_sorts = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_sorts), mut vm)?.b()
+        || Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_markup), mut vm)?.b()
+    vm.sp = sf
+    Syntax_Phases.term_of_typ_term_of(show_sorts, ty, mut vm)?
+}
+
+// simple_ast_of
+pub const Syntax_Phases.simple_ast_of_ast_of_c: u32 = 0x80101deb
+pub fn Syntax_Phases.simple_ast_of_ast_of(tune_var: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Term.Const {
+        let c = t.a(0, vm)
+        con1(Ast.Constant, c, mut vm)
+    } else if t.tag(vm) == Term.Free {
+        let x = t.a(0, vm)
+        con1(Ast.Variable, x, mut vm)
+    } else if t.tag(vm) == Term.Var {
+        let xi = t.a(0, vm)
+        let sf = enter2(tune_var, xi, mut vm)
+        let t2 = ap_1(tune_var, Term.string_of_vname(xi.a(0, vm), xi.a(1, vm), mut vm)?, mut vm)?
+        leave(con1(Ast.Variable, t2, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.dollar {
+        let sf = enter2(t, tune_var, mut vm)
+        let t3 = Term.strip_comb(t, mut vm)
+        let f = t3.a(0, vm)
+        let args2 = keep(t3.a(1, vm), sf + 2, mut vm)
+        let t4 = keep(Syntax_Phases.simple_ast_of_ast_of(tune_var, f, mut vm)?, sf + 3, mut vm)
+        let t5 = List.map(closure1(Syntax_Phases.simple_ast_of_ast_of_c, tune_var, mut vm), args2, mut vm)?
+        vm.sp = sf
+        Ast.mk_appl(t4, t5, mut vm)
+    } else if t.tag(vm) == Term.Bound {
+        let i = t.a(0, vm)
+        let sf = enter1(i, mut vm)
+        let t7 = keep(con1(Ast.Constant, S_loose, mut vm), sf + 1, mut vm)
+        let t6 = hat(S_B_3, Library.string_of_int(i, mut vm)?, mut vm)?
+        let t8 = list([t7, con1(Ast.Variable, t6, mut vm)], mut vm)
+        leave(con1(Ast.Appl, t8, mut vm), sf, mut vm)
+    } else {
+        fail exn(num(2), S_Fail, S_simple_ast_of_Abs, L_syntax_phases_555, mut vm)
+    }
+}
+
+/// Proof.context -> Basic_Term.term -> Ast.ast
+pub fn Syntax_Phases.simple_ast_of(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tune_var = if Config.get_generic(
+        con1(Context.Proof, ctxt, mut vm),
+        vm.g(Printer.show_question_marks),
+        mut vm
+    )?.b() {
+        Library.I_f
+    } else {
+        closure1(Library.unprefix_c1, S_3F, mut vm)
+    }
+    closure1(Syntax_Phases.simple_ast_of_ast_of_c, tune_var, mut vm)
+}
+
+// sort_to_ast and typ_to_ast
+pub const Syntax_Phases.ast_of_termT_K__c: u32 = 0x80101db2
+pub const Syntax_Phases.ast_of_termT_K__f: V = V { r: 13640 }
+pub fn Syntax_Phases.ast_of_termT_K_(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Syntax_Phases.ast_of_termT_ast_of_c: u32 = 0x80101db3
+pub fn Syntax_Phases.ast_of_termT_ast_of(ctxt: V, trf: V, ctxt_: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll4(ctxt, trf, ctxt_, t, mut vm)
+    if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm), S_tfree_2, vm)
+        && (t.a(1, vm).tag(vm) == Term.Free) {
+        let sf = enter2(ctxt, t, mut vm)
+        let t2 = Syntax_Phases.simple_ast_of(ctxt, mut vm)?
+        vm.sp = sf
+        ap_1(t2, t, mut vm)?
+    } else if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm), S_tvar_2, vm)
+        && (t.a(1, vm).tag(vm) == Term.Var) {
+        let sf = enter2(ctxt, t, mut vm)
+        let t3 = Syntax_Phases.simple_ast_of(ctxt, mut vm)?
+        vm.sp = sf
+        ap_1(t3, t, mut vm)?
+    } else if t.tag(vm) == Term.Const {
+        let a = t.a(0, vm)
+        Syntax_Phases.ast_of_termT_trans(trf, ctxt_, ctxt, a, nil, mut vm)?
+    } else if t.tag(vm) == Term.dollar {
+        let sf = enter4(ctxt, ctxt_, t, trf, mut vm)
+        let t4 = Term.strip_comb(t, mut vm)
+        if t4.a(0, vm).tag(vm) == Term.Const {
+            let a2 = t4.a(0, vm).a(0, vm)
+            let args2 = t4.a(1, vm)
+            vm.sp = sf
+            Syntax_Phases.ast_of_termT_trans(trf, ctxt_, ctxt, a2, args2, mut vm)?
+        } else {
+            let f = t4.a(0, vm)
+            let args3 = t4.a(1, vm)
+            let t5 = List.map(
+                closure3(Syntax_Phases.ast_of_termT_ast_of_c, ctxt, trf, ctxt_, mut vm),
+                cons(f, args3, mut vm),
+                mut vm
+            )?
+            leave(con1(Ast.Appl, t5, mut vm), sf, mut vm)
+        }
+    } else {
+        let sf = enter2(ctxt, t, mut vm)
+        let t6 = Syntax_Phases.simple_ast_of(ctxt, mut vm)?
+        vm.sp = sf
+        ap_1(t6, t, mut vm)?
+    }
+}
+
+pub fn Syntax_Phases.ast_of_termT_trans(trf: V, ctxt_: V, ctxt: V, a: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(a, args2, ctxt, ctxt_, trf, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            Syntax_Phases.ast_of_termT_ast_of(
+                ctxt,
+                trf,
+                ctxt_,
+                ap_1_1_1_1(trf, a, ctxt_, vm.g(Term.dummyT), args2, mut vm)?,
+                mut vm
+            )?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == num(11) {
+                Ast.mk_appl(
+                    keep(con1(Ast.Constant, a, mut vm), sf + 5, mut vm),
+                    List.map(closure3(Syntax_Phases.ast_of_termT_ast_of_c, ctxt, trf, ctxt_, mut vm), args2, mut vm)?,
+                    mut vm
+                )
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+/// Proof.context -> (string -> Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) -> Basic_Term.term -> Ast.ast
+pub fn Syntax_Phases.ast_of_termT(ctxt: V, trf: V, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, tm, trf, mut vm)
+    let ctxt_ = ap_1(Config.map_ctxt(vm.g(Printer.show_sorts), Syntax_Phases.ast_of_termT_K__f, mut vm), ctxt, mut vm)?
+    vm.sp = sf
+    Syntax_Phases.ast_of_termT_ast_of(ctxt, trf, ctxt_, tm, mut vm)?
+}
+
+pub const Syntax_Phases.sort_to_ast_c: u32 = 0x819000ad
+pub const Syntax_Phases.sort_to_ast_f: V = V { r: 13690 }
+pub const Syntax_Phases.sort_to_ast_c1: u32 = 0x80a00315
+pub const Syntax_Phases.sort_to_ast_c2: u32 = 0x80101dec
+/// Proof.context -> (string -> Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) -> class list -> Ast.ast
+pub fn Syntax_Phases.sort_to_ast(ctxt: V, trf: V, S: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(S, ctxt, trf, mut vm)
+    let t = Syntax_Phases.term_of_sort(S, mut vm)?
+    vm.sp = sf
+    Syntax_Phases.ast_of_termT(ctxt, trf, t, mut vm)?
+}
+
+pub const Syntax_Phases.typ_to_ast_c: u32 = 0x819000ae
+pub const Syntax_Phases.typ_to_ast_f: V = V { r: 13694 }
+pub const Syntax_Phases.typ_to_ast_c1: u32 = 0x80a00317
+pub const Syntax_Phases.typ_to_ast_c2: u32 = 0x80101df2
+/// Proof.context -> (string -> Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) -> Basic_Term.typ -> Ast.ast
+pub fn Syntax_Phases.typ_to_ast(ctxt: V, trf: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, ctxt, trf, mut vm)
+    let t = Syntax_Phases.term_of_typ(ctxt, T, mut vm)?
+    vm.sp = sf
+    Syntax_Phases.ast_of_termT(ctxt, trf, t, mut vm)?
+}
+
+// term_to_ast
+pub const Syntax_Phases.mark_aprop_aprop_c: u32 = 0x80101dca
+pub const Syntax_Phases.mark_aprop_aprop_f: V = V { r: 13666 }
+pub fn Syntax_Phases.mark_aprop_aprop(t: V, mut vm: VM) -> V {
+    let t2 = con2(Term.Const, S_aprop, vm.g(Term.dummyT), mut vm)
+    con2(Term.dollar, t2, t, mut vm)
+}
+
+pub fn Syntax_Phases.mark_aprop_is_prop(Ts: V, t: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        equal(Type_Annotation.clean(Type_Annotation.fastype_of(Ts, t, mut vm)?, mut vm)?, vm.g(Term.propT), vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.TERM) { false } else { fail reraise(exn2) }
+    } }
+}
+
+pub fn Syntax_Phases.mark_aprop_is_term(x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Term.dollar)
+        && (x1.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(x1.a(0, vm).a(0, vm), S_Pure_term, vm) {
+        true
+    } else {
+        false
+    }
+}
+
+pub fn Syntax_Phases.mark_aprop_mark(Ts: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Term.Const {
+        t
+    } else if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm), S_bound_2, vm) {
+        let u = t.a(1, vm)
+        let sf = enter3(Ts, t, u, mut vm)
+        if Syntax_Phases.mark_aprop_is_prop(Ts, u, mut vm)? {
+            vm.sp = sf
+            Syntax_Phases.mark_aprop_aprop(t, mut vm)
+        } else {
+            leave(t, sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Free {
+        let sf = enter2(Ts, t, mut vm)
+        if Syntax_Phases.mark_aprop_is_prop(Ts, t, mut vm)? {
+            vm.sp = sf
+            Syntax_Phases.mark_aprop_aprop(t, mut vm)
+        } else {
+            leave(t, sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Var {
+        let sf = enter2(Ts, t, mut vm)
+        if Syntax_Phases.mark_aprop_is_prop(Ts, t, mut vm)? {
+            vm.sp = sf
+            Syntax_Phases.mark_aprop_aprop(t, mut vm)
+        } else {
+            leave(t, sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Bound {
+        let sf = enter2(Ts, t, mut vm)
+        if Syntax_Phases.mark_aprop_is_prop(Ts, t, mut vm)? {
+            vm.sp = sf
+            Syntax_Phases.mark_aprop_aprop(t, mut vm)
+        } else {
+            leave(t, sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Abs {
+        let x = t.a(0, vm)
+        let T = t.a(1, vm)
+        let t2 = t.a(2, vm)
+        let sf = enter4(T, Ts, t2, x, mut vm)
+        let t3 = Syntax_Phases.mark_aprop_mark(cons(T, Ts, mut vm), t2, mut vm)?
+        leave(con3(Term.Abs, x, T, t3, mut vm), sf, mut vm)
+    } else if (t.tag(vm) == Term.dollar)
+        && (t.a(1, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(1, vm).a(0, vm), S_Pure_type, vm)
+        && (t.a(1, vm).a(1, vm).tag(vm) == Term.Type)
+        && str_eq(t.a(1, vm).a(1, vm).a(0, vm), S_itself, vm)
+        && t.a(1, vm).a(1, vm).a(1, vm).ptr()
+        && (t.a(1, vm).a(1, vm).a(1, vm).a(1, vm) == nil) {
+        let t1 = t.a(0, vm)
+        let t2_2 = t.a(1, vm)
+        let T2 = t.a(1, vm).a(1, vm).a(1, vm).a(0, vm)
+        let sf = enter5(T2, Ts, t, t1, t2_2, mut vm)
+        if Syntax_Phases.mark_aprop_is_prop(Ts, t, mut vm)? && !Syntax_Phases.mark_aprop_is_term(t, mut vm) {
+            let t4 = keep(con2(Term.Const, S_type_prop_2, T2, mut vm), sf + 5, mut vm)
+            let t5 = Syntax_Phases.mark_aprop_mark(Ts, t1, mut vm)?
+            leave(con2(Term.dollar, t4, t5, mut vm), sf, mut vm)
+        } else {
+            let t6 = keep(Syntax_Phases.mark_aprop_mark(Ts, t1, mut vm)?, sf + 5, mut vm)
+            let t7 = Syntax_Phases.mark_aprop_mark(Ts, t2_2, mut vm)?
+            leave(con2(Term.dollar, t6, t7, mut vm), sf, mut vm)
+        }
+    } else {
+        let t1_2 = t.a(0, vm)
+        let t2_3 = t.a(1, vm)
+        let sf = enter4(Ts, t, t1_2, t2_3, mut vm)
+        let t8 = keep(
+            if Term.is_Const(Term.head_of(t, mut vm), mut vm) || !Syntax_Phases.mark_aprop_is_prop(Ts, t, mut vm)? {
+                Library.I_f
+            } else {
+                Syntax_Phases.mark_aprop_aprop_f
+            },
+            sf + 4,
+            mut vm
+        )
+        let t9 = keep(Syntax_Phases.mark_aprop_mark(Ts, t1_2, mut vm)?, sf + 5, mut vm)
+        let t10 = Syntax_Phases.mark_aprop_mark(Ts, t2_3, mut vm)?
+        let t11 = con2(Term.dollar, t9, t10, mut vm)
+        vm.sp = sf
+        ap_1(t8, t11, mut vm)?
+    }
+}
+
+/// Basic_Term.term -> Basic_Term.term
+pub fn Syntax_Phases.mark_aprop(tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.mark_aprop_mark(nil, tm, mut vm)?
+}
+
+pub fn Syntax_Phases.prune_types_regard(t: V, t_: V, seen: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(seen, t, t_, mut vm)
+    if Type_Annotation.is_omitted(Type_Annotation.fastype_of(nil, t, mut vm)?, mut vm) {
+        leave(tup2(t, seen, mut vm), sf, mut vm)
+    } else if Library.member(Term.aconv_f, seen, t, mut vm)? {
+        leave(tup2(t_, seen, mut vm), sf, mut vm)
+    } else {
+        leave(tup2(t, cons(t, seen, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub fn Syntax_Phases.prune_types_prune(t: V, seen: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Term.Const {
+        tup2(t, seen, mut vm)
+    } else if t.tag(vm) == Term.Free {
+        let x = t.a(0, vm)
+        let T = t.a(1, vm)
+        let t2 = Type_Annotation.ignore_type(T, mut vm)
+        Syntax_Phases.prune_types_regard(t, con2(Term.Free, x, t2, mut vm), seen, mut vm)?
+    } else if t.tag(vm) == Term.Var {
+        let xi = t.a(0, vm)
+        let T2 = t.a(1, vm)
+        let t3 = Type_Annotation.ignore_type(T2, mut vm)
+        Syntax_Phases.prune_types_regard(t, con2(Term.Var, xi, t3, mut vm), seen, mut vm)?
+    } else if t.tag(vm) == Term.Bound {
+        tup2(t, seen, mut vm)
+    } else if t.tag(vm) == Term.Abs {
+        let x2 = t.a(0, vm)
+        let T3 = t.a(1, vm)
+        let t4 = t.a(2, vm)
+        let sf = enter4(T3, seen, t4, x2, mut vm)
+        let t5 = Syntax_Phases.prune_types_prune(t4, seen, mut vm)?
+        let t_ = t5.a(0, vm)
+        let seen_ = t5.a(1, vm)
+        leave(tup2(con3(Term.Abs, x2, T3, t_, mut vm), seen_, mut vm), sf, mut vm)
+    } else {
+        let t1 = t.a(0, vm)
+        let t2_2 = t.a(1, vm)
+        let sf = enter3(seen, t1, t2_2, mut vm)
+        let t6 = Syntax_Phases.prune_types_prune(t1, seen, mut vm)?
+        let t1_ = keep(t6.a(0, vm), sf + 3, mut vm)
+        let seen_2 = t6.a(1, vm)
+        let t7 = Syntax_Phases.prune_types_prune(t2_2, seen_2, mut vm)?
+        let t2_ = t7.a(0, vm)
+        let seen__ = t7.a(1, vm)
+        leave(tup2(con2(Term.dollar, t1_, t2_, mut vm), seen__, mut vm), sf, mut vm)
+    }
+}
+
+/// Basic_Term.term -> Basic_Term.term
+pub fn Syntax_Phases.prune_types(tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = Syntax_Phases.prune_types_prune(tm, nil, mut vm)?
+    r.a(0, vm)
+}
+
+pub fn Syntax_Phases.mark_atoms_mark(ctxt: V, structs2: V, fixes2: V, show_structs: bool, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (t.tag(vm) == Term.dollar) && (t.a(0, vm).tag(vm) == Term.Const) {
+        let t2 = t.a(0, vm)
+        let c = t.a(0, vm).a(0, vm)
+        let u = t.a(1, vm)
+        let sf = enter6(c, ctxt, fixes2, structs2, t2, u, mut vm)
+        if Library.member(Prim.eq_string_f, vm.g(Pure_Thy.token_markers), c, mut vm)? {
+            leave(con2(Term.dollar, t2, u, mut vm), sf, mut vm)
+        } else {
+            let t3 = keep(
+                Syntax_Phases.mark_atoms_mark(ctxt, structs2, fixes2, show_structs, t2, mut vm)?,
+                sf + 6,
+                mut vm
+            )
+            let t4 = Syntax_Phases.mark_atoms_mark(ctxt, structs2, fixes2, show_structs, u, mut vm)?
+            leave(con2(Term.dollar, t3, t4, mut vm), sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.dollar {
+        let t5 = t.a(0, vm)
+        let u2 = t.a(1, vm)
+        let sf = enter5(ctxt, fixes2, structs2, t5, u2, mut vm)
+        let t6 = keep(Syntax_Phases.mark_atoms_mark(ctxt, structs2, fixes2, show_structs, t5, mut vm)?, sf + 5, mut vm)
+        let t7 = Syntax_Phases.mark_atoms_mark(ctxt, structs2, fixes2, show_structs, u2, mut vm)?
+        leave(con2(Term.dollar, t6, t7, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.Abs {
+        let x = t.a(0, vm)
+        let T = t.a(1, vm)
+        let t8 = t.a(2, vm)
+        let sf = enter6(T, ctxt, fixes2, structs2, t8, x, mut vm)
+        let t9 = Syntax_Phases.mark_atoms_mark(ctxt, structs2, fixes2, show_structs, t8, mut vm)?
+        leave(con3(Term.Abs, x, T, t9, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.Const {
+        let c2 = t.a(0, vm)
+        let T2 = t.a(1, vm)
+        let sf = enter4(T2, c2, ctxt, t, mut vm)
+        if Syntax.is_const(Proof_Context.syntax_of(ctxt, mut vm)?, c2, mut vm)? {
+            leave(t, sf, mut vm)
+        } else {
+            let t10 = ap_1(vm.g(Lexicon.mark_const), c2, mut vm)?
+            leave(con2(Term.Const, t10, T2, mut vm), sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Free {
+        let x2 = t.a(0, vm)
+        let T3 = t.a(1, vm)
+        let t11 = closure1(Syntax_Phases.mark_atoms_fn_c, x2, mut vm)
+        let sf = enter6(T3, fixes2, structs2, t, t11, x2, mut vm)
+        let t12 = Library.find_index_find(t11, num(0), structs2, mut vm)?
+        let i = keep(Int.add(t12, num(1), mut vm), sf + 6, mut vm)
+        if (i == num(0)) && Library.member(Prim.eq_string_f, fixes2, x2, mut vm)? {
+            let t13 = ap_1(vm.g(Lexicon.mark_fixed), x2, mut vm)?
+            leave(con2(Term.Const, t13, T3, mut vm), sf, mut vm)
+        } else if (i == num(1)) && !show_structs {
+            let t14 = con2(Term.Const, S_struct_2, vm.g(Term.dummyT), mut vm)
+            let t15 = con2(Term.Const, S_indexdefault, vm.g(Term.dummyT), mut vm)
+            leave(con2(Term.dollar, t14, t15, mut vm), sf, mut vm)
+        } else {
+            let t16 = con2(Term.Const, S_free_2, vm.g(Term.dummyT), mut vm)
+            leave(con2(Term.dollar, t16, t, mut vm), sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Var {
+        let xi = t.a(0, vm)
+        let T4 = t.a(1, vm)
+        if equal(xi, vm.g(Auto_Bind.dddot_indexname), vm) {
+            con2(Term.Const, S_DDDOT, T4, mut vm)
+        } else {
+            let t17 = con2(Term.Const, S_var_2, vm.g(Term.dummyT), mut vm)
+            con2(Term.dollar, t17, t, mut vm)
+        }
+    } else {
+        t
+    }
+}
+
+pub const Syntax_Phases.mark_atoms_fn_c: u32 = 0x80101dcc
+pub fn Syntax_Phases.mark_atoms_fn(x: V, s: V, mut vm: VM) -> bool {
+    str_eq(s, x, vm)
+}
+
+pub const Syntax_Phases.mark_atoms_c1: u32 = 0x80101dcb
+/// Proof.context -> Basic_Term.term -> Basic_Term.term
+pub fn Syntax_Phases.mark_atoms(ctxt: V, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, tm, mut vm)
+    let t = Proof_Data.get_<Syntax_Trans.Idents>(ctxt, mut vm)?
+    let fixes2 = keep(t.a(0, vm), sf + 2, mut vm)
+    let structs2 = keep(t.a(1, vm), sf + 3, mut vm)
+    let show_structs = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_structs), mut vm)?.b()
+    vm.sp = sf
+    Syntax_Phases.mark_atoms_mark(ctxt, structs2, fixes2, show_structs, tm, mut vm)?
+}
+
+pub const Syntax_Phases.term_to_ast_constrain_c2: u32 = 0x80101def
+pub fn Syntax_Phases.term_to_ast_constrain(ctxt: V, trf: V, clean: V, T: V, ast: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(T, ast, clean, ctxt, trf, mut vm)
+    let U = ap_1(Type_Annotation.print(clean, mut vm), T, mut vm)?
+    if equal(U, vm.g(Term.dummyT), vm) {
+        leave(ast, sf, mut vm)
+    } else {
+        let t = Syntax_Phases.ast_of_termT(ctxt, trf, Syntax_Phases.term_of_typ(ctxt, U, mut vm)?, mut vm)?
+        vm.sp = sf
+        Ast.constrain(ast, t, mut vm)
+    }
+}
+
+pub const Syntax_Phases.term_to_ast_main__c: u32 = 0x80101df1
+pub fn Syntax_Phases.term_to_ast_main_(ctxt: V, show_markup: bool, show_types: bool, trf: V, clean_var_types: bool, show_var_types: bool, show_const_types: bool, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, tm, trf, mut vm)
+    let t = Term.strip_comb(tm, mut vm)
+    if t.a(0, vm).tag(vm) == Term.Abs {
+        let t2 = t.a(0, vm)
+        let ts = keep(t.a(1, vm), sf + 3, mut vm)
+        let t3 = keep(
+            Syntax_Phases.term_to_ast_main_(
+                ctxt,
+                show_markup,
+                show_types,
+                trf,
+                clean_var_types,
+                show_var_types,
+                show_const_types,
+                Syntax_Trans.abs_tr_(ctxt, t2, mut vm)?,
+                mut vm
+            )?,
+            sf + 4,
+            mut vm
+        )
+        let t4 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            ts,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(t3, t4, mut vm)
+    } else if (t.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm), S_free_2, vm)
+        && t.a(1, vm).ptr()
+        && (t.a(1, vm).a(0, vm).tag(vm) == Term.Free) {
+        let c = t.a(0, vm)
+        let x = t.a(1, vm).a(0, vm).a(0, vm)
+        let T = t.a(1, vm).a(0, vm).a(1, vm)
+        let ts2 = keep(t.a(1, vm).a(1, vm), sf + 3, mut vm)
+        let t5 = con2(Term.Free, x, vm.g(Term.dummyT), mut vm)
+        let t6 = keep(
+            Syntax_Phases.term_to_ast_variable_(
+                ctxt,
+                trf,
+                clean_var_types,
+                show_var_types,
+                con2(Term.dollar, c, t5, mut vm),
+                T,
+                mut vm
+            )?,
+            sf + 4,
+            mut vm
+        )
+        let t7 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            ts2,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(t6, t7, mut vm)
+    } else if (t.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm), S_var_2, vm)
+        && t.a(1, vm).ptr()
+        && (t.a(1, vm).a(0, vm).tag(vm) == Term.Var) {
+        let c2 = t.a(0, vm)
+        let xi = t.a(1, vm).a(0, vm).a(0, vm)
+        let T2 = t.a(1, vm).a(0, vm).a(1, vm)
+        let ts3 = keep(t.a(1, vm).a(1, vm), sf + 3, mut vm)
+        let t8 = con2(Term.Var, xi, vm.g(Term.dummyT), mut vm)
+        let t9 = keep(
+            Syntax_Phases.term_to_ast_variable_(
+                ctxt,
+                trf,
+                clean_var_types,
+                show_var_types,
+                con2(Term.dollar, c2, t8, mut vm),
+                T2,
+                mut vm
+            )?,
+            sf + 4,
+            mut vm
+        )
+        let t10 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            ts3,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(t9, t10, mut vm)
+    } else if (t.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm), S_bound_2, vm)
+        && t.a(1, vm).ptr()
+        && (t.a(1, vm).a(0, vm).tag(vm) == Term.Free) {
+        let c3 = t.a(0, vm)
+        let B = t.a(0, vm).a(1, vm)
+        let x2 = t.a(1, vm).a(0, vm).a(0, vm)
+        let T3 = t.a(1, vm).a(0, vm).a(1, vm)
+        let ts4 = keep(t.a(1, vm).a(1, vm), sf + 3, mut vm)
+        let X = if (show_markup && !show_types) || !equal(B, vm.g(Term.dummyT), vm) { T3 } else { vm.g(Term.dummyT) }
+        let t11 = con2(Term.Free, x2, vm.g(Term.dummyT), mut vm)
+        let t12 = keep(
+            Syntax_Phases.term_to_ast_variable_(
+                ctxt,
+                trf,
+                clean_var_types,
+                show_var_types,
+                con2(Term.dollar, c3, t11, mut vm),
+                X,
+                mut vm
+            )?,
+            sf + 4,
+            mut vm
+        )
+        let t13 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            ts4,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(t12, t13, mut vm)
+    } else if (t.a(0, vm).tag(vm) == Term.Const) && str_eq(t.a(0, vm).a(0, vm), S_idtdummy, vm) {
+        let T4 = t.a(0, vm).a(1, vm)
+        let ts5 = keep(t.a(1, vm), sf + 3, mut vm)
+        let t14 = keep(
+            Syntax_Phases.term_to_ast_variable_(
+                ctxt,
+                trf,
+                clean_var_types,
+                show_var_types,
+                con2(Term.Const, S_idtdummy, vm.g(Term.dummyT), mut vm),
+                T4,
+                mut vm
+            )?,
+            sf + 4,
+            mut vm
+        )
+        let t15 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            ts5,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(t14, t15, mut vm)
+    } else if t.a(0, vm).tag(vm) == Term.Const {
+        let c4 = t.a(0, vm).a(0, vm)
+        let T5 = t.a(0, vm).a(1, vm)
+        let ts6 = t.a(1, vm)
+        vm.sp = sf
+        Syntax_Phases.term_to_ast_constant(
+            trf,
+            ctxt,
+            show_const_types,
+            show_markup,
+            show_types,
+            clean_var_types,
+            show_var_types,
+            c4,
+            T5,
+            ts6,
+            mut vm
+        )?
+    } else {
+        let t16 = keep(t.a(0, vm), sf + 3, mut vm)
+        let ts7 = keep(t.a(1, vm), sf + 4, mut vm)
+        let t17 = keep(ap_1(Syntax_Phases.simple_ast_of(ctxt, mut vm)?, t16, mut vm)?, sf + 5, mut vm)
+        let t18 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            ts7,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(t17, t18, mut vm)
+    }
+}
+
+pub fn Syntax_Phases.term_to_ast_constant(trf: V, ctxt: V, show_const_types: bool, show_markup: bool, show_types: bool, clean_var_types: bool, show_var_types: bool, a: V, T: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(T, a, args2, ctxt, trf, mut vm)
+    let h1 = vm.sp
+    let t2 = try {
+        let t = ap_1_1(
+            keep(ap_1_1(trf, a, ctxt, mut vm)?, sf + 5, mut vm),
+            Type_Annotation.smash(T, mut vm)?,
+            args2,
+            mut vm
+        )?
+        some(t, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == num(11) { NONE } else { fail reraise(exn2) }
+    } }
+    if t2.ptr() {
+        let t3 = t2.a(0, vm)
+        vm.sp = sf
+        Syntax_Phases.term_to_ast_main_(
+            ctxt,
+            show_markup,
+            show_types,
+            trf,
+            clean_var_types,
+            show_var_types,
+            show_const_types,
+            t3,
+            mut vm
+        )?
+    } else {
+        let t4 = con1(Ast.Constant, a, mut vm)
+        let t5 = closure4(Syntax_Phases.term_to_ast_constrain_c2, ctxt, trf, vtrue, T, mut vm)
+        let c = keep(if show_const_types { ap_1(t5, t4, mut vm)? } else { t4 }, sf + 5, mut vm)
+        let t6 = List.map(
+            closure7(
+                Syntax_Phases.term_to_ast_main__c,
+                ctxt,
+                vbool(show_markup),
+                vbool(show_types),
+                trf,
+                vbool(clean_var_types),
+                vbool(show_var_types),
+                vbool(show_const_types),
+                mut vm
+            ),
+            args2,
+            mut vm
+        )?
+        vm.sp = sf
+        Ast.mk_appl(c, t6, mut vm)
+    }
+}
+
+pub fn Syntax_Phases.term_to_ast_variable_(ctxt: V, trf: V, clean_var_types: bool, show_var_types: bool, v2: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(T, ctxt, trf, v2, mut vm)
+    let t = ap_1(Syntax_Phases.simple_ast_of(ctxt, mut vm)?, v2, mut vm)?
+    let t2 = closure4(Syntax_Phases.term_to_ast_constrain_c2, ctxt, trf, vbool(clean_var_types), T, mut vm)
+    if show_var_types {
+        vm.sp = sf
+        ap_1(t2, t, mut vm)?
+    } else {
+        leave(t, sf, mut vm)
+    }
+}
+
+pub const Syntax_Phases.term_to_ast_hash_gt_c: u32 = 0x80101df0
+pub fn Syntax_Phases.term_to_ast_hash_gt(show_types: bool, t: V, t2: V, ctxt: V, show_markup: bool, trf: V, clean_var_types: bool, show_var_types: bool, show_const_types: bool, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt, t, t2, t3, trf, mut vm)
+    let t4 = Syntax_Phases.mark_aprop(t3, mut vm)?
+    let t5 = if show_types { Syntax_Phases.prune_types(t4, mut vm)? } else { t4 }
+    let t6 = ap_1(t, t5, mut vm)?
+    let t7 = ap_1(t2, t6, mut vm)?
+    vm.sp = sf
+    Syntax_Phases.term_to_ast_main_(
+        ctxt,
+        show_markup,
+        show_types,
+        trf,
+        clean_var_types,
+        show_var_types,
+        show_const_types,
+        t7,
+        mut vm
+    )?
+}
+
+pub const Syntax_Phases.term_to_ast_c: u32 = 0x80a00316
+pub const Syntax_Phases.term_to_ast_f: V = V { r: 13692 }
+pub const Syntax_Phases.term_to_ast_c1: u32 = 0x80101dee
+/// Proof.context -> (string -> Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) -> Basic_Term.term -> Ast.ast
+pub fn Syntax_Phases.term_to_ast(ctxt: V, trf: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, trf, mut vm)
+    let show_types = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_types), mut vm)?.b()
+        || Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_sorts), mut vm)?.b()
+    let show_markup = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_markup), mut vm)?.b()
+    let show_consts_markup = Config.get_generic(
+        con1(Context.Proof, ctxt, mut vm),
+        vm.g(Printer.show_consts_markup),
+        mut vm
+    )?.b()
+    let show_const_types = show_markup && show_consts_markup
+    let show_var_types = show_types || show_markup
+    let clean_var_types = show_markup && !show_types
+    let t = closure1(Variable.revert_bounds_c1, ctxt, mut vm)
+    let t2 = closure1(Syntax_Phases.mark_atoms_c1, ctxt, mut vm)
+    leave(
+        closure9(
+            Syntax_Phases.term_to_ast_hash_gt_c,
+            vbool(show_types),
+            t,
+            t2,
+            ctxt,
+            vbool(show_markup),
+            trf,
+            vbool(clean_var_types),
+            vbool(show_var_types),
+            vbool(show_const_types),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+// * unparse *
+pub const Syntax_Phases.pretty_free_c1: u32 = 0x80101de6
+/// Proof.context -> string -> Pretty.T
+pub fn Syntax_Phases.pretty_free(ctxt: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, x, mut vm)
+    let t = keep(Syntax_Phases.markup_free(ctxt, x, mut vm)?, sf + 2, mut vm)
+    let t2 = Proof_Context.extern_fixed(ctxt, x, mut vm)?
+    vm.sp = sf
+    Pretty.marks_str(t, t2, mut vm)?
+}
+
+pub const Syntax_Phases.pretty_var_c: u32 = 0x80101de7
+pub const Syntax_Phases.pretty_var_f: V = V { r: 13684 }
+/// string -> Pretty.T
+pub fn Syntax_Phases.pretty_var(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(s, mut vm)
+    let t = Lexicon.read_variable(s, mut vm)?
+    let t3 = if t.ptr() {
+        let x = t.a(0, vm).a(0, vm)
+        let i = keep(t.a(0, vm).a(1, vm), sf + 1, mut vm)
+        let t2 = Basics.try_(Name.dest_skolem_f, x, mut vm)?
+        if t2.ptr() {
+            let x_ = t2.a(0, vm)
+            tup2(vm.g(Markup.skolem), Term.string_of_vname(x_, i, mut vm)?, mut vm)
+        } else {
+            tup2(vm.g(Markup.var), s, mut vm)
+        }
+    } else {
+        tup2(vm.g(Markup.var), s, mut vm)
+    }
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    vm.sp = sf
+    Pretty.mark_str(t4, t5, mut vm)?
+}
+
+pub const Syntax_Phases.typing_elem: u32 = 2199
+
+pub const Syntax_Phases.sorting_elem: u32 = 2200
+
+pub const Syntax_Phases.exclude_consts_exclude_c: u32 = 0x80101dc9
+pub fn Syntax_Phases.exclude_consts_exclude(s: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x1.tag(vm) == Ast.Appl)
+        && x1.a(0, vm).ptr()
+        && (x1.a(0, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_struct_2, vm)
+        && x1.a(0, vm).a(1, vm).ptr()
+        && (x1.a(0, vm).a(1, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && str_eq(x1.a(0, vm).a(1, vm).a(0, vm).a(0, vm), S_indexdefault, vm)
+        && (x1.a(0, vm).a(1, vm).a(1, vm) == nil) {
+        closure1(Set.code<Symset>(8), s, mut vm)
+    } else if x1.tag(vm) == Ast.Constant {
+        let c = x1.a(0, vm)
+        let sf = enter1(c, mut vm)
+        if ap_1(vm.g(Lexicon.is_fixed), c, mut vm)?.b() {
+            leave(closure1(Set.code<Symset>(8), ap_1(vm.g(Lexicon.unmark_fixed), c, mut vm)?, mut vm), sf, mut vm)
+        } else {
+            leave(Library.I_f, sf, mut vm)
+        }
+    } else if (x1.tag(vm) == Ast.Appl)
+        && x1.a(0, vm).ptr()
+        && (x1.a(0, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_bound_2, vm)
+        && x1.a(0, vm).a(1, vm).ptr()
+        && (x1.a(0, vm).a(1, vm).a(0, vm).tag(vm) == Ast.Variable)
+        && (x1.a(0, vm).a(1, vm).a(1, vm) == nil) {
+        let x = x1.a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+        closure1(Set.code<Symset>(8), x, mut vm)
+    } else if (x1.tag(vm) == Ast.Appl)
+        && x1.a(0, vm).ptr()
+        && (x1.a(0, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_free_2, vm)
+        && x1.a(0, vm).a(1, vm).ptr()
+        && (x1.a(0, vm).a(1, vm).a(0, vm).tag(vm) == Ast.Variable)
+        && (x1.a(0, vm).a(1, vm).a(1, vm) == nil) {
+        let x2 = x1.a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+        closure1(Set.code<Symset>(8), x2, mut vm)
+    } else if x1.tag(vm) == Ast.Appl {
+        let asts = x1.a(0, vm)
+        closure2(Basics.fold_c2, closure1(Syntax_Phases.exclude_consts_exclude_c, s, mut vm), asts, mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+/// Ast.ast -> Proof.context -> Proof.context
+pub fn Syntax_Phases.exclude_consts(ast: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ast, ctxt, mut vm)
+    let s = Basics.the_default(S_empty, ap_1(vm.g(Syntax_Trans.default_struct), ctxt, mut vm)?, mut vm)
+    let t = Syntax_Phases.exclude_consts_exclude(s, ast, mut vm)?
+    let t2 = Proof_Context.exclude_consts(ap_1(t, vm.g(Set.at<Symset>(Set.empty)), mut vm)?, mut vm)
+    vm.sp = sf
+    ap_1(t2, ctxt, mut vm)?
+}
+
+pub const Syntax_Phases.unparse_t_hash_gt_c: u32 = 0x80101dfb
+pub fn Syntax_Phases.unparse_t_hash_gt(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t4, mut vm)?
+}
+
+pub const Syntax_Phases.unparse_t_fn_c: u32 = 0x80101dfa
+pub fn Syntax_Phases.unparse_t_fn(syn: V, ctxt: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(a, ctxt, syn, mut vm)
+    let m1 = keep(
+        if Syntax.is_const(syn, a, mut vm)? { cons(Markup.bad(mut vm)?, nil, mut vm) } else { nil },
+        sf + 3,
+        mut vm
+    )
+    let m2 = Syntax_Phases.markup_entity(ctxt, a, mut vm)?
+    let t = keep(List.at(m1, m2, mut vm), sf + 4, mut vm)
+    let t2 = ap_1(Proof_Context.extern_entity(ctxt, mut vm)?, a, mut vm)?
+    vm.sp = sf
+    Pretty.marks_str(t, t2, mut vm)?
+}
+
+pub fn Syntax_Phases.unparse_t_token_trans(pretty_free_cache: V, pretty_var_cache: V, x1: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if str_eq(x1, S_tfree_2, vm) {
+        let t = Pretty.mark_str(vm.g(Markup.tfree), x, mut vm)?
+        some(t, mut vm)
+    } else if str_eq(x1, S_tvar_2, vm) {
+        let t2 = Pretty.mark_str(vm.g(Markup.tvar), x, mut vm)?
+        some(t2, mut vm)
+    } else if str_eq(x1, S_free_2, vm) {
+        let t3 = ap_1(pretty_free_cache, x, mut vm)?
+        some(t3, mut vm)
+    } else if str_eq(x1, S_bound_2, vm) {
+        let t4 = Pretty.mark_str(vm.g(Markup.bound), x, mut vm)?
+        some(t4, mut vm)
+    } else if str_eq(x1, S_loose, vm) {
+        let sf = enter1(x, mut vm)
+        let t5 = Pretty.mark_str(Markup.bad(mut vm)?, x, mut vm)?
+        leave(some(t5, mut vm), sf, mut vm)
+    } else if str_eq(x1, S_var_2, vm) {
+        let t6 = ap_1(pretty_var_cache, x, mut vm)?
+        some(t6, mut vm)
+    } else if str_eq(x1, S_numeral_2, vm) {
+        let t7 = Pretty.mark_str(vm.g(Markup.numeral), x, mut vm)?
+        some(t7, mut vm)
+    } else if str_eq(x1, S_inner_string_2, vm) {
+        let t8 = Pretty.mark_str(vm.g(Markup.inner_string), x, mut vm)?
+        some(t8, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub const Syntax_Phases.unparse_t_markup_trans_c: u32 = 0x80a0031d
+pub const Syntax_Phases.unparse_t_markup_trans_c1: u32 = 0x80101dfd
+pub fn Syntax_Phases.unparse_t_markup_trans(pretty_free_cache: V, pretty_var_cache: V, show_markup: bool, show_types: bool, show_sorts: bool, pretty_flags: V, cache1: V, cache2: V, ctxt: V, prtabs: V, trf: V, markup_syntax_cache: V, pretty_entity_cache: V, a: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.ptr() && (x2.a(0, vm).tag(vm) == Ast.Variable) && (x2.a(1, vm) == nil) {
+        let x = x2.a(0, vm).a(0, vm)
+        Syntax_Phases.unparse_t_token_trans(pretty_free_cache, pretty_var_cache, a, x, mut vm)?
+    } else if str_eq(a, S_constrain, vm) && x2.ptr() && x2.a(1, vm).ptr() && (x2.a(1, vm).a(1, vm) == nil) {
+        let t = x2.a(0, vm)
+        let ty = x2.a(1, vm).a(0, vm)
+        Syntax_Phases.unparse_t_constrain_trans(
+            show_markup,
+            show_types,
+            pretty_flags,
+            cache1,
+            cache2,
+            ctxt,
+            prtabs,
+            trf,
+            markup_syntax_cache,
+            pretty_entity_cache,
+            pretty_free_cache,
+            pretty_var_cache,
+            show_sorts,
+            t,
+            ty,
+            mut vm
+        )?
+    } else if str_eq(a, S_idtyp, vm) && x2.ptr() && x2.a(1, vm).ptr() && (x2.a(1, vm).a(1, vm) == nil) {
+        let t2 = x2.a(0, vm)
+        let ty2 = x2.a(1, vm).a(0, vm)
+        Syntax_Phases.unparse_t_constrain_trans(
+            show_markup,
+            show_types,
+            pretty_flags,
+            cache1,
+            cache2,
+            ctxt,
+            prtabs,
+            trf,
+            markup_syntax_cache,
+            pretty_entity_cache,
+            pretty_free_cache,
+            pretty_var_cache,
+            show_sorts,
+            t2,
+            ty2,
+            mut vm
+        )?
+    } else if str_eq(a, S_ofsort, vm) && x2.ptr() && x2.a(1, vm).ptr() && (x2.a(1, vm).a(1, vm) == nil) {
+        let ty3 = x2.a(0, vm)
+        let s = x2.a(1, vm).a(0, vm)
+        Syntax_Phases.unparse_t_ofsort_trans(
+            show_markup,
+            show_sorts,
+            pretty_flags,
+            cache1,
+            cache2,
+            ctxt,
+            prtabs,
+            trf,
+            markup_syntax_cache,
+            pretty_entity_cache,
+            pretty_free_cache,
+            pretty_var_cache,
+            show_types,
+            ty3,
+            s,
+            mut vm
+        )?
+    } else {
+        NONE
+    }
+}
+
+pub const Syntax_Phases.unparse_t_constrain_trans_c: u32 = 0x80a0031c
+pub const Syntax_Phases.unparse_t_constrain_trans_c1: u32 = 0x80101df9
+pub fn Syntax_Phases.unparse_t_constrain_trans(show_markup: bool, show_types: bool, pretty_flags: V, cache1: V, cache2: V, ctxt: V, prtabs: V, trf: V, markup_syntax_cache: V, pretty_entity_cache: V, pretty_free_cache: V, pretty_var_cache: V, show_sorts: bool, t: V, ty: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if show_markup && !show_types {
+        let t2 = Syntax_Phases.unparse_t_markup_ast(
+            pretty_flags,
+            cache1,
+            cache2,
+            ctxt,
+            prtabs,
+            trf,
+            markup_syntax_cache,
+            pretty_entity_cache,
+            pretty_free_cache,
+            pretty_var_cache,
+            show_markup,
+            show_types,
+            show_sorts,
+            true,
+            t,
+            ty,
+            mut vm
+        )?
+        some(t2, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub fn Syntax_Phases.unparse_t_ofsort_trans(show_markup: bool, show_sorts: bool, pretty_flags: V, cache1: V, cache2: V, ctxt: V, prtabs: V, trf: V, markup_syntax_cache: V, pretty_entity_cache: V, pretty_free_cache: V, pretty_var_cache: V, show_types: bool, ty: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if show_markup && !show_sorts {
+        let t = Syntax_Phases.unparse_t_markup_ast(
+            pretty_flags,
+            cache1,
+            cache2,
+            ctxt,
+            prtabs,
+            trf,
+            markup_syntax_cache,
+            pretty_entity_cache,
+            pretty_free_cache,
+            pretty_var_cache,
+            show_markup,
+            show_types,
+            show_sorts,
+            false,
+            ty,
+            s,
+            mut vm
+        )?
+        some(t, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub fn Syntax_Phases.unparse_t_pretty_ast(ctxt: V, prtabs: V, trf: V, markup_syntax_cache: V, pretty_entity_cache: V, cache1: V, cache2: V, pretty_free_cache: V, pretty_var_cache: V, show_markup: bool, show_types: bool, show_sorts: bool, pretty_flags: V, flags: V, m: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter12(
+        cache1,
+        cache2,
+        ctxt,
+        flags,
+        m,
+        markup_syntax_cache,
+        pretty_entity_cache,
+        pretty_flags,
+        pretty_free_cache,
+        pretty_var_cache,
+        prtabs,
+        trf,
+        mut vm
+    )
+    let t = flags.a(0, vm)
+    let t2 = flags.a(1, vm)
+    let constrain_block = closure14(
+        Syntax_Phases.unparse_t_constrain_block_c1,
+        cache1,
+        cache2,
+        ctxt,
+        prtabs,
+        trf,
+        markup_syntax_cache,
+        pretty_entity_cache,
+        pretty_free_cache,
+        pretty_var_cache,
+        vbool(show_markup),
+        vbool(show_types),
+        vbool(show_sorts),
+        pretty_flags,
+        vtrue,
+        mut vm
+    )
+    let t3 = Printer.pretty(
+        t,
+        t2,
+        ctxt,
+        prtabs,
+        tup6(
+            trf,
+            closure13(
+                Syntax_Phases.unparse_t_markup_trans_c,
+                pretty_free_cache,
+                pretty_var_cache,
+                vbool(show_markup),
+                vbool(show_types),
+                vbool(show_sorts),
+                pretty_flags,
+                cache1,
+                cache2,
+                ctxt,
+                prtabs,
+                trf,
+                markup_syntax_cache,
+                pretty_entity_cache,
+                mut vm
+            ),
+            markup_syntax_cache,
+            pretty_entity_cache,
+            constrain_block,
+            closure13(
+                Syntax_Phases.unparse_t_constrain_trans_c,
+                vbool(show_markup),
+                vbool(show_types),
+                pretty_flags,
+                cache1,
+                cache2,
+                ctxt,
+                prtabs,
+                trf,
+                markup_syntax_cache,
+                pretty_entity_cache,
+                pretty_free_cache,
+                pretty_var_cache,
+                vbool(show_sorts),
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    let t4 = closure1(Pretty.markup_c1, m, mut vm)
+    leave(closure2(Syntax_Phases.unparse_t_hash_gt_2_c, t3, t4, mut vm), sf, mut vm)
+}
+
+pub fn Syntax_Phases.unparse_t_markup_ast(pretty_flags: V, cache1: V, cache2: V, ctxt: V, prtabs: V, trf: V, markup_syntax_cache: V, pretty_entity_cache: V, pretty_free_cache: V, pretty_var_cache: V, show_markup: bool, show_types: bool, show_sorts: bool, is_typing: bool, a: V, A: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter12(
+        A,
+        a,
+        cache1,
+        cache2,
+        ctxt,
+        markup_syntax_cache,
+        pretty_entity_cache,
+        pretty_flags,
+        pretty_free_cache,
+        pretty_var_cache,
+        prtabs,
+        trf,
+        mut vm
+    )
+    let t = Syntax_Phases.unparse_t_constrain_block(
+        cache1,
+        cache2,
+        ctxt,
+        prtabs,
+        trf,
+        markup_syntax_cache,
+        pretty_entity_cache,
+        pretty_free_cache,
+        pretty_var_cache,
+        show_markup,
+        show_types,
+        show_sorts,
+        pretty_flags,
+        is_typing,
+        A,
+        mut vm
+    )?
+    let t3 = keep(t.a(0, vm), sf + 12, mut vm)
+    let t4 = keep(t.a(1, vm), sf + 13, mut vm)
+    let t5 = keep(t.a(2, vm), sf + 14, mut vm)
+    let t6 = keep(t.a(3, vm), sf + 15, mut vm)
+    let t2 = if is_typing { pretty_flags } else { vm.g(Printer.type_mode_flags) }
+    let t7 = cons(
+        ap_1(
+            Syntax_Phases.unparse_t_pretty_ast(
+                ctxt,
+                prtabs,
+                trf,
+                markup_syntax_cache,
+                pretty_entity_cache,
+                cache1,
+                cache2,
+                pretty_free_cache,
+                pretty_var_cache,
+                show_markup,
+                show_types,
+                show_sorts,
+                pretty_flags,
+                t2,
+                vm.g(Markup.empty),
+                mut vm
+            )?,
+            a,
+            mut vm
+        )?,
+        nil,
+        mut vm
+    )
+    vm.sp = sf
+    Pretty.make_block(t3, t4, t5, t6, t7, mut vm)?
+}
+
+pub const Syntax_Phases.unparse_t_constrain_block_c1: u32 = 0x80101df8
+pub fn Syntax_Phases.unparse_t_constrain_block(cache1: V, cache2: V, ctxt: V, prtabs: V, trf: V, markup_syntax_cache: V, pretty_entity_cache: V, pretty_free_cache: V, pretty_var_cache: V, show_markup: bool, show_types: bool, show_sorts: bool, pretty_flags: V, is_typing: bool, A: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let cache = if is_typing { cache1 } else { cache2 }
+    let sf = enter12(
+        A,
+        cache,
+        cache1,
+        cache2,
+        ctxt,
+        markup_syntax_cache,
+        pretty_entity_cache,
+        pretty_flags,
+        pretty_free_cache,
+        pretty_var_cache,
+        prtabs,
+        trf,
+        mut vm
+    )
+    let t = get(cache, vm)
+    let t2 = Table.lookup<Ast.Table>(t, A, mut vm)?
+    if t2.ptr() {
+        let block = t2.a(0, vm)
+        leave(block, sf, mut vm)
+    } else {
+        let t3 = if is_typing { vm.g(Syntax_Phases.typing_elem) } else { vm.g(Syntax_Phases.sorting_elem) }
+        let t4 = t3.a(0, vm)
+        let bg1 = keep(t4.a(0, vm), sf + 12, mut vm)
+        let bg2 = keep(t4.a(1, vm), sf + 13, mut vm)
+        let en = keep(t3.a(1, vm), sf + 14, mut vm)
+        let B = ap_1(
+            vm.g(Pretty.symbolic_output),
+            ap_1(
+                Syntax_Phases.unparse_t_pretty_ast(
+                    ctxt,
+                    prtabs,
+                    trf,
+                    markup_syntax_cache,
+                    pretty_entity_cache,
+                    cache1,
+                    cache2,
+                    pretty_free_cache,
+                    pretty_var_cache,
+                    show_markup,
+                    show_types,
+                    show_sorts,
+                    pretty_flags,
+                    vm.g(Printer.type_mode_flags),
+                    vm.g(Markup.empty),
+                    mut vm
+                )?,
+                A,
+                mut vm
+            )?,
+            mut vm
+        )?
+        let t5 = List.at(Bytes.contents(B, mut vm)?, cons(bg2, nil, mut vm), mut vm)
+        let bg = String_.concat(cons(bg1, t5, mut vm), mut vm)?
+        let block2 = keep(tup4(num(0), tup2(bg, en, mut vm), vfalse, vfalse, mut vm), sf + 15, mut vm)
+        let t6 = closure2(Table.code<Ast.Table>(43), A, block2, mut vm)
+        let t7 = get(cache, vm)
+        let t8 = ap_1(t6, t7, mut vm)?
+        set(cache, t8, mut vm)
+        leave(block2, sf, mut vm)
+    }
+}
+
+pub const Syntax_Phases.unparse_t_hash_gt_2_c: u32 = 0x80101dfc
+pub fn Syntax_Phases.unparse_t_hash_gt_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t4, mut vm)?
+}
+
+pub const Syntax_Phases.unparse_t_c3: u32 = 0x80a0031b
+pub const Syntax_Phases.unparse_t_c4: u32 = 0x80101df7
+/// (Proof.context -> (string -> Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term) -> 'a -> Ast.ast) -> {curried: bool, type_mode: bool} -> string * (string * string) list -> Proof.context -> 'a -> Pretty.T
+pub fn Syntax_Phases.unparse_t(t_to_ast: V, pretty_flags: V, language_markup: V, ctxt0: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt0, language_markup, pretty_flags, t, t_to_ast, mut vm)
+    let syn = keep(Proof_Context.syntax_of(ctxt0, mut vm)?, sf + 5, mut vm)
+    let prtabs = keep(Printer.print_mode_tabs(Syntax.prtabs(syn, mut vm), mut vm)?, sf + 6, mut vm)
+    let trf = keep(Syntax.print_ast_translation(syn, mut vm), sf + 7, mut vm)
+    let ast = keep(
+        ap_1_1(ap_1(t_to_ast, ctxt0, mut vm)?, Syntax.print_translation(syn, mut vm), t, mut vm)?,
+        sf + 8,
+        mut vm
+    )
+    let ctxt = keep(Syntax_Phases.exclude_consts(ast, ctxt0, mut vm)?, sf + 9, mut vm)
+    let show_markup = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_markup), mut vm)?.b()
+    let show_sorts = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_sorts), mut vm)?.b()
+    let show_types = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Printer.show_types), mut vm)?.b()
+        || show_sorts
+    let pretty_free_cache = keep(
+        Table.apply_unsynchronized_cache<Symtab>(closure1(Syntax_Phases.pretty_free_c1, ctxt, mut vm), mut vm),
+        sf + 10,
+        mut vm
+    )
+    let pretty_var_cache = keep(
+        Table.apply_unsynchronized_cache<Symtab>(Syntax_Phases.pretty_var_f, mut vm),
+        sf + 11,
+        mut vm
+    )
+    let t2 = closure1(Syntax_Phases.markup_entity_c1, ctxt, mut vm)
+    let t3 = closure1(List.map_c1, closure1(Markup.syntax_properties_c1, vtrue, mut vm), mut vm)
+    let markup_syntax_cache = keep(
+        Table.apply_unsynchronized_cache<Symtab>(closure2(Syntax_Phases.unparse_t_hash_gt_c, t2, t3, mut vm), mut vm),
+        sf + 12,
+        mut vm
+    )
+    let pretty_entity_cache = keep(
+        Table.apply_unsynchronized_cache<Symtab>(closure2(Syntax_Phases.unparse_t_fn_c, syn, ctxt, mut vm), mut vm),
+        sf + 13,
+        mut vm
+    )
+    let cache1 = keep(ref_(vm.g(Table.at<Ast.Table>(Table.empty)), mut vm), sf + 14, mut vm)
+    let cache2 = keep(ref_(vm.g(Table.at<Ast.Table>(Table.empty)), mut vm), sf + 15, mut vm)
+    let t4 = keep(Ast.normalize(ctxt, vtrue, Syntax.print_rules(syn, mut vm), ast, mut vm)?, sf + 16, mut vm)
+    let t5 = Syntax_Phases.unparse_t_pretty_ast(
+        ctxt,
+        prtabs,
+        trf,
+        markup_syntax_cache,
+        pretty_entity_cache,
+        cache1,
+        cache2,
+        pretty_free_cache,
+        pretty_var_cache,
+        show_markup,
+        show_types,
+        show_sorts,
+        pretty_flags,
+        pretty_flags,
+        language_markup,
+        mut vm
+    )?
+    vm.sp = sf
+    ap_1(t5, t4, mut vm)?
+}
+
+pub const Syntax_Phases.unparse_sort: u32 = 2201
+
+pub const Syntax_Phases.unparse_typ: u32 = 2202
+
+pub const Syntax_Phases.unparse_term_c: u32 = 0x80101dfe
+pub const Syntax_Phases.unparse_term_f: V = V { r: 13704 }
+/// Proof.context -> Basic_Term.term -> Pretty.T
+pub fn Syntax_Phases.unparse_term(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let thy = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let sf = enter2(ctxt, thy, mut vm)
+    let curried = vbool(!Theory_Data_.get_<Theory_Data_2<Pure_Thy.Old_Appl_Syntax>>(thy, mut vm)?.b())
+    let pretty_flags = tup2(curried, vfalse, mut vm)
+    leave(
+        closure4(
+            Syntax_Phases.unparse_t_c4,
+            Syntax_Phases.term_to_ast_f,
+            pretty_flags,
+            Markup.language_term(false, mut vm),
+            ctxt,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+// * translations *
+// type propositions
+pub const Syntax_Phases.type_prop_tr__K__c: u32 = 0x80101df5
+pub const Syntax_Phases.type_prop_tr__K__f: V = V { r: 13700 }
+pub fn Syntax_Phases.type_prop_tr__K_(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Syntax_Phases.type_prop_tr__c: u32 = 0x819000b0
+pub const Syntax_Phases.type_prop_tr__f: V = V { r: 13698 }
+pub const Syntax_Phases.type_prop_tr__c1: u32 = 0x80a00319
+pub const Syntax_Phases.type_prop_tr__c2: u32 = 0x80101df4
+/// Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Basic_Term.term
+pub fn Syntax_Phases.type_prop_tr_(ctxt: V, T: V, ts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if ts.ptr()
+        && (ts.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(ts.a(0, vm).a(0, vm), S_const_Pure_sort_constraint, vm)
+        && (ts.a(1, vm) == nil) {
+        let t = con2(Term.Const, S_sort_constraint, vm.g(Term.dummyT), mut vm)
+        let sf = enter3(T, ctxt, t, mut vm)
+        let t2 = Syntax_Phases.term_of_typ(
+            ap_1(Config.map_ctxt(vm.g(Printer.show_sorts), Syntax_Phases.type_prop_tr__K__f, mut vm), ctxt, mut vm)?,
+            T,
+            mut vm
+        )?
+        leave(con2(Term.dollar, t, t2, mut vm), sf, mut vm)
+    } else if ts.ptr() && (ts.a(1, vm) == nil) {
+        let t3 = ts.a(0, vm)
+        let t4 = con2(Term.Const, S_ofclass, vm.g(Term.dummyT), mut vm)
+        let sf = enter4(T, ctxt, t3, t4, mut vm)
+        let t5 = Syntax_Phases.term_of_typ(ctxt, T, mut vm)?
+        let t6 = con2(Term.dollar, t4, t5, mut vm)
+        leave(con2(Term.dollar, t6, t3, mut vm), sf, mut vm)
+    } else {
+        let t7 = tup3(S_type_prop_tr, cons(T, nil, mut vm), ts, mut vm)
+        fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t7, mut vm), L_syntax_phases_851, mut vm)
+    }
+}
+
+// type reflection
+pub const Syntax_Phases.type_tr__c: u32 = 0x819000b1
+pub const Syntax_Phases.type_tr__f: V = V { r: 13702 }
+pub const Syntax_Phases.type_tr__c1: u32 = 0x80a0031a
+pub const Syntax_Phases.type_tr__c2: u32 = 0x80101df6
+/// Proof.context -> Basic_Term.typ -> Term.term list -> Term.term
+pub fn Syntax_Phases.type_tr_(ctxt: V, ty: V, ts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (ty.tag(vm) == Term.Type)
+        && str_eq(ty.a(0, vm), S_itself, vm)
+        && ty.a(1, vm).ptr()
+        && (ty.a(1, vm).a(1, vm) == nil) {
+        let T = ty.a(1, vm).a(0, vm)
+        let sf = enter4(T, ctxt, ts, ty, mut vm)
+        let t3 = vm.g(Term.list_comb)
+        let t = keep(con2(Term.Const, S_TYPE_2, ty, mut vm), sf + 4, mut vm)
+        let t2 = Syntax_Phases.term_of_typ(ctxt, T, mut vm)?
+        let t4 = con2(Term.dollar, t, t2, mut vm)
+        vm.sp = sf
+        ap_2(t3, t4, ts, mut vm)?
+    } else {
+        fail exn(num(11), S_Match, unit, L_syntax_phases_858, mut vm)
+    }
+}
+
+// type constraints
+pub const Syntax_Phases.type_constraint_tr__c: u32 = 0x819000af
+pub const Syntax_Phases.type_constraint_tr__f: V = V { r: 13696 }
+pub const Syntax_Phases.type_constraint_tr__c1: u32 = 0x80a00318
+pub const Syntax_Phases.type_constraint_tr__c2: u32 = 0x80101df3
+/// Proof.context -> Basic_Term.typ -> Basic_Term.term list -> Term.term
+pub fn Syntax_Phases.type_constraint_tr_(ctxt: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x2.tag(vm) == Term.Type)
+        && str_eq(x2.a(0, vm), S_fun, vm)
+        && x2.a(1, vm).ptr()
+        && x2.a(1, vm).a(1, vm).ptr()
+        && (x2.a(1, vm).a(1, vm).a(1, vm) == nil)
+        && x3.ptr() {
+        let T = x2.a(1, vm).a(0, vm)
+        let t = x3.a(0, vm)
+        let ts = x3.a(1, vm)
+        let sf = enter4(T, ctxt, t, ts, mut vm)
+        let t5 = vm.g(Term.list_comb)
+        let t2 = con2(Term.Const, S_constrain, vm.g(Term.dummyT), mut vm)
+        let t3 = keep(con2(Term.dollar, t2, t, mut vm), sf + 4, mut vm)
+        let t4 = Syntax_Phases.term_of_typ(ctxt, T, mut vm)?
+        let t6 = con2(Term.dollar, t3, t4, mut vm)
+        vm.sp = sf
+        ap_2(t5, t6, ts, mut vm)?
+    } else {
+        fail exn(num(11), S_Match, unit, L_syntax_phases_865, mut vm)
+    }
+}
+
+// authentic syntax
+pub const Syntax_Phases.const_ast_tr_sel_c: u32 = 0x80101dc0
+pub const Syntax_Phases.const_ast_tr_sel_f: V = V { r: 13656 }
+pub fn Syntax_Phases.const_ast_tr_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Syntax_Phases.const_ast_tr_c1: u32 = 0x80a00310
+pub const Syntax_Phases.const_ast_tr_c2: u32 = 0x80101dbf
+/// bool -> Proof.context -> Ast.ast list -> Ast.ast
+pub fn Syntax_Phases.const_ast_tr(intern: bool, ctxt: V, asts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if asts.ptr()
+        && (asts.a(0, vm).tag(vm) == Ast.Appl)
+        && asts.a(0, vm).a(0, vm).ptr()
+        && (asts.a(0, vm).a(0, vm).a(0, vm).tag(vm) == Ast.Constant)
+        && str_eq(asts.a(0, vm).a(0, vm).a(0, vm).a(0, vm), S_constrain, vm)
+        && asts.a(0, vm).a(0, vm).a(1, vm).ptr()
+        && (asts.a(0, vm).a(0, vm).a(1, vm).a(0, vm).tag(vm) == Ast.Variable)
+        && asts.a(0, vm).a(0, vm).a(1, vm).a(1, vm).ptr()
+        && (asts.a(0, vm).a(0, vm).a(1, vm).a(1, vm).a(0, vm).tag(vm) == Ast.Variable)
+        && (asts.a(0, vm).a(0, vm).a(1, vm).a(1, vm).a(1, vm) == nil)
+        && (asts.a(1, vm) == nil) {
+        let c = asts.a(0, vm).a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+        let T = asts.a(0, vm).a(0, vm).a(1, vm).a(1, vm).a(0, vm)
+        let p = asts.a(0, vm).a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(0, vm)
+        let sf = enter4(T, c, ctxt, p, mut vm)
+        let t = Syntax_Phases.decode_const(
+            ctxt,
+            c,
+            List.map(Syntax_Phases.const_ast_tr_sel_f, Term_Position.decode(p, mut vm)?, mut vm)?,
+            mut vm
+        )?
+        let c_ = keep(t.a(0, vm), sf + 4, mut vm)
+        let reports = t.a(1, vm)
+        let d = if intern {
+            Context_Position.reports_generic(con1(Context.Proof, ctxt, mut vm), reports, mut vm)?
+            ap_1(vm.g(Lexicon.mark_const), c_, mut vm)?
+        } else {
+            c
+        }
+        let t2 = con1(Ast.Constant, d, mut vm)
+        vm.sp = sf
+        Ast.constrain(t2, T, mut vm)
+    } else {
+        let t3 = tup2(S_const_ast_tr, asts, mut vm)
+        fail raise_(exn_value(vm.g(Ast.AST), S_AST, t3, mut vm), L_syntax_phases_877, mut vm)
+    }
+}
+
+// setup translations
+// * check/uncheck *
+// context-sensitive (un)checking
+// type key = int * bool;
+
+//   type 'a check = 'a list -> Proof.context -> ('a list * Proof.context) option;
+
+//   type T =
+//     ((key * ((string * typ check) * stamp) list) list *
+//      (key * ((string * term check) * stamp) list) list);
+
+pub const Syntax_Phases.Checks.empty: u32 = 2203
+
+pub const Syntax_Phases.Checks.merge_eq_snd_c: u32 = 0x802005db
+pub const Syntax_Phases.Checks.merge_eq_snd_f: V = V { r: 13632 }
+pub fn Syntax_Phases.Checks.merge_eq_snd(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(1, vm)
+    vbool(equal(t3, t4, vm))
+}
+
+pub const Syntax_Phases.Checks.merge_K__c: u32 = 0x80101dac
+pub fn Syntax_Phases.Checks.merge_K_(t: V, t2: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Syntax_Phases.Checks.merge_eq_snd_2_c: u32 = 0x802005dc
+pub const Syntax_Phases.Checks.merge_eq_snd_2_f: V = V { r: 13634 }
+pub fn Syntax_Phases.Checks.merge_eq_snd_2(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(1, vm)
+    vbool(equal(t3, t4, vm))
+}
+
+pub const Syntax_Phases.Checks.merge_K__2_c: u32 = 0x80101dad
+pub fn Syntax_Phases.Checks.merge_K__2(t: V, t2: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Syntax_Phases.Checks.merge_c: u32 = 0x802005da
+pub const Syntax_Phases.Checks.merge_f: V = V { r: 13630 }
+/// (((int * bool) * ((string * (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option)) * Basic_Library.stamp) list) list * ((int * bool) * ((string * (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option)) * Basic_Library.stamp) list) list) * (((int * bool) * ((string * (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option)) * Basic_Library.stamp) list) list * ((int * bool) * ((string * (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option)) * Basic_Library.stamp) list) list) -> ((int * bool) * ((string * (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option)) * Basic_Library.stamp) list) list * ((int * bool) * ((string * (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option)) * Basic_Library.stamp) list) list
+pub fn Syntax_Phases.Checks.merge(x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let typ_checks1 = x1.a(0, vm)
+    let term_checks1 = x1.a(1, vm)
+    let typ_checks2 = x2.a(0, vm)
+    let term_checks2 = x2.a(1, vm)
+    let sf = enter4(term_checks1, term_checks2, typ_checks1, typ_checks2, mut vm)
+    let t = closure1(Library.merge_c1, Syntax_Phases.Checks.merge_eq_snd_f, mut vm)
+    let t3 = keep(
+        AList.join(
+            Prim.eq_2_f,
+            closure1(Syntax_Phases.Checks.merge_K__c, t, mut vm),
+            typ_checks1,
+            typ_checks2,
+            mut vm
+        )?,
+        sf + 4,
+        mut vm
+    )
+    let t2 = closure1(Library.merge_c1, Syntax_Phases.Checks.merge_eq_snd_2_f, mut vm)
+    leave(
+        tup2(
+            t3,
+            AList.join(
+                Prim.eq_2_f,
+                closure1(Syntax_Phases.Checks.merge_K__2_c, t2, mut vm),
+                term_checks1,
+                term_checks2,
+                mut vm
+            )?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub struct Syntax_Phases.Checks {}
+impl Generic_Data.ARG for Syntax_Phases.Checks {
+    fn base() -> u32 { 4717 }
+    fn code(i: u32) -> u32 { match i { 3 => 0x80200690, 4 => 0x801020ef, 5 => 0x80102174, 6 => 0x80102111, 7 => 0x802006c7, 8 => 0x80200700, 9 => 0x8010213d, 10 => 0x80101815, 11 => 0x80101872, 14 => 0x802004a8, 15 => 0x8010183f, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 3 => 14674, 4 => 14568, 6 => 14742, 7 => 14830, 8 => 14944, 10 => 12032, 11 => 12286, 14 => 12116, 15 => 12202, _ => 0 } } }
+    fn merge(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn merge_direct() -> bool { false }
+    fn empty(mut vm: VM) -> V {
+        vm.g(Syntax_Phases.Checks.empty)
+    }
+    fn merge_v(mut vm: VM) -> V {
+        Syntax_Phases.Checks.merge_f
+    }
+}
+
+pub const Syntax_Phases.context_check_cons__c: u32 = 0x80101dc1
+pub fn Syntax_Phases.context_check_cons_(t: V, t2: V, mut vm: VM) -> V {
+    cons(t, t2, mut vm)
+}
+
+pub const Syntax_Phases.context_check_map_c: u32 = 0x80101dc2
+pub fn Syntax_Phases.context_check_map(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, Generic_Data.get_<Syntax_Phases.Checks>(t2, mut vm)?, mut vm)?
+    vm.sp = sf
+    Generic_Data.put<Syntax_Phases.Checks>(t3, t2, mut vm)?
+}
+
+/// ((((int * bool) * (('a * 'b) * Basic_Library.stamp) list) list -> ((int * bool) * (('a * 'b) * Basic_Library.stamp) list) list) -> ((int * bool) * ((string * (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option)) * Basic_Library.stamp) list) list * ((int * bool) * ((string * (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option)) * Basic_Library.stamp) list) list -> ((int * bool) * ((string * (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option)) * Basic_Library.stamp) list) list * ((int * bool) * ((string * (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option)) * Basic_Library.stamp) list) list) -> int * bool -> 'a -> 'b -> Context.generic -> Context.generic
+pub fn Syntax_Phases.context_check(which: V, key: V, name: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(f, key, name, which, mut vm)
+    let t = tup2(keep(tup2(name, f, mut vm), sf + 4, mut vm), Library.stamp(mut vm)?, mut vm)
+    let t2 = ap_1(
+        which,
+        AList.map_default(Prim.eq_2_f, key, nil, closure1(Syntax_Phases.context_check_cons__c, t, mut vm), mut vm)?,
+        mut vm
+    )?
+    leave(closure1(Syntax_Phases.context_check_map_c, t2, mut vm), sf, mut vm)
+}
+
+/// int -> string -> (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option) -> Context.generic -> Context.generic
+pub fn Syntax_Phases.typ_check_(stage: V, name: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.context_check(Library.apfst_f, tup2(stage, vfalse, mut vm), name, f, mut vm)?
+}
+
+/// int -> string -> (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option) -> Context.generic -> Context.generic
+pub fn Syntax_Phases.term_check_(stage: V, name: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.context_check(Library.apsnd_f, tup2(stage, vfalse, mut vm), name, f, mut vm)?
+}
+
+/// int -> string -> (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option) -> Context.generic -> Context.generic
+pub fn Syntax_Phases.term_uncheck_(stage: V, name: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.context_check(Library.apsnd_f, tup2(stage, vtrue, mut vm), name, f, mut vm)?
+}
+
+pub const Syntax_Phases.check_stage_c: u32 = 0x80101db9
+pub const Syntax_Phases.check_stage_f: V = V { r: 13648 }
+/// ('a -> 'b -> ('a * 'b) option) list -> 'a * 'b -> ('a * 'b) option
+pub fn Syntax_Phases.check_stage(fs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(
+        Library.perhaps_loop_c1,
+        closure1(Library.perhaps_apply_c1, List.map(Library.uncurry_f, fs, mut vm)?, mut vm),
+        mut vm
+    )
+}
+
+/// ('a -> 'b -> ('a * 'b) option) list list -> 'a * 'b -> ('a * 'b) option
+pub fn Syntax_Phases.check_all(fs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Library.perhaps_apply_c1, List.map(Syntax_Phases.check_stage_f, fs, mut vm)?, mut vm)
+}
+
+pub const Syntax_Phases.check_fn_c: u32 = 0x802005dd
+pub fn Syntax_Phases.check_fn(uncheck: bool, x1: V, fs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let i = x1.a(0, vm)
+    let u = x1.a(1, vm)
+    if uncheck == u.b() {
+        let sf = enter2(fs, i, mut vm)
+        let t = tup2(i, List.map(Syntax_Phases.check_o_f, fs, mut vm)?, mut vm)
+        leave(some(t, mut vm), sf, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub const Syntax_Phases.check_o_c: u32 = 0x80101db5
+pub const Syntax_Phases.check_o_f: V = V { r: 13642 }
+pub fn Syntax_Phases.check_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t2.a(1, vm)
+    t3
+}
+
+pub const Syntax_Phases.check_o_2_c: u32 = 0x80101db6
+pub const Syntax_Phases.check_o_2_f: V = V { r: 13644 }
+pub fn Syntax_Phases.check_o_2(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(0, vm)
+    let t5 = t3.a(0, vm)
+    let t6 = tup2(t4, t5, mut vm)
+    LargeInt.compare(t6.a(0, vm), t6.a(1, vm), mut vm)
+}
+
+/// (((int * bool) * ((string * (Basic_Term.typ list -> Proof.context -> (Basic_Term.typ list * Proof.context) option)) * Basic_Library.stamp) list) list * ((int * bool) * ((string * (Basic_Term.term list -> Proof.context -> (Basic_Term.term list * Proof.context) option)) * Basic_Library.stamp) list) list -> ((int * bool) * (('a * ('b -> Context.Proof.context -> ('b * Context.Proof.context) option)) * 'c) list) list) -> bool -> Context.Proof.context -> 'b -> 'b
+pub fn Syntax_Phases.check(which: V, uncheck: bool, ctxt0: V, xs0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt0, which, xs0, mut vm)
+    let t = ap_1(which, Generic_Data.get_<Syntax_Phases.Checks>(con1(Context.Proof, ctxt0, mut vm), mut vm)?, mut vm)?
+    let t2 = closure1(List.mapPartial_c1, closure1(Syntax_Phases.check_fn_c, vbool(uncheck), mut vm), mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    let t4 = Library.mergesort(false, Syntax_Phases.check_o_2_f, mut vm)
+    let t5 = ap_1(t4, t3, mut vm)?
+    let t6 = closure1(List.map_c1, Library.snd_f, mut vm)
+    let t7 = ap_1(t6, t5, mut vm)?
+    let t8 = vbool(!uncheck)
+    let t9 = closure1(List.map_c1, List.rev_f, mut vm)
+    let funs = if t8.b() { ap_1(t9, t7, mut vm)? } else { t7 }
+    let t10 = Syntax_Phases.check_all(funs, mut vm)?
+    let t11 = keep(tup2(xs0, ctxt0, mut vm), sf + 3, mut vm)
+    let r = Basics.the_default(t11, ap_1(t10, t11, mut vm)?, mut vm)
+    leave(r.a(0, vm), sf, mut vm)
+}
+
+pub const Syntax_Phases.apply_typ_check_c1: u32 = 0x80101db0
+/// Context.Proof.context -> Basic_Term.typ list -> Basic_Term.typ list
+pub fn Syntax_Phases.apply_typ_check(ctxt0: V, xs0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.check(Library.fst_f, false, ctxt0, xs0, mut vm)?
+}
+
+pub const Syntax_Phases.apply_term_check_c1: u32 = 0x80101dae
+/// Context.Proof.context -> Basic_Term.term list -> Basic_Term.term list
+pub fn Syntax_Phases.apply_term_check(ctxt0: V, xs0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.check(Library.snd_f, false, ctxt0, xs0, mut vm)?
+}
+
+pub const Syntax_Phases.apply_typ_uncheck_c: u32 = 0x80a0030d
+pub const Syntax_Phases.apply_typ_uncheck_f: V = V { r: 13638 }
+pub const Syntax_Phases.apply_typ_uncheck_c1: u32 = 0x80101db1
+/// Context.Proof.context -> Basic_Term.typ list -> Basic_Term.typ list
+pub fn Syntax_Phases.apply_typ_uncheck(ctxt0: V, xs0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.check(Library.fst_f, true, ctxt0, xs0, mut vm)?
+}
+
+pub const Syntax_Phases.apply_term_uncheck_c: u32 = 0x80a0030c
+pub const Syntax_Phases.apply_term_uncheck_f: V = V { r: 13636 }
+pub const Syntax_Phases.apply_term_uncheck_c1: u32 = 0x80101daf
+/// Context.Proof.context -> Basic_Term.term list -> Basic_Term.term list
+pub fn Syntax_Phases.apply_term_uncheck(ctxt0: V, xs0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Syntax_Phases.check(Library.snd_f, true, ctxt0, xs0, mut vm)?
+}
+
+pub const Syntax_Phases.check_typs_c: u32 = 0x80a0030f
+pub const Syntax_Phases.check_typs_f: V = V { r: 13654 }
+pub const Syntax_Phases.check_typs_c1: u32 = 0x80101dbe
+/// Proof.context -> Basic_Term.typ list -> Basic_Term.typ list
+pub fn Syntax_Phases.check_typs(ctxt: V, raw_tys: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, raw_tys, mut vm)
+    let t = Proof_Context.prepare_sortsT(ctxt, raw_tys, mut vm)?
+    let sorting_report = keep(t.a(0, vm), sf + 2, mut vm)
+    let tys = keep(t.a(1, vm), sf + 3, mut vm)
+    if Context_Position.reports_enabled_generic(con1(Context.Proof, ctxt, mut vm), mut vm)? {
+        Private_Output.report(sorting_report, mut vm)?
+    } else {
+        ()
+    }
+    let t2 = closure1(Syntax_Phases.apply_typ_check_c1, ctxt, mut vm)
+    let t3 = keep(ap_1(t2, tys, mut vm)?, sf + 4, mut vm)
+    let t5 = if ctxt.ptr() {
+        let t4 = ctxt.a(2, vm)
+        t4
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t6 = Term_Sharing.typs(t5, mut vm)?
+    vm.sp = sf
+    ap_1(t6, t3, mut vm)?
+}
+
+pub const Syntax_Phases.check_terms_o_c: u32 = 0x80101dbd
+pub const Syntax_Phases.check_terms_o_f: V = V { r: 13652 }
+pub fn Syntax_Phases.check_terms_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    Logic.mk_type(t2, mut vm)
+}
+
+pub const Syntax_Phases.check_terms_fn_c: u32 = 0x81000070
+pub const Syntax_Phases.check_terms_fn_c1: u32 = 0x80101dbc
+pub fn Syntax_Phases.check_terms_fn(ctxt: V, x1: V, x2: V, ty: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let pos = x1.a(0, vm)
+    if Position.is_reported(pos, mut vm) {
+        let sf = enter3(ctxt, pos, ty, mut vm)
+        let t = Position.reported_text(
+            pos,
+            keep(vm.g(Markup.typing).a(0, vm), sf + 3, mut vm),
+            keep(vm.g(Markup.typing).a(1, vm), sf + 4, mut vm),
+            Syntax.string_of_typ(ctxt, Logic.dest_type(ty, mut vm)?, mut vm)?,
+            mut vm
+        )?
+        leave(closure1(Syntax_Phases.check_terms_cons__c, t, mut vm), sf, mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+pub const Syntax_Phases.check_terms_cons__c: u32 = 0x80101dbb
+pub fn Syntax_Phases.check_terms_cons_(t: V, t2: V, mut vm: VM) -> V {
+    cons(t, t2, mut vm)
+}
+
+pub const Syntax_Phases.check_terms_c: u32 = 0x80a0030e
+pub const Syntax_Phases.check_terms_f: V = V { r: 13650 }
+pub const Syntax_Phases.check_terms_c1: u32 = 0x80101dba
+/// Proof.context -> Basic_Term.term list -> Basic_Term.term list
+pub fn Syntax_Phases.check_terms(ctxt: V, raw_ts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, raw_ts, mut vm)
+    let t = Proof_Context.prepare_sorts(ctxt, raw_ts, mut vm)?
+    let sorting_report = keep(t.a(0, vm), sf + 2, mut vm)
+    let raw_ts_ = t.a(1, vm)
+    let t2 = Type_Infer_Context.prepare_positions(ctxt, raw_ts_, mut vm)?
+    let ts = keep(t2.a(0, vm), sf + 3, mut vm)
+    let ps = keep(t2.a(1, vm), sf + 4, mut vm)
+    let tys = List.map(Syntax_Phases.check_terms_o_f, ps, mut vm)?
+    let t3 = List.at(ts, tys, mut vm)
+    let t4 = closure1(Syntax_Phases.apply_term_check_c1, ctxt, mut vm)
+    let t5 = keep(ap_1(t4, t3, mut vm)?, sf + 5, mut vm)
+    let t6 = closure1(Library.chop_c1, length(ts, mut vm), mut vm)
+    let t7 = ap_1(t6, t5, mut vm)?
+    let ts_ = keep(t7.a(0, vm), sf + 6, mut vm)
+    let tys_ = t7.a(1, vm)
+    let typing_report = keep(
+        Library.fold2(closure1(Syntax_Phases.check_terms_fn_c, ctxt, mut vm), ps, tys_, nil, mut vm)?,
+        sf + 7,
+        mut vm
+    )
+    if Context_Position.reports_enabled_generic(con1(Context.Proof, ctxt, mut vm), mut vm)? {
+        Private_Output.report(List.at(sorting_report, typing_report, mut vm), mut vm)?
+    } else {
+        ()
+    }
+    let t9 = if ctxt.ptr() {
+        let t8 = ctxt.a(2, vm)
+        t8
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t10 = Term_Sharing.terms(t9, mut vm)?
+    vm.sp = sf
+    ap_1(t10, ts_, mut vm)?
+}
+
+pub const Syntax_Phases.check_props_hash_gt_c: u32 = 0x80101db8
+pub fn Syntax_Phases.check_props_hash_gt(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t4, mut vm)?
+}
+
+pub const Syntax_Phases.check_props_c: u32 = 0x80101db7
+pub const Syntax_Phases.check_props_f: V = V { r: 13646 }
+/// Proof.context -> Basic_Term.term list -> Basic_Term.term list
+pub fn Syntax_Phases.check_props(ctxt: V, mut vm: VM) -> V {
+    let t = closure1(List.map_c1, closure1(Type.constraint_c1, vm.g(Term.propT), mut vm), mut vm)
+    let t2 = closure1(Syntax_Phases.check_terms_c1, ctxt, mut vm)
+    closure2(Syntax_Phases.check_props_hash_gt_c, t, t2, mut vm)
+}
+
+pub fn Init.syntax_phases_ML_1108(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Syntax_Phases.typing_elem, YXML.output_markup_elem(vm.g(Markup.typing), mut vm)?)
+    vm.set_g(Syntax_Phases.sorting_elem, YXML.output_markup_elem(vm.g(Markup.sorting), mut vm)?)
+    vm.set_g(
+        Syntax_Phases.unparse_sort,
+        closure3(
+            Syntax_Phases.unparse_t_c3,
+            Syntax_Phases.sort_to_ast_f,
+            vm.g(Printer.type_mode_flags),
+            Markup.language_sort(false, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Syntax_Phases.unparse_typ,
+        closure3(
+            Syntax_Phases.unparse_t_c3,
+            Syntax_Phases.typ_to_ast_f,
+            vm.g(Printer.type_mode_flags),
+            Markup.language_type(false, mut vm),
+            mut vm
+        )
+    )
+    let t = vm.g(Context.generic_context_var)
+    let sf = enter0(mut vm)
+    Thread_Data.put(
+        t,
+        some(
+            con1(
+                Context.Theory,
+                ap_1(
+                    keep(
+                        Sign.typed_print_translation(
+                            list(
+                                [
+                                    tup2(S_type_prop_2, Syntax_Phases.type_prop_tr__f, mut vm),
+                                    tup2(S_const_Pure_type, Syntax_Phases.type_tr__f, mut vm),
+                                    tup2(S_type_constraint, Syntax_Phases.type_constraint_tr__f, mut vm)
+                                ],
+                                mut vm
+                            ),
+                            mut vm
+                        )?,
+                        sf + 0,
+                        mut vm
+                    ),
+                    ap_1(
+                        keep(
+                            Sign.parse_ast_translation(
+                                list(
+                                    [
+                                        tup2(
+                                            S_context_const,
+                                            closure1(Syntax_Phases.const_ast_tr_c1, vtrue, mut vm),
+                                            mut vm
+                                        ),
+                                        tup2(
+                                            S_context_xconst,
+                                            closure1(Syntax_Phases.const_ast_tr_c1, vfalse, mut vm),
+                                            mut vm
+                                        )
+                                    ],
+                                    mut vm
+                                ),
+                                mut vm
+                            )?,
+                            sf + 1,
+                            mut vm
+                        ),
+                        Context.the_theory(Context.the_generic_context(mut vm)?, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.set_g(Syntax_Phases.Checks.empty, tup2(nil, nil, mut vm))
+    Generic_Data.init<Syntax_Phases.Checks>(mut vm)?
+    Thread_Data.put(
+        vm.g(Context.generic_context_var),
+        some(
+            con1(
+                Context.Theory,
+                Syntax.install_operations(
+                    keep(
+                        tup13(
+                            Syntax_Phases.parse_typ_f,
+                            Syntax_Phases.check_typs_f,
+                            closure1(Syntax_Phases.parse_term_c1, vtrue, mut vm),
+                            Syntax_Phases.parse_sort_f,
+                            closure1(Syntax_Phases.parse_term_c1, vfalse, mut vm),
+                            Syntax_Phases.check_props_f,
+                            Syntax_Phases.check_terms_f,
+                            vm.g(Syntax_Phases.unparse_typ),
+                            Syntax_Phases.parse_trrule_f,
+                            Syntax_Phases.apply_typ_uncheck_f,
+                            vm.g(Syntax_Phases.unparse_sort),
+                            Syntax_Phases.unparse_term_f,
+                            Syntax_Phases.apply_term_uncheck_f,
+                            mut vm
+                        ),
+                        sf + 0,
+                        mut vm
+                    ),
+                    Context.the_theory(Context.the_generic_context(mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.sp = sf
+}
+
+pub const Init.syntax_phases_ML_simple_check_c: u32 = 0x80a0017f
+pub const Init.syntax_phases_ML_simple_check_f: V = V { r: 9890 }
+pub const Init.syntax_phases_ML_simple_check_c1: u32 = 0x80100ff1
+pub fn Init.syntax_phases_ML_simple_check(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = keep(List.map(closure1(Proof_Context.contract_abbrevs_c1, t2, mut vm), t, mut vm)?, sf + 2, mut vm)
+    if Library.eq_list(Term.aconv_f, tup2(t, t3, mut vm), mut vm)? {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t4 = tup2(t3, t2, mut vm)
+        leave(some(t4, mut vm), sf, mut vm)
+    }
+}
+
+pub const Init.syntax_phases_ML_simple_check_2_c: u32 = 0x80a00180
+pub const Init.syntax_phases_ML_simple_check_2_f: V = V { r: 9892 }
+pub const Init.syntax_phases_ML_simple_check_2_c1: u32 = 0x80100ff2
+pub fn Init.syntax_phases_ML_simple_check_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = keep(ap_1(Proof_Context.prepare_patterns(t2, mut vm)?, t, mut vm)?, sf + 2, mut vm)
+    if Library.eq_list(Term.aconv_f, tup2(t, t3, mut vm), mut vm)? {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t4 = tup2(t3, t2, mut vm)
+        leave(some(t4, mut vm), sf, mut vm)
+    }
+}
+
+pub const Init.syntax_phases_ML_simple_check_3_c: u32 = 0x80a00181
+pub const Init.syntax_phases_ML_simple_check_3_f: V = V { r: 9894 }
+pub const Init.syntax_phases_ML_simple_check_3_c1: u32 = 0x80100ff3
+pub fn Init.syntax_phases_ML_simple_check_3(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = closure1(Type_Infer_Context.infer_types_c1, t2, mut vm)
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = keep(closure1(List.map_c1, Proof_Context.expand_abbrevs(t2, mut vm)?, mut vm), sf + 3, mut vm)
+    let t5 = ap_1(t3, t, mut vm)?
+    let t6 = keep(ap_1(t4, t5, mut vm)?, sf + 4, mut vm)
+    if Library.eq_list(Term.aconv_f, tup2(t, t6, mut vm), mut vm)? {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t7 = tup2(t6, t2, mut vm)
+        leave(some(t7, mut vm), sf, mut vm)
+    }
+}
+
+pub const Init.syntax_phases_ML_simple_check_4_c: u32 = 0x80a00182
+pub const Init.syntax_phases_ML_simple_check_4_f: V = V { r: 9896 }
+pub const Init.syntax_phases_ML_simple_check_4_c1: u32 = 0x80100ff4
+pub fn Init.syntax_phases_ML_simple_check_4(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = keep(ap_1(Proof_Context.standard_typ_check(t2, mut vm)?, t, mut vm)?, sf + 2, mut vm)
+    if Library.eq_list(Prim.eq_3_f, tup2(t, t3, mut vm), mut vm)? {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t4 = tup2(t3, t2, mut vm)
+        leave(some(t4, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Init.syntax_phases_ML_1109(mut vm: VM) needs { Os } fails { Ex } {
+    let t = vm.g(Context.generic_context_var)
+    let sf = enter0(mut vm)
+    Thread_Data.put(
+        t,
+        some(
+            ap_1(
+                keep(
+                    Syntax_Phases.term_uncheck_(num(0), S_standard, Init.syntax_phases_ML_simple_check_f, mut vm)?,
+                    sf + 0,
+                    mut vm
+                ),
+                ap_1(
+                    keep(
+                        Syntax_Phases.term_check_(
+                            num(100),
+                            S_standard_finish,
+                            Init.syntax_phases_ML_simple_check_2_f,
+                            mut vm
+                        )?,
+                        sf + 1,
+                        mut vm
+                    ),
+                    ap_1(
+                        keep(
+                            Syntax_Phases.term_check_(
+                                num(0),
+                                S_standard,
+                                Init.syntax_phases_ML_simple_check_3_f,
+                                mut vm
+                            )?,
+                            sf + 2,
+                            mut vm
+                        ),
+                        ap_1(
+                            keep(
+                                Syntax_Phases.typ_check_(
+                                    num(0),
+                                    S_standard,
+                                    Init.syntax_phases_ML_simple_check_4_f,
+                                    mut vm
+                                )?,
+                                sf + 3,
+                                mut vm
+                            ),
+                            Context.the_generic_context(mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.sp = sf
+}
+

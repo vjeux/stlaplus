@@ -1,0 +1,179 @@
+// Title:      Pure/ML/ml_pretty.ML
+//     Author:     Makarius
+//
+// Minimal support for raw ML pretty printing, notably for toplevel pp.
+namespace isabelle
+
+// signature ML_PRETTY =
+// sig
+//   datatype context = datatype PolyML.context
+//   val markup_get: PolyML.context list -> string * string
+//   val markup_context: string * string -> PolyML.context list
+//   val open_block_detect: PolyML.context list -> bool
+//   val open_block_context: bool -> PolyML.context list
+//   datatype pretty = datatype PolyML.pretty
+//   val block: pretty list -> pretty
+//   val str: string -> pretty
+//   val brk: FixedInt.int -> pretty
+//   val dots: pretty
+//   val pair: ('a * FixedInt.int -> pretty) -> ('b * FixedInt.int -> pretty) ->
+//     ('a * 'b) * FixedInt.int -> pretty
+//   val enum: string -> string -> string -> ('a * FixedInt.int -> pretty) ->
+//     'a list * FixedInt.int -> pretty
+//   val prune: FixedInt.int -> pretty -> pretty
+//   val format: int -> pretty -> string
+//   val default_margin: int
+//   val get_margin: int option -> int
+//   val string_of: pretty -> string
+//   val make_string_fn: string
+// end;
+
+// * context *
+// properties
+// datatype context = datatype PolyML.context;
+
+pub const ML_Pretty.get_property_fn_c: u32 = 0x80101364
+pub fn ML_Pretty.get_property_fn(name: V, x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == PolyML.ContextProperty {
+        let a = x1.a(0, vm)
+        str_eq(name, a, vm)
+    } else {
+        false
+    }
+}
+
+/// context list -> string -> string
+pub fn ML_Pretty.get_property(context: V, name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = List.find(closure1(ML_Pretty.get_property_fn_c, name, mut vm), context, mut vm)?
+    if t.ptr() && (t.a(0, vm).tag(vm) == PolyML.ContextProperty) {
+        let b = t.a(0, vm).a(1, vm)
+        b
+    } else {
+        S_empty
+    }
+}
+
+pub const ML_Pretty.markup_bg: u32 = 759
+
+pub const ML_Pretty.markup_en: u32 = 760
+
+// markup
+/// context list -> string * string
+pub fn ML_Pretty.markup_get(context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(context, mut vm)
+    let bg = keep(ML_Pretty.get_property(context, vm.g(ML_Pretty.markup_bg), mut vm)?, sf + 1, mut vm)
+    let en = ML_Pretty.get_property(context, vm.g(ML_Pretty.markup_en), mut vm)?
+    leave(tup2(bg, en, mut vm), sf, mut vm)
+}
+
+/// string * string -> context list
+pub fn ML_Pretty.markup_context(bg: V, en: V, mut vm: VM) -> V {
+    let t = if str_eq(bg, S_empty, vm) {
+        nil
+    } else {
+        cons(con2(PolyML.ContextProperty, vm.g(ML_Pretty.markup_bg), bg, mut vm), nil, mut vm)
+    }
+    let t2 = if str_eq(en, S_empty, vm) {
+        nil
+    } else {
+        cons(con2(PolyML.ContextProperty, vm.g(ML_Pretty.markup_en), en, mut vm), nil, mut vm)
+    }
+    List.at(t, t2, mut vm)
+}
+
+pub const ML_Pretty.open_block: u32 = 761
+
+// open_block flag
+pub const ML_Pretty.open_block_detect_fn_c: u32 = 0x80101365
+pub const ML_Pretty.open_block_detect_fn_f: V = V { r: 10834 }
+pub fn ML_Pretty.open_block_detect_fn(x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == PolyML.ContextProperty) && str_eq(x1.a(0, vm), S_open_block, vm) { true } else { false }
+}
+
+/// context list -> bool
+pub fn ML_Pretty.open_block_detect(x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    List.exists(ML_Pretty.open_block_detect_fn_f, x2, mut vm)?
+}
+
+/// bool -> context list
+pub fn ML_Pretty.open_block_context(x1: bool, mut vm: VM) -> V {
+    if vbool(x1).b() { cons(vm.g(ML_Pretty.open_block), nil, mut vm) } else { nil }
+}
+
+// * pretty printing *
+// datatype pretty with derived operations
+// datatype pretty = datatype PolyML.pretty;
+
+pub const ML_Pretty.dots: u32 = 762
+
+pub fn ML_Pretty.enum__elems(pretty2: V, sep: V, d: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        nil
+    } else if d == num(0) {
+        cons(vm.g(ML_Pretty.dots), nil, mut vm)
+    } else if x2.ptr() && (x2.a(1, vm) == nil) {
+        let x = x2.a(0, vm)
+        cons(ap_2(pretty2, x, d, mut vm)?, nil, mut vm)
+    } else {
+        let x3 = x2.a(0, vm)
+        let xs = x2.a(1, vm)
+        let sf = enter4(pretty2, sep, x3, xs, mut vm)
+        let t = keep(ap_2(pretty2, x3, d, mut vm)?, sf + 4, mut vm)
+        let t2 = keep(con1(PolyML.PrettyString, sep, mut vm), sf + 5, mut vm)
+        let t3 = keep(con2(PolyML.PrettyBreak, num(1), num(0), mut vm), sf + 6, mut vm)
+        let t4 = ML_Pretty.enum__elems(pretty2, sep, Fixed.sub(d, num(1), mut vm)?, xs, mut vm)?
+        let t5 = cons(t3, t4, mut vm)
+        let t6 = cons(t2, t5, mut vm)
+        leave(cons(t, t6, mut vm), sf, mut vm)
+    }
+}
+
+/// string -> string -> string -> ('a * FixedInt.int -> pretty) -> 'a list * FixedInt.int -> pretty
+pub fn ML_Pretty.enum_(sep: V, lpar: V, rpar: V, pretty2: V, args2: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if depth == num(0) {
+        vm.g(ML_Pretty.dots)
+    } else {
+        let t = con1(PolyML.PrettyString, lpar, mut vm)
+        let sf = enter5(args2, pretty2, rpar, sep, t, mut vm)
+        let t2 = List.at(
+            ML_Pretty.enum__elems(pretty2, sep, FixedInt.max(depth, num(0), mut vm), args2, mut vm)?,
+            cons(con1(PolyML.PrettyString, rpar, mut vm), nil, mut vm),
+            mut vm
+        )
+        let t3 = cons(t, t2, mut vm)
+        leave(con4(PolyML.PrettyBlock, num(2), vfalse, nil, t3, mut vm), sf, mut vm)
+    }
+}
+
+// prune
+pub const ML_Pretty.prune_c1: u32 = 0x80101366
+/// FixedInt.int -> pretty -> pretty
+pub fn ML_Pretty.prune(depth: V, prt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (depth == num(0)) && prt.is(PolyML.PrettyBlock, vm) {
+        vm.g(ML_Pretty.dots)
+    } else if prt.is(PolyML.PrettyBlock, vm) {
+        let ind = prt.a(0, vm)
+        let consistent = prt.a(1, vm)
+        let context = prt.a(2, vm)
+        let body = prt.a(3, vm)
+        let sf = enter2(body, context, mut vm)
+        let t = List.map(closure1(ML_Pretty.prune_c1, Fixed.sub(depth, num(1), mut vm)?, mut vm), body, mut vm)?
+        leave(con4(PolyML.PrettyBlock, ind, consistent, context, t, mut vm), sf, mut vm)
+    } else {
+        prt
+    }
+}
+
+pub const ML_Pretty.default_margin: u32 = 763
+
+pub const ML_Pretty.make_string_fn: u32 = 764
+
+pub fn Init.ml_pretty_ML_492(mut vm: VM) {
+    vm.set_g(ML_Pretty.markup_bg, S_markup_bg)
+    vm.set_g(ML_Pretty.markup_en, S_markup_en)
+    vm.set_g(ML_Pretty.open_block, con2(PolyML.ContextProperty, S_open_block, S_empty, mut vm))
+    vm.set_g(ML_Pretty.dots, con1(PolyML.PrettyString, S_2E2E2E, mut vm))
+    vm.set_g(ML_Pretty.default_margin, num(76))
+    vm.set_g(ML_Pretty.make_string_fn, S_fn_x_ML_Pretty_string_of_ML_syst)
+}
+

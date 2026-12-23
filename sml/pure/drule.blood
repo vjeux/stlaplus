@@ -1,0 +1,2080 @@
+// Title:      Pure/drule.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//
+// Derived rules and other operations on theorems.
+namespace isabelle
+
+// infix 0 RL RLN MRS OF COMP INCR_COMP COMP_INCR;
+
+// signature BASIC_DRULE =
+// sig
+//   val mk_implies: cterm * cterm -> cterm
+//   val list_implies: cterm list * cterm -> cterm
+//   val strip_imp_prems: cterm -> cterm list
+//   val strip_imp_concl: cterm -> cterm
+//   val forall_intr_list: cterm list -> thm -> thm
+//   val forall_elim_list: cterm list -> thm -> thm
+//   val lift_all: Proof.context -> cterm -> thm -> thm
+//   val implies_elim_list: thm -> thm list -> thm
+//   val implies_intr_list: cterm list -> thm -> thm
+//   val instantiate_normalize: ctyp TVars.table * cterm Vars.table -> thm -> thm
+//   val instantiate'_normalize: ctyp option list -> cterm option list -> thm -> thm
+//   val infer_instantiate_types: Proof.context -> ((indexname * typ) * cterm) list -> thm -> thm
+//   val infer_instantiate: Proof.context -> (indexname * cterm) list -> thm -> thm
+//   val infer_instantiate': Proof.context -> cterm option list -> thm -> thm
+//   val zero_var_indexes_list: thm list -> thm list
+//   val zero_var_indexes: thm -> thm
+//   val implies_intr_hyps: thm -> thm
+//   val rotate_prems: int -> thm -> thm
+//   val rearrange_prems: int list -> thm -> thm
+//   val RLN: thm list * (int * thm list) -> thm list
+//   val RL: thm list * thm list -> thm list
+//   val MRS: thm list * thm -> thm
+//   val OF: thm * thm list -> thm
+//   val COMP: thm * thm -> thm
+//   val INCR_COMP: thm * thm -> thm
+//   val COMP_INCR: thm * thm -> thm
+//   val size_of_thm: thm -> int
+//   val reflexive_thm: thm
+//   val symmetric_thm: thm
+//   val transitive_thm: thm
+//   val extensional: thm -> thm
+//   val asm_rl: thm
+//   val cut_rl: thm
+//   val revcut_rl: thm
+//   val thin_rl: thm
+// end;
+
+// signature DRULE =
+// sig
+//   include BASIC_DRULE
+//   val outer_params: term -> (string * typ) list
+//   val generalize: Names.set * Names.set -> thm -> thm
+//   val list_comb: cterm * cterm list -> cterm
+//   val strip_comb: cterm -> cterm * cterm list
+//   val beta_conv: cterm -> cterm -> cterm
+//   val flexflex_unique: Proof.context option -> thm -> thm
+//   val export_without_context: thm -> thm
+//   val export_without_context_open: thm -> thm
+//   val store_thm: binding -> thm -> thm
+//   val store_standard_thm: binding -> thm -> thm
+//   val store_thm_open: binding -> thm -> thm
+//   val store_standard_thm_open: binding -> thm -> thm
+//   val multi_resolve: Proof.context option -> thm list -> thm -> thm Seq.seq
+//   val multi_resolves: Proof.context option -> thm list -> thm list -> thm Seq.seq
+//   val compose: thm * int * thm -> thm
+//   val equals_cong: thm
+//   val imp_cong: thm
+//   val swap_prems_eq: thm
+//   val imp_cong_rule: thm -> thm -> thm
+//   val arg_cong_rule: cterm -> thm -> thm
+//   val binop_cong_rule: cterm -> thm -> thm -> thm
+//   val fun_cong_rule: thm -> cterm -> thm
+//   val beta_eta_conversion: cterm -> thm
+//   val eta_contraction_rule: thm -> thm
+//   val norm_hhf_eq: thm
+//   val norm_hhf_eqs: thm list
+//   val is_norm_hhf: {protect: bool} -> term -> bool
+//   val norm_hhf: theory -> term -> term
+//   val norm_hhf_cterm: Proof.context -> cterm -> cterm
+//   val protect: cterm -> cterm
+//   val protectI: thm
+//   val protectD: thm
+//   val protect_cong: thm
+//   val implies_intr_protected: cterm list -> thm -> thm
+//   val termI: thm
+//   val mk_term: cterm -> thm
+//   val dest_term: thm -> cterm
+//   val cterm_rule: (thm -> thm) -> cterm -> cterm
+//   val add_frees_cterm: cterm -> Cterms.set -> Cterms.set
+//   val add_vars_cterm: cterm -> Cterms.set -> Cterms.set
+//   val dummy_thm: thm
+//   val free_dummy_thm: thm
+//   val is_sort_constraint: term -> bool
+//   val sort_constraintI: thm
+//   val sort_constraint_eq: thm
+//   val with_subgoal: int -> (thm -> thm) -> thm -> thm
+//   val comp_no_flatten: thm * int -> int -> thm -> thm
+//   val rename_bvars: (string * string) list -> thm -> thm
+//   val rename_bvars': string option list -> thm -> thm
+//   val incr_indexes: thm -> thm -> thm
+//   val incr_indexes2: thm -> thm -> thm -> thm
+//   val triv_forall_equality: thm
+//   val distinct_prems_rl: thm
+//   val equal_intr_rule: thm
+//   val equal_elim_rule1: thm
+//   val equal_elim_rule2: thm
+//   val remdups_rl: thm
+//   val abs_def: thm -> thm
+// end;
+
+// * some cterm->cterm operations: faster than calling cterm_of! *
+// A1\<Longrightarrow>...An\<Longrightarrow>B  goes to  [A1,...,An], where B is not an implication
+/// Thm.cterm -> Thm.cterm list
+pub fn Drule.strip_imp_prems(ct: V, mut vm: VM) -> V fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t = Thm.dest_implies(ct, mut vm)?
+        let cA = t.a(0, vm)
+        let cB = t.a(1, vm)
+        let sf = enter2(cA, cB, mut vm)
+        let t2 = Drule.strip_imp_prems(cB, mut vm)?
+        leave(cons(cA, t2, mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.TERM) { nil } else { fail reraise(exn2) }
+    } }
+}
+
+// A1\<Longrightarrow>...An\<Longrightarrow>B  goes to B, where B is not an implication
+/// Thm.cterm -> Thm.cterm
+pub fn Drule.strip_imp_concl(ct: V, mut vm: VM) -> V fails { Ex } {
+    let ct = ct
+    loop {
+        poll1(ct, mut vm)
+        // cterm version of list_implies: [A1,...,An], B  goes to \<lbrakk>A1;...;An\<rbrakk>\<Longrightarrow>B
+        // cterm version of list_comb: maps  (f, [t1,...,tn])  to  f(t1,...,tn)
+        // cterm version of strip_comb: maps  f(t1,...,tn)  to  (f, [t1,...,tn])
+        // Beta-conversion for cterms, where x is an abstraction. Simply returns the rhs
+        // of the meta-equality returned by the beta_conversion rule.
+        // * Standardization of rules *
+        // Generalization over a list of variables
+        // lift vars wrt. outermost goal parameters
+        // -- reverses the effect of gen_all modulo higher-order unification
+        // direct generalization
+        // specialization over a list of cterms
+        // maps A1,...,An |- B  to  \<lbrakk>A1;...;An\<rbrakk> \<Longrightarrow> B
+        // maps \<lbrakk>A1;...;An\<rbrakk> \<Longrightarrow> B and [A1,...,An]  to  B
+        // Reset Var indexes to zero, renaming to preserve distinctness
+        // * Standard form of object-rule: no hypotheses, flexflex constraints,
+        // Frees, or outer quantifiers; all generality expressed by Vars of index 0.*
+        // Discharge all hypotheses.
+        // Squash a theorem's flexflex constraints provided it can be done uniquely.
+        // This step can lose information.
+        // old-style export without context
+        // Rotates a rule's premises to the left by k
+        let t = ct.a(1, vm)
+        let t2 = t
+        if (t2.tag(vm) == Term.dollar)
+            && (t2.a(0, vm).tag(vm) == Term.dollar)
+            && (t2.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+            && str_eq(t2.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm) {
+            ct = Thm.dest_arg(ct, mut vm)?
+            continue
+        } else {
+            return ct
+        }
+    }
+}
+
+/// Basic_Term.term -> Thm.cterm
+pub fn Drule.certify(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(t, mut vm)
+    let t2 = Context.the_global_context(unit, mut vm)?
+    vm.sp = sf
+    Thm.global_cterm_of(t2, t, mut vm)?
+}
+
+pub const Drule.implies: u32 = 1809
+
+/// Thm.cterm * Thm.cterm -> Thm.cterm
+pub fn Drule.mk_implies(A: V, B: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(A, B, mut vm)
+    let t = Thm.apply_(vm.g(Drule.implies), A, mut vm)?
+    vm.sp = sf
+    Thm.apply_(t, B, mut vm)?
+}
+
+/// Thm.cterm list * Thm.cterm -> Thm.cterm
+pub fn Drule.list_implies(x1: V, B: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        B
+    } else {
+        let A = x1.a(0, vm)
+        let As = x1.a(1, vm)
+        let sf = enter3(A, As, B, mut vm)
+        let t = Drule.list_implies(As, B, mut vm)?
+        vm.sp = sf
+        Drule.mk_implies(A, t, mut vm)?
+    }
+}
+
+pub const Drule.outer_params_o_c: u32 = 0x8010059a
+pub const Drule.outer_params_o_f: V = V { r: 6900 }
+pub fn Drule.outer_params_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Name.clean(t.a(0, vm), mut vm)?
+}
+
+pub const Drule.outer_params_sel_c: u32 = 0x8010059b
+pub const Drule.outer_params_sel_f: V = V { r: 6902 }
+pub fn Drule.outer_params_sel(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+/// Term.term -> (string * Term.typ) list
+pub fn Drule.outer_params(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let vs = Term.strip_all_vars(t, mut vm)
+    let sf = enter1(vs, mut vm)
+    let t2 = keep(
+        Name.variants(
+            keep(ap_1(vm.g(Name.make_context), nil, mut vm)?, sf + 1, mut vm),
+            List.map(Drule.outer_params_o_f, vs, mut vm)?,
+            mut vm
+        )?,
+        sf + 1,
+        mut vm
+    )
+    let t3 = List.map(Drule.outer_params_sel_f, vs, mut vm)?
+    vm.sp = sf
+    Library.tilde_tilde(t2, t3, mut vm)?
+}
+
+pub const Drule.lift_all_fn_c: u32 = 0x8020016d
+pub fn Drule.lift_all_fn(maxidx: V, x: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = tup2(x, Int.add(maxidx, num(1), mut vm), mut vm)
+    let t2 = Int.add(maxidx, num(1), mut vm)
+    let sf = enter3(T, t, t2, mut vm)
+    let t3 = Same.commit(Logic.incr_tvar_same(t2, mut vm), T, mut vm)?
+    leave(con2(Term.Var, t, t3, mut vm), sf, mut vm)
+}
+
+pub const Drule.lift_all_fn_2_c: u32 = 0x80a00095
+pub const Drule.lift_all_fn_2_c1: u32 = 0x80100596
+pub fn Drule.lift_all_fn_2(ctxt: V, Ts: V, ps: V, t: V, inst: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Term.Var {
+        let xi = t.a(0, vm)
+        let T = t.a(1, vm)
+        let sf = enter6(T, Ts, ctxt, inst, ps, xi, mut vm)
+        if ap_2(Term_Items.defined<Vars.Term_Items>(inst, mut vm), xi, T, mut vm)?.b() {
+            leave(inst, sf, mut vm)
+        } else {
+            let t3 = keep(
+                if ctxt.ptr() {
+                    // Permute prems, where the i-th position in the argument list (counting from 0)
+                    // gives the position within the original thm to be transferred to position i.
+                    // Any remaining trailing positions are left unchanged.
+                    // Resolution: multiple arguments, multiple results
+                    // For joining lists of rules
+                    // Isar-style multi-resolution
+                    // Resolve a list of rules against bottom_rl from right to left;
+                    // makes proof trees
+                    // compose Q and \<lbrakk>...,Qi,Q(i+1),...\<rbrakk> \<Longrightarrow> R to \<lbrakk>...,Q(i+1),...\<rbrakk> \<Longrightarrow> R
+                    // with no lifting or renaming!  Q may contain \<Longrightarrow> or meta-quantifiers
+                    // ALWAYS deletes premise i
+                    // * theorem equality *
+                    // Useful "distance" function for BEST_FIRST
+                    // ** Meta-Rewriting Rules **
+                    // AP_TERM in LCF/HOL
+                    // AP_THM in LCF/HOL
+                    // Contract all eta-redexes in the theorem, lest they give rise to needless abstractions
+                    // abs_def
+                    //  f ?x1 ... ?xn \<equiv> u
+                    // --------------------
+                    //  f \<equiv> \<lambda>x1 ... xn. u
+                    // ** Some useful meta-theorems **
+                    // The rule V/V, obtains assumption solving for eresolve_tac
+                    // Meta-level cut rule: \<lbrakk>V \<Longrightarrow> W; V\<rbrakk> \<Longrightarrow> W
+                    // Generalized elim rule for one conclusion; cut_rl with reversed premises:
+                    // \<lbrakk>PROP V; PROP V \<Longrightarrow> PROP W\<rbrakk> \<Longrightarrow> PROP W
+                    // for deleting an unwanted assumption
+                    // (\<And>x. PROP ?V) \<equiv> PROP ?V       Allows removal of redundant parameters
+                    // (PROP ?Phi \<Longrightarrow> PROP ?Phi \<Longrightarrow> PROP ?Psi) \<Longrightarrow>
+                    // (PROP ?Phi \<Longrightarrow> PROP ?Psi)
+                    // \<lbrakk>PROP ?phi \<Longrightarrow> PROP ?psi; PROP ?psi \<Longrightarrow> PROP ?phi\<rbrakk>
+                    // \<Longrightarrow> PROP ?phi \<equiv> PROP ?psi
+                    // Introduction rule for \<equiv> as a meta-theorem.
+                    // PROP ?phi \<equiv> PROP ?psi \<Longrightarrow> PROP ?phi \<Longrightarrow> PROP ?psi
+                    // PROP ?psi \<equiv> PROP ?phi \<Longrightarrow> PROP ?phi \<Longrightarrow> PROP ?psi
+                    // PROP ?phi \<Longrightarrow> PROP ?phi \<Longrightarrow> PROP ?psi \<Longrightarrow> PROP ?psi
+                    // * embedded terms and types *
+                    // protect
+                    // term
+                    let t2 = ctxt.a(2, vm)
+                    t2
+                } else {
+                    fail match_failure(L_context_606, mut vm)
+                },
+                sf + 6,
+                mut vm
+            )
+            let t5 = vm.g(Term.list_comb)
+            let t4 = Term.minus_minus_minus_gt(Ts, T, mut vm)?
+            let ct = Thm.global_cterm_of(t3, ap_2(t5, con2(Term.Var, xi, t4, mut vm), ps, mut vm)?, mut vm)?
+            let t6 = tup2(xi, T, mut vm)
+            vm.sp = sf
+            Term_Items.add<Vars.Term_Items>(t6, ct, inst, mut vm)?
+        }
+    } else {
+        inst
+    }
+}
+
+pub const Drule.lift_all_o_c: u32 = 0x80100597
+pub fn Drule.lift_all_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Thm.forall_intr_c1, ap_1(t, t2, mut vm)?, mut vm)
+}
+
+/// Proof.context -> Thm.cterm -> Thm.thm -> Thm.thm
+pub fn Drule.lift_all(ctxt: V, raw_goal: V, raw_th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, raw_goal, raw_th, mut vm)
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let goal = keep(Thm.transfer_cterm(t2, raw_goal, mut vm)?, sf + 3, mut vm)
+    let t4 = if ctxt.ptr() {
+        let t3 = ctxt.a(2, vm)
+        t3
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let th = keep(Thm.transfer(t4, raw_th, mut vm)?, sf + 4, mut vm)
+    let t5 = th.a(1, vm)
+    let maxidx = keep(t5.a(5, vm), sf + 5, mut vm)
+    let t6 = goal.a(1, vm)
+    let t7 = Drule.outer_params(t6, mut vm)?
+    let t8 = closure1(List.map_c1, closure1(Drule.lift_all_fn_c, maxidx, mut vm), mut vm)
+    let ps = keep(ap_1(t8, t7, mut vm)?, sf + 6, mut vm)
+    let Ts = List.map(Term.fastype_of_f, ps, mut vm)?
+    let t9 = closure1(Thm.fold_terms_c1, vfalse, mut vm)
+    let t10 = ap_1(
+        t9,
+        closure1(Term.fold_aterms_c1, closure3(Drule.lift_all_fn_2_c, ctxt, Ts, ps, mut vm), mut vm),
+        mut vm
+    )?
+    let t11 = ap_1(t10, th, mut vm)?
+    let inst = ap_1(t11, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)?
+    let t12 = closure2(Thm.instantiate_c1, vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)), inst, mut vm)
+    let t13 = ap_1(t12, th, mut vm)?
+    let t15 = if ctxt.ptr() {
+        let t14 = ctxt.a(2, vm)
+        t14
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t16 = closure1(Thm.global_cterm_of_c1, t15, mut vm)
+    let t17 = closure2(Basics.fold_rev_c2, closure1(Drule.lift_all_o_c, t16, mut vm), ps, mut vm)
+    vm.sp = sf
+    ap_1(t17, t13, mut vm)?
+}
+
+pub const Drule.generalize_c1: u32 = 0x8010058e
+/// int Names.table * int Names.table -> Thm.thm -> Thm.thm
+pub fn Drule.generalize(names1: V, names2: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = th.a(1, vm)
+    let t2 = t.a(5, vm)
+    Thm.generalize(names1, names2, Int.add(t2, num(1), mut vm), th, mut vm)?
+}
+
+pub fn Drule.zero_var_indexes_list_the_tvar(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.the(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+pub const Drule.zero_var_indexes_list_fn_c: u32 = 0x80a00096
+pub const Drule.zero_var_indexes_list_fn_c1: u32 = 0x801005a1
+pub fn Drule.zero_var_indexes_list_fn(t: V, v2: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.TVar {
+        let b = x1.a(0, vm)
+        let sf = enter3(b, t, v2, mut vm)
+        let t2 = keep(b.a(0, vm), sf + 3, mut vm)
+        let t3 = keep(b.a(1, vm), sf + 4, mut vm)
+        let t4 = Drule.zero_var_indexes_list_the_tvar(t, v2, mut vm)?
+        vm.sp = sf
+        Thm.rename_tvar(t2, t3, t4, mut vm)?
+    } else {
+        fail match_failure(L_drule_214, mut vm)
+    }
+}
+
+pub const Drule.zero_var_indexes_list_o_c: u32 = 0x801005a3
+pub fn Drule.zero_var_indexes_list_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.add_vars(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+pub fn Drule.zero_var_indexes_list_the_var(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.the(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+pub const Drule.zero_var_indexes_list_fn_2_c: u32 = 0x80a00097
+pub const Drule.zero_var_indexes_list_fn_2_c1: u32 = 0x801005a2
+pub fn Drule.zero_var_indexes_list_fn_2(t: V, v2: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Var {
+        let b = x1.a(0, vm)
+        let sf = enter3(b, t, v2, mut vm)
+        let t2 = Thm.ctyp_of_cterm(Drule.zero_var_indexes_list_the_var(t, v2, mut vm)?, mut vm)
+        vm.sp = sf
+        Thm.var(b, t2, mut vm)?
+    } else {
+        fail match_failure(L_drule_219, mut vm)
+    }
+}
+
+pub const Drule.zero_var_indexes_list_o_2_c: u32 = 0x801005a4
+pub fn Drule.zero_var_indexes_list_o_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+/// Thm.thm list -> Thm.thm list
+pub fn Drule.zero_var_indexes_list(ths: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if ths == nil {
+        nil
+    } else {
+        let sf = enter1(ths, mut vm)
+        let t = Term_Subst.zero_var_indexes_inst(
+            vm.g(Name.context),
+            List.map(Thm.full_prop_of_f, ths, mut vm)?,
+            mut vm
+        )?
+        let instT = keep(t.a(0, vm), sf + 1, mut vm)
+        let inst = keep(t.a(1, vm), sf + 2, mut vm)
+        let t2 = closure2(Basics.fold_c2, Thm.add_tvars_f, ths, mut vm)
+        let tvars = ap_1(t2, vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)), mut vm)?
+        let t3 = Term_Items.lookup<TVars.Term_Items>(tvars, mut vm)
+        let t4 = closure1(
+            Term_Items.code<TVars.Term_Items>(13),
+            closure1(Drule.zero_var_indexes_list_fn_c, t3, mut vm),
+            mut vm
+        )
+        let instT_ = keep(ap_1(t4, instT, mut vm)?, sf + 3, mut vm)
+        let t5 = closure2(Thm.instantiate_c1, instT_, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)
+        let t6 = closure2(Basics.fold_c2, closure1(Drule.zero_var_indexes_list_o_c, t5, mut vm), ths, mut vm)
+        let vars = ap_1(t6, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)?
+        let t7 = Term_Items.lookup<Vars.Term_Items>(vars, mut vm)
+        let t8 = closure1(
+            Term_Items.code<Vars.Term_Items>(13),
+            closure1(Drule.zero_var_indexes_list_fn_2_c, t7, mut vm),
+            mut vm
+        )
+        let inst_ = ap_1(t8, inst, mut vm)?
+        let t9 = closure1(Thm.adjust_maxidx_thm_c1, num(-1), mut vm)
+        let t10 = closure2(Thm.instantiate_c1, instT_, inst_, mut vm)
+        let t11 = closure2(Drule.zero_var_indexes_list_o_2_c, t9, t10, mut vm)
+        vm.sp = sf
+        List.map(t11, ths, mut vm)?
+    }
+}
+
+pub const Drule.zero_var_indexes_c: u32 = 0x801005a0
+pub const Drule.zero_var_indexes_f: V = V { r: 6908 }
+/// Thm.thm -> Thm.thm
+pub fn Drule.zero_var_indexes(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Library.the_single(Drule.zero_var_indexes_list(cons(t, nil, mut vm), mut vm)?, mut vm)?
+}
+
+/// Thm.thm -> Thm.thm
+pub fn Drule.implies_intr_hyps(th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(th, mut vm)
+    let t = Thm.chyps_of(th, mut vm)?
+    vm.sp = sf
+    Basics.fold(Thm.implies_intr_f, t, th, mut vm)?
+}
+
+pub const Drule.flexflex_unique_c1: u32 = 0x8010058d
+/// Proof.context option -> Thm.thm -> Thm.thm
+pub fn Drule.flexflex_unique(opt_ctxt: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = th.a(1, vm)
+    if List.null(t.a(6, vm), mut vm) {
+        th
+    } else {
+        let sf = enter2(opt_ctxt, th, mut vm)
+        let t2 = Library.distinct(Thm.eq_thm_f, Seq.list_of(Thm.flexflex_rule(opt_ctxt, th, mut vm)?, mut vm)?, mut vm)?
+        if t2.ptr() && (t2.a(1, vm) == nil) {
+            let th2 = t2.a(0, vm)
+            leave(th2, sf, mut vm)
+        } else if t2 == nil {
+            let t3 = tup3(S_flexflex_unique_impossible_const, num(0), cons(th, nil, mut vm), mut vm)
+            fail raise_(exn_value(vm.g(Thm.THM), S_THM, t3, mut vm), L_drule_238, mut vm)
+        } else {
+            let t4 = tup3(S_flexflex_unique_multiple_unifier, num(0), cons(th, nil, mut vm), mut vm)
+            fail raise_(exn_value(vm.g(Thm.THM), S_THM, t4, mut vm), L_drule_239, mut vm)
+        }
+    }
+}
+
+pub const Drule.export_without_context_open_c: u32 = 0x8010058c
+pub const Drule.export_without_context_open_f: V = V { r: 6892 }
+/// Thm.thm -> Thm.thm
+pub fn Drule.export_without_context_open(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Drule.implies_intr_hyps(t, mut vm)?
+    let t3 = Thm.forall_intr_frees(t2, mut vm)?
+    let t4 = t3.a(1, vm)
+    let t5 = t4.a(5, vm)
+    let t6 = closure1(Thm.forall_elim_vars_c1, Int.add(t5, num(1), mut vm), mut vm)
+    let t7 = ap_1(t6, t3, mut vm)?
+    let t8 = Thm.strip_shyps(t7, mut vm)?
+    let t9 = Drule.zero_var_indexes(t8, mut vm)?
+    ap_1(vm.g(Thm.varifyT_global), t9, mut vm)?
+}
+
+pub const Init.drule_ML_hash_gt_c: u32 = 0x80100c70
+pub fn Init.drule_ML_hash_gt(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = Drule.export_without_context_open(t4, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t5, mut vm)?
+}
+
+pub const Drule.export_without_context: u32 = 1810
+
+/// int -> Thm.thm -> Thm.thm
+pub fn Drule.rotate_prems(k: V, mut vm: VM) -> V {
+    if k == num(0) { Library.I_f } else { closure2(Thm.permute_prems_c2, num(0), k, mut vm) }
+}
+
+pub const Drule.with_subgoal_hash_gt_c: u32 = 0x8010059f
+pub fn Drule.with_subgoal_hash_gt(t: V, f: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(f, t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = ap_1(f, t4, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t5, mut vm)?
+}
+
+/// int -> (Thm.thm -> Thm.thm) -> Thm.thm -> Thm.thm
+pub fn Drule.with_subgoal(i: V, f: V, mut vm: VM) -> V {
+    let t = Drule.rotate_prems(Int.sub(i, num(1), mut vm), mut vm)
+    let t2 = Drule.rotate_prems(Int.sub(num(1), i, mut vm), mut vm)
+    closure3(Drule.with_subgoal_hash_gt_c, t, f, t2, mut vm)
+}
+
+pub const Init.drule_ML_rearr_c1: u32 = 0x80a0013b
+pub const Init.drule_ML_rearr_c2: u32 = 0x80100c72
+pub fn Init.drule_ML_rearr(new: V, x2: V, thm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let new = new
+    let x2 = x2
+    let thm = thm
+    loop {
+        if x2 == nil {
+            return thm
+        } else {
+            let p = x2.a(0, vm)
+            let ps = x2.a(1, vm)
+            let sf = enter4(new, p, ps, thm, mut vm)
+            let t = keep(Int.add(new, num(1), mut vm), sf + 4, mut vm)
+            x2 = keep(List.map(closure2(Init.drule_ML_fn_c, new, p, mut vm), ps, mut vm)?, sf + 5, mut vm)
+            thm = Thm.permute_prems(
+                keep(Int.add(new, num(1), mut vm), sf + 6, mut vm),
+                keep(Int.sub(new, p, mut vm), sf + 7, mut vm),
+                Thm.permute_prems(new, Int.sub(p, new, mut vm), thm, mut vm)?,
+                mut vm
+            )?
+            new = t
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub const Init.drule_ML_fn_c: u32 = 0x80100c6f
+pub fn Init.drule_ML_fn(new: V, p: V, q: V, mut vm: VM) -> V {
+    if Int.le(new, q, vm) && Int.lt(q, p, vm) { Int.add(q, num(1), mut vm) } else { q }
+}
+
+pub const Drule.rearrange_prems: u32 = 1811
+
+pub const Drule.res_c3: u32 = 0x8010059d
+/// Proof.context option -> Thm.thm -> int -> Thm.thm -> Thm.thm Seq.seq
+pub fn Drule.res(opt_ctxt: V, th: V, i: V, rule: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    let t = try {
+        Thm.biresolution(opt_ctxt, false, cons(tup2(vfalse, th, mut vm), nil, mut vm), i, rule, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) { vm.g(Seq.empty) } else { fail reraise(exn2) }
+    } }
+    let t2 = closure1(Seq.map_c1, Thm.solve_constraints_f, mut vm)
+    ap_1(t2, t, mut vm)?
+}
+
+/// Proof.context option -> int -> Thm.thm list -> Thm.thm -> Thm.thm Seq.seq
+pub fn Drule.multi_res(opt_ctxt: V, i: V, x3: V, rule: V, mut vm: VM) -> V {
+    if x3 == nil {
+        Seq.cons_(rule, vm.g(Seq.empty), mut vm)
+    } else {
+        let th = x3.a(0, vm)
+        let ths = x3.a(1, vm)
+        let sf = enter5(i, opt_ctxt, rule, th, ths, mut vm)
+        let t = keep(closure3(Drule.res_c3, opt_ctxt, th, i, mut vm), sf + 5, mut vm)
+        let t2 = Drule.multi_res(opt_ctxt, Int.add(i, num(1), mut vm), ths, rule, mut vm)
+        vm.sp = sf
+        Seq.maps(t, t2, mut vm)
+    }
+}
+
+pub const Drule.multi_resolve_c2: u32 = 0x80100598
+/// Proof.context option -> Thm.thm list -> Thm.thm -> Thm.thm Seq.seq
+pub fn Drule.multi_resolve(opt_ctxt: V, x3: V, rule: V, mut vm: VM) -> V {
+    Drule.multi_res(opt_ctxt, num(1), x3, rule, mut vm)
+}
+
+/// Proof.context option -> Thm.thm list -> Thm.thm list -> Thm.thm Seq.seq
+pub fn Drule.multi_resolves(opt_ctxt: V, facts2: V, rules: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(facts2, opt_ctxt, rules, mut vm)
+    let t = keep(closure2(Drule.multi_resolve_c2, opt_ctxt, facts2, mut vm), sf + 3, mut vm)
+    let t2 = Basics.fold_rev(Seq.cons__f, rules, vm.g(Seq.empty), mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t2, mut vm)
+}
+
+pub const Drule.RLN_pair__c: u32 = 0x80100587
+pub const Drule.RLN_pair__f: V = V { r: 6884 }
+pub fn Drule.RLN_pair_(t: V, mut vm: VM) -> V {
+    tup2(vfalse, t, mut vm)
+}
+
+pub const Drule.RLN_resb_c: u32 = 0x80100588
+pub fn Drule.RLN_resb(resolve: V, thb: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        Seq.list_of(ap_1(resolve, thb, mut vm)?, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) { nil } else { fail reraise(exn2) }
+    } }
+}
+
+/// Thm.thm list * (int * Thm.thm list) -> Thm.thm list
+pub fn Drule.RLN(thas: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let i = x2.a(0, vm)
+    let thbs = x2.a(1, vm)
+    let sf = enter3(i, thas, thbs, mut vm)
+    let resolve = closure4(Thm.biresolution_c4, NONE, vfalse, List.map(Drule.RLN_pair__f, thas, mut vm)?, i, mut vm)
+    let t = Library.maps(closure1(Drule.RLN_resb_c, resolve, mut vm), thbs, mut vm)?
+    let t2 = closure1(List.map_c1, Thm.solve_constraints_f, mut vm)
+    vm.sp = sf
+    ap_1(t2, t, mut vm)?
+}
+
+/// Thm.thm list * Thm.thm list -> Thm.thm list
+pub fn Drule.RL(thas: V, thbs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Drule.RLN(thas, tup2(num(1), thbs, mut vm), mut vm)?
+}
+
+/// Basic_Thm.thm * Basic_Thm.thm list -> Thm.thm
+pub fn Drule.OF(bottom_rl: V, rls: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(bottom_rl, rls, mut vm)
+    let t = Seq.chop(num(2), Drule.multi_resolve(NONE, rls, bottom_rl, mut vm), mut vm)?
+    if t.a(0, vm).ptr() && (t.a(0, vm).a(1, vm) == nil) {
+        let th = t.a(0, vm).a(0, vm)
+        vm.sp = sf
+        Thm.solve_constraints(th, mut vm)?
+    } else if t.a(0, vm) == nil {
+        let t2 = tup3(S_OF_no_unifiers, num(0), cons(bottom_rl, rls, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t2, mut vm), L_drule_307, mut vm)
+    } else {
+        let t3 = tup3(S_OF_multiple_unifiers, num(0), cons(bottom_rl, rls, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t3, mut vm), L_drule_308, mut vm)
+    }
+}
+
+pub const Drule.size_of_thm_c: u32 = 0x8010059e
+pub const Drule.size_of_thm_f: V = V { r: 6904 }
+/// Thm.thm -> int
+pub fn Drule.size_of_thm(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Term.size_of_term(Thm.full_prop_of(t, mut vm)?, mut vm)
+}
+
+/// string -> Thm.cterm
+pub fn Drule.read_prop(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Drule.certify(Simple_Syntax.read_tm(vm.g(Term.propT), t, mut vm)?, mut vm)?
+}
+
+/// binding -> Basic_Thm.thm -> Basic_Thm.thm
+pub fn Drule.store_thm(name: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Theory.setup_result(Global_Theory.store_thm(name, th, mut vm), mut vm)?
+}
+
+/// binding -> Basic_Thm.thm -> Basic_Thm.thm
+pub fn Drule.store_thm_open(name: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Theory.setup_result(Global_Theory.store_thm_open(name, th, mut vm), mut vm)?
+}
+
+/// binding -> Thm.thm -> Basic_Thm.thm
+pub fn Drule.store_standard_thm(name: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(name, th, mut vm)
+    let t = ap_1(vm.g(Drule.export_without_context), th, mut vm)?
+    vm.sp = sf
+    Drule.store_thm(name, t, mut vm)?
+}
+
+/// binding -> Thm.thm -> Basic_Thm.thm
+pub fn Drule.store_standard_thm_open(name: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(name, th, mut vm)
+    let t = Drule.export_without_context_open(th, mut vm)?
+    vm.sp = sf
+    Drule.store_thm_open(name, t, mut vm)?
+}
+
+pub const Drule.reflexive_thm: u32 = 1812
+
+pub const Drule.symmetric_thm: u32 = 1813
+
+pub const Drule.transitive_thm: u32 = 1814
+
+pub const Drule.equals_cong: u32 = 1815
+
+pub const Drule.imp_cong: u32 = 1816
+
+pub const Drule.swap_prems_eq: u32 = 1817
+
+pub const Init.drule_ML_o_c: u32 = 0x80100c71
+pub fn Init.drule_ML_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Thm.combination_c1, ap_1(t, t2, mut vm)?, mut vm)
+}
+
+pub const Drule.imp_cong_rule: u32 = 1818
+
+pub const Drule.beta_eta_conversion_c: u32 = 0x8010058b
+pub const Drule.beta_eta_conversion_f: V = V { r: 6890 }
+/// Thm.cterm -> Thm.thm
+pub fn Drule.beta_eta_conversion(ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let thm = Thm.beta_conversion(true, ct, mut vm)?
+    let sf = enter1(thm, mut vm)
+    let t = Thm.eta_conversion(Thm.dest_equals_rhs(Thm.cprop_of(thm, mut vm), mut vm)?, mut vm)?
+    vm.sp = sf
+    Thm.transitive(thm, t, mut vm)?
+}
+
+/// Thm.thm -> Thm.thm
+pub fn Drule.contract_lhs(th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(th, mut vm)
+    let r = Thm.dest_equals(Thm.cprop_of(th, mut vm), mut vm)?
+    let t = Thm.symmetric(Drule.beta_eta_conversion(r.a(0, vm), mut vm)?, mut vm)?
+    vm.sp = sf
+    Thm.transitive(t, th, mut vm)?
+}
+
+pub const Drule.var_args_eq_snd_c: u32 = 0x8020016e
+pub const Drule.var_args_eq_snd_f: V = V { r: 6906 }
+pub fn Drule.var_args_eq_snd(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(1, vm)
+    Thm.aconvc(t3, t4, mut vm)
+}
+
+/// Thm.cterm -> (string * Basic_Thm.cterm) list
+pub fn Drule.var_args(ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.try_(Thm.dest_comb_f, ct, mut vm)?
+    if t.ptr() {
+        let f = t.a(0, vm).a(0, vm)
+        let arg = t.a(0, vm).a(1, vm)
+        let t2 = arg.a(1, vm)
+        let t3 = t2
+        if t3.tag(vm) == Term.Var {
+            let x = t3.a(0, vm).a(0, vm)
+            let sf = enter3(arg, f, x, mut vm)
+            let t4 = keep(tup2(x, arg, mut vm), sf + 3, mut vm)
+            let t5 = Drule.var_args(f, mut vm)?
+            vm.sp = sf
+            Library.update(Drule.var_args_eq_snd_f, t4, t5, mut vm)?
+        } else {
+            nil
+        }
+    } else {
+        nil
+    }
+}
+
+pub const Drule.abs_def_uncurry_c: u32 = 0x8100001b
+pub const Drule.abs_def_uncurry_f: V = V { r: 6888 }
+pub const Drule.abs_def_uncurry_c1: u32 = 0x8010058a
+pub fn Drule.abs_def_uncurry(t: V, t2: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.abstract_rule(t, t2, th, mut vm)?
+}
+
+pub const Drule.abs_def_c: u32 = 0x80100589
+pub const Drule.abs_def_f: V = V { r: 6886 }
+/// Thm.thm -> Thm.thm
+pub fn Drule.abs_def(th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let th_ = Drule.contract_lhs(th, mut vm)?
+    let sf = enter1(th_, mut vm)
+    let args2 = Drule.var_args(Thm.dest_equals_lhs(Thm.cprop_of(th_, mut vm), mut vm)?, mut vm)?
+    let t = Basics.fold(Drule.abs_def_uncurry_f, args2, th_, mut vm)?
+    vm.sp = sf
+    Drule.contract_lhs(t, mut vm)?
+}
+
+pub const Drule.asm_rl: u32 = 1819
+
+pub const Drule.cut_rl: u32 = 1820
+
+pub const Drule.revcut_rl: u32 = 1821
+
+pub const Drule.thin_rl: u32 = 1822
+
+pub const Drule.triv_forall_equality: u32 = 1823
+
+pub const Drule.distinct_prems_rl: u32 = 1824
+
+pub const Drule.equal_intr_rule: u32 = 1825
+
+pub const Drule.equal_elim_rule1: u32 = 1826
+
+pub const Drule.equal_elim_rule2: u32 = 1827
+
+pub const Drule.remdups_rl: u32 = 1828
+
+pub const Drule.A: u32 = 1829
+
+pub const Drule.axiom: u32 = 1830
+
+pub const Drule.prop_def: u32 = 1831
+
+pub const Drule.term_def: u32 = 1832
+
+pub const Drule.sort_constraint_def: u32 = 1833
+
+pub const Drule.C: u32 = 1834
+
+pub const Drule.T: u32 = 1835
+
+pub const Drule.CA: u32 = 1836
+
+pub const Drule.protect: u32 = 1837
+
+pub const Drule.protectI: u32 = 1838
+
+pub const Drule.protectD: u32 = 1839
+
+pub const Drule.protect_cong: u32 = 1840
+
+pub const Drule.implies_intr_protected_fn_c: u32 = 0x80100590
+pub const Drule.implies_intr_protected_fn_f: V = V { r: 6894 }
+pub fn Drule.implies_intr_protected_fn(asm_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.RS(Thm.assume(asm_, mut vm)?, vm.g(Drule.protectD), mut vm)?
+}
+
+pub const Drule.implies_intr_protected_c1: u32 = 0x8010058f
+/// Thm.cterm list -> Thm.thm -> Thm.thm
+pub fn Drule.implies_intr_protected(asms: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(asms, th, mut vm)
+    let asms_ = keep(List.map(vm.g(Drule.protect), asms, mut vm)?, sf + 2, mut vm)
+    let t = keep(Basics.fold_rev(Thm.implies_intr_f, asms, th, mut vm)?, sf + 3, mut vm)
+    let t2 = List.map(Drule.implies_intr_protected_fn_f, asms_, mut vm)?
+    let t3 = Basics.fold(Thm.elim_implies_f, t2, t, mut vm)?
+    vm.sp = sf
+    Basics.fold_rev(Thm.implies_intr_f, asms_, t3, mut vm)?
+}
+
+pub const Drule.termI: u32 = 1841
+
+/// Thm.cterm -> Thm.thm
+pub fn Drule.mk_term(ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let cT = Thm.ctyp_of_cterm(ct, mut vm)
+    let t = cT.a(0, vm)
+    let sf = enter3(cT, ct, t, mut vm)
+    let t2 = keep(
+        Term_Items.make1<TVars.Term_Items>(tup2(tup2(S_a_4, num(0), mut vm), nil, mut vm), cT, mut vm)?,
+        sf + 3,
+        mut vm
+    )
+    let t3 = Term_Items.make1<Vars.Term_Items>(tup2(tup2(S_x_2, num(0), mut vm), t, mut vm), ct, mut vm)?
+    let t4 = vm.g(Drule.termI)
+    vm.sp = sf
+    Thm.instantiate(t2, t3, t4, mut vm)?
+}
+
+/// Thm.thm -> Thm.cterm
+pub fn Drule.dest_term(th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(th, mut vm)
+    let cprop = keep(Drule.strip_imp_concl(Thm.cprop_of(th, mut vm), mut vm)?, sf + 1, mut vm)
+    let t = cprop.a(1, vm)
+    if Basics.can(Logic.dest_term_f, t, mut vm)? {
+        vm.sp = sf
+        Thm.dest_arg(cprop, mut vm)?
+    } else {
+        let t2 = tup3(S_dest_term, num(0), cons(th, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t2, mut vm), L_drule_604, mut vm)
+    }
+}
+
+pub const Drule.dummy_thm: u32 = 1842
+
+pub const Drule.free_dummy_thm: u32 = 1843
+
+// sort_constraint
+/// Basic_Term.term -> bool
+pub fn Drule.is_sort_constraint(x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Term.dollar)
+        && (x1.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(x1.a(0, vm).a(0, vm), S_Pure_sort_constraint, vm)
+        && (x1.a(1, vm).tag(vm) == Term.Const)
+        && str_eq(x1.a(1, vm).a(0, vm), S_Pure_type, vm) {
+        true
+    } else {
+        false
+    }
+}
+
+pub const Drule.sort_constraintI: u32 = 1844
+
+pub const Drule.sort_constraint_eq: u32 = 1845
+
+pub const Drule.norm_hhf_eq: u32 = 1846
+
+pub const Drule.norm_hhf_prop: u32 = 1847
+
+pub const Drule.norm_hhf_eqs: u32 = 1848
+
+// HHF normalization
+// (PROP ?phi \<Longrightarrow> (\<And>x. PROP ?psi x)) \<equiv> (\<And>x. PROP ?phi \<Longrightarrow> PROP ?psi x)
+pub fn Drule.is_norm_hhf_is_norm(protect: V, x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        if (x1.tag(vm) == Term.Const) && str_eq(x1.a(0, vm), S_Pure_sort_constraint, vm) {
+            return false
+        } else if (x1.tag(vm) == Term.dollar)
+            && (x1.a(0, vm).tag(vm) == Term.dollar)
+            && (x1.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm)
+            && (x1.a(1, vm).tag(vm) == Term.dollar)
+            && (x1.a(1, vm).a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x1.a(1, vm).a(0, vm).a(0, vm), S_Pure_all, vm) {
+            return false
+        } else if (x1.tag(vm) == Term.dollar)
+            && (x1.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x1.a(0, vm).a(0, vm), S_Pure_prop, vm) {
+            let t = x1.a(1, vm)
+            if protect.b() {
+                return true
+            } else {
+                x1 = t
+                continue
+            }
+        } else if (x1.tag(vm) == Term.dollar) && (x1.a(0, vm).tag(vm) == Term.Abs) {
+            return false
+        } else if x1.tag(vm) == Term.dollar {
+            let t2 = x1.a(0, vm)
+            let u = x1.a(1, vm)
+            if Drule.is_norm_hhf_is_norm(protect, t2, mut vm) {
+                x1 = u
+                continue
+            } else {
+                return false
+            }
+        } else if x1.tag(vm) == Term.Abs {
+            let t3 = x1.a(2, vm)
+            x1 = t3
+            continue
+        } else {
+            return true
+        }
+    }
+}
+
+/// Basic_Context.theory -> Basic_Term.term -> Basic_Term.term
+pub fn Drule.norm_hhf(thy: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Drule.is_norm_hhf_is_norm(vfalse, t, mut vm) {
+        t
+    } else {
+        let sf = enter2(t, thy, mut vm)
+        let t2 = Pattern.rewrite_term(thy, cons(vm.g(Drule.norm_hhf_prop), nil, mut vm), nil, mut vm)?
+        vm.sp = sf
+        ap_1(t2, t, mut vm)?
+    }
+}
+
+pub const Drule.norm_hhf_cterm_c1: u32 = 0x80100599
+/// Proof.context -> Thm.cterm -> Thm.cterm
+pub fn Drule.norm_hhf_cterm(ctxt: V, raw_ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, raw_ct, mut vm)
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let ct = Thm.transfer_cterm(t2, raw_ct, mut vm)?
+    let t3 = ct.a(1, vm)
+    if Drule.is_norm_hhf_is_norm(vfalse, t3, mut vm) {
+        leave(ct, sf, mut vm)
+    } else {
+        let t5 = keep(
+            if ctxt.ptr() {
+                let t4 = ctxt.a(2, vm)
+                t4
+            } else {
+                fail match_failure(L_context_606, mut vm)
+            },
+            sf + 2,
+            mut vm
+        )
+        let t7 = if ctxt.ptr() {
+            let t6 = ctxt.a(2, vm)
+            t6
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+        let t8 = Drule.norm_hhf(t7, t3, mut vm)?
+        vm.sp = sf
+        Thm.global_cterm_of(t5, t8, mut vm)?
+    }
+}
+
+// var indexes
+/// Thm.thm -> Thm.thm -> Thm.thm
+pub fn Drule.incr_indexes(th: V, mut vm: VM) -> V {
+    let t = th.a(1, vm)
+    let t2 = t.a(5, vm)
+    closure1(Thm.incr_indexes_c1, Int.add(t2, num(1), mut vm), mut vm)
+}
+
+// compose Q and \<lbrakk>Q1,Q2,...,Qk\<rbrakk> \<Longrightarrow> R to \<lbrakk>Q2,...,Qk\<rbrakk> \<Longrightarrow> R getting unique result
+/// bool -> Thm.thm -> Thm.thm -> Thm.thm
+pub fn Drule.comp(incremented: bool, th1: V, th2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(th1, th2, mut vm)
+    let t = Thm.bicompose(NONE, vfalse, vtrue, vbool(incremented), vfalse, th1, num(0), num(1), th2, mut vm)?
+    let t2 = Seq.list_of(t, mut vm)?
+    let t3 = closure1(Library.distinct_c1, Thm.eq_thm_f, mut vm)
+    let t4 = ap_1(t3, t2, mut vm)?
+    if t4.ptr() && (t4.a(1, vm) == nil) {
+        let th = t4.a(0, vm)
+        vm.sp = sf
+        Thm.solve_constraints(th, mut vm)?
+    } else {
+        let t5 = tup3(S_COMP, num(1), list([th1, th2], mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t5, mut vm), L_drule_706, mut vm)
+    }
+}
+
+/// Thm.thm * Thm.thm -> Thm.thm
+pub fn Drule.COMP_INCR(th1: V, th2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(th1, th2, mut vm)
+    let t = ap_1(Drule.incr_indexes(th1, mut vm), th2, mut vm)?
+    vm.sp = sf
+    Drule.comp(true, th1, t, mut vm)?
+}
+
+/// Basic_Thm.thm * int -> int -> Basic_Thm.thm -> Thm.thm
+pub fn Drule.comp_no_flatten(th: V, n: V, i: V, rule: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(i, n, rule, th, mut vm)
+    let t = Library.distinct(
+        Thm.eq_thm_f,
+        Seq.list_of(
+            Thm.bicompose(
+                NONE,
+                vfalse,
+                vfalse,
+                vtrue,
+                vfalse,
+                th,
+                n,
+                i,
+                ap_1(Drule.incr_indexes(th, mut vm), rule, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
+    if t.ptr() && (t.a(1, vm) == nil) {
+        let th_ = t.a(0, vm)
+        vm.sp = sf
+        Thm.solve_constraints(th_, mut vm)?
+    } else if t == nil {
+        let t2 = tup3(S_comp_no_flatten, i, list([th, rule], mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t2, mut vm), L_drule_721, mut vm)
+    } else {
+        let t3 = tup3(S_comp_no_flatten_unique_result_ex, i, list([th, rule], mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t3, mut vm), L_drule_722, mut vm)
+    }
+}
+
+// * variations on Thm.instantiate *
+pub const Drule.instantiate_normalize_c1: u32 = 0x80100595
+/// Thm.ctyp TVars.table * Thm.cterm Vars.table -> Thm.thm -> Thm.thm
+pub fn Drule.instantiate_normalize(instpair1: V, instpair2: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.adjust_maxidx_thm(
+        num(-1),
+        Drule.COMP_INCR(Thm.instantiate(instpair1, instpair2, th, mut vm)?, vm.g(Drule.asm_rl), mut vm)?,
+        mut vm
+    )?
+}
+
+// instantiation with type-inference for variables
+pub const Drule.infer_instantiate_types_infer_c: u32 = 0x81100003
+pub const Drule.infer_instantiate_types_infer_c1: u32 = 0x8020016c
+pub fn Drule.infer_instantiate_types_infer(ctxt: V, thy: V, th: V, x1: V, cu: V, tyenv: V, maxidx: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let xi = x1.a(0, vm)
+    let T = x1.a(1, vm)
+    let sf = enter8(T, ctxt, cu, maxidx, th, thy, tyenv, xi, mut vm)
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let _ = Thm.global_ctyp_of(t2, T, mut vm)?
+    let _ = Thm.transfer_cterm(thy, cu, mut vm)?
+    let t3 = keep(cu.a(0, vm), sf + 8, mut vm)
+    let t4 = xi.a(1, vm)
+    let t5 = LargeInt.max(t4, maxidx, mut vm)
+    let t6 = closure1(Term.maxidx_typ_c1, T, mut vm)
+    let t7 = ap_1(t6, t5, mut vm)?
+    let t8 = cu.a(4, vm)
+    let maxidx_ = keep(LargeInt.max(t8, t7, mut vm), sf + 9, mut vm)
+    let h1 = vm.sp
+    let t16 = try {
+        Type.unify(Sign.tsig_of(thy, mut vm)?, tup2(T, t3, mut vm), tyenv, maxidx_, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Type.TUNIFY) {
+            let t9 = keep(con2(Term.Var, xi, T, mut vm), sf + 10, mut vm)
+            let t10 = keep(cu.a(1, vm), sf + 11, mut vm)
+            let t12 = keep(
+                hat(
+                    hat(
+                        S_infer_instantiate_types_type,
+                        Syntax.string_of_typ(
+                            ctxt,
+                            Same.commit(Envir.norm_type_same(tyenv, mut vm), T, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    S_of_variable,
+                    mut vm
+                )?,
+                sf + 12,
+                mut vm
+            )
+            let t11 = Envir.norm_type_same(tyenv, mut vm)
+            let t14 = keep(
+                hat(
+                    hat(
+                        keep(
+                            hat(
+                                hat(
+                                    t12,
+                                    Syntax.string_of_term(
+                                        ctxt,
+                                        Same.commit(Term.map_types_same(t11, mut vm), t9, mut vm)?,
+                                        mut vm
+                                    )?,
+                                    mut vm
+                                )?,
+                                S_cannot_be_unified_with_type,
+                                mut vm
+                            )?,
+                            sf + 12,
+                            mut vm
+                        ),
+                        Syntax.string_of_typ(
+                            ctxt,
+                            Same.commit(Envir.norm_type_same(tyenv, mut vm), t3, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    S_of_term,
+                    mut vm
+                )?,
+                sf + 12,
+                mut vm
+            )
+            let t13 = Envir.norm_type_same(tyenv, mut vm)
+            let t15 = tup3(
+                hat(
+                    t14,
+                    Syntax.string_of_term(ctxt, Same.commit(Term.map_types_same(t13, mut vm), t10, mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                num(0),
+                cons(th, nil, mut vm),
+                mut vm
+            )
+            fail raise_(exn_value(vm.g(Thm.THM), S_THM, t15, mut vm), L_drule_756, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+    let tyenv_ = t16.a(0, vm)
+    let maxidx__ = t16.a(1, vm)
+    leave(tup2(tyenv_, maxidx__, mut vm), sf, mut vm)
+}
+
+pub const Drule.infer_instantiate_types_fn_c: u32 = 0x8020016a
+pub fn Drule.infer_instantiate_types_fn(ctxt: V, tyenv: V, xi: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let S = x2.a(0, vm)
+    let T = x2.a(1, vm)
+    let sf = enter5(S, T, ctxt, tyenv, xi, mut vm)
+    let t3 = keep(tup2(xi, S, mut vm), sf + 5, mut vm)
+    let t2 = keep(
+        if ctxt.ptr() {
+            let t = ctxt.a(2, vm)
+            t
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        },
+        sf + 6,
+        mut vm
+    )
+    leave(
+        closure2(
+            Term_Items.code<TVars.Term_Items>(1),
+            t3,
+            Thm.global_ctyp_of(t2, Same.commit(Envir.norm_type_same(tyenv, mut vm), T, mut vm)?, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Drule.infer_instantiate_types_fn_2_c: u32 = 0x8020016b
+pub fn Drule.infer_instantiate_types_fn_2(tyenv: V, instT: V, thy: V, x1: V, cu: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let xi = x1.a(0, vm)
+    let T = x1.a(1, vm)
+    let sf = enter6(T, cu, instT, thy, tyenv, xi, mut vm)
+    leave(
+        closure2(
+            Term_Items.code<Vars.Term_Items>(1),
+            keep(tup2(xi, Same.commit(Envir.norm_type_same(tyenv, mut vm), T, mut vm)?, mut vm), sf + 6, mut vm),
+            Thm.instantiate_cterm(
+                instT,
+                vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)),
+                Thm.transfer_cterm(thy, cu, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+/// Proof_Context.Proof.context -> (((string * int) * Basic_Term.typ) * Thm.cterm) list -> Thm.thm -> Thm.thm
+pub fn Drule.infer_instantiate_types(ctxt: V, args2: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if args2 == nil {
+        th
+    } else {
+        let sf = enter3(args2, ctxt, th, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                let thy = keep(
+                    if ctxt.ptr() {
+                        let t = ctxt.a(2, vm)
+                        t
+                    } else {
+                        fail match_failure(L_context_606, mut vm)
+                    },
+                    sf + 3,
+                    mut vm
+                )
+                let th2 = keep(Thm.transfer(thy, th, mut vm)?, sf + 4, mut vm)
+                let t2 = Basics.fold(
+                    closure3(Drule.infer_instantiate_types_infer_c, ctxt, thy, th2, mut vm),
+                    args2,
+                    tup2(vm.g(Table.at<Vartab>(Table.empty)), num(0), mut vm),
+                    mut vm
+                )?
+                let tyenv = keep(t2.a(0, vm), sf + 5, mut vm)
+                let t3 = Table.fold_table<Vartab>(
+                    closure2(Drule.infer_instantiate_types_fn_c, ctxt, tyenv, mut vm),
+                    mut vm
+                )
+                let t4 = ap_1(t3, tyenv, mut vm)?
+                let instT = keep(
+                    ap_1(t4, vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)), mut vm)?,
+                    sf + 6,
+                    mut vm
+                )
+                let t5 = closure1(
+                    Basics.fold_c1,
+                    closure3(Drule.infer_instantiate_types_fn_2_c, tyenv, instT, thy, mut vm),
+                    mut vm
+                )
+                let t6 = ap_1(t5, args2, mut vm)?
+                let inst = ap_1(t6, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)?
+                Drule.instantiate_normalize(instT, inst, th2, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Thm.CTERM) {
+                    let msg = exn2.a(2, vm).a(0, vm)
+                    let t7 = tup3(msg, num(0), cons(th, nil, mut vm), mut vm)
+                    fail raise_(exn_value(vm.g(Thm.THM), S_THM, t7, mut vm), L_drule_775, mut vm)
+                } else if exn2.a(0, vm) == vm.g(Term.TERM) {
+                    let msg2 = exn2.a(2, vm).a(0, vm)
+                    let t8 = tup3(msg2, num(0), cons(th, nil, mut vm), mut vm)
+                    fail raise_(exn_value(vm.g(Thm.THM), S_THM, t8, mut vm), L_drule_776, mut vm)
+                } else if exn2.a(0, vm) == vm.g(Term.TYPE) {
+                    let msg3 = exn2.a(2, vm).a(0, vm)
+                    let t9 = tup3(msg3, num(0), cons(th, nil, mut vm), mut vm)
+                    fail raise_(exn_value(vm.g(Thm.THM), S_THM, t9, mut vm), L_drule_777, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const Drule.infer_instantiate_eq_fst_c: u32 = 0x80200168
+pub const Drule.infer_instantiate_eq_fst_f: V = V { r: 6898 }
+pub fn Drule.infer_instantiate_eq_fst(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = t.a(0, vm)
+    let t4 = t2.a(0, vm)
+    vbool(equal(t3, t4, vm))
+}
+
+pub const Drule.infer_instantiate_K__c: u32 = 0x80100592
+pub const Drule.infer_instantiate_K__f: V = V { r: 6896 }
+pub fn Drule.infer_instantiate_K_(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Drule.infer_instantiate_o_c: u32 = 0x80100594
+pub fn Drule.infer_instantiate_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    ap_1(t, con2(Term.Var, t3, t4, mut vm), mut vm)?
+}
+
+pub const Drule.infer_instantiate_fn_c: u32 = 0x80200169
+pub fn Drule.infer_instantiate_fn(vars: V, xi: V, cu: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(cu, vars, xi, mut vm)
+    let t = AList.lookup(Prim.eq_2_f, vars, xi, mut vm)?
+    let t2 = closure1(Option.map_c1, closure2(Drule.infer_instantiate_fn_2_c, xi, cu, mut vm), mut vm)
+    vm.sp = sf
+    ap_1(t2, t, mut vm)?
+}
+
+pub const Drule.infer_instantiate_fn_2_c: u32 = 0x80100593
+pub fn Drule.infer_instantiate_fn_2(xi: V, cu: V, T: V, mut vm: VM) -> V {
+    tup2(tup2(xi, T, mut vm), cu, mut vm)
+}
+
+pub const Drule.infer_instantiate_c1: u32 = 0x80a00094
+pub const Drule.infer_instantiate_c2: u32 = 0x80100591
+/// Proof.context -> ((string * int) * Thm.cterm) list -> Thm.thm -> Thm.thm
+pub fn Drule.infer_instantiate(ctxt: V, args2: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if args2 == nil {
+        th
+    } else {
+        let sf = enter3(args2, ctxt, th, mut vm)
+        let vars = keep(ap_1(Term.add_vars(Thm.full_prop_of(th, mut vm)?, mut vm)?, nil, mut vm)?, sf + 3, mut vm)
+        let dups = keep(Library.duplicates(Drule.infer_instantiate_eq_fst_f, vars, mut vm)?, sf + 4, mut vm)
+        if List.null(dups, mut vm) {
+            ()
+        } else {
+            let t4 = vm.g(Library.commas_quote)
+            let t = closure1(
+                Syntax.string_of_term_c1,
+                ap_1(Config.map_ctxt(vm.g(Printer.show_types), Drule.infer_instantiate_K__f, mut vm), ctxt, mut vm)?,
+                mut vm
+            )
+            let t3 = tup3(
+                hat(
+                    S_infer_instantiate_inconsistent_t,
+                    ap_1(t4, List.map(closure1(Drule.infer_instantiate_o_c, t, mut vm), dups, mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                num(0),
+                cons(th, nil, mut vm),
+                mut vm
+            )
+            fail raise_(exn_value(vm.g(Thm.THM), S_THM, t3, mut vm), L_drule_785, mut vm)
+        }
+        let t5 = closure1(List.mapPartial_c1, closure1(Drule.infer_instantiate_fn_c, vars, mut vm), mut vm)
+        let args_ = ap_1(t5, args2, mut vm)?
+        vm.sp = sf
+        Drule.infer_instantiate_types(ctxt, args_, th, mut vm)?
+    }
+}
+
+// * renaming of bound variables *
+// replace bound variables x_i in thm by y_i
+// where vs = [(x_1, y_1), ..., (x_n, y_n)]
+// renaming in left-to-right order
+pub fn Drule.rename_bvars__rename(xs: V, t: V, mut vm: VM) -> V {
+    if xs == nil {
+        tup2(nil, t, mut vm)
+    } else if xs.ptr() && (t.tag(vm) == Term.Abs) {
+        let x_ = xs.a(0, vm)
+        let xs2 = xs.a(1, vm)
+        let x = t.a(0, vm)
+        let T = t.a(1, vm)
+        let t2 = t.a(2, vm)
+        let sf = enter5(T, t2, x, x_, xs2, mut vm)
+        let t3 = Drule.rename_bvars__rename(xs2, t2, mut vm)
+        let xs_ = t3.a(0, vm)
+        let t_ = t3.a(1, vm)
+        let t4 = Basics.the_default(x, x_, mut vm)
+        leave(tup2(xs_, con3(Term.Abs, t4, T, t_, mut vm), mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.dollar {
+        let t5 = t.a(0, vm)
+        let u = t.a(1, vm)
+        let sf = enter3(t5, u, xs, mut vm)
+        let t6 = Drule.rename_bvars__rename(xs, t5, mut vm)
+        let xs_2 = t6.a(0, vm)
+        let t_2 = keep(t6.a(1, vm), sf + 3, mut vm)
+        let t7 = Drule.rename_bvars__rename(xs_2, u, mut vm)
+        let xs__ = t7.a(0, vm)
+        let u_ = t7.a(1, vm)
+        leave(tup2(xs__, con2(Term.dollar, t_2, u_, mut vm), mut vm), sf, mut vm)
+    } else {
+        tup2(xs, t, mut vm)
+    }
+}
+
+pub const Drule.rename_bvars__c1: u32 = 0x8010059c
+/// string option list -> Thm.thm -> Thm.thm
+pub fn Drule.rename_bvars_(xs: V, thm: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter2(thm, xs, mut vm)
+    let t = thm.a(1, vm)
+    let t2 = Drule.rename_bvars__rename(xs, t.a(2, vm), mut vm)
+    if t2.a(0, vm) == nil {
+        let prop_ = t2.a(1, vm)
+        vm.sp = sf
+        Thm.renamed_prop(prop_, thm, mut vm)?
+    } else {
+        vm.sp = sf
+        Exn.error(S_More_names_than_abstractions_in_, mut vm)?
+    }
+}
+
+pub fn Init.drule_ML_982_part1(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Drule.implies, Drule.certify(vm.g(Logic.implies), mut vm)?)
+    let t = closure1(Drule.flexflex_unique_c1, NONE, mut vm)
+    let t2 = closure1(Thm.close_derivation_c1, Position.line_file_only(num(257), S_drule_ML, mut vm), mut vm)
+    vm.set_g(Drule.export_without_context, closure2(Init.drule_ML_hash_gt_c, t, t2, mut vm))
+    vm.set_g(Drule.rearrange_prems, closure1(Init.drule_ML_rearr_c1, num(0), mut vm))
+    let cx = Drule.certify(
+        con2(Term.Var, tup2(S_x_2, num(0), mut vm), con2(Term.TVar, tup2(S_a_4, num(0), mut vm), nil, mut vm), mut vm),
+        mut vm
+    )?
+    let sf = enter1(cx, mut vm)
+    vm.set_g(
+        Drule.reflexive_thm,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_reflexive, Position.line_file_only(num(346), S_drule_ML, mut vm), mut vm),
+                sf + 1,
+                mut vm
+            ),
+            Thm.reflexive(cx, mut vm)?,
+            mut vm
+        )?
+    )
+    let xy = keep(Drule.read_prop(S_x_a_equiv_y_a, mut vm)?, sf + 1, mut vm)
+    let thm = Thm.implies_intr(xy, Thm.symmetric(Thm.assume(xy, mut vm)?, mut vm)?, mut vm)?
+    vm.set_g(
+        Drule.symmetric_thm,
+        Drule.store_standard_thm_open(
+            Binding.make(S_symmetric, Position.line_file_only(num(352), S_drule_ML, mut vm), mut vm),
+            thm,
+            mut vm
+        )?
+    )
+    let xy2 = keep(Drule.read_prop(S_x_a_equiv_y_a, mut vm)?, sf + 2, mut vm)
+    let yz = keep(Drule.read_prop(S_y_a_equiv_z_a, mut vm)?, sf + 3, mut vm)
+    let xythm = keep(Thm.assume(xy2, mut vm)?, sf + 4, mut vm)
+    let yzthm = Thm.assume(yz, mut vm)?
+    let thm2 = Thm.implies_intr(yz, Thm.transitive(xythm, yzthm, mut vm)?, mut vm)?
+    vm.set_g(
+        Drule.transitive_thm,
+        Drule.store_standard_thm_open(
+            Binding.make(S_transitive, Position.line_file_only(num(361), S_drule_ML, mut vm), mut vm),
+            thm2,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Drule.equals_cong,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_equals_cong, Position.line_file_only(num(369), S_drule_ML, mut vm), mut vm),
+                sf + 5,
+                mut vm
+            ),
+            Thm.reflexive(Drule.read_prop(S_x_a_equiv_y_a, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    )
+    let ABC = keep(Drule.read_prop(S_A_Longrightarrow_B_prop_equiv_C_, mut vm)?, sf + 5, mut vm)
+    let AB = keep(Drule.read_prop(S_A_Longrightarrow_B, mut vm)?, sf + 6, mut vm)
+    let AC = keep(Drule.read_prop(S_A_Longrightarrow_C, mut vm)?, sf + 7, mut vm)
+    let A = keep(Drule.read_prop(S_A_2, mut vm)?, sf + 8, mut vm)
+    vm.set_g(
+        Drule.imp_cong,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_imp_cong, Position.line_file_only(num(379), S_drule_ML, mut vm), mut vm),
+                sf + 9,
+                mut vm
+            ),
+            Thm.implies_intr(
+                ABC,
+                Thm.equal_intr(
+                    keep(
+                        Thm.implies_intr(
+                            AB,
+                            Thm.implies_intr(
+                                A,
+                                Thm.equal_elim(
+                                    keep(
+                                        Thm.implies_elim(
+                                            keep(Thm.assume(ABC, mut vm)?, sf + 10, mut vm),
+                                            Thm.assume(A, mut vm)?,
+                                            mut vm
+                                        )?,
+                                        sf + 10,
+                                        mut vm
+                                    ),
+                                    Thm.implies_elim(
+                                        keep(Thm.assume(AB, mut vm)?, sf + 11, mut vm),
+                                        Thm.assume(A, mut vm)?,
+                                        mut vm
+                                    )?,
+                                    mut vm
+                                )?,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        sf + 10,
+                        mut vm
+                    ),
+                    Thm.implies_intr(
+                        AC,
+                        Thm.implies_intr(
+                            A,
+                            Thm.equal_elim(
+                                keep(
+                                    Thm.symmetric(
+                                        Thm.implies_elim(
+                                            keep(Thm.assume(ABC, mut vm)?, sf + 11, mut vm),
+                                            Thm.assume(A, mut vm)?,
+                                            mut vm
+                                        )?,
+                                        mut vm
+                                    )?,
+                                    sf + 11,
+                                    mut vm
+                                ),
+                                Thm.implies_elim(
+                                    keep(Thm.assume(AC, mut vm)?, sf + 12, mut vm),
+                                    Thm.assume(A, mut vm)?,
+                                    mut vm
+                                )?,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let ABC2 = keep(Drule.read_prop(S_A_Longrightarrow_B_Longrightarro, mut vm)?, sf + 9, mut vm)
+    let BAC = keep(Drule.read_prop(S_B_Longrightarrow_A_Longrightarro, mut vm)?, sf + 10, mut vm)
+    let A2 = keep(Drule.read_prop(S_A_2, mut vm)?, sf + 11, mut vm)
+    let B = keep(Drule.read_prop(S_B_2, mut vm)?, sf + 12, mut vm)
+    vm.set_g(
+        Drule.swap_prems_eq,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_swap_prems_eq, Position.line_file_only(num(396), S_drule_ML, mut vm), mut vm),
+                sf + 13,
+                mut vm
+            ),
+            Thm.equal_intr(
+                keep(
+                    Thm.implies_intr(
+                        ABC2,
+                        Thm.implies_intr(
+                            B,
+                            Thm.implies_intr(
+                                A2,
+                                Thm.implies_elim(
+                                    keep(
+                                        Thm.implies_elim(
+                                            keep(Thm.assume(ABC2, mut vm)?, sf + 14, mut vm),
+                                            Thm.assume(A2, mut vm)?,
+                                            mut vm
+                                        )?,
+                                        sf + 14,
+                                        mut vm
+                                    ),
+                                    Thm.assume(B, mut vm)?,
+                                    mut vm
+                                )?,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    sf + 14,
+                    mut vm
+                ),
+                Thm.implies_intr(
+                    BAC,
+                    Thm.implies_intr(
+                        A2,
+                        Thm.implies_intr(
+                            B,
+                            Thm.implies_elim(
+                                keep(
+                                    Thm.implies_elim(
+                                        keep(Thm.assume(BAC, mut vm)?, sf + 15, mut vm),
+                                        Thm.assume(B, mut vm)?,
+                                        mut vm
+                                    )?,
+                                    sf + 15,
+                                    mut vm
+                                ),
+                                Thm.assume(A2, mut vm)?,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let t3 = closure1(Thm.combination_c1, Thm.reflexive(vm.g(Drule.implies), mut vm)?, mut vm)
+    vm.set_g(Drule.imp_cong_rule, closure1(Init.drule_ML_o_c, t3, mut vm))
+    vm.set_g(
+        Drule.asm_rl,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_asm_rl, Position.line_file_only(num(456), S_drule_ML, mut vm), mut vm),
+                sf + 13,
+                mut vm
+            ),
+            Thm.trivial(Drule.read_prop(S_psi_2, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Drule.cut_rl,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_cut_rl, Position.line_file_only(num(461), S_drule_ML, mut vm), mut vm),
+                sf + 13,
+                mut vm
+            ),
+            Thm.trivial(Drule.read_prop(S_psi_Longrightarrow_theta, mut vm)?, mut vm)?,
+            mut vm
+        )?
+    )
+    vm.sp = sf
+}
+
+pub fn Init.drule_ML_982_part2(mut vm: VM) needs { Os } fails { Ex } {
+    let V_ = Drule.read_prop(S_V, mut vm)?
+    let sf = enter1(V_, mut vm)
+    let VW = keep(Drule.read_prop(S_V_Longrightarrow_W, mut vm)?, sf + 1, mut vm)
+    vm.set_g(
+        Drule.revcut_rl,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_revcut_rl, Position.line_file_only(num(471), S_drule_ML, mut vm), mut vm),
+                sf + 2,
+                mut vm
+            ),
+            Thm.implies_intr(
+                V_,
+                Thm.implies_intr(
+                    VW,
+                    Thm.implies_elim(keep(Thm.assume(VW, mut vm)?, sf + 3, mut vm), Thm.assume(V_, mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let V_2 = keep(Drule.read_prop(S_V, mut vm)?, sf + 2, mut vm)
+    let W = keep(Drule.read_prop(S_W, mut vm)?, sf + 3, mut vm)
+    let thm = Thm.implies_intr(V_2, Thm.implies_intr(W, Thm.assume(W, mut vm)?, mut vm)?, mut vm)?
+    vm.set_g(
+        Drule.thin_rl,
+        Drule.store_standard_thm_open(
+            Binding.make(S_thin_rl, Position.line_file_only(num(482), S_drule_ML, mut vm), mut vm),
+            thm,
+            mut vm
+        )?
+    )
+    let V_3 = keep(Drule.read_prop(S_V, mut vm)?, sf + 4, mut vm)
+    let QV = keep(Drule.read_prop(S_And_x_a_V, mut vm)?, sf + 5, mut vm)
+    let x = keep(
+        Drule.certify(con2(Term.Free, S_x_2, con2(Term.TFree, vm.g(Name.aT), nil, mut vm), mut vm), mut vm)?,
+        sf + 6,
+        mut vm
+    )
+    vm.set_g(
+        Drule.triv_forall_equality,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_triv_forall_equality, Position.line_file_only(num(491), S_drule_ML, mut vm), mut vm),
+                sf + 7,
+                mut vm
+            ),
+            Thm.equal_intr(
+                keep(
+                    Thm.implies_intr(QV, Thm.forall_elim(x, Thm.assume(QV, mut vm)?, mut vm)?, mut vm)?,
+                    sf + 8,
+                    mut vm
+                ),
+                Thm.implies_intr(V_3, Thm.forall_intr(x, Thm.assume(V_3, mut vm)?, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let AAB = keep(Drule.read_prop(S_Phi_Longrightarrow_Phi_Longright, mut vm)?, sf + 7, mut vm)
+    let A = keep(Drule.read_prop(S_Phi_2, mut vm)?, sf + 8, mut vm)
+    let t2 = keep(
+        Binding.make(S_distinct_prems_rl, Position.line_file_only(num(504), S_drule_ML, mut vm), mut vm),
+        sf + 9,
+        mut vm
+    )
+    let t = keep(Thm.assume(AAB, mut vm)?, sf + 10, mut vm)
+    vm.set_g(
+        Drule.distinct_prems_rl,
+        Drule.store_standard_thm_open(
+            t2,
+            Basics.fold_rev(
+                Thm.implies_intr_f,
+                keep(list([AAB, A], mut vm), sf + 11, mut vm),
+                Basics.fold(
+                    Thm.elim_implies_f,
+                    list([keep(Thm.assume(A, mut vm)?, sf + 12, mut vm), Thm.assume(A, mut vm)?], mut vm),
+                    t,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let PQ = keep(Drule.read_prop(S_phi_Longrightarrow_psi, mut vm)?, sf + 9, mut vm)
+    let QP = keep(Drule.read_prop(S_psi_Longrightarrow_phi, mut vm)?, sf + 10, mut vm)
+    vm.set_g(
+        Drule.equal_intr_rule,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_equal_intr_rule, Position.line_file_only(num(518), S_drule_ML, mut vm), mut vm),
+                sf + 11,
+                mut vm
+            ),
+            Thm.implies_intr(
+                PQ,
+                Thm.implies_intr(
+                    QP,
+                    Thm.equal_intr(keep(Thm.assume(PQ, mut vm)?, sf + 12, mut vm), Thm.assume(QP, mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let eq = keep(Drule.read_prop(S_phi_prop_equiv_psi_prop, mut vm)?, sf + 11, mut vm)
+    let P = keep(Drule.read_prop(S_phi_2, mut vm)?, sf + 12, mut vm)
+    vm.set_g(
+        Drule.equal_elim_rule1,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_equal_elim_rule1, Position.line_file_only(num(529), S_drule_ML, mut vm), mut vm),
+                sf + 13,
+                mut vm
+            ),
+            Basics.fold_rev(
+                Thm.implies_intr_f,
+                keep(list([eq, P], mut vm), sf + 14, mut vm),
+                Thm.equal_elim(keep(Thm.assume(eq, mut vm)?, sf + 15, mut vm), Thm.assume(P, mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Drule.equal_elim_rule2,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_equal_elim_rule2, Position.line_file_only(num(535), S_drule_ML, mut vm), mut vm),
+                sf + 13,
+                mut vm
+            ),
+            Thm.RS(vm.g(Drule.symmetric_thm), vm.g(Drule.equal_elim_rule1), mut vm)?,
+            mut vm
+        )?
+    )
+    let P2 = keep(Drule.read_prop(S_phi_2, mut vm)?, sf + 13, mut vm)
+    let Q = Drule.read_prop(S_psi_3, mut vm)?
+    let thm2 = Basics.fold_rev(
+        Thm.implies_intr_f,
+        keep(list([P2, P2, Q], mut vm), sf + 14, mut vm),
+        Thm.assume(Q, mut vm)?,
+        mut vm
+    )?
+    vm.set_g(
+        Drule.remdups_rl,
+        Drule.store_standard_thm_open(
+            Binding.make(S_remdups_rl, Position.line_file_only(num(544), S_drule_ML, mut vm), mut vm),
+            thm2,
+            mut vm
+        )?
+    )
+    vm.set_g(Drule.A, Drule.certify(con2(Term.Free, S_A_2, vm.g(Term.propT), mut vm), mut vm)?)
+    vm.set_g(Drule.axiom, Thm.unvarify_axiom(Context.the_global_context(unit, mut vm)?, mut vm))
+    vm.set_g(Drule.prop_def, ap_1(vm.g(Drule.axiom), S_Pure_prop_def, mut vm)?)
+    vm.set_g(Drule.term_def, ap_1(vm.g(Drule.axiom), S_Pure_term_def, mut vm)?)
+    vm.sp = sf
+}
+
+pub fn Init.drule_ML_982_part3(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Drule.sort_constraint_def, ap_1(vm.g(Drule.axiom), S_Pure_sort_constraint_def, mut vm)?)
+    vm.set_g(Drule.C, Thm.dest_equals_lhs(Thm.cprop_of(vm.g(Drule.sort_constraint_def), mut vm), mut vm)?)
+    vm.set_g(Drule.T, Thm.dest_arg(vm.g(Drule.C), mut vm)?)
+    vm.set_g(Drule.CA, Drule.mk_implies(vm.g(Drule.C), vm.g(Drule.A), mut vm)?)
+    vm.set_g(Drule.protect, closure1(Thm.apply__c1, Drule.certify(vm.g(Logic.protectC), mut vm)?, mut vm))
+    let sf = enter0(mut vm)
+    vm.set_g(
+        Drule.protectI,
+        Drule.store_standard_thm(
+            keep(
+                Binding.concealed(
+                    Binding.make(S_protectI, Position.line_file_only(num(566), S_drule_ML, mut vm), mut vm),
+                    mut vm
+                )?,
+                sf + 0,
+                mut vm
+            ),
+            Thm.equal_elim(
+                keep(Thm.symmetric(vm.g(Drule.prop_def), mut vm)?, sf + 1, mut vm),
+                Thm.assume(vm.g(Drule.A), mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Drule.protectD,
+        Drule.store_standard_thm(
+            keep(
+                Binding.concealed(
+                    Binding.make(S_protectD, Position.line_file_only(num(570), S_drule_ML, mut vm), mut vm),
+                    mut vm
+                )?,
+                sf + 0,
+                mut vm
+            ),
+            Thm.equal_elim(
+                vm.g(Drule.prop_def),
+                Thm.assume(ap_1(vm.g(Drule.protect), vm.g(Drule.A), mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Drule.protect_cong,
+        Drule.store_standard_thm_open(
+            keep(
+                Binding.make(S_protect_cong, Position.line_file_only(num(574), S_drule_ML, mut vm), mut vm),
+                sf + 0,
+                mut vm
+            ),
+            Thm.reflexive(ap_1(vm.g(Drule.protect), vm.g(Drule.A), mut vm)?, mut vm)?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Drule.termI,
+        Drule.store_standard_thm(
+            keep(
+                Binding.concealed(
+                    Binding.make(S_termI, Position.line_file_only(num(589), S_drule_ML, mut vm), mut vm),
+                    mut vm
+                )?,
+                sf + 0,
+                mut vm
+            ),
+            Thm.equal_elim(
+                keep(Thm.symmetric(vm.g(Drule.term_def), mut vm)?, sf + 1, mut vm),
+                Thm.forall_intr(vm.g(Drule.A), Thm.trivial(vm.g(Drule.A), mut vm)?, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(Drule.dummy_thm, Drule.mk_term(Drule.certify(vm.g(Term.dummy_prop), mut vm)?, mut vm)?)
+    vm.set_g(Drule.free_dummy_thm, ap_1(vm.g(Thm.tag_free_dummy), vm.g(Drule.dummy_thm), mut vm)?)
+    vm.set_g(
+        Drule.sort_constraintI,
+        Drule.store_standard_thm(
+            keep(
+                Binding.concealed(
+                    Binding.make(S_sort_constraintI, Position.line_file_only(num(622), S_drule_ML, mut vm), mut vm),
+                    mut vm
+                )?,
+                sf + 0,
+                mut vm
+            ),
+            Thm.equal_elim(
+                keep(Thm.symmetric(vm.g(Drule.sort_constraint_def), mut vm)?, sf + 1, mut vm),
+                Drule.mk_term(vm.g(Drule.T), mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.sp = sf
+}
+
+pub fn Init.drule_ML_982_part4(mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter0(mut vm)
+    vm.set_g(
+        Drule.sort_constraint_eq,
+        Drule.store_standard_thm(
+            keep(
+                Binding.concealed(
+                    Binding.make(S_sort_constraint_eq, Position.line_file_only(num(626), S_drule_ML, mut vm), mut vm),
+                    mut vm
+                )?,
+                sf + 0,
+                mut vm
+            ),
+            Thm.equal_intr(
+                keep(
+                    Thm.implies_intr(
+                        vm.g(Drule.CA),
+                        Thm.implies_elim(
+                            keep(Thm.assume(vm.g(Drule.CA), mut vm)?, sf + 1, mut vm),
+                            Thm.unvarify_global(
+                                Context.the_global_context(unit, mut vm)?,
+                                vm.g(Drule.sort_constraintI),
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    sf + 1,
+                    mut vm
+                ),
+                Basics.fold_rev(
+                    Thm.implies_intr_f,
+                    keep(list([vm.g(Drule.A), vm.g(Drule.C)], mut vm), sf + 2, mut vm),
+                    Thm.assume(vm.g(Drule.A), mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    let aT = con2(Term.TFree, S_a_4, nil, mut vm)
+    let x = keep(con2(Term.Free, S_x_2, aT, mut vm), sf + 0, mut vm)
+    let phi = keep(con2(Term.Free, S_phi_2, vm.g(Term.propT), mut vm), sf + 1, mut vm)
+    let psi = keep(con2(Term.Free, S_psi_3, Term.minus_minus_gt(aT, vm.g(Term.propT), mut vm), mut vm), sf + 2, mut vm)
+    let cx = keep(Drule.certify(x, mut vm)?, sf + 3, mut vm)
+    let cphi = keep(Drule.certify(phi, mut vm)?, sf + 4, mut vm)
+    let lhs = keep(
+        Drule.certify(
+            Logic.mk_implies(phi, Logic.all_(x, con2(Term.dollar, psi, x, mut vm), mut vm)?, mut vm),
+            mut vm
+        )?,
+        sf + 5,
+        mut vm
+    )
+    let rhs = keep(
+        Drule.certify(
+            Logic.all_(x, Logic.mk_implies(phi, con2(Term.dollar, psi, x, mut vm), mut vm), mut vm)?,
+            mut vm
+        )?,
+        sf + 6,
+        mut vm
+    )
+    let t = Thm.equal_intr(
+        keep(
+            Thm.implies_intr(
+                lhs,
+                Thm.forall_intr(
+                    cx,
+                    Thm.implies_intr(
+                        cphi,
+                        Thm.forall_elim(
+                            cx,
+                            Thm.implies_elim(
+                                keep(Thm.assume(lhs, mut vm)?, sf + 7, mut vm),
+                                Thm.assume(cphi, mut vm)?,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            sf + 7,
+            mut vm
+        ),
+        Thm.implies_intr(
+            rhs,
+            Thm.implies_intr(
+                cphi,
+                Thm.forall_intr(
+                    cx,
+                    Thm.implies_elim(
+                        keep(Thm.forall_elim(cx, Thm.assume(rhs, mut vm)?, mut vm)?, sf + 8, mut vm),
+                        Thm.assume(cphi, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )?,
+        mut vm
+    )?
+    vm.set_g(
+        Drule.norm_hhf_eq,
+        Drule.store_standard_thm_open(
+            Binding.make(S_norm_hhf_eq, Position.line_file_only(num(661), S_drule_ML, mut vm), mut vm),
+            t,
+            mut vm
+        )?
+    )
+    vm.set_g(Drule.norm_hhf_prop, Logic.dest_equals(vm.g(Drule.norm_hhf_eq).a(1, vm).a(2, vm), mut vm)?)
+    vm.set_g(Drule.norm_hhf_eqs, list([vm.g(Drule.norm_hhf_eq), vm.g(Drule.sort_constraint_eq)], mut vm))
+    vm.sp = sf
+}
+
+pub fn Init.drule_ML_982(mut vm: VM) needs { Os } fails { Ex } {
+    Init.drule_ML_982_part1(mut vm)?
+    Init.drule_ML_982_part2(mut vm)?
+    Init.drule_ML_982_part3(mut vm)?
+    Init.drule_ML_982_part4(mut vm)?
+}
+

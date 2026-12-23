@@ -1,0 +1,4545 @@
+// Title:      Provers/blast.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//     Copyright   1997  University of Cambridge
+//
+// Generic tableau prover with proof reconstruction
+//
+//   SKOLEMIZES ReplaceI WRONGLY: allow new vars in prems, or forbid such rules??
+//   Needs explicit instantiation of assumptions?
+//
+// Given the typeargs system, constructor Const could be eliminated, with
+// TConst replaced by a constructor that takes the typargs list as an argument.
+// However, Const is heavily used for logical connectives.
+//
+// Blast_tac is often more powerful than fast_tac, but has some limitations.
+// Blast_tac...
+//   * ignores wrappers (addss, addbefore, addafter, addWrapper, ...);
+//     this restriction is intrinsic
+//   * ignores elimination rules that don't have the correct format
+//         (conclusion must be a formula variable)
+//   * rules must not require higher-order unification, e.g. apply_type in ZF
+//     + message "Function unknown's argument not a bound variable" relates to this
+//   * its proof strategy is more general but can actually be slower
+//
+// Known problems:
+//   "Recursive" chains of rules can sometimes exclude other unsafe formulae
+//         from expansion.  This happens because newly-created formulae always
+//         have priority over existing ones.  But obviously recursive rules
+//         such as transitivity are treated specially to prevent this.  Sometimes
+//         the formulae get into the wrong order (see WRONG below).
+//
+//   With substition for equalities (hyp_subst_tac):
+//         When substitution affects an unsafe formula or literal, it is moved
+//         back to the list of safe formulae.
+//         But there's no way of putting it in the right place.  A "moved" or
+//         "no DETERM" flag would prevent proofs failing here.
+namespace isabelle
+
+pub const Init._K__100_c: u32 = 0x80100b1f
+pub const Init._K__100_f: V = V { r: 8228 }
+pub fn Init._K__100(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Isabelle48504.ML_context: u32 = 3404
+
+pub const Isabelle48504.binding: u32 = 3405
+
+pub const Isabelle48504.bindinga: u32 = 3406
+
+pub const Isabelle48504.bindingb: u32 = 3407
+
+pub const Isabelle48504.bindingc: u32 = 3408
+
+pub fn Init._1786(mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter0(mut vm)
+    vm.set_g(
+        Isabelle48504.ML_context,
+        ap_1(
+            keep(Config.map_ctxt(vm.g(Context_Position.visible), Init._K__100_f, mut vm), sf + 0, mut vm),
+            Context.the_local_context(unit, mut vm)?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Isabelle48504.binding,
+        Binding.make(
+            S_blast_depth_limit,
+            Position.make0(num(79), num(2913), num(2930), S_empty, S_src_Provers_blast_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle48504.bindinga,
+        Binding.make(
+            S_blast_trace,
+            Position.make0(num(80), num(2978), num(2989), S_empty, S_src_Provers_blast_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle48504.bindingb,
+        Binding.make(
+            S_blast_stats,
+            Position.make0(num(81), num(3040), num(3051), S_empty, S_src_Provers_blast_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle48504.bindingc,
+        Binding.make(
+            S_blast,
+            Position.make0(num(1317), num(55220), num(55225), S_empty, S_src_Provers_blast_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.sp = sf
+}
+
+// signature BLAST_DATA =
+// sig
+//   structure Classical: CLASSICAL
+//   val Trueprop_const: string * typ
+//   val equality_name: string
+//   val not_name: string
+//   val notE: thm           (* [| ~P;  P |] ==> R *)
+//   val ccontr: thm
+//   val hyp_subst_tac: Proof.context -> bool -> int -> tactic
+// end;
+
+// signature BLAST =
+// sig
+//   exception TRANS of string    (*reports translation errors*)
+//   datatype term =
+//       Const of string * term list
+//     | Skolem of string * term option Unsynchronized.ref list
+//     | Free  of string
+//     | Var   of term option Unsynchronized.ref
+//     | Bound of int
+//     | Abs   of string*term
+//     | $  of term*term;
+//   val depth_tac: Proof.context -> int -> int -> tactic
+//   val depth_limit: int Config.T
+//   val trace: bool Config.T
+//   val stats: bool Config.T
+//   val blast_tac: Proof.context -> int -> tactic
+//   (*debugging tools*)
+//   type branch
+//   val tryIt: Proof.context -> int -> string ->
+//     {fullTrace: branch list list,
+//       result: ((int -> tactic) list * branch list list * (int * int * exn) list)}
+// end;
+
+pub trait Blast.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn Classical_rep_cs(a: V, mut vm: VM) -> V;
+    fn Classical_dup_intr(a: V, mut vm: VM) -> V fails { Ex };
+    fn Classical_claset_of(a: V, mut vm: VM) -> V fails { Ex };
+    fn Classical_dup_intr_direct() -> bool;
+    fn Classical_claset_of_direct() -> bool;
+    fn notE(mut vm: VM) -> V;
+    fn ccontr(mut vm: VM) -> V;
+    fn not_name(mut vm: VM) -> V;
+    fn equality_name(mut vm: VM) -> V;
+    fn hyp_subst_tac_v(mut vm: VM) -> V;
+    fn Trueprop_const(mut vm: VM) -> V;
+    fn Classical_dup_intr_v(mut vm: VM) -> V;
+    fn Classical_claset_of_v(mut vm: VM) -> V;
+    fn Classical_cla_modifiers(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Blast.at<K: Blast.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Blast.code<K: Blast.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Blast.fun_<K: Blast.ARG>(i: u32) -> V { K.fun_(i) }
+@inline(always) pub fn Blast.arg_Classical_dup_intr<K: Blast.ARG>(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.Classical_dup_intr_direct() { K.Classical_dup_intr(a, mut vm)? } else { ap_1(K.Classical_dup_intr_v(mut vm), a, mut vm)? }
+}
+@inline(always) pub fn Blast.arg_Classical_claset_of<K: Blast.ARG>(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.Classical_claset_of_direct() { K.Classical_claset_of(a, mut vm)? } else { ap_1(K.Classical_claset_of_v(mut vm), a, mut vm)? }
+}
+
+pub fn Blast.init_K_<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    num(20)
+}
+
+pub const Blast.depth_limit: u32 = 75
+
+pub fn Blast.init_K__2<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Blast.trace: u32 = 76
+
+pub fn Blast.init_K__3<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Blast.stats: u32 = 77
+
+// options
+// datatype term =
+//     Const  of string * term list  (*typargs constant--as a term!*)
+//   | Skolem of string * term option Unsynchronized.ref list
+//   | Free   of string
+//   | Var    of term option Unsynchronized.ref
+//   | Bound  of int
+//   | Abs    of string*term
+//   | op $   of term*term;
+pub const Blast.dollar: u32 = 0
+pub const Blast.Abs: u32 = 1
+pub const Blast.Bound: u32 = 2
+pub const Blast.Const: u32 = 3
+pub const Blast.Free: u32 = 4
+pub const Blast.Skolem: u32 = 5
+pub const Blast.Var: u32 = 6
+
+// Pending formulae carry md (may duplicate) flags
+// type branch =
+//     {pairs: ((term*bool) list * (*safe formulae on this level*)
+//                (term*bool) list) list,  (*unsafe formulae on this level*)
+//      lits:   term list,                 (*literals: irreducible formulae*)
+//      vars:   term option Unsynchronized.ref list,  (*variables occurring in branch*)
+//      lim:    int};                      (*resource limit*)
+
+// global state information
+// datatype state = State of
+//  {ctxt: Proof.context,
+//   names: Name.context Unsynchronized.ref,
+//   fullTrace: branch list list Unsynchronized.ref,
+//   trail: term option Unsynchronized.ref list Unsynchronized.ref,
+//   ntrail: int Unsynchronized.ref,
+//   nclosed: int Unsynchronized.ref,
+//   ntried: int Unsynchronized.ref}
+pub const Blast.State: u32 = 0
+
+/// Basic_Context.theory -> string -> bool
+pub fn Blast.reserved_const<K: Blast.ARG>(thy: V, c: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter2(c, thy, mut vm)
+    leave(
+        Basics.is_some(ap_1(Sign.const_type(thy, mut vm)?, c, mut vm)?, mut vm)
+            && Exn.error(
+                hat(S_blast_theory_contains_reserved_c, Library.enclose(S_22, S_22, c, mut vm)?, mut vm)?,
+                mut vm
+            )?.b(),
+        sf,
+        mut vm
+    )
+}
+
+/// Proof.context -> state
+pub fn Blast.initialize<K: Blast.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let thy = if ctxt.ptr() {
+        // number of branches closed during the search
+        // number of branches created by splitting (counting from 1)
+        // * Basic syntactic operations *
+        // maps   (f, [t1,...,tn])  to  f(t1,...,tn)
+        // maps   f(t1,...,tn)  to  (f, [t1,...,tn]) ; naturally tail-recursive
+        // maps   f(t1,...,tn)  to  f , which is never a combination
+        // * Particular constants *
+        // ** Dealing with overloaded constants **
+        // alist is a map from TVar names to Vars.  We need to unify the TVars
+        // faithfully in order to track overloading
+        // Tests whether 2 terms are alpha-convertible; chases instantiations
+        // arglists must then be equal
+        // both Vars are un-assigned
+        // * Vars *
+        // Accumulates the Vars in the term, suppressing duplicates
+        // Term list version.  [The fold functionals are slow]
+        // Var list version.
+        // v must be a ref NONE
+        // Chase assignments in "vars"; return a list of unassigned variables
+        // increment a term's non-local bound variables
+        // inc is  increment for bound variables
+        // lev is  level at which a bound variable is considered 'loose'
+        // Accumulate all 'loose' bound vars referring to level 'lev' or beyond.
+        // (Bound 0) is loose at level 0
+        // var is locally bound
+        // loose: change it
+        // Normalize...but not the bodies of ABSTRACTIONS
+        // Weak (one-level) normalize for use in unification
+        // eta-contract if possible
+        // Does variable v occur in u?  For unification.
+        // Dangling bound vars are also forbidden.
+        // same as (exists occ), but faster
+        // ignore Const, since term variables can't occur in types (?)
+        // Restore the trail to some previous state: for backtracking
+        // First-order unification with bound variables.
+        // "vars" is a list of variables local to the rule and NOT to be put
+        //       on the trail (no point in doing so)
+        // avoid updating Vars in the branch if possible!
+        // NB: can yield unifiers having dangling Bound vars!
+        // Convert from "real" terms to prototerms; eta-contract.
+        // Code is similar to fromSubgoal.
+        // A debugging function: replaces all Vars by dummy Frees for visual inspection
+        // of whether they are distinct.  Function revert undoes the assignments.
+        // A1==>...An==>B  goes to  [A1,...,An], where B is not an implication
+        // A1==>...An==>B  goes to B, where B is not an implication
+        // ** Conversion of Elimination Rules to Tableau Operations **
+        // The conclusion becomes the goal/negated assumption *False*: delete it!
+        // If we don't find it then the premise is ill-formed and could cause
+        // PROOF FAILED
+        // Expects elimination rules to have a formula variable as conclusion
+        // Like dup_elim, but puts the duplicated major premise FIRST
+        // Rotate the assumptions in all new subgoals for the LIFO discipline
+        // Count new hyps so that they can be rotated
+        // Resolution/matching tactics: if upd then the proof state may be updated.
+        // Matching makes the tactics more deterministic in the presence of Vars.
+        // Tableau rule from elimination rule.
+        // Flag "upd" says that the inference updated the branch.
+        // Flag "dup" requests duplication of the affected formula.
+        // reject: prems don't preserve conclusion
+        // ignore: conclusion is not just a variable
+        // ** Conversion of Introduction Rules **
+        // Tableau rule from introduction rule.
+        // Flag "upd" says that the inference updated the branch.
+        // Flag "dup" requests duplication of the affected formula.
+        // Since unsafe rules are now delayed, "dup" is always FALSE for
+        // introduction rules.
+        // Convert from prototerms to ordinary terms with dummy types
+        // Ignore abstractions; identify all Vars; STOP at given depth
+        // no need to convert typargs
+        // Too flexible assertions or goals. Motivated by examples such as "(\<And>P. ~P) \<Longrightarrow> 0==1"
+        // The formula is too flexible, reject
+        // Normalize a branch--for tracing
+        // convert blast_tac's type representation to real types for tracing
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let sf = enter2(ctxt, thy, mut vm)
+    let _ = Blast.reserved_const<K>(thy, S_Goal, mut vm)?
+    let _ = Blast.reserved_const<K>(thy, S_False, mut vm)?
+    let t2 = Variable.names_of(ctxt, mut vm)?
+    let names = ref_(t2, mut vm)
+    let fullTrace = ref_(nil, mut vm)
+    let trail = ref_(nil, mut vm)
+    let ntrail = ref_(num(0), mut vm)
+    let nclosed = ref_(num(0), mut vm)
+    let ntried = ref_(num(1), mut vm)
+    leave(con7(Blast.State, ctxt, names, trail, ntrail, ntried, nclosed, fullTrace, mut vm), sf, mut vm)
+}
+
+/// state -> string -> string
+pub fn Blast.gensym<K: Blast.ARG>(x1: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let names = x1.a(1, vm)
+    let t = closure1(Name.variant_c1, x, mut vm)
+    let sf = enter2(names, t, mut vm)
+    let t2 = get(names, vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    set(names, t5, mut vm)
+    leave(t4, sf, mut vm)
+}
+
+/// term -> bool
+pub fn Blast.is_Var<K: Blast.ARG>(x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == Blast.Var { true } else { false }
+}
+
+pub const Blast.list_comb: u32 = 78
+
+pub fn Blast.strip_comb_stripc<K: Blast.ARG>(x: V, mut vm: VM) -> V {
+    let x = x
+    loop {
+        poll1(x, mut vm)
+        if x.a(0, vm).tag(vm) == Blast.dollar {
+            let f = x.a(0, vm).a(0, vm)
+            let t = x.a(0, vm).a(1, vm)
+            let ts = x.a(1, vm)
+            x = tup2(f, cons(t, ts, mut vm), mut vm)
+            continue
+        } else {
+            return x
+        }
+    }
+}
+
+/// term -> term * term list
+pub fn Blast.strip_comb<K: Blast.ARG>(u: V, mut vm: VM) -> V {
+    Blast.strip_comb_stripc<K>(tup2(u, nil, mut vm), mut vm)
+}
+
+/// term -> term
+pub fn Blast.head_of<K: Blast.ARG>(u: V, mut vm: VM) -> V {
+    let u = u
+    loop {
+        if u.tag(vm) == Blast.dollar {
+            let f = u.a(0, vm)
+            u = f
+            continue
+        } else {
+            return u
+        }
+    }
+}
+
+/// term -> term
+pub fn Blast.negate<K: Blast.ARG>(P: V, mut vm: VM) -> V {
+    let t = con2(Blast.Const, K.not_name(mut vm), nil, mut vm)
+    con2(Blast.dollar, t, P, mut vm)
+}
+
+/// term -> bool
+pub fn Blast.isNot<K: Blast.ARG>(x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Blast.dollar) && (x1.a(0, vm).tag(vm) == Blast.Const) {
+        let c = x1.a(0, vm).a(0, vm)
+        str_eq(c, K.not_name(mut vm), vm)
+    } else {
+        false
+    }
+}
+
+/// term -> term
+pub fn Blast.mkGoal<K: Blast.ARG>(P: V, mut vm: VM) -> V {
+    let t = con2(Blast.Const, S_Goal, nil, mut vm)
+    con2(Blast.dollar, t, P, mut vm)
+}
+
+/// term -> bool
+pub fn Blast.isGoal<K: Blast.ARG>(x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).tag(vm) == Blast.Const)
+        && str_eq(x1.a(0, vm).a(0, vm), S_Goal, vm) {
+        true
+    } else {
+        false
+    }
+}
+
+pub const Blast.TruepropC: u32 = 79
+pub const Blast.TruepropT: u32 = 80
+
+/// Term.term -> Term.term
+pub fn Blast.mk_Trueprop<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    let t2 = con2(Term.Const, vm.g(Blast.at<K>(Blast.TruepropC)), vm.g(Blast.at<K>(Blast.TruepropT)), mut vm)
+    con2(Term.dollar, t2, t, mut vm)
+}
+
+/// term -> term
+pub fn Blast.strip_Trueprop<K: Blast.ARG>(tm: V, mut vm: VM) -> V {
+    if (tm.tag(vm) == Blast.dollar) && (tm.a(0, vm).tag(vm) == Blast.Const) {
+        let c = tm.a(0, vm).a(0, vm)
+        let t = tm.a(1, vm)
+        if str_eq(c, vm.g(Blast.at<K>(Blast.TruepropC)), vm) { t } else { tm }
+    } else {
+        tm
+    }
+}
+
+/// ((string * int) * term) list ref -> Term.typ -> term
+pub fn Blast.fromType<K: Blast.ARG>(alist: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.tag(vm) == Term.Type {
+        let a = x2.a(0, vm)
+        let Ts = x2.a(1, vm)
+        let sf = enter3(Ts, a, alist, mut vm)
+        let t = vm.g(Blast.at<K>(Blast.list_comb))
+        let t2 = keep(con2(Blast.Const, a, nil, mut vm), sf + 3, mut vm)
+        let t3 = List.map(closure1(Blast.code<K>(0), alist, mut vm), Ts, mut vm)?
+        vm.sp = sf
+        ap_2(t, t2, t3, mut vm)?
+    } else if x2.tag(vm) == Term.TFree {
+        let a2 = x2.a(0, vm)
+        con1(Blast.Free, a2, mut vm)
+    } else {
+        let ixn = x2.a(0, vm)
+        let sf = enter2(alist, ixn, mut vm)
+        let t4 = get(alist, vm)
+        let t5 = AList.lookup(Prim.eq_2_f, t4, ixn, mut vm)?
+        if t5 == NONE {
+            let t6 = ref_(NONE, mut vm)
+            let t_ = con1(Blast.Var, t6, mut vm)
+            let t7 = tup2(ixn, t_, mut vm)
+            let t8 = get(alist, vm)
+            let t9 = cons(t7, t8, mut vm)
+            set(alist, t9, mut vm)
+            leave(t_, sf, mut vm)
+        } else {
+            let v2 = t5.a(0, vm)
+            leave(v2, sf, mut vm)
+        }
+    }
+}
+
+/// Basic_Context.theory -> ((string * int) * term) list ref -> string * Basic_Term.typ -> term
+pub fn Blast.fromConst<K: Blast.ARG>(thy: V, alist: V, a: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(T, a, alist, thy, mut vm)
+    let t = List.map(
+        keep(closure1(Blast.code<K>(0), alist, mut vm), sf + 4, mut vm),
+        Consts.typargs(Sign.consts_of(thy, mut vm)?, a, T, mut vm)?,
+        mut vm
+    )?
+    leave(con2(Blast.Const, a, t, mut vm), sf, mut vm)
+}
+
+/// term * term -> bool
+pub fn Blast.aconv<K: Blast.ARG>(t: V, u: V, mut vm: VM) -> bool {
+    let t = t
+    let u = u
+    loop {
+        if (t.tag(vm) == Blast.Const) && (u.tag(vm) == Blast.Const) {
+            let a = t.a(0, vm)
+            let ts = t.a(1, vm)
+            let b = u.a(0, vm)
+            let us = u.a(1, vm)
+            return str_eq(a, b, vm) && Blast.aconvs<K>(ts, us, mut vm)
+        } else if (t.tag(vm) == Blast.Skolem) && (u.tag(vm) == Blast.Skolem) {
+            let a2 = t.a(0, vm)
+            let b2 = u.a(0, vm)
+            return str_eq(a2, b2, vm)
+        } else if (t.tag(vm) == Blast.Free) && (u.tag(vm) == Blast.Free) {
+            let a3 = t.a(0, vm)
+            let b3 = u.a(0, vm)
+            return str_eq(a3, b3, vm)
+        } else if (t.tag(vm) == Blast.Var) && get(t.a(0, vm), vm).ptr() {
+            let t2 = get(t.a(0, vm), vm).a(0, vm)
+            t = t2
+            continue
+        } else if (u.tag(vm) == Blast.Var) && get(u.a(0, vm), vm).ptr() {
+            let u2 = get(u.a(0, vm), vm).a(0, vm)
+            u = u2
+            continue
+        } else if (t.tag(vm) == Blast.Var) && (u.tag(vm) == Blast.Var) {
+            let v2 = t.a(0, vm)
+            let w = u.a(0, vm)
+            return v2 == w
+        } else if (t.tag(vm) == Blast.Bound) && (u.tag(vm) == Blast.Bound) {
+            let i = t.a(0, vm)
+            let j = u.a(0, vm)
+            return Int.eq(i, j, vm)
+        } else if (t.tag(vm) == Blast.Abs) && (u.tag(vm) == Blast.Abs) {
+            let t3 = t.a(1, vm)
+            let u3 = u.a(1, vm)
+            t = t3
+            u = u3
+            continue
+        } else if (t.tag(vm) == Blast.dollar) && (u.tag(vm) == Blast.dollar) {
+            let f = t.a(0, vm)
+            let t4 = t.a(1, vm)
+            let g = u.a(0, vm)
+            let u4 = u.a(1, vm)
+            if Blast.aconv<K>(f, g, mut vm) {
+                t = t4
+                u = u4
+                continue
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+/// term list * term list -> bool
+pub fn Blast.aconvs<K: Blast.ARG>(x1: V, x2: V, mut vm: VM) -> bool {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if (x1 == nil) && (x2 == nil) {
+            return true
+        } else if x1.ptr() && x2.ptr() {
+            let t = x1.a(0, vm)
+            let ts = x1.a(1, vm)
+            let u = x2.a(0, vm)
+            let us = x2.a(1, vm)
+            if Blast.aconv<K>(t, u, mut vm) {
+                x1 = ts
+                x2 = us
+                continue
+            } else {
+                return false
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+/// term * term list -> bool
+pub fn Blast.mem_term<K: Blast.ARG>(t: V, x2: V, mut vm: VM) -> bool {
+    let x2 = x2
+    loop {
+        if x2 == nil {
+            return false
+        } else {
+            let t_ = x2.a(0, vm)
+            let ts = x2.a(1, vm)
+            if Blast.aconv<K>(t, t_, mut vm) {
+                return true
+            } else {
+                x2 = ts
+                continue
+            }
+        }
+    }
+}
+
+/// term * term list -> term list
+pub fn Blast.ins_term<K: Blast.ARG>(t: V, ts: V, mut vm: VM) -> V {
+    if Blast.mem_term<K>(t, ts, mut vm) { ts } else { cons(t, ts, mut vm) }
+}
+
+/// term option ref * term option ref list -> bool
+pub fn Blast.mem_var<K: Blast.ARG>(v2: V, x2: V, mut vm: VM) -> bool {
+    let x2 = x2
+    loop {
+        if x2 == nil {
+            return false
+        } else {
+            let v_ = x2.a(0, vm)
+            let vs = x2.a(1, vm)
+            if v2 == v_ {
+                return true
+            } else {
+                x2 = vs
+                continue
+            }
+        }
+    }
+}
+
+/// term option ref * term option ref list -> term option ref list
+pub fn Blast.ins_var<K: Blast.ARG>(v2: V, vs: V, mut vm: VM) -> V {
+    if Blast.mem_var<K>(v2, vs, mut vm) { vs } else { cons(v2, vs, mut vm) }
+}
+
+/// term * term option ref list -> term option ref list
+pub fn Blast.add_term_vars<K: Blast.ARG>(x1: V, vars: V, mut vm: VM) -> V {
+    let x1 = x1
+    let vars = vars
+    loop {
+        poll2(x1, vars, mut vm)
+        if x1.tag(vm) == Blast.Skolem {
+            let args2 = x1.a(1, vm)
+            return Blast.add_vars_vars<K>(args2, vars, mut vm)
+        } else if (x1.tag(vm) == Blast.Var) && (get(x1.a(0, vm), vm) == NONE) {
+            let v2 = x1.a(0, vm)
+            return Blast.ins_var<K>(v2, vars, mut vm)
+        } else if (x1.tag(vm) == Blast.Var) && get(x1.a(0, vm), vm).ptr() {
+            let u = get(x1.a(0, vm), vm).a(0, vm)
+            x1 = u
+            continue
+        } else if x1.tag(vm) == Blast.Const {
+            let ts = x1.a(1, vm)
+            return Blast.add_terms_vars<K>(ts, vars, mut vm)
+        } else if x1.tag(vm) == Blast.Abs {
+            let body = x1.a(1, vm)
+            x1 = body
+            continue
+        } else if x1.tag(vm) == Blast.dollar {
+            let f = x1.a(0, vm)
+            let t = x1.a(1, vm)
+            let sf = enter3(f, t, vars, mut vm)
+            x1 = f
+            vars = Blast.add_term_vars<K>(t, vars, mut vm)
+            vm.sp = sf
+            continue
+        } else {
+            return vars
+        }
+    }
+}
+
+/// term list * term option ref list -> term option ref list
+pub fn Blast.add_terms_vars<K: Blast.ARG>(x1: V, vars: V, mut vm: VM) -> V {
+    let x1 = x1
+    let vars = vars
+    loop {
+        if x1 == nil {
+            return vars
+        } else {
+            let t = x1.a(0, vm)
+            let ts = x1.a(1, vm)
+            let sf = enter3(t, ts, vars, mut vm)
+            x1 = ts
+            vars = Blast.add_term_vars<K>(t, vars, mut vm)
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// term option ref list * term option ref list -> term option ref list
+pub fn Blast.add_vars_vars<K: Blast.ARG>(x1: V, vars: V, mut vm: VM) -> V {
+    let x1 = x1
+    let vars = vars
+    loop {
+        poll2(x1, vars, mut vm)
+        if x1 == nil {
+            return vars
+        } else if x1.ptr() && get(x1.a(0, vm), vm).ptr() {
+            let u = get(x1.a(0, vm), vm).a(0, vm)
+            let vs = x1.a(1, vm)
+            let sf = enter3(u, vars, vs, mut vm)
+            x1 = vs
+            vars = Blast.add_term_vars<K>(u, vars, mut vm)
+            vm.sp = sf
+            continue
+        } else {
+            let v2 = x1.a(0, vm)
+            let vs2 = x1.a(1, vm)
+            x1 = vs2
+            vars = Blast.ins_var<K>(v2, vars, mut vm)
+            continue
+        }
+    }
+}
+
+pub fn Blast.incr_bv_term<K: Blast.ARG>(inc: V, lev: V, t: V, mut vm: VM) -> V {
+    if t.tag(vm) == Blast.Bound {
+        let i = t.a(0, vm)
+        if Int.ge(i, lev, vm) {
+            let t2 = Int.add(i, inc, mut vm)
+            con1(Blast.Bound, t2, mut vm)
+        } else {
+            t
+        }
+    } else if t.tag(vm) == Blast.Abs {
+        let a = t.a(0, vm)
+        let t3 = t.a(1, vm)
+        let sf = enter4(a, inc, lev, t3, mut vm)
+        let t4 = Blast.incr_bv_term<K>(inc, Int.add(lev, num(1), mut vm), t3, mut vm)
+        leave(con2(Blast.Abs, a, t4, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Blast.dollar {
+        let t5 = t.a(0, vm)
+        let u = t.a(1, vm)
+        let sf = enter4(inc, lev, t5, u, mut vm)
+        let t6 = keep(Blast.incr_bv_term<K>(inc, lev, t5, mut vm), sf + 4, mut vm)
+        let t7 = Blast.incr_bv_term<K>(inc, lev, u, mut vm)
+        leave(con2(Blast.dollar, t6, t7, mut vm), sf, mut vm)
+    } else {
+        t
+    }
+}
+
+/// int -> term -> term
+pub fn Blast.incr_boundvars<K: Blast.ARG>(inc: V, t: V, mut vm: VM) -> V {
+    if inc == num(0) { t } else { Blast.incr_bv_term<K>(inc, num(0), t, mut vm) }
+}
+
+/// term * int * int list -> int list
+pub fn Blast.add_loose_bnos<K: Blast.ARG>(x1: V, lev: V, js: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let lev = lev
+    let js = js
+    loop {
+        poll3(x1, lev, js, mut vm)
+        if x1.tag(vm) == Blast.Bound {
+            let i = x1.a(0, vm)
+            if Int.lt(i, lev, vm) {
+                return js
+            } else {
+                return Library.insert(Prim.eq_int_f, Int.sub(i, lev, mut vm), js, mut vm)?
+            }
+        } else if x1.tag(vm) == Blast.Abs {
+            let t = x1.a(1, vm)
+            x1 = t
+            lev = Int.add(lev, num(1), mut vm)
+            continue
+        } else if x1.tag(vm) == Blast.dollar {
+            let f = x1.a(0, vm)
+            let t2 = x1.a(1, vm)
+            let sf = enter4(f, js, lev, t2, mut vm)
+            x1 = f
+            js = Blast.add_loose_bnos<K>(t2, lev, js, mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            return js
+        }
+    }
+}
+
+/// term -> int list
+pub fn Blast.loose_bnos<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Blast.add_loose_bnos<K>(t, num(0), nil, mut vm)?
+}
+
+pub fn Blast.subst_bound_subst<K: Blast.ARG>(arg: V, t: V, lev: V, mut vm: VM) -> V {
+    if t.tag(vm) == Blast.Bound {
+        let i = t.a(0, vm)
+        if Int.lt(i, lev, vm) {
+            t
+        } else if Int.eq(i, lev, vm) {
+            Blast.incr_boundvars<K>(lev, arg, mut vm)
+        } else {
+            let t2 = Int.sub(i, num(1), mut vm)
+            con1(Blast.Bound, t2, mut vm)
+        }
+    } else if t.tag(vm) == Blast.Abs {
+        let a = t.a(0, vm)
+        let body = t.a(1, vm)
+        let sf = enter4(a, arg, body, lev, mut vm)
+        let t3 = Blast.subst_bound_subst<K>(arg, body, Int.add(lev, num(1), mut vm), mut vm)
+        leave(con2(Blast.Abs, a, t3, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Blast.dollar {
+        let f = t.a(0, vm)
+        let t4 = t.a(1, vm)
+        let sf = enter4(arg, f, lev, t4, mut vm)
+        let t5 = keep(Blast.subst_bound_subst<K>(arg, f, lev, mut vm), sf + 4, mut vm)
+        let t6 = Blast.subst_bound_subst<K>(arg, t4, lev, mut vm)
+        leave(con2(Blast.dollar, t5, t6, mut vm), sf, mut vm)
+    } else {
+        t
+    }
+}
+
+/// term * term -> term
+pub fn Blast.subst_bound<K: Blast.ARG>(arg: V, t: V, mut vm: VM) -> V {
+    Blast.subst_bound_subst<K>(arg, t, num(0), mut vm)
+}
+
+/// term -> term
+pub fn Blast.norm<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = t
+    loop {
+        poll1(t, mut vm)
+        if t.tag(vm) == Blast.Skolem {
+            let a = t.a(0, vm)
+            let args2 = t.a(1, vm)
+            let sf = enter2(a, args2, mut vm)
+            let t2 = Blast.add_vars_vars<K>(args2, nil, mut vm)
+            return leave(con2(Blast.Skolem, a, t2, mut vm), sf, mut vm)
+        } else if t.tag(vm) == Blast.Const {
+            let a2 = t.a(0, vm)
+            let ts = t.a(1, vm)
+            let sf = enter2(a2, ts, mut vm)
+            let t3 = List.map(Blast.fun_<K>(1), ts, mut vm)?
+            return leave(con2(Blast.Const, a2, t3, mut vm), sf, mut vm)
+        } else if (t.tag(vm) == Blast.Var) && (get(t.a(0, vm), vm) == NONE) {
+            return t
+        } else if (t.tag(vm) == Blast.Var) && get(t.a(0, vm), vm).ptr() {
+            let u = get(t.a(0, vm), vm).a(0, vm)
+            t = u
+            continue
+        } else if t.tag(vm) == Blast.dollar {
+            let f = t.a(0, vm)
+            let u2 = t.a(1, vm)
+            let sf = enter2(f, u2, mut vm)
+            let t4 = keep(Blast.norm<K>(f, mut vm)?, sf + 2, mut vm)
+            if t4.tag(vm) == Blast.Abs {
+                let body = t4.a(1, vm)
+                t = Blast.subst_bound<K>(u2, body, mut vm)
+                vm.sp = sf
+                continue
+            } else {
+                let t5 = Blast.norm<K>(u2, mut vm)?
+                return leave(con2(Blast.dollar, t4, t5, mut vm), sf, mut vm)
+            }
+        } else {
+            return t
+        }
+    }
+}
+
+/// term -> term
+pub fn Blast.wkNormAux<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll1(t, mut vm)
+    if t.tag(vm) == Blast.Var {
+        let v2 = t.a(0, vm)
+        let t2 = get(v2, vm)
+        let t3 = t2
+        if t3.ptr() {
+            let u = t3.a(0, vm)
+            Blast.wkNorm<K>(u, mut vm)?
+        } else {
+            t
+        }
+    } else if t.tag(vm) == Blast.dollar {
+        let f = t.a(0, vm)
+        let u2 = t.a(1, vm)
+        let sf = enter2(f, u2, mut vm)
+        let t4 = Blast.wkNormAux<K>(f, mut vm)?
+        if t4.tag(vm) == Blast.Abs {
+            let body = t4.a(1, vm)
+            let t5 = Blast.subst_bound<K>(u2, body, mut vm)
+            vm.sp = sf
+            Blast.wkNorm<K>(t5, mut vm)?
+        } else {
+            leave(con2(Blast.dollar, t4, u2, mut vm), sf, mut vm)
+        }
+    } else if t.tag(vm) == Blast.Abs {
+        let a = t.a(0, vm)
+        let body2 = t.a(1, vm)
+        let sf = enter2(a, body2, mut vm)
+        let t6 = keep(Blast.wkNormAux<K>(body2, mut vm)?, sf + 2, mut vm)
+        if t6.tag(vm) == Blast.dollar {
+            let f2 = keep(t6.a(0, vm), sf + 3, mut vm)
+            let t7 = keep(t6.a(1, vm), sf + 4, mut vm)
+            if Library.member(Prim.eq_int_f, Blast.loose_bnos<K>(f2, mut vm)?, num(0), mut vm)?
+                || !equal(Blast.wkNorm<K>(t7, mut vm)?, con1(Blast.Bound, num(0), mut vm), vm) {
+                leave(con2(Blast.Abs, a, t6, mut vm), sf, mut vm)
+            } else {
+                let t8 = Blast.incr_boundvars<K>(num(-1), f2, mut vm)
+                vm.sp = sf
+                Blast.wkNorm<K>(t8, mut vm)?
+            }
+        } else {
+            leave(con2(Blast.Abs, a, t6, mut vm), sf, mut vm)
+        }
+    } else {
+        t
+    }
+}
+
+/// term -> term
+pub fn Blast.wkNorm<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll1(t, mut vm)
+    let t2 = Blast.head_of<K>(t, mut vm)
+    if t2.tag(vm) == Blast.Const {
+        t
+    } else if t2.tag(vm) == Blast.Skolem {
+        t
+    } else if t2.tag(vm) == Blast.Free {
+        t
+    } else {
+        Blast.wkNormAux<K>(t, mut vm)?
+    }
+}
+
+pub fn Blast.varOccur_occL<K: Blast.ARG>(v2: V, lev: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        if x2 == nil {
+            return false
+        } else {
+            let u = x2.a(0, vm)
+            let us = x2.a(1, vm)
+            let sf = enter4(lev, u, us, v2, mut vm)
+            if Blast.varOccur_occ<K>(v2, lev, u, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else {
+                x2 = us
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub fn Blast.varOccur_occ<K: Blast.ARG>(v2: V, lev: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let lev = lev
+    let x2 = x2
+    loop {
+        poll3(v2, lev, x2, mut vm)
+        if x2.tag(vm) == Blast.Var {
+            let w = x2.a(0, vm)
+            if v2 == w {
+                return true
+            } else {
+                let t = get(w, vm)
+                let t2 = t
+                if t2 == NONE {
+                    return false
+                } else {
+                    let u = t2.a(0, vm)
+                    x2 = u
+                    continue
+                }
+            }
+        } else if x2.tag(vm) == Blast.Skolem {
+            let args2 = x2.a(1, vm)
+            let sf = enter3(args2, lev, v2, mut vm)
+            let t3 = List.map(Blast.Var_con_f, args2, mut vm)?
+            vm.sp = sf
+            return Blast.varOccur_occL<K>(v2, lev, t3, mut vm)?
+        } else if x2.tag(vm) == Blast.Bound {
+            let i = x2.a(0, vm)
+            return Int.le(lev, i, vm)
+        } else if x2.tag(vm) == Blast.Abs {
+            let u2 = x2.a(1, vm)
+            lev = Int.add(lev, num(1), mut vm)
+            x2 = u2
+            continue
+        } else if x2.tag(vm) == Blast.dollar {
+            let f = x2.a(0, vm)
+            let u3 = x2.a(1, vm)
+            let sf = enter4(f, lev, u3, v2, mut vm)
+            if Blast.varOccur_occ<K>(v2, lev, u3, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else {
+                x2 = f
+                vm.sp = sf
+                continue
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+/// term option ref -> term -> bool
+pub fn Blast.varOccur<K: Blast.ARG>(v2: V, mut vm: VM) -> V {
+    closure2(Blast.code<K>(2), v2, num(0), mut vm)
+}
+
+pub const Blast.UNIFY: u32 = 81
+
+/// state -> int -> unit
+pub fn Blast.clearTo<K: Blast.ARG>(x1: V, n: V, mut vm: VM) fails { Ex } {
+    let trail = x1.a(2, vm)
+    let ntrail = x1.a(3, vm)
+    let sf = enter3(n, ntrail, trail, mut vm)
+    loop {
+        vm.look()
+        let t = get(ntrail, vm)
+        if Int.eq(t, n, vm) {
+            break
+        }
+        let t2 = get(trail, vm)
+        let t3 = List.hd(t2, mut vm)?
+        set(t3, NONE, mut vm)
+        let t4 = get(trail, vm)
+        let t5 = List.tl(t4, mut vm)?
+        set(trail, t5, mut vm)
+        let t6 = get(ntrail, vm)
+        let t7 = Int.sub(t6, num(1), mut vm)
+        set(ntrail, t7, mut vm)
+    }
+    vm.sp = sf
+}
+
+pub fn Blast.unify_update<K: Blast.ARG>(vars: V, trail: V, ntrail: V, t: V, u: V, mut vm: VM) needs { Os } fails { Ex } {
+    if t.tag(vm) == Blast.Var {
+        let v2 = t.a(0, vm)
+        if Blast.aconv<K>(t, u, mut vm) {
+        } else {
+            let sf = enter6(ntrail, t, trail, u, v2, vars, mut vm)
+            if Blast.varOccur_occ<K>(v2, num(0), u, mut vm)? {
+                fail exn(vm.g(Blast.at<K>(Blast.UNIFY)), S_UNIFY, unit, L_blast_360, mut vm)
+            } else if Blast.mem_var<K>(v2, vars, mut vm) {
+                let t2 = some(u, mut vm)
+                set(v2, t2, mut vm)
+                vm.sp = sf
+            } else if if Blast.is_Var<K>(u, mut vm) {
+                let t5 = if u.tag(vm) == Blast.Var {
+                    let t3 = u.a(0, vm)
+                    t3
+                } else {
+                    fail match_failure(L_blast_142, mut vm)
+                }
+                Blast.mem_var<K>(t5, vars, mut vm)
+            } else {
+                false
+            } {
+                let t7 = if u.tag(vm) == Blast.Var {
+                    let t6 = u.a(0, vm)
+                    t6
+                } else {
+                    fail match_failure(L_blast_142, mut vm)
+                }
+                let t8 = some(t, mut vm)
+                set(t7, t8, mut vm)
+                vm.sp = sf
+            } else {
+                let t9 = some(u, mut vm)
+                set(v2, t9, mut vm)
+                let t10 = get(trail, vm)
+                let t11 = cons(v2, t10, mut vm)
+                set(trail, t11, mut vm)
+                let t12 = get(ntrail, vm)
+                let t13 = Int.add(t12, num(1), mut vm)
+                set(ntrail, t13, mut vm)
+                vm.sp = sf
+            }
+        }
+    } else {
+        fail match_failure(L_blast_358, mut vm)
+    }
+}
+
+pub fn Blast.unify_unifyAux<K: Blast.ARG>(vars: V, trail: V, ntrail: V, t: V, u: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = t
+    let u = u
+    loop {
+        let sf = enter5(ntrail, t, trail, u, vars, mut vm)
+        let t2 = keep(Blast.wkNorm<K>(t, mut vm)?, sf + 5, mut vm)
+        let t3 = Blast.wkNorm<K>(u, mut vm)?
+        if t2.tag(vm) == Blast.Var {
+            vm.sp = sf
+            return Blast.unify_update<K>(vars, trail, ntrail, t2, t3, mut vm)?
+        } else if t3.tag(vm) == Blast.Var {
+            vm.sp = sf
+            return Blast.unify_update<K>(vars, trail, ntrail, t3, t2, mut vm)?
+        } else if (t2.tag(vm) == Blast.Const) && (t3.tag(vm) == Blast.Const) {
+            let a = t2.a(0, vm)
+            let ats = t2.a(1, vm)
+            let b = t3.a(0, vm)
+            let bts = t3.a(1, vm)
+            if str_eq(a, b, vm) {
+                vm.sp = sf
+                return Blast.unify_unifysAux<K>(vars, trail, ntrail, ats, bts, mut vm)?
+            } else {
+                fail exn(vm.g(Blast.at<K>(Blast.UNIFY)), S_UNIFY, unit, L_blast_372, mut vm)
+            }
+        } else if (t2.tag(vm) == Blast.Abs) && (t3.tag(vm) == Blast.Abs) {
+            let t_ = t2.a(1, vm)
+            let u_ = t3.a(1, vm)
+            t = t_
+            u = u_
+            vm.sp = sf
+            continue
+        } else if (t2.tag(vm) == Blast.dollar) && (t3.tag(vm) == Blast.dollar) {
+            let f = t2.a(0, vm)
+            let t_2 = keep(t2.a(1, vm), sf + 6, mut vm)
+            let g = t3.a(0, vm)
+            let u_2 = keep(t3.a(1, vm), sf + 7, mut vm)
+            Blast.unify_unifyAux<K>(vars, trail, ntrail, f, g, mut vm)?
+            t = t_2
+            u = u_2
+            vm.sp = sf
+            continue
+        } else if Blast.aconv<K>(t2, t3, mut vm) {
+            vm.sp = sf
+            return ()
+        } else {
+            fail exn(vm.g(Blast.at<K>(Blast.UNIFY)), S_UNIFY, unit, L_blast_376, mut vm)
+        }
+    }
+}
+
+pub fn Blast.unify_unifysAux<K: Blast.ARG>(vars: V, trail: V, ntrail: V, x1: V, x2: V, mut vm: VM) needs { Os } fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if (x1 == nil) && (x2 == nil) {
+            return ()
+        } else if x1.ptr() && x2.ptr() {
+            let t = x1.a(0, vm)
+            let ts = x1.a(1, vm)
+            let u = x2.a(0, vm)
+            let us = x2.a(1, vm)
+            let sf = enter7(ntrail, t, trail, ts, u, us, vars, mut vm)
+            Blast.unify_unifyAux<K>(vars, trail, ntrail, t, u, mut vm)?
+            x1 = ts
+            x2 = us
+            vm.sp = sf
+            continue
+        } else {
+            fail exn(vm.g(Blast.at<K>(Blast.UNIFY)), S_UNIFY, unit, L_blast_379, mut vm)
+        }
+    }
+}
+
+/// state -> term option ref list * term * term -> bool
+pub fn Blast.unify<K: Blast.ARG>(state: V, vars: V, t: V, u: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let trail = state.a(2, vm)
+    let ntrail = state.a(3, vm)
+    let t2 = get(ntrail, vm)
+    let sf = enter7(ntrail, state, t, t2, trail, u, vars, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            Blast.unify_unifyAux<K>(vars, trail, ntrail, t, u, mut vm)?
+            true
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.UNIFY)) {
+                Blast.clearTo<K>(state, t2, mut vm)?
+                false
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Blast.fromTerm_from_<K: Blast.ARG>(thy: V, alistTVar: V, alistVar: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Const {
+        let aT1 = x1.a(0, vm)
+        let aT2 = x1.a(1, vm)
+        let aT = tup2(aT1, aT2, mut vm)
+        Blast.fromConst<K>(thy, alistTVar, aT.a(0, vm), aT.a(1, vm), mut vm)?
+    } else if x1.tag(vm) == Term.Free {
+        let a = x1.a(0, vm)
+        con1(Blast.Free, a, mut vm)
+    } else if x1.tag(vm) == Term.Bound {
+        let i = x1.a(0, vm)
+        con1(Blast.Bound, i, mut vm)
+    } else if x1.tag(vm) == Term.Var {
+        let ixn = x1.a(0, vm)
+        let sf = enter2(alistVar, ixn, mut vm)
+        let t = get(alistVar, vm)
+        let t2 = AList.lookup(Prim.eq_2_f, t, ixn, mut vm)?
+        if t2 == NONE {
+            let t3 = ref_(NONE, mut vm)
+            let t_ = con1(Blast.Var, t3, mut vm)
+            let t4 = tup2(ixn, t_, mut vm)
+            let t5 = get(alistVar, vm)
+            let t6 = cons(t4, t5, mut vm)
+            set(alistVar, t6, mut vm)
+            leave(t_, sf, mut vm)
+        } else {
+            let v2 = t2.a(0, vm)
+            leave(v2, sf, mut vm)
+        }
+    } else if x1.tag(vm) == Term.Abs {
+        let a2 = x1.a(0, vm)
+        let u = x1.a(2, vm)
+        let sf = enter5(a2, alistTVar, alistVar, thy, u, mut vm)
+        let t7 = keep(Blast.fromTerm_from_<K>(thy, alistTVar, alistVar, u, mut vm)?, sf + 5, mut vm)
+        if (t7.tag(vm) == Blast.dollar) && (t7.a(1, vm).tag(vm) == Blast.Bound) && (t7.a(1, vm).a(0, vm) == num(0)) {
+            let f = keep(t7.a(0, vm), sf + 6, mut vm)
+            if Library.member(Prim.eq_int_f, Blast.loose_bnos<K>(f, mut vm)?, num(0), mut vm)? {
+                leave(con2(Blast.Abs, a2, t7, mut vm), sf, mut vm)
+            } else {
+                vm.sp = sf
+                Blast.incr_boundvars<K>(num(-1), f, mut vm)
+            }
+        } else {
+            leave(con2(Blast.Abs, a2, t7, mut vm), sf, mut vm)
+        }
+    } else {
+        let f2 = x1.a(0, vm)
+        let u2 = x1.a(1, vm)
+        let sf = enter5(alistTVar, alistVar, f2, thy, u2, mut vm)
+        let t8 = keep(Blast.fromTerm_from_<K>(thy, alistTVar, alistVar, f2, mut vm)?, sf + 5, mut vm)
+        let t9 = Blast.fromTerm_from_<K>(thy, alistTVar, alistVar, u2, mut vm)?
+        leave(con2(Blast.dollar, t8, t9, mut vm), sf, mut vm)
+    }
+}
+
+/// Basic_Context.theory -> Term.term -> term
+pub fn Blast.fromTerm<K: Blast.ARG>(thy: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let alistVar = ref_(nil, mut vm)
+    let alistTVar = ref_(nil, mut vm)
+    Blast.fromTerm_from_<K>(thy, alistTVar, alistVar, t, mut vm)?
+}
+
+/// term -> term list
+pub fn Blast.strip_imp_prems<K: Blast.ARG>(x1: V, mut vm: VM) -> V {
+    if (x1.tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).a(0, vm).tag(vm) == Blast.Const)
+        && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm) {
+        let A = x1.a(0, vm).a(1, vm)
+        let B = x1.a(1, vm)
+        let t = Blast.strip_Trueprop<K>(A, mut vm)
+        let sf = enter2(B, t, mut vm)
+        let t2 = Blast.strip_imp_prems<K>(B, mut vm)
+        leave(cons(t, t2, mut vm), sf, mut vm)
+    } else {
+        nil
+    }
+}
+
+/// term -> term
+pub fn Blast.strip_imp_concl<K: Blast.ARG>(A: V, mut vm: VM) -> V {
+    let A = A
+    loop {
+        if (A.tag(vm) == Blast.dollar)
+            && (A.a(0, vm).tag(vm) == Blast.dollar)
+            && (A.a(0, vm).a(0, vm).tag(vm) == Blast.Const)
+            && str_eq(A.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm) {
+            let B = A.a(1, vm)
+            A = B
+            continue
+        } else {
+            return Blast.strip_Trueprop<K>(A, mut vm)
+        }
+    }
+}
+
+pub const Blast.ElimBadConcl: u32 = 82
+
+pub const Blast.ElimBadPrem: u32 = 83
+
+/// term list -> term list
+pub fn Blast.delete_concl<K: Blast.ARG>(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1 == nil {
+        fail exn(vm.g(Blast.at<K>(Blast.ElimBadPrem)), S_ElimBadPrem, unit, L_blast_441, mut vm)
+    } else {
+        let P = x1.a(0, vm)
+        let Ps = x1.a(1, vm)
+        if (P.tag(vm) == Blast.dollar)
+            && (P.a(0, vm).tag(vm) == Blast.Const)
+            && (P.a(1, vm).tag(vm) == Blast.Var)
+            && get(P.a(1, vm).a(0, vm), vm).ptr()
+            && (get(P.a(1, vm).a(0, vm), vm).a(0, vm).tag(vm) == Blast.Const)
+            && str_eq(get(P.a(1, vm).a(0, vm), vm).a(0, vm).a(0, vm), S_False, vm) {
+            let c = P.a(0, vm).a(0, vm)
+            if str_eq(c, S_Goal, vm) || str_eq(c, K.not_name(mut vm), vm) {
+                Ps
+            } else {
+                let sf = enter2(P, Ps, mut vm)
+                let t = Blast.delete_concl<K>(Ps, mut vm)?
+                leave(cons(P, t, mut vm), sf, mut vm)
+            }
+        } else {
+            let sf = enter2(P, Ps, mut vm)
+            let t2 = Blast.delete_concl<K>(Ps, mut vm)?
+            leave(cons(P, t2, mut vm), sf, mut vm)
+        }
+    }
+}
+
+/// state -> term option ref list -> term -> term
+pub fn Blast.skoPrem<K: Blast.ARG>(state: V, vars: V, P: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let P = P
+    loop {
+        if (P.tag(vm) == Blast.dollar)
+            && (P.a(0, vm).tag(vm) == Blast.Const)
+            && str_eq(P.a(0, vm).a(0, vm), S_Pure_all, vm)
+            && (P.a(1, vm).tag(vm) == Blast.Abs) {
+            let P2 = P.a(1, vm).a(1, vm)
+            let sf = enter3(P2, state, vars, mut vm)
+            let t = Blast.gensym<K>(state, S_S, mut vm)?
+            P = Blast.subst_bound<K>(con2(Blast.Skolem, t, vars, mut vm), P2, mut vm)
+            vm.sp = sf
+            continue
+        } else {
+            return P
+        }
+    }
+}
+
+/// term -> term list
+pub fn Blast.convertPrem<K: Blast.ARG>(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Blast.mkGoal<K>(Blast.strip_imp_concl<K>(t, mut vm), mut vm)
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Blast.strip_imp_prems<K>(t, mut vm)
+    let t4 = cons(t2, t3, mut vm)
+    vm.sp = sf
+    Blast.delete_concl<K>(t4, mut vm)?
+}
+
+pub fn Blast.convertRule_o<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Blast.convertPrem<K>(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+/// state -> term option ref list -> term -> term * term list list
+pub fn Blast.convertRule<K: Blast.ARG>(state: V, vars: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let sf = enter3(state, t, vars, mut vm)
+        let t2 = Blast.strip_imp_prems<K>(t, mut vm)
+        leave(
+            if t2.ptr() {
+                let P = keep(t2.a(0, vm), sf + 3, mut vm)
+                let Ps = t2.a(1, vm)
+                let t3 = Blast.strip_imp_concl<K>(t, mut vm)
+                if t3.tag(vm) == Blast.Var {
+                    let v2 = t3.a(0, vm)
+                    let t4 = con2(Blast.Const, S_False, nil, mut vm)
+                    let t5 = some(t4, mut vm)
+                    set(v2, t5, mut vm)
+                    let t6 = closure2(Blast.code<K>(3), state, vars, mut vm)
+                    tup2(P, List.map(closure1(Blast.code<K>(4), t6, mut vm), Ps, mut vm)?, mut vm)
+                } else {
+                    fail bind_failure(L_blast_459, mut vm)
+                }
+            } else {
+                fail bind_failure(L_blast_458, mut vm)
+            },
+            sf,
+            mut vm
+        )
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == num(12) {
+            fail exn(vm.g(Blast.at<K>(Blast.ElimBadConcl)), S_ElimBadConcl, unit, L_blast_463, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+/// Proof.context -> Basic_Thm.thm -> Thm.thm
+pub fn Blast.rev_dup_elim<K: Blast.ARG>(ctxt: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, th, mut vm)
+    let t = Thm.RSN(th, tup2(num(2), vm.g(Drule.revcut_rl), mut vm), mut vm)?
+    let t2 = closure2(Thm.assumption_c2, some(ctxt, mut vm), num(2), mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    vm.sp = sf
+    Seq.hd(t3, mut vm)?
+}
+
+/// term list -> int
+pub fn Blast.nNewHyps<K: Blast.ARG>(x1: V, mut vm: VM) -> V {
+    let x1 = x1
+    loop {
+        poll1(x1, mut vm)
+        if x1 == nil {
+            return num(0)
+        } else if x1.ptr()
+            && (x1.a(0, vm).tag(vm) == Blast.dollar)
+            && (x1.a(0, vm).a(0, vm).tag(vm) == Blast.Const)
+            && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_Goal, vm) {
+            let Ps = x1.a(1, vm)
+            x1 = Ps
+            continue
+        } else {
+            let Ps2 = x1.a(1, vm)
+            let t = Blast.nNewHyps<K>(Ps2, mut vm)
+            return Int.add(num(1), t, mut vm)
+        }
+    }
+}
+
+/// int list -> int -> Thm.thm -> Thm.thm Seq.seq
+pub fn Blast.rot_tac<K: Blast.ARG>(x1: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let i = i
+    let st = st
+    loop {
+        poll3(x1, i, st, mut vm)
+        if x1 == nil {
+            return Seq.cons_(st, vm.g(Seq.empty), mut vm)
+        } else if x1.ptr() && (x1.a(0, vm) == num(0)) {
+            let ks = x1.a(1, vm)
+            x1 = ks
+            i = Int.add(i, num(1), mut vm)
+            continue
+        } else {
+            let k = x1.a(0, vm)
+            let ks2 = x1.a(1, vm)
+            let sf = enter4(i, k, ks2, st, mut vm)
+            x1 = ks2
+            let t = keep(Int.add(i, num(1), mut vm), sf + 4, mut vm)
+            st = Thm.rotate_rule(Int.sub(num(0), k, mut vm), i, st, mut vm)?
+            i = t
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// bool * term list list -> int -> Thm.thm -> Thm.thm Seq.seq
+pub fn Blast.rot_subgoals_tac<K: Blast.ARG>(rot: V, rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if rot.b() { List.map(Blast.fun_<K>(7), rl, mut vm)? } else { nil }
+    closure1(Blast.code<K>(5), t, mut vm)
+}
+
+/// bool -> (unit -> string) -> unit
+pub fn Blast.cond_tracing<K: Blast.ARG>(x1: bool, msg: V, mut vm: VM) needs { Os } fails { Ex } {
+    if vbool(x1).b() {
+        Private_Output.tracing(ap_0(msg, mut vm)?, mut vm)?
+    }
+}
+
+pub fn Blast.emtac_TRACE<K: Blast.ARG>(ctxt: V, rl: V, t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt, rl, t, t2, t3, mut vm)
+    Blast.cond_tracing<K>(
+        Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+        closure2(Blast.code<K>(10), ctxt, rl, mut vm),
+        mut vm
+    )?
+    vm.sp = sf
+    ap_1_1(t, t2, t3, mut vm)?
+}
+
+pub fn Blast.emtac_fn<K: Blast.ARG>(ctxt: V, rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.string_of_thm(ctxt, rl, mut vm)?
+}
+
+/// Proof.context -> bool -> Thm.thm -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.emtac<K: Blast.ARG>(ctxt: V, upd: bool, rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if upd {
+        let sf = enter2(ctxt, rl, mut vm)
+        leave(Tactic.eresolve_tac(ctxt, cons(rl, nil, mut vm), mut vm)?, sf, mut vm)
+    } else {
+        let sf = enter2(ctxt, rl, mut vm)
+        leave(Tactic.ematch_tac(ctxt, cons(rl, nil, mut vm), mut vm)?, sf, mut vm)
+    }
+    closure3(Blast.code<K>(8), ctxt, rl, t, mut vm)
+}
+
+pub fn Blast.rmtac_TRACE<K: Blast.ARG>(ctxt: V, rl: V, t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt, rl, t, t2, t3, mut vm)
+    Blast.cond_tracing<K>(
+        Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+        closure2(Blast.code<K>(13), ctxt, rl, mut vm),
+        mut vm
+    )?
+    vm.sp = sf
+    ap_1_1(t, t2, t3, mut vm)?
+}
+
+pub fn Blast.rmtac_fn<K: Blast.ARG>(ctxt: V, rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.string_of_thm(ctxt, rl, mut vm)?
+}
+
+/// Proof.context -> bool -> Thm.thm -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.rmtac<K: Blast.ARG>(ctxt: V, upd: bool, rl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if upd {
+        let sf = enter2(ctxt, rl, mut vm)
+        leave(Tactic.resolve_tac(ctxt, cons(rl, nil, mut vm), mut vm)?, sf, mut vm)
+    } else {
+        let sf = enter2(ctxt, rl, mut vm)
+        leave(Tactic.match_tac(ctxt, cons(rl, nil, mut vm), mut vm)?, sf, mut vm)
+    }
+    closure3(Blast.code<K>(11), ctxt, rl, t, mut vm)
+}
+
+pub fn Blast.fromRule_tac<K: Blast.ARG>(ctxt: V, rl: V, trl: V, upd: V, dup: V, rot: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, i, rl, trl, mut vm)
+    let t = upd.b()
+    let t2 = if dup.b() { Blast.rev_dup_elim<K>(ctxt, rl, mut vm)? } else { rl }
+    let t3 = keep(ap_1(Blast.emtac<K>(ctxt, t, t2, mut vm)?, i, mut vm)?, sf + 4, mut vm)
+    let t4 = ap_1(Blast.rot_subgoals_tac<K>(rot, trl.a(1, vm), mut vm)?, i, mut vm)?
+    leave(closure2(Blast.code<K>(19), t4, t3, mut vm), sf, mut vm)
+}
+
+pub fn Blast.fromRule_THEN<K: Blast.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub fn Blast.fromRule_fn<K: Blast.ARG>(ctxt: V, rl0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, rl0, mut vm)
+    let t = keep(hat(S_Ignoring_ill_formed_elimination_, S_conclusion_should_be_a_variable, mut vm)?, sf + 2, mut vm)
+    let t2 = Thm.string_of_thm(ctxt, rl0, mut vm)?
+    vm.sp = sf
+    hat(t, t2, mut vm)?
+}
+
+/// state -> term option ref list -> Thm.thm -> ((term * term list list) * (bool * bool * bool -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq)) option
+pub fn Blast.fromRule<K: Blast.ARG>(state: V, vars: V, rl0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ctxt = state.a(0, vm)
+    let sf = enter4(ctxt, rl0, state, vars, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let thy = keep(
+                if ctxt.ptr() {
+                    let t = ctxt.a(2, vm)
+                    t
+                } else {
+                    fail match_failure(L_context_606, mut vm)
+                },
+                sf + 4,
+                mut vm
+            )
+            let rl = keep(Thm.transfer(thy, rl0, mut vm)?, sf + 5, mut vm)
+            let t2 = rl.a(1, vm)
+            let t3 = t2.a(2, vm)
+            let t4 = closure1(Blast.code<K>(14), thy, mut vm)
+            let t5 = ap_1(t4, t3, mut vm)?
+            let t6 = closure2(Blast.code<K>(15), state, vars, mut vm)
+            let trl = ap_1(t6, t5, mut vm)?
+            let t7 = tup2(trl, closure3(Blast.code<K>(16), ctxt, rl, trl, mut vm), mut vm)
+            some(t7, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.ElimBadPrem)) {
+                if ap_1(vm.g(Context_Position.is_visible), ctxt, mut vm)?.b() {
+                    Private_Output.warning(
+                        hat(S_Ignoring_weak_elimination_rule, Thm.string_of_thm(ctxt, rl0, mut vm)?, mut vm)?,
+                        mut vm
+                    )?
+                } else {
+                    ()
+                }
+                NONE
+            } else if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.ElimBadConcl)) {
+                Blast.cond_tracing<K>(
+                    Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+                    closure2(Blast.code<K>(18), ctxt, rl0, mut vm),
+                    mut vm
+                )?
+                NONE
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+/// term -> term list
+pub fn Blast.convertIntrPrem<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    let t2 = Blast.mkGoal<K>(Blast.strip_imp_concl<K>(t, mut vm), mut vm)
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Blast.strip_imp_prems<K>(t, mut vm)
+    leave(cons(t2, t3, mut vm), sf, mut vm)
+}
+
+pub fn Blast.convertIntrRule_o<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Blast.convertIntrPrem<K>(ap_1(t, t2, mut vm)?, mut vm)
+}
+
+/// state -> term option ref list -> term -> term * term list list
+pub fn Blast.convertIntrRule<K: Blast.ARG>(state: V, vars: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(state, t, vars, mut vm)
+    let Ps = Blast.strip_imp_prems<K>(t, mut vm)
+    let P = Blast.strip_imp_concl<K>(t, mut vm)
+    let t3 = keep(Blast.mkGoal<K>(P, mut vm), sf + 3, mut vm)
+    let t2 = closure2(Blast.code<K>(3), state, vars, mut vm)
+    leave(tup2(t3, List.map(closure1(Blast.code<K>(20), t2, mut vm), Ps, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub fn Blast.fromIntrRule_tac<K: Blast.ARG>(ctxt: V, rl: V, trl: V, upd: V, dup: V, rot: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, i, rl, trl, mut vm)
+    let t = upd.b()
+    let t2 = if dup.b() { Blast.arg_Classical_dup_intr<K>(rl, mut vm)? } else { rl }
+    let t3 = keep(ap_1(Blast.rmtac<K>(ctxt, t, t2, mut vm)?, i, mut vm)?, sf + 4, mut vm)
+    let t4 = ap_1(Blast.rot_subgoals_tac<K>(rot, trl.a(1, vm), mut vm)?, i, mut vm)?
+    leave(closure2(Blast.code<K>(24), t4, t3, mut vm), sf, mut vm)
+}
+
+pub fn Blast.fromIntrRule_THEN<K: Blast.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+/// state -> term option ref list -> Thm.thm -> (term * term list list) * (bool * bool * bool -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq)
+pub fn Blast.fromIntrRule<K: Blast.ARG>(state: V, vars: V, rl0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ctxt = state.a(0, vm)
+    let thy = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let sf = enter5(ctxt, rl0, state, thy, vars, mut vm)
+    let rl = keep(Thm.transfer(thy, rl0, mut vm)?, sf + 5, mut vm)
+    let t2 = rl.a(1, vm)
+    let t3 = t2.a(2, vm)
+    let t4 = closure1(Blast.code<K>(14), thy, mut vm)
+    let t5 = ap_1(t4, t3, mut vm)?
+    let t6 = closure2(Blast.code<K>(21), state, vars, mut vm)
+    let trl = ap_1(t6, t5, mut vm)?
+    leave(tup2(trl, closure3(Blast.code<K>(22), ctxt, rl, trl, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Blast.dummyVar: u32 = 84
+
+/// int -> term -> Term.term
+pub fn Blast.toTerm<K: Blast.ARG>(d: V, x2: V, mut vm: VM) -> V {
+    if d == num(0) {
+        vm.g(Blast.at<K>(Blast.dummyVar))
+    } else if x2.tag(vm) == Blast.Const {
+        let a = x2.a(0, vm)
+        con2(Term.Const, a, vm.g(Term.dummyT), mut vm)
+    } else if x2.tag(vm) == Blast.Skolem {
+        let a2 = x2.a(0, vm)
+        con2(Term.Const, a2, vm.g(Term.dummyT), mut vm)
+    } else if x2.tag(vm) == Blast.Free {
+        let a3 = x2.a(0, vm)
+        con2(Term.Free, a3, vm.g(Term.dummyT), mut vm)
+    } else if x2.tag(vm) == Blast.Bound {
+        let i = x2.a(0, vm)
+        con1(Term.Bound, i, mut vm)
+    } else if x2.tag(vm) == Blast.Var {
+        vm.g(Blast.at<K>(Blast.dummyVar))
+    } else if x2.tag(vm) == Blast.Abs {
+        vm.g(Blast.at<K>(Blast.dummyVar))
+    } else {
+        let f = x2.a(0, vm)
+        let u = x2.a(1, vm)
+        let sf = enter3(d, f, u, mut vm)
+        let t = keep(Blast.toTerm<K>(d, f, mut vm), sf + 3, mut vm)
+        let t2 = Blast.toTerm<K>(Int.sub(d, num(1), mut vm), u, mut vm)
+        leave(con2(Term.dollar, t, t2, mut vm), sf, mut vm)
+    }
+}
+
+/// term -> bool
+pub fn Blast.isVarForm<K: Blast.ARG>(x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == Blast.Var {
+        true
+    } else if (x1.tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).tag(vm) == Blast.Const)
+        && (x1.a(1, vm).tag(vm) == Blast.Var) {
+        let c = x1.a(0, vm).a(0, vm)
+        str_eq(c, K.not_name(mut vm), vm)
+    } else {
+        false
+    }
+}
+
+pub fn Blast.netMkRules_fn<K: Blast.ARG>(pG: V, inet: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Net.unify_term(inet, pG, mut vm)?
+}
+
+pub fn Blast.netMkRules_o<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, t2.a(1, vm), mut vm)?
+}
+
+pub fn Blast.netMkRules_fn_2<K: Blast.ARG>(pP: V, x1: V, enet: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Net.unify_term(enet, pP, mut vm)?
+}
+
+pub fn Blast.netMkRules_o_2<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, t2.a(1, vm), mut vm)?
+}
+
+/// state -> term -> term option ref list -> ((int * (bool * Basic_Thm.thm)) Net.net * (int * (bool * Basic_Thm.thm)) Net.net) list -> ((term * term list list) * (bool * bool * bool -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq)) list
+pub fn Blast.netMkRules<K: Blast.ARG>(state: V, P: V, vars: V, nps: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (P.tag(vm) == Blast.dollar) && (P.a(0, vm).tag(vm) == Blast.Const) && str_eq(P.a(0, vm).a(0, vm), S_Goal, vm) {
+        let G = P.a(1, vm)
+        let sf = enter4(G, nps, state, vars, mut vm)
+        let pG = Blast.mk_Trueprop<K>(Blast.toTerm<K>(num(2), G, mut vm), mut vm)
+        let intrs = Library.maps(closure1(Blast.code<K>(25), pG, mut vm), nps, mut vm)?
+        let t = closure2(Blast.code<K>(26), state, vars, mut vm)
+        let t2 = keep(closure1(Blast.code<K>(27), t, mut vm), sf + 4, mut vm)
+        let t3 = Library.order_list(intrs, mut vm)?
+        vm.sp = sf
+        List.map(t2, t3, mut vm)?
+    } else if Blast.isVarForm<K>(P, mut vm) {
+        nil
+    } else {
+        let sf = enter4(P, nps, state, vars, mut vm)
+        let pP = Blast.mk_Trueprop<K>(Blast.toTerm<K>(num(3), P, mut vm), mut vm)
+        let elims = Library.maps(closure1(Blast.code<K>(28), pP, mut vm), nps, mut vm)?
+        let t4 = closure2(Blast.code<K>(29), state, vars, mut vm)
+        let t5 = keep(closure1(Blast.code<K>(30), t4, mut vm), sf + 4, mut vm)
+        let t6 = Library.order_list(elims, mut vm)?
+        vm.sp = sf
+        List.mapPartial(t5, t6, mut vm)?
+    }
+}
+
+/// term * 'a -> term * 'a
+pub fn Blast.norm2<K: Blast.ARG>(G: V, md: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(G, md, mut vm)
+    leave(tup2(Blast.norm<K>(G, mut vm)?, md, mut vm), sf, mut vm)
+}
+
+/// (term * 'a) list * (term * 'b) list -> (term * 'a) list * (term * 'b) list
+pub fn Blast.normLev<K: Blast.ARG>(Gs: V, Hs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(Gs, Hs, mut vm)
+    leave(
+        tup2(
+            keep(List.map(Blast.fun_<K>(31), Gs, mut vm)?, sf + 2, mut vm),
+            List.map(Blast.fun_<K>(31), Hs, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+/// {lim: 'a, lits: term list, vars: 'b, pairs: ((term * 'c) list * (term * 'd) list) list} -> {lim: 'a, lits: term list, vars: 'b, pairs: ((term * 'c) list * (term * 'd) list) list}
+pub fn Blast.normBr<K: Blast.ARG>(lim: V, lits: V, vars: V, pairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(lim, lits, pairs, vars, mut vm)
+    let pairs2 = keep(List.map(Blast.fun_<K>(32), pairs, mut vm)?, sf + 4, mut vm)
+    let lits2 = List.map(Blast.fun_<K>(1), lits, mut vm)?
+    leave(tup4(lim, lits2, vars, pairs2, mut vm), sf, mut vm)
+}
+
+pub const Blast.dummyTVar: u32 = 85
+
+pub const Blast.dummyVar2: u32 = 86
+
+/// term -> Term.typ
+pub fn Blast.showType<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Blast.Free {
+        let a = t.a(0, vm)
+        con2(Term.TFree, a, nil, mut vm)
+    } else if t.tag(vm) == Blast.Var {
+        vm.g(Blast.at<K>(Blast.dummyTVar))
+    } else {
+        let t2 = Blast.strip_comb<K>(t, mut vm)
+        if t2.a(0, vm).tag(vm) == Blast.Const {
+            let a2 = t2.a(0, vm).a(0, vm)
+            let us = t2.a(1, vm)
+            let sf = enter2(a2, us, mut vm)
+            let t3 = List.map(Blast.fun_<K>(33), us, mut vm)?
+            leave(con2(Term.Type, a2, t3, mut vm), sf, mut vm)
+        } else {
+            vm.g(Term.dummyT)
+        }
+    }
+}
+
+// Display top-level overloading if any
+/// Basic_Context.theory -> term -> Basic_Term.typ option
+pub fn Blast.topType<K: Blast.ARG>(thy: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        poll2(thy, x2, mut vm)
+        if x2.tag(vm) == Blast.Const {
+            let c = x2.a(0, vm)
+            let ts = x2.a(1, vm)
+            let sf = enter3(c, thy, ts, mut vm)
+            let t = Consts.instance(
+                keep(Sign.consts_of(thy, mut vm)?, sf + 3, mut vm),
+                c,
+                List.map(Blast.fun_<K>(33), ts, mut vm)?,
+                mut vm
+            )?
+            return leave(some(t, mut vm), sf, mut vm)
+        } else if x2.tag(vm) == Blast.Abs {
+            let t2 = x2.a(1, vm)
+            x2 = t2
+            continue
+        } else if x2.tag(vm) == Blast.dollar {
+            let f = x2.a(0, vm)
+            let u = x2.a(1, vm)
+            let sf = enter3(f, thy, u, mut vm)
+            let t3 = Blast.topType<K>(thy, f, mut vm)?
+            if t3 == NONE {
+                x2 = u
+                vm.sp = sf
+                continue
+            } else {
+                return leave(t3, sf, mut vm)
+            }
+        } else {
+            return NONE
+        }
+    }
+}
+
+// Convert from prototerms to ordinary terms with dummy types for tracing
+/// int -> term -> Term.term
+pub fn Blast.showTerm<K: Blast.ARG>(d: V, x2: V, mut vm: VM) -> V {
+    let x2 = x2
+    loop {
+        poll2(d, x2, mut vm)
+        if x2.tag(vm) == Blast.Const {
+            let a = x2.a(0, vm)
+            return con2(Term.Const, a, vm.g(Term.dummyT), mut vm)
+        } else if x2.tag(vm) == Blast.Skolem {
+            let a2 = x2.a(0, vm)
+            return con2(Term.Const, a2, vm.g(Term.dummyT), mut vm)
+        } else if x2.tag(vm) == Blast.Free {
+            let a3 = x2.a(0, vm)
+            return con2(Term.Free, a3, vm.g(Term.dummyT), mut vm)
+        } else if x2.tag(vm) == Blast.Bound {
+            let i = x2.a(0, vm)
+            return con1(Term.Bound, i, mut vm)
+        } else if (x2.tag(vm) == Blast.Var) && get(x2.a(0, vm), vm).ptr() {
+            let u = get(x2.a(0, vm), vm).a(0, vm)
+            x2 = u
+            continue
+        } else if (x2.tag(vm) == Blast.Var) && (get(x2.a(0, vm), vm) == NONE) {
+            return vm.g(Blast.at<K>(Blast.dummyVar2))
+        } else if x2.tag(vm) == Blast.Abs {
+            let a4 = x2.a(0, vm)
+            let t = x2.a(1, vm)
+            if equal(d, num(0), vm) {
+                return vm.g(Blast.at<K>(Blast.dummyVar))
+            } else {
+                let sf = enter3(a4, d, t, mut vm)
+                let t2 = Blast.showTerm<K>(Int.sub(d, num(1), mut vm), t, mut vm)
+                return leave(con3(Term.Abs, a4, vm.g(Term.dummyT), t2, mut vm), sf, mut vm)
+            }
+        } else {
+            let f = x2.a(0, vm)
+            let u2 = x2.a(1, vm)
+            if equal(d, num(0), vm) {
+                return vm.g(Blast.at<K>(Blast.dummyVar))
+            } else {
+                let sf = enter3(d, f, u2, mut vm)
+                let t3 = keep(Blast.showTerm<K>(d, f, mut vm), sf + 3, mut vm)
+                let t4 = Blast.showTerm<K>(Int.sub(d, num(1), mut vm), u2, mut vm)
+                return leave(con2(Term.dollar, t3, t4, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+/// Proof.context -> int -> term -> string
+pub fn Blast.string_of<K: Blast.ARG>(ctxt: V, d: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, d, t, mut vm)
+    let t2 = Blast.showTerm<K>(d, t, mut vm)
+    vm.sp = sf
+    Syntax.string_of_term(ctxt, t2, mut vm)?
+}
+
+// Convert a Goal to an ordinary Not.  Used also in dup_intr, where a goal like
+// Ex(P) is duplicated as the assumption ~Ex(P).
+/// term -> term
+pub fn Blast.negOfGoal<K: Blast.ARG>(G: V, mut vm: VM) -> V {
+    if (G.tag(vm) == Blast.dollar) && (G.a(0, vm).tag(vm) == Blast.Const) && str_eq(G.a(0, vm).a(0, vm), S_Goal, vm) {
+        let G2 = G.a(1, vm)
+        Blast.negate<K>(G2, mut vm)
+    } else {
+        G
+    }
+}
+
+/// term * 'a -> term * 'a
+pub fn Blast.negOfGoal2<K: Blast.ARG>(G: V, md: V, mut vm: VM) -> V {
+    tup2(Blast.negOfGoal<K>(G, mut vm), md, mut vm)
+}
+
+// Converts all Goals to Nots in the safe parts of a branch.  They could
+// have been moved there from the literals list after substitution (equalSubst).
+// There can be at most one--this function could be made more efficient.
+pub fn Blast.negOfGoals_fn<K: Blast.ARG>(Gs: V, unsafe: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(Gs, unsafe, mut vm)
+    leave(tup2(List.map(Blast.fun_<K>(35), Gs, mut vm)?, unsafe, mut vm), sf, mut vm)
+}
+
+/// ((term * 'a) list * 'b) list -> ((term * 'a) list * 'b) list
+pub fn Blast.negOfGoals<K: Blast.ARG>(pairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    List.map(Blast.fun_<K>(34), pairs, mut vm)?
+}
+
+// Tactic.  Convert *Goal* to negated assumption in FIRST position
+pub fn Blast.negOfGoal_tac_THEN<K: Blast.ARG>(t: V, ctxt: V, t2: V, i: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt, i, t, t2, t3, mut vm)
+    Blast.cond_tracing<K>(
+        Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+        closure1(Blast.code<K>(37), ctxt, mut vm),
+        mut vm
+    )?
+    let t4 = ap_1_1(t2, i, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub fn Blast.negOfGoal_tac_fn<K: Blast.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.string_of_thm(ctxt, K.ccontr(mut vm), mut vm)?
+}
+
+/// Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.negOfGoal_tac<K: Blast.ARG>(ctxt: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, i, mut vm)
+    let t = Tactic.resolve_tac(ctxt, cons(K.ccontr(mut vm), nil, mut vm), mut vm)?
+    let t2 = Tactic.rotate_tac(num(-1), i, mut vm)
+    leave(closure4(Blast.code<K>(36), t2, ctxt, t, i, mut vm), sf, mut vm)
+}
+
+/// Proof.context -> term -> string
+pub fn Blast.traceTerm<K: Blast.ARG>(ctxt: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let thy = if ctxt.ptr() {
+        let t2 = ctxt.a(2, vm)
+        t2
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let sf = enter3(ctxt, t, thy, mut vm)
+    let t_ = keep(Blast.norm<K>(Blast.negOfGoal<K>(t, mut vm), mut vm)?, sf + 3, mut vm)
+    let stm = keep(Blast.string_of<K>(ctxt, num(8), t_, mut vm)?, sf + 4, mut vm)
+    let t3 = Blast.topType<K>(thy, t_, mut vm)?
+    if t3 == NONE {
+        leave(stm, sf, mut vm)
+    } else {
+        // no type to attach
+        let T = t3.a(0, vm)
+        let t4 = keep(hat(stm, S_203A3A20, mut vm)?, sf + 5, mut vm)
+        let t5 = Syntax.string_of_typ(ctxt, T, mut vm)?
+        vm.sp = sf
+        hat(t4, t5, mut vm)?
+    }
+}
+
+// Print tracing information at each iteration of prover
+pub fn Blast.trace_prover_printPairs<K: Blast.ARG>(ctxt: V, x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    if x1.ptr() && x1.a(0, vm).a(0, vm).ptr() {
+        let G = x1.a(0, vm).a(0, vm).a(0, vm).a(0, vm)
+        Private_Output.tracing(Blast.traceTerm<K>(ctxt, G, mut vm)?, mut vm)?
+    } else if x1.ptr() && (x1.a(0, vm).a(0, vm) == nil) && x1.a(0, vm).a(1, vm).ptr() {
+        let H = x1.a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+        Private_Output.tracing(hat(Blast.traceTerm<K>(ctxt, H, mut vm)?, S_Unsafe, mut vm)?, mut vm)?
+    }
+}
+
+pub fn Blast.trace_prover_printBrs<K: Blast.ARG>(fullTrace: V, ctxt: V, brs0: V, mut vm: VM) needs { Os } fails { Ex } {
+    if brs0.ptr() {
+        let lim = brs0.a(0, vm).a(0, vm)
+        let pairs = brs0.a(0, vm).a(3, vm)
+        let brs = brs0.a(1, vm)
+        let t = get(fullTrace, vm)
+        let t2 = cons(brs0, t, mut vm)
+        set(fullTrace, t2, mut vm)
+        let sf = enter4(brs, ctxt, lim, pairs, mut vm)
+        List.app(Blast.fun_<K>(39), brs, mut vm)?
+        Private_Output.tracing(hat(hat(S_205B, Library.string_of_int(lim, mut vm)?, mut vm)?, S_5D20, mut vm)?, mut vm)?
+        Blast.trace_prover_printPairs<K>(ctxt, pairs, mut vm)?
+        vm.sp = sf
+        Private_Output.tracing(S_empty, mut vm)?
+    } else {
+        fail match_failure(L_blast_659, mut vm)
+    }
+}
+
+pub fn Blast.trace_prover_fn<K: Blast.ARG>(x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    Private_Output.tracing(S_2B, mut vm)?
+}
+
+/// state -> {lim: int, lits: term list, vars: term option ref list, pairs: ((term * bool) list * (term * bool) list) list} list -> unit
+pub fn Blast.trace_prover<K: Blast.ARG>(x1: V, brs: V, mut vm: VM) needs { Os } fails { Ex } {
+    let ctxt = x1.a(0, vm)
+    let fullTrace = x1.a(6, vm)
+    let sf = enter3(brs, ctxt, fullTrace, mut vm)
+    if Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b() {
+        let t = List.map(Blast.fun_<K>(38), brs, mut vm)?
+        vm.sp = sf
+        Blast.trace_prover_printBrs<K>(fullTrace, ctxt, t, mut vm)?
+    } else {
+        vm.sp = sf
+    }
+}
+
+// Tracing: variables updated in the last branch operation?
+pub fn Blast.traceVars_fn<K: Blast.ARG>(ctxt: V, v2: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(v2, vm)
+    Private_Output.tracing(
+        hat(S_202020, Blast.string_of<K>(ctxt, num(4), Basics.the(t, mut vm)?, mut vm)?, mut vm)?,
+        mut vm
+    )?
+}
+
+/// state -> int -> unit
+pub fn Blast.traceVars<K: Blast.ARG>(x1: V, ntrl: V, mut vm: VM) needs { Os } fails { Ex } {
+    let ctxt = x1.a(0, vm)
+    let trail = x1.a(2, vm)
+    let ntrail = x1.a(3, vm)
+    let sf = enter4(ctxt, ntrail, ntrl, trail, mut vm)
+    if Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b() {
+        let t = get(ntrail, vm)
+        let t2 = Int.sub(t, ntrl, mut vm)
+        // display the instantiations themselves, though no variable names
+        if t2 == num(0) {
+            ()
+        } else if t2 == num(1) {
+            Private_Output.tracing(S_1_variable_UPDATED, mut vm)?
+        } else {
+            Private_Output.tracing(
+                hat(hat(S_20, Library.string_of_int(t2, mut vm)?, mut vm)?, S_variables_UPDATED, mut vm)?,
+                mut vm
+            )?
+        }
+        let t5 = keep(closure1(Blast.code<K>(40), ctxt, mut vm), sf + 4, mut vm)
+        let t3 = get(trail, vm)
+        let t4 = get(ntrail, vm)
+        List.app(t5, List.take(t3, Int.sub(t4, ntrl, mut vm), mut vm)?, mut vm)?
+        vm.sp = sf
+        Private_Output.tracing(S_empty, mut vm)?
+    } else {
+        vm.sp = sf
+    }
+}
+
+// Tracing: how many new branches are created?
+/// bool -> 'a list -> unit
+pub fn Blast.traceNew<K: Blast.ARG>(x1: bool, prems: V, mut vm: VM) needs { Os } fails { Ex } {
+    if vbool(x1).b() {
+        let t = length(prems, mut vm)
+        if t == num(0) {
+            Private_Output.tracing(S_branch_closed_by_rule, mut vm)?
+        } else if t == num(1) {
+            Private_Output.tracing(S_branch_extended_1_new_subgoal, mut vm)?
+        } else {
+            Private_Output.tracing(
+                hat(hat(S_branch_split, Library.string_of_int(t, mut vm)?, mut vm)?, S_new_subgoals, mut vm)?,
+                mut vm
+            )?
+        }
+    }
+}
+
+// ** Code for handling equality: naive substitution, like hyp_subst_tac **
+// Replace the ATOMIC term "old" by "new" in t
+pub fn Blast.subst_atomic_subst<K: Blast.ARG>(old: V, new: V, t: V, mut vm: VM) -> V {
+    let t = t
+    loop {
+        poll3(old, new, t, mut vm)
+        if (t.tag(vm) == Blast.Var) && get(t.a(0, vm), vm).ptr() {
+            let u = get(t.a(0, vm), vm).a(0, vm)
+            t = u
+            continue
+        } else if t.tag(vm) == Blast.Abs {
+            let a = t.a(0, vm)
+            let body = t.a(1, vm)
+            let sf = enter4(a, body, new, old, mut vm)
+            let t2 = Blast.subst_atomic_subst<K>(old, new, body, mut vm)
+            return leave(con2(Blast.Abs, a, t2, mut vm), sf, mut vm)
+        } else if t.tag(vm) == Blast.dollar {
+            let f = t.a(0, vm)
+            let t3 = t.a(1, vm)
+            let sf = enter4(f, new, old, t3, mut vm)
+            let t4 = keep(Blast.subst_atomic_subst<K>(old, new, f, mut vm), sf + 4, mut vm)
+            let t5 = Blast.subst_atomic_subst<K>(old, new, t3, mut vm)
+            return leave(con2(Blast.dollar, t4, t5, mut vm), sf, mut vm)
+        } else if Blast.aconv<K>(t, old, mut vm) {
+            return new
+        } else {
+            return t
+        }
+    }
+}
+
+/// term * term -> term -> term
+pub fn Blast.subst_atomic<K: Blast.ARG>(old: V, new: V, t: V, mut vm: VM) -> V {
+    Blast.subst_atomic_subst<K>(old, new, t, mut vm)
+}
+
+// Eta-contract a term from outside: just enough to reduce it to an atom
+/// term -> term
+pub fn Blast.eta_contract_atom<K: Blast.ARG>(t0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t0 = t0
+    loop {
+        if t0.tag(vm) == Blast.Abs {
+            let body = t0.a(1, vm)
+            let sf = enter2(body, t0, mut vm)
+            let t = Blast.eta_contract2<K>(body, mut vm)?
+            if (t.tag(vm) == Blast.dollar) && (t.a(1, vm).tag(vm) == Blast.Bound) && (t.a(1, vm).a(0, vm) == num(0)) {
+                let f = keep(t.a(0, vm), sf + 2, mut vm)
+                if Library.member(Prim.eq_int_f, Blast.loose_bnos<K>(f, mut vm)?, num(0), mut vm)? {
+                    return leave(t0, sf, mut vm)
+                } else {
+                    t0 = Blast.incr_boundvars<K>(num(-1), f, mut vm)
+                    vm.sp = sf
+                    continue
+                }
+            } else {
+                return leave(t0, sf, mut vm)
+            }
+        } else {
+            return t0
+        }
+    }
+}
+
+/// term -> term
+pub fn Blast.eta_contract2<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll1(t, mut vm)
+    if t.tag(vm) == Blast.dollar {
+        let f = t.a(0, vm)
+        let t2 = t.a(1, vm)
+        let sf = enter2(f, t2, mut vm)
+        let t3 = Blast.eta_contract_atom<K>(t2, mut vm)?
+        leave(con2(Blast.dollar, f, t3, mut vm), sf, mut vm)
+    } else {
+        Blast.eta_contract_atom<K>(t, mut vm)?
+    }
+}
+
+// When can we safely delete the equality?
+//   Not if it equates two constants; consider 0=1.
+//   Not if it resembles x=t[x], since substitution does not eliminate x.
+//   Not if it resembles ?x=0; another goal could instantiate ?x to Suc(i)
+// Prefer to eliminate Bound variables if possible.
+// Result:  true = use as is,  false = reorient first
+// Can t occur in u?  For substitution.
+// Does NOT examine the args of Skolem terms: substitution does not affect them.
+// REFLEXIVE because hyp_subst_tac fails on x=x.
+pub fn Blast.substOccur_occEq<K: Blast.ARG>(t: V, vars: V, u: V, mut vm: VM) -> bool {
+    Blast.aconv<K>(t, u, mut vm) || Blast.substOccur_occ<K>(vars, t, u, mut vm)
+}
+
+pub fn Blast.substOccur_occ<K: Blast.ARG>(vars: V, t: V, x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Blast.Var) && get(x1.a(0, vm), vm).ptr() {
+        // NO vars are permitted in u except the arguments of t, if it is
+        // a Skolem term.  This ensures that no equations are deleted that could
+        // be instantiated to a cycle.  For example, x=?a is rejected because ?a
+        // could be instantiated to Suc(x).
+        let u = get(x1.a(0, vm), vm).a(0, vm)
+        Blast.substOccur_occEq<K>(t, vars, u, mut vm)
+    } else if x1.tag(vm) == Blast.Var {
+        let v2 = x1.a(0, vm)
+        !Blast.mem_var<K>(v2, vars, mut vm)
+    } else if x1.tag(vm) == Blast.Abs {
+        let u2 = x1.a(1, vm)
+        Blast.substOccur_occEq<K>(t, vars, u2, mut vm)
+    } else if x1.tag(vm) == Blast.dollar {
+        let f = x1.a(0, vm)
+        let u3 = x1.a(1, vm)
+        Blast.substOccur_occEq<K>(t, vars, u3, mut vm) || Blast.substOccur_occEq<K>(t, vars, f, mut vm)
+    } else {
+        false
+    }
+}
+
+/// term -> term -> bool
+pub fn Blast.substOccur<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    let vars2 = if t.tag(vm) == Blast.Skolem {
+        let vars = t.a(1, vm)
+        vars
+    } else {
+        nil
+    }
+    closure2(Blast.code<K>(41), t, vars2, mut vm)
+}
+
+pub const Blast.DEST_EQ: u32 = 87
+
+// Take apart an equality.  NO constant Trueprop
+/// term -> term * term
+pub fn Blast.dest_eq<K: Blast.ARG>(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x1.tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).a(0, vm).tag(vm) == Blast.Const) {
+        let c = x1.a(0, vm).a(0, vm).a(0, vm)
+        let t = x1.a(0, vm).a(1, vm)
+        let u = x1.a(1, vm)
+        if str_eq(c, K.equality_name(mut vm), vm) {
+            let sf = enter2(t, u, mut vm)
+            leave(
+                tup2(
+                    keep(Blast.eta_contract_atom<K>(t, mut vm)?, sf + 2, mut vm),
+                    Blast.eta_contract_atom<K>(u, mut vm)?,
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        } else {
+            fail exn(vm.g(Blast.at<K>(Blast.DEST_EQ)), S_DEST_EQ, unit, L_blast_742, mut vm)
+        }
+    } else {
+        fail exn(vm.g(Blast.at<K>(Blast.DEST_EQ)), S_DEST_EQ, unit, L_blast_743, mut vm)
+    }
+}
+
+// Reject the equality if u occurs in (or equals!) t
+/// term * term * 'a -> 'a
+pub fn Blast.check<K: Blast.ARG>(t: V, u: V, v2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, u, v2, mut vm)
+    if ap_1(Blast.substOccur<K>(t, mut vm), u, mut vm)?.b() {
+        fail exn(vm.g(Blast.at<K>(Blast.DEST_EQ)), S_DEST_EQ, unit, L_blast_746, mut vm)
+    } else {
+        leave(v2, sf, mut vm)
+    }
+}
+
+// IF the goal is an equality with a substitutable variable
+// THEN orient that equality ELSE raise exception DEST_EQ
+/// term * term -> term * term
+pub fn Blast.orientGoal<K: Blast.ARG>(t: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Blast.Skolem {
+        Blast.check<K>(t, u, tup2(t, u, mut vm), mut vm)?
+    } else if u.tag(vm) == Blast.Skolem {
+        Blast.check<K>(u, t, tup2(u, t, mut vm), mut vm)?
+    } else if t.tag(vm) == Blast.Free {
+        Blast.check<K>(t, u, tup2(t, u, mut vm), mut vm)?
+    } else if u.tag(vm) == Blast.Free {
+        Blast.check<K>(u, t, tup2(u, t, mut vm), mut vm)?
+    } else {
+        fail exn(vm.g(Blast.at<K>(Blast.DEST_EQ)), S_DEST_EQ, unit, L_blast_755, mut vm)
+    }
+}
+
+// eliminates t
+// eliminates u
+// eliminates t
+// eliminates u
+// Substitute through the branch if an equality goal (else raise DEST_EQ).
+// Moves affected literals back into the branch, but it is not clear where
+// they should go: this could make proofs fail.
+pub fn Blast.equalSubst_subForm<K: Blast.ARG>(subst: V, x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // substitute throughout list; extract affected formulae
+    let G = x1.a(0, vm)
+    let md = x1.a(1, vm)
+    let changed = x2.a(0, vm)
+    let pairs = x2.a(1, vm)
+    let sf = enter5(G, changed, md, pairs, subst, mut vm)
+    let nG = ap_1(subst, G, mut vm)?
+    if Blast.aconv<K>(nG, G, mut vm) {
+        let t = tup2(G, md, mut vm)
+        leave(tup2(changed, cons(t, pairs, mut vm), mut vm), sf, mut vm)
+    } else {
+        let t2 = tup2(nG, md, mut vm)
+        leave(tup2(cons(t2, changed, mut vm), pairs, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Blast.equalSubst_subFrame<K: Blast.ARG>(subst: V, x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // substitute throughout "stack frame"; extract affected formulae
+    let Gs = x1.a(0, vm)
+    let Hs = x1.a(1, vm)
+    let changed = x2.a(0, vm)
+    let frames = x2.a(1, vm)
+    let sf = enter5(Gs, Hs, changed, frames, subst, mut vm)
+    let t = List.foldr(closure1(Blast.code<K>(45), subst, mut vm), tup2(changed, nil, mut vm), Gs, mut vm)?
+    let changed_ = t.a(0, vm)
+    let Gs_ = keep(t.a(1, vm), sf + 5, mut vm)
+    let t2 = List.foldr(closure1(Blast.code<K>(45), subst, mut vm), tup2(changed_, nil, mut vm), Hs, mut vm)?
+    let changed__ = t2.a(0, vm)
+    let Hs_ = t2.a(1, vm)
+    let t3 = tup2(Gs_, Hs_, mut vm)
+    leave(tup2(changed__, cons(t3, frames, mut vm), mut vm), sf, mut vm)
+}
+
+pub fn Blast.equalSubst_subLit<K: Blast.ARG>(subst: V, lit: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // substitute throughout literals; extract affected ones
+    let changed = x2.a(0, vm)
+    let nlits = x2.a(1, vm)
+    let sf = enter4(changed, lit, nlits, subst, mut vm)
+    let nlit = ap_1(subst, lit, mut vm)?
+    if Blast.aconv<K>(nlit, lit, mut vm) {
+        leave(tup2(changed, cons(nlit, nlits, mut vm), mut vm), sf, mut vm)
+    } else {
+        let t = tup2(nlit, vtrue, mut vm)
+        leave(tup2(cons(t, changed, mut vm), nlits, mut vm), sf, mut vm)
+    }
+}
+
+/// Proof.context -> term * {lim: 'a, lits: term list, vars: 'b, pairs: ((term * bool) list * (term * bool) list) list} -> {lim: 'a, lits: term list, vars: 'b, pairs: ((term * bool) list * (term * bool) list) list}
+pub fn Blast.equalSubst<K: Blast.ARG>(ctxt: V, G: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let lim = x3.a(0, vm)
+    let lits = x3.a(1, vm)
+    let vars = x3.a(2, vm)
+    let pairs = x3.a(3, vm)
+    let sf = enter6(G, ctxt, lim, lits, pairs, vars, mut vm)
+    let t = Blast.dest_eq<K>(G, mut vm)?
+    let t2 = Blast.orientGoal<K>(t.a(0, vm), t.a(1, vm), mut vm)?
+    let t3 = keep(t2.a(0, vm), sf + 6, mut vm)
+    let u = keep(t2.a(1, vm), sf + 7, mut vm)
+    let subst = keep(closure2(Blast.code<K>(42), t3, u, mut vm), sf + 8, mut vm)
+    let t4 = List.foldr(closure1(Blast.code<K>(43), subst, mut vm), tup2(nil, nil, mut vm), lits, mut vm)?
+    let changed = t4.a(0, vm)
+    let lits_ = keep(t4.a(1, vm), sf + 9, mut vm)
+    let t5 = List.foldr(closure1(Blast.code<K>(44), subst, mut vm), tup2(changed, nil, mut vm), pairs, mut vm)?
+    let changed_ = keep(t5.a(0, vm), sf + 10, mut vm)
+    let pairs_ = keep(t5.a(1, vm), sf + 11, mut vm)
+    if Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b() {
+        Private_Output.tracing(
+            hat(
+                hat(
+                    keep(
+                        hat(hat(S_Substituting, Blast.traceTerm<K>(ctxt, u, mut vm)?, mut vm)?, S_for, mut vm)?,
+                        sf + 12,
+                        mut vm
+                    ),
+                    Blast.traceTerm<K>(ctxt, t3, mut vm)?,
+                    mut vm
+                )?,
+                S_in_branch,
+                mut vm
+            )?,
+            mut vm
+        )?
+    } else {
+        ()
+    }
+    let t6 = tup2(changed_, nil, mut vm)
+    let pairs2 = cons(t6, pairs_, mut vm)
+    leave(tup4(lim, lits_, vars, pairs2, mut vm), sf, mut vm)
+}
+
+pub const Blast.NEWBRANCHES: u32 = 88
+
+pub const Blast.CLOSEF: u32 = 89
+
+pub const Blast.PROVE: u32 = 90
+
+// affected formulas, and others
+// unaffected literals
+// Trying eq_contr_tac first INCREASES the effort, slowing reconstruction
+pub fn Blast.contr_tac_THEN_<K: Blast.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = keep(ap_1(t, t3, mut vm)?, sf + 3, mut vm)
+    let t5 = keep(Tactic.eq_assume_tac(t3, mut vm), sf + 4, mut vm)
+    let t6 = ap_1(t2, t3, mut vm)?
+    leave(closure3(Blast.code<K>(47), t5, t6, t4, mut vm), sf, mut vm)
+}
+
+pub fn Blast.contr_tac_THEN<K: Blast.ARG>(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = keep(closure2(Blast.code<K>(48), t, t2, mut vm), sf + 4, mut vm)
+    let t6 = ap_1(t3, t4, mut vm)?
+    vm.sp = sf
+    Seq.maps(t5, t6, mut vm)
+}
+
+pub fn Blast.contr_tac_ORELSE<K: Blast.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Blast.code<K>(49), t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub fn Blast.contr_tac_fn<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    t
+}
+
+/// Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.contr_tac<K: Blast.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(ctxt, mut vm)
+    let t = Tactic.ematch_tac(ctxt, cons(K.notE(mut vm), nil, mut vm), mut vm)?
+    let t2 = closure1(Tactic.assume_tac_c1, ctxt, mut vm)
+    leave(closure2(Blast.code<K>(46), t, t2, mut vm), sf, mut vm)
+}
+
+// Try to unify complementary literals and return the corresponding tactic.
+pub fn Blast.tryClose_eContr_tac<K: Blast.ARG>(ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, t, t2, mut vm)
+    Blast.cond_tracing<K>(
+        Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+        closure1(Blast.code<K>(53), ctxt, mut vm),
+        mut vm
+    )?
+    let t3 = Blast.contr_tac<K>(t, mut vm)?
+    vm.sp = sf
+    ap_1(t3, t2, mut vm)?
+}
+
+pub fn Blast.tryClose_fn<K: Blast.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.string_of_thm(ctxt, K.notE(mut vm), mut vm)?
+}
+
+pub fn Blast.tryClose_eAssume_tac<K: Blast.ARG>(ctxt: V, t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, t, t2, t3, mut vm)
+    Blast.cond_tracing<K>(
+        Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+        closure1(Blast.code<K>(54), ctxt, mut vm),
+        mut vm
+    )?
+    let t4 = keep(Tactic.eq_assume_tac(t2, mut vm), sf + 4, mut vm)
+    let t5 = keep(ap_1(t, t2, mut vm)?, sf + 5, mut vm)
+    let t6 = Seq.pull(ap_1(t4, t3, mut vm)?, mut vm)?
+    if t6 == NONE {
+        vm.sp = sf
+        ap_1(t5, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Blast.code<K>(55), t6, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub fn Blast.tryClose_fn_2<K: Blast.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.string_of_thm(ctxt, vm.g(Drule.asm_rl), mut vm)?
+}
+
+pub fn Blast.tryClose_fn_3<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub fn Blast.tryClose_close<K: Blast.ARG>(state: V, t: V, u: V, tac: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(state, t, tac, u, mut vm)
+    if Blast.unify<K>(state, nil, t, u, mut vm)? {
+        leave(some(tac, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn Blast.tryClose_arg<K: Blast.ARG>(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.tag(vm) == Blast.dollar {
+        let t = x1.a(1, vm)
+        t
+    } else {
+        fail match_failure(L_blast_808, mut vm)
+    }
+}
+
+/// state -> term * term -> (int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) option
+pub fn Blast.tryClose<K: Blast.ARG>(state: V, G: V, L: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ctxt = state.a(0, vm)
+    let t = closure1(Tactic.assume_tac_c1, ctxt, mut vm)
+    if Blast.isGoal<K>(G, mut vm) {
+        Blast.tryClose_close<K>(
+            state,
+            Blast.tryClose_arg<K>(G, mut vm)?,
+            L,
+            closure2(Blast.code<K>(50), ctxt, t, mut vm),
+            mut vm
+        )?
+    } else if Blast.isGoal<K>(L, mut vm) {
+        Blast.tryClose_close<K>(
+            state,
+            G,
+            Blast.tryClose_arg<K>(L, mut vm)?,
+            closure2(Blast.code<K>(50), ctxt, t, mut vm),
+            mut vm
+        )?
+    } else if Blast.isNot<K>(G, mut vm) {
+        Blast.tryClose_close<K>(
+            state,
+            Blast.tryClose_arg<K>(G, mut vm)?,
+            L,
+            closure2(Blast.code<K>(52), ctxt, ctxt, mut vm),
+            mut vm
+        )?
+    } else if Blast.isNot<K>(L, mut vm) {
+        Blast.tryClose_close<K>(
+            state,
+            G,
+            Blast.tryClose_arg<K>(L, mut vm)?,
+            closure2(Blast.code<K>(52), ctxt, ctxt, mut vm),
+            mut vm
+        )?
+    } else {
+        NONE
+    }
+}
+
+// Were there Skolem terms in the premise?  Must NOT chase Vars
+/// term -> bool
+pub fn Blast.hasSkolem<K: Blast.ARG>(x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        if x1.tag(vm) == Blast.Skolem {
+            return true
+        } else if x1.tag(vm) == Blast.Abs {
+            let body = x1.a(1, vm)
+            x1 = body
+            continue
+        } else if x1.tag(vm) == Blast.dollar {
+            let f = x1.a(0, vm)
+            let t = x1.a(1, vm)
+            if Blast.hasSkolem<K>(f, mut vm) {
+                return true
+            } else {
+                x1 = t
+                continue
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+// Attach the right "may duplicate" flag to new formulae: if they contain
+// Skolem terms then allow duplication.
+/// bool -> term list -> (term * bool) list
+pub fn Blast.joinMd<K: Blast.ARG>(md: bool, x2: V, mut vm: VM) -> V {
+    if x2 == nil {
+        nil
+    } else {
+        let G = x2.a(0, vm)
+        let Gs = x2.a(1, vm)
+        let t = tup2(G, vbool(Blast.hasSkolem<K>(G, mut vm) || md), mut vm)
+        let sf = enter2(Gs, t, mut vm)
+        let t2 = Blast.joinMd<K>(md, Gs, mut vm)
+        leave(cons(t, t2, mut vm), sf, mut vm)
+    }
+}
+
+// * Backtracking and Pruning *
+// clashVar vars (n,trail) determines whether any of the last n elements
+// of "trail" occur in "vars" OR in their instantiations
+pub fn Blast.clashVar_fn<K: Blast.ARG>(x1: V, mut vm: VM) -> bool {
+    false
+}
+
+pub fn Blast.clashVar_clash<K: Blast.ARG>(vars: V, n: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let n = n
+    let x2 = x2
+    loop {
+        if n == num(0) {
+            return false
+        } else if x2 == nil {
+            return false
+        } else {
+            let v2 = x2.a(0, vm)
+            let vs = x2.a(1, vm)
+            let sf = enter4(n, v2, vars, vs, mut vm)
+            if List.exists(Blast.varOccur<K>(v2, mut vm), vars, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else {
+                n = Int.sub(n, num(1), mut vm)
+                x2 = vs
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+/// term list -> int * term option ref list -> bool
+pub fn Blast.clashVar<K: Blast.ARG>(vars: V, mut vm: VM) -> V {
+    if vars == nil { Blast.fun_<K>(56) } else { closure1(Blast.code<K>(57), vars, mut vm) }
+}
+
+// nbrs = # of branches just prior to closing this one.  Delete choice points
+// for goals proved by the latest inference, provided NO variables in the
+// next branch have been updated.
+pub fn Blast.prune_traceIt<K: Blast.ARG>(choices: V, ctxt: V, last: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(choices, ctxt, last, mut vm)
+    // DON'T prune at very end: allow
+    // backtracking over bad proofs
+    let ll = keep(length(last, mut vm), sf + 3, mut vm)
+    let lc = keep(length(choices, mut vm), sf + 4, mut vm)
+    if Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b()
+        && Int.lt(ll, lc, vm) {
+        Private_Output.tracing(
+            hat(hat(S_Pruning, Library.string_of_int(Int.sub(lc, ll, mut vm), mut vm)?, mut vm)?, S_levels, mut vm)?,
+            mut vm
+        )?
+        leave(last, sf, mut vm)
+    } else {
+        leave(last, sf, mut vm)
+    }
+}
+
+pub fn Blast.prune_pruneAux<K: Blast.ARG>(nbrs: V, nxtVars: V, last: V, ntrl: V, trl: V, x4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let last = last
+    let ntrl = ntrl
+    let trl = trl
+    let x4 = x4
+    loop {
+        poll6(nbrs, nxtVars, last, ntrl, trl, x4, mut vm)
+        if x4 == nil {
+            return last
+        } else {
+            let ntrl_ = x4.a(0, vm).a(0, vm)
+            let nbrs_ = x4.a(0, vm).a(1, vm)
+            let choices = x4.a(1, vm)
+            if Int.lt(nbrs_, nbrs, vm) {
+                return last
+            } else if Int.gt(nbrs_, nbrs, vm) {
+                x4 = choices
+                continue
+            } else {
+                let sf = enter7(choices, last, nbrs, ntrl, ntrl_, nxtVars, trl, mut vm)
+                if ap_2(Blast.clashVar<K>(nxtVars, mut vm), Int.sub(ntrl, ntrl_, mut vm), trl, mut vm)?.b() {
+                    return leave(last, sf, mut vm)
+                } else {
+                    last = choices
+                    let t = ntrl_
+                    trl = List.drop(trl, Int.sub(ntrl, ntrl_, mut vm), mut vm)?
+                    x4 = choices
+                    ntrl = t
+                    vm.sp = sf
+                    continue
+                }
+            }
+        }
+    }
+}
+
+/// state -> int * term list * (int * int * 'a) list -> (int * int * 'a) list
+pub fn Blast.prune<K: Blast.ARG>(x1: V, nbrs: V, nxtVars: V, choices: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if nbrs == num(1) {
+        choices
+    } else {
+        let ctxt = x1.a(0, vm)
+        let trail = x1.a(2, vm)
+        let ntrail = x1.a(3, vm)
+        let sf = enter6(choices, ctxt, nbrs, ntrail, nxtVars, trail, mut vm)
+        let t = get(ntrail, vm)
+        let t2 = get(trail, vm)
+        let t3 = Blast.prune_pruneAux<K>(nbrs, nxtVars, choices, t, t2, choices, mut vm)?
+        vm.sp = sf
+        Blast.prune_traceIt<K>(choices, ctxt, t3, mut vm)?
+    }
+}
+
+// don't backtrack beyond first solution of goal
+// nbrs'=nbrs
+// no clashes: can go back at least this far!
+/// {lim: 'a, lits: 'b, vars: term option ref list, pairs: 'c} list -> term list
+pub fn Blast.nextVars<K: Blast.ARG>(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.ptr() {
+        let vars = x1.a(0, vm).a(2, vm)
+        List.map(Blast.Var_con_f, vars, mut vm)?
+    } else {
+        nil
+    }
+}
+
+pub fn Blast.backtrack_fn<K: Blast.ARG>(nbrs: V, mut vm: VM) -> V fails { Ex } {
+    hat(hat(S_Backtracking_now_there_are, Library.string_of_int(nbrs, mut vm)?, mut vm)?, S_branches, mut vm)?
+}
+
+/// bool -> ('a * int * exn) list -> 'b
+pub fn Blast.backtrack<K: Blast.ARG>(trace: bool, choices: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if choices.ptr() {
+        let nbrs = choices.a(0, vm).a(1, vm)
+        let exn_ = choices.a(0, vm).a(2, vm)
+        let sf = enter2(exn_, nbrs, mut vm)
+        Blast.cond_tracing<K>(trace, closure1(Blast.code<K>(58), nbrs, mut vm), mut vm)?
+        fail raise_(exn_, L_blast_873, mut vm)
+    } else {
+        fail exn(vm.g(Blast.at<K>(Blast.PROVE)), S_PROVE, unit, L_blast_874, mut vm)
+    }
+}
+
+// Add the literal G, handling *Goal* and detecting duplicates.
+pub fn Blast.addLit_bad<K: Blast.ARG>(G: V, x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Blast.dollar)
+        && (x1.a(0, vm).tag(vm) == Blast.Const)
+        && str_eq(x1.a(0, vm).a(0, vm), S_Goal, vm) {
+        true
+    } else if (x1.tag(vm) == Blast.dollar) && (x1.a(0, vm).tag(vm) == Blast.Const) {
+        // New literal is a *Goal*, so change all other Goals to Nots
+        let c = x1.a(0, vm).a(0, vm)
+        let G_ = x1.a(1, vm)
+        str_eq(c, K.not_name(mut vm), vm) && Blast.aconv<K>(G, G_, mut vm)
+    } else {
+        false
+    }
+}
+
+pub fn Blast.addLit_change<K: Blast.ARG>(G: V, x1: V, mut vm: VM) -> V {
+    let x1 = x1
+    loop {
+        poll2(G, x1, mut vm)
+        if x1 == nil {
+            return nil
+        } else {
+            let lit = x1.a(0, vm)
+            let lits = x1.a(1, vm)
+            if (lit.tag(vm) == Blast.dollar) && (lit.a(0, vm).tag(vm) == Blast.Const) {
+                let c = lit.a(0, vm).a(0, vm)
+                let G_ = lit.a(1, vm)
+                if str_eq(c, S_Goal, vm) || str_eq(c, K.not_name(mut vm), vm) {
+                    if Blast.aconv<K>(G, G_, mut vm) {
+                        x1 = lits
+                        continue
+                    } else {
+                        let t = Blast.negate<K>(G_, mut vm)
+                        let sf = enter3(G, lits, t, mut vm)
+                        let t2 = Blast.addLit_change<K>(G, lits, mut vm)
+                        return leave(cons(t, t2, mut vm), sf, mut vm)
+                    }
+                } else {
+                    let sf = enter3(G, lit, lits, mut vm)
+                    let t3 = Blast.addLit_change<K>(G, lits, mut vm)
+                    return leave(cons(lit, t3, mut vm), sf, mut vm)
+                }
+            } else {
+                let sf = enter3(G, lit, lits, mut vm)
+                let t4 = Blast.addLit_change<K>(G, lits, mut vm)
+                return leave(cons(lit, t4, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+/// term * term list -> term list
+pub fn Blast.addLit<K: Blast.ARG>(G: V, lits: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (G.tag(vm) == Blast.dollar) && (G.a(0, vm).tag(vm) == Blast.Const) && str_eq(G.a(0, vm).a(0, vm), S_Goal, vm) {
+        let G2 = G.a(1, vm)
+        let t = con2(Blast.Const, S_Goal, nil, mut vm)
+        let t2 = con2(Blast.dollar, t, G2, mut vm)
+        let sf = enter3(G2, lits, t2, mut vm)
+        let t3 = if List.exists(closure1(Blast.code<K>(59), G2, mut vm), lits, mut vm)? {
+            Blast.addLit_change<K>(G2, lits, mut vm)
+        } else {
+            lits
+        }
+        leave(cons(t2, t3, mut vm), sf, mut vm)
+    } else {
+        Blast.ins_term<K>(G, lits, mut vm)
+    }
+}
+
+// For calculating the "penalty" to assess on a branching factor of n
+// log2 seems a little too severe
+/// int -> int
+pub fn Blast.log<K: Blast.ARG>(n: V, mut vm: VM) -> V fails { Ex } {
+    poll1(n, mut vm)
+    if Int.lt(n, num(4), vm) {
+        num(0)
+    } else {
+        let t = Blast.log<K>(LargeInt.div(n, num(4), mut vm)?, mut vm)?
+        Int.add(num(1), t, mut vm)
+    }
+}
+
+// match(t,u) says whether the term u might be an instance of the pattern t
+// Used to detect "recursive" rules such as transitivity
+/// term -> term -> bool
+pub fn Blast.match_<K: Blast.ARG>(t: V, u: V, mut vm: VM) -> bool fails { Ex } {
+    let t = t
+    let u = u
+    loop {
+        poll2(t, u, mut vm)
+        if t.tag(vm) == Blast.Var {
+            return true
+        } else if (t.tag(vm) == Blast.Const) && (u.tag(vm) == Blast.Const) {
+            let a = t.a(0, vm)
+            let tas = t.a(1, vm)
+            let b = u.a(0, vm)
+            let tbs = u.a(1, vm)
+            return (str_eq(a, S_Goal, vm) && str_eq(b, K.not_name(mut vm), vm))
+                || (str_eq(a, K.not_name(mut vm), vm) && str_eq(b, S_Goal, vm))
+                || (str_eq(a, b, vm) && Blast.matchs<K>(tas, tbs, mut vm)?)
+        } else if (t.tag(vm) == Blast.Free) && (u.tag(vm) == Blast.Free) {
+            let a2 = t.a(0, vm)
+            let b2 = u.a(0, vm)
+            return str_eq(a2, b2, vm)
+        } else if (t.tag(vm) == Blast.Bound) && (u.tag(vm) == Blast.Bound) {
+            let i = t.a(0, vm)
+            let j = u.a(0, vm)
+            return Int.eq(i, j, vm)
+        } else if (t.tag(vm) == Blast.Abs) && (u.tag(vm) == Blast.Abs) {
+            let t2 = t.a(1, vm)
+            let u2 = u.a(1, vm)
+            t = t2
+            u = u2
+            continue
+        } else if (t.tag(vm) == Blast.dollar) && (u.tag(vm) == Blast.dollar) {
+            let f = t.a(0, vm)
+            let t3 = t.a(1, vm)
+            let g = u.a(0, vm)
+            let u3 = u.a(1, vm)
+            let sf = enter4(f, g, t3, u3, mut vm)
+            if Blast.match_<K>(f, g, mut vm)? {
+                t = t3
+                u = u3
+                vm.sp = sf
+                continue
+            } else {
+                return leave(false, sf, mut vm)
+            }
+        } else {
+            return false
+        }
+    }
+}
+
+/// term list -> term list -> bool
+pub fn Blast.matchs<K: Blast.ARG>(x1: V, x2: V, mut vm: VM) -> bool fails { Ex } {
+    let x1 = x1
+    let x2 = x2
+    loop {
+        if (x1 == nil) && (x2 == nil) {
+            return true
+        } else if x1.ptr() && x2.ptr() {
+            let t = x1.a(0, vm)
+            let ts = x1.a(1, vm)
+            let u = x2.a(0, vm)
+            let us = x2.a(1, vm)
+            let sf = enter4(t, ts, u, us, mut vm)
+            if Blast.match_<K>(t, u, mut vm)? {
+                x1 = ts
+                x2 = us
+                vm.sp = sf
+                continue
+            } else {
+                return leave(false, sf, mut vm)
+            }
+        } else {
+            fail match_failure(L_blast_914, mut vm)
+        }
+    }
+}
+
+/// state -> bool * Timing.start * 'a list -> unit
+pub fn Blast.printStats<K: Blast.ARG>(x1: V, b: V, start: V, tacs: V, mut vm: VM) needs { Os } fails { Ex } {
+    let ntried = x1.a(4, vm)
+    let nclosed = x1.a(5, vm)
+    if b.b() {
+        let sf = enter4(nclosed, ntried, start, tacs, mut vm)
+        let t = Timing.result(start, mut vm)
+        let t3 = keep(
+            hat(Timing.message(t.a(0, vm), t.a(1, vm), t.a(2, vm), mut vm)?, S_for_search_Closed, mut vm)?,
+            sf + 4,
+            mut vm
+        )
+        let t2 = get(nclosed, vm)
+        let t5 = keep(hat(hat(t3, Library.string_of_int(t2, mut vm)?, mut vm)?, S_tried, mut vm)?, sf + 4, mut vm)
+        let t4 = get(ntried, vm)
+        let t6 = hat(
+            keep(hat(hat(t5, Library.string_of_int(t4, mut vm)?, mut vm)?, S_tactics, mut vm)?, sf + 4, mut vm),
+            Library.string_of_int(length(tacs, mut vm), mut vm)?,
+            mut vm
+        )?
+        vm.sp = sf
+        Private_Output.tracing(t6, mut vm)?
+    }
+}
+
+// Tableau prover based on leanTaP.  Argument is a list of branches.  Each
+//  branch contains a list of unexpanded formulae, a list of literals, and a
+//  bound on unsafe expansions.
+// "start" is CPU time at start, for printing search time
+pub fn Blast.prove_prv<K: Blast.ARG>(state: V, trace: bool, stats: bool, start: V, cont: V, ntrail: V, safeList: V, nclosed: V, ntried: V, ctxt: V, unsafeList: V, tacs: V, trs: V, choices: V, brs0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let brs0 = brs0
+    loop {
+        if brs0 == nil {
+            let sf = enter6(choices, cont, start, state, tacs, trs, mut vm)
+            Blast.printStats<K>(state, vbool(trace || stats), start, tacs, mut vm)?
+            vm.sp = sf
+            return ap_3(cont, tacs, trs, choices, mut vm)?
+        } else if brs0.ptr() && brs0.a(0, vm).a(3, vm).ptr() && brs0.a(0, vm).a(3, vm).a(0, vm).a(0, vm).ptr() {
+            // all branches closed!
+            let lim = brs0.a(0, vm).a(0, vm)
+            let lits = brs0.a(0, vm).a(1, vm)
+            let vars = brs0.a(0, vm).a(2, vm)
+            let G = brs0.a(0, vm).a(3, vm).a(0, vm).a(0, vm).a(0, vm).a(0, vm)
+            let md = brs0.a(0, vm).a(3, vm).a(0, vm).a(0, vm).a(0, vm).a(1, vm)
+            let br = brs0.a(0, vm).a(3, vm).a(0, vm).a(0, vm).a(1, vm)
+            let unsafe = brs0.a(0, vm).a(3, vm).a(0, vm).a(1, vm)
+            let pairs = brs0.a(0, vm).a(3, vm).a(1, vm)
+            let brs = brs0.a(1, vm)
+            // apply a safe rule only (possibly allowing instantiation);
+            // defer any unsafe formulae
+            let PRV = new_exn(mut vm)
+            let t = get(ntrail, vm)
+            let sf = enter23(
+                G,
+                PRV,
+                br,
+                brs,
+                brs0,
+                choices,
+                cont,
+                ctxt,
+                lim,
+                lits,
+                nclosed,
+                ntrail,
+                ntried,
+                pairs,
+                safeList,
+                start,
+                state,
+                t,
+                tacs,
+                trs,
+                unsafe,
+                unsafeList,
+                vars,
+                mut vm
+            )
+            // backtrack to precisely this recursion!
+            let nbrs = keep(length(brs0, mut vm), sf + 23, mut vm)
+            let nxtVars = keep(Blast.nextVars<K>(brs, mut vm)?, sf + 24, mut vm)
+            let G2 = keep(Blast.norm<K>(G, mut vm)?, sf + 25, mut vm)
+            let rules = keep(Blast.netMkRules<K>(state, G2, vars, safeList, mut vm)?, sf + 26, mut vm)
+            // Make a new branch, decrementing "lim" if instantiations occur
+            // Seek a matching rule.  If unifiable then add new premises
+            // to branch.
+            // P comes from the rule; G comes from the branch.
+            // branch updated
+            // discourage branching updates
+            // no duplication; rotate
+            // closed the branch: prune!
+            // prems non-null
+            // faster to kill ALL the alternatives
+            // Backtrack at this level.
+            // Reset Vars and try another rule
+            // backtrack to previous level
+            // Try to close branch by unifying with head goal
+            // reset Vars and try another literal
+            // [this handler is pruned if possible!]
+            // Try to unify a queued formula (safe or unsafe) with head goal
+            Blast.trace_prover<K>(state, brs0, mut vm)?
+            if Int.lt(lim, num(0), vm) {
+                Blast.cond_tracing<K>(trace, Blast.fun_<K>(60), mut vm)?
+                vm.sp = sf
+                return Blast.backtrack<K>(trace, choices, mut vm)?
+            } else {
+                let h1 = vm.sp
+                return leave(
+                    try {
+                        let t2 = ap_1_1(K.hyp_subst_tac_v(mut vm), ctxt, vbool(trace), mut vm)?
+                        let t5 = keep(cons(t2, tacs, mut vm), sf + 27, mut vm)
+                        let t6 = keep(cons(brs0, trs, mut vm), sf + 28, mut vm)
+                        let t3 = tup2(br, unsafe, mut vm)
+                        let pairs2 = cons(t3, pairs, mut vm)
+                        let t4 = Blast.equalSubst<K>(ctxt, G2, tup4(lim, lits, vars, pairs2, mut vm), mut vm)?
+                        Blast.prove_prv<K>(
+                            state,
+                            trace,
+                            stats,
+                            start,
+                            cont,
+                            ntrail,
+                            safeList,
+                            nclosed,
+                            ntried,
+                            ctxt,
+                            unsafeList,
+                            t5,
+                            t6,
+                            choices,
+                            cons(t4, brs, mut vm),
+                            mut vm
+                        )?
+                    } catch { Ex { v } => {
+                        vm.sp = h1
+                        let exn2 = closed(v)
+                        if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.DEST_EQ)) {
+                            let h1_2 = vm.sp
+                            try {
+                                Blast.prove_closeF<K>(
+                                    state,
+                                    G2,
+                                    trace,
+                                    t,
+                                    nbrs,
+                                    nxtVars,
+                                    PRV,
+                                    choices,
+                                    nclosed,
+                                    stats,
+                                    start,
+                                    cont,
+                                    ntrail,
+                                    safeList,
+                                    ntried,
+                                    ctxt,
+                                    unsafeList,
+                                    tacs,
+                                    brs0,
+                                    trs,
+                                    brs,
+                                    lits,
+                                    mut vm
+                                )?
+                            } catch { Ex { v } => {
+                                vm.sp = h1_2
+                                let exn3 = closed(v)
+                                if exn3.a(0, vm) == vm.g(Blast.at<K>(Blast.CLOSEF)) {
+                                    let h1_3 = vm.sp
+                                    try {
+                                        let t7 = tup2(br, unsafe, mut vm)
+                                        Blast.prove_closeFl<K>(
+                                            state,
+                                            G2,
+                                            trace,
+                                            t,
+                                            nbrs,
+                                            nxtVars,
+                                            PRV,
+                                            choices,
+                                            nclosed,
+                                            stats,
+                                            start,
+                                            cont,
+                                            ntrail,
+                                            safeList,
+                                            ntried,
+                                            ctxt,
+                                            unsafeList,
+                                            tacs,
+                                            brs0,
+                                            trs,
+                                            brs,
+                                            cons(t7, pairs, mut vm),
+                                            mut vm
+                                        )?
+                                    } catch { Ex { v } => {
+                                        vm.sp = h1_3
+                                        let exn4 = closed(v)
+                                        if exn4.a(0, vm) == vm.g(Blast.at<K>(Blast.CLOSEF)) {
+                                            let h1_4 = vm.sp
+                                            try {
+                                                Blast.prove_deeper<K>(
+                                                    state,
+                                                    G2,
+                                                    ntrail,
+                                                    t,
+                                                    rules,
+                                                    lim,
+                                                    vars,
+                                                    nbrs,
+                                                    PRV,
+                                                    choices,
+                                                    tacs,
+                                                    trace,
+                                                    nclosed,
+                                                    stats,
+                                                    start,
+                                                    cont,
+                                                    safeList,
+                                                    ntried,
+                                                    ctxt,
+                                                    unsafeList,
+                                                    brs0,
+                                                    trs,
+                                                    nxtVars,
+                                                    brs,
+                                                    md,
+                                                    br,
+                                                    unsafe,
+                                                    pairs,
+                                                    lits,
+                                                    rules,
+                                                    mut vm
+                                                )?
+                                            } catch { Ex { v } => {
+                                                vm.sp = h1_4
+                                                let exn5 = closed(v)
+                                                if exn5.a(0, vm) == vm.g(Blast.at<K>(Blast.NEWBRANCHES)) {
+                                                    let t8 = Blast.netMkRules<K>(state, G2, vars, unsafeList, mut vm)?
+                                                    if t8 == nil {
+                                                        // there are no plausible unsafe rules
+                                                        Blast.cond_tracing<K>(trace, Blast.fun_<K>(61), mut vm)?
+                                                        let t11 = keep(cons(brs0, trs, mut vm), sf + 27, mut vm)
+                                                        let t9 = tup2(br, unsafe, mut vm)
+                                                        let pairs3 = keep(cons(t9, pairs, mut vm), sf + 28, mut vm)
+                                                        let lits2 = Blast.addLit<K>(G2, lits, mut vm)?
+                                                        let t10 = tup4(lim, lits2, vars, pairs3, mut vm)
+                                                        Blast.prove_prv<K>(
+                                                            state,
+                                                            trace,
+                                                            stats,
+                                                            start,
+                                                            cont,
+                                                            ntrail,
+                                                            safeList,
+                                                            nclosed,
+                                                            ntried,
+                                                            ctxt,
+                                                            unsafeList,
+                                                            tacs,
+                                                            t11,
+                                                            choices,
+                                                            cons(t10, brs, mut vm),
+                                                            mut vm
+                                                        )?
+                                                    } else {
+                                                        // G admits some unsafe rules: try later
+                                                        Blast.cond_tracing<K>(trace, Blast.fun_<K>(62), mut vm)?
+                                                        let t13 = keep(
+                                                            if Blast.isGoal<K>(G2, mut vm) {
+                                                                let t12 = closure1(Blast.code<K>(63), ctxt, mut vm)
+                                                                cons(t12, tacs, mut vm)
+                                                            } else {
+                                                                tacs
+                                                            },
+                                                            sf + 27,
+                                                            mut vm
+                                                        )
+                                                        let t16 = keep(cons(brs0, trs, mut vm), sf + 28, mut vm)
+                                                        let t14 = tup2(
+                                                            br,
+                                                            List.at(
+                                                                unsafe,
+                                                                cons(
+                                                                    tup2(Blast.negOfGoal<K>(G2, mut vm), md, mut vm),
+                                                                    nil,
+                                                                    mut vm
+                                                                ),
+                                                                mut vm
+                                                            ),
+                                                            mut vm
+                                                        )
+                                                        let pairs4 = cons(t14, pairs, mut vm)
+                                                        let t15 = tup4(lim, lits, vars, pairs4, mut vm)
+                                                        Blast.prove_prv<K>(
+                                                            state,
+                                                            trace,
+                                                            stats,
+                                                            start,
+                                                            cont,
+                                                            ntrail,
+                                                            safeList,
+                                                            nclosed,
+                                                            ntried,
+                                                            ctxt,
+                                                            unsafeList,
+                                                            t13,
+                                                            t16,
+                                                            choices,
+                                                            cons(t15, brs, mut vm),
+                                                            mut vm
+                                                        )?
+                                                    }
+                                                } else {
+                                                    fail reraise(exn5)
+                                                }
+                                            } }
+                                        } else {
+                                            fail reraise(exn4)
+                                        }
+                                    } }
+                                } else {
+                                    fail reraise(exn3)
+                                }
+                            } }
+                        } else {
+                            fail reraise(exn2)
+                        }
+                    } },
+                    sf,
+                    mut vm
+                )
+            }
+        } else if brs0.ptr()
+            && brs0.a(0, vm).a(3, vm).ptr()
+            && (brs0.a(0, vm).a(3, vm).a(0, vm).a(0, vm) == nil)
+            && brs0.a(0, vm).a(3, vm).a(1, vm).ptr() {
+            let lim2 = brs0.a(0, vm).a(0, vm)
+            let lits3 = brs0.a(0, vm).a(1, vm)
+            let vars2 = brs0.a(0, vm).a(2, vm)
+            let unsafe2 = brs0.a(0, vm).a(3, vm).a(0, vm).a(1, vm)
+            let Gs = brs0.a(0, vm).a(3, vm).a(1, vm).a(0, vm).a(0, vm)
+            let unsafe_ = brs0.a(0, vm).a(3, vm).a(1, vm).a(0, vm).a(1, vm)
+            let pairs5 = brs0.a(0, vm).a(3, vm).a(1, vm).a(1, vm)
+            let brs2 = brs0.a(1, vm)
+            let sf = enter20(
+                Gs,
+                brs2,
+                choices,
+                cont,
+                ctxt,
+                lim2,
+                lits3,
+                nclosed,
+                ntrail,
+                ntried,
+                pairs5,
+                safeList,
+                start,
+                state,
+                tacs,
+                trs,
+                unsafe2,
+                unsafeList,
+                unsafe_,
+                vars2,
+                mut vm
+            )
+            let t17 = tup2(Gs, List.at(unsafe2, unsafe_, mut vm), mut vm)
+            let pairs6 = cons(t17, pairs5, mut vm)
+            let t18 = tup4(lim2, lits3, vars2, pairs6, mut vm)
+            brs0 = cons(t18, brs2, mut vm)
+            vm.sp = sf
+            continue
+        } else if brs0.ptr()
+            && brs0.a(0, vm).a(3, vm).ptr()
+            && (brs0.a(0, vm).a(3, vm).a(0, vm).a(0, vm) == nil)
+            && brs0.a(0, vm).a(3, vm).a(0, vm).a(1, vm).ptr()
+            && (brs0.a(0, vm).a(3, vm).a(1, vm) == nil) {
+            // no more "safe" formulae: transfer unsafe down a level
+            let lim3 = brs0.a(0, vm).a(0, vm)
+            let lits4 = brs0.a(0, vm).a(1, vm)
+            let vars3 = brs0.a(0, vm).a(2, vm)
+            let H = brs0.a(0, vm).a(3, vm).a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+            let md2 = brs0.a(0, vm).a(3, vm).a(0, vm).a(1, vm).a(0, vm).a(1, vm)
+            let Hs = brs0.a(0, vm).a(3, vm).a(0, vm).a(1, vm).a(1, vm)
+            let brs3 = brs0.a(1, vm)
+            // no safe steps possible at any level: apply a unsafe rule
+            let PRV2 = new_exn(mut vm)
+            let sf = enter20(
+                H,
+                Hs,
+                PRV2,
+                brs0,
+                brs3,
+                choices,
+                cont,
+                ctxt,
+                lim3,
+                lits4,
+                nclosed,
+                ntrail,
+                ntried,
+                safeList,
+                start,
+                state,
+                tacs,
+                trs,
+                unsafeList,
+                vars3,
+                mut vm
+            )
+            // backtrack to precisely this recursion!
+            let H2 = keep(Blast.norm<K>(H, mut vm)?, sf + 20, mut vm)
+            let t19 = keep(get(ntrail, vm), sf + 21, mut vm)
+            let rules2 = keep(Blast.netMkRules<K>(state, H2, vars3, unsafeList, mut vm)?, sf + 22, mut vm)
+            // new premises of unsafe rules may NOT be duplicated
+            // Recursive in this premise.  Don't make new
+            // "stack frame".  New unsafe premises will end up
+            // at the BACK of the queue, preventing
+            // exclusion of others
+            // Seek a matching rule.  If unifiable then add new premises
+            // to branch.
+            // branch updated
+            // duplicate H if md permits
+            // earlier had "andalso vars' <> vars":
+            // duplicate only if the subgoal has new vars
+            // any instances of P in the subgoals?
+            // NB: boolean "recur" affects tracing only!
+            // Decrement "lim" extra if updates occur
+            // It is tempting to leave "lim" UNCHANGED if
+            // both dup and recur are false.  Proofs are
+            // found at shallower depths, but looping
+            // occurs too often...
+            // Allowing backtracking from a rule application
+            // if other matching rules exist, if the rule
+            // updated variables, or if the rule did not
+            // introduce new variables.  This latter condition
+            // means it is not a standard "gamma-rule" but
+            // some other form of unsafe rule.  Aim is to
+            // emulate Fast_tac, which allows all unsafe steps
+            // to be undone.
+            // other rules to try?
+            // no new Vars?
+            // if recur then perhaps shouldn't call rotate_tac: new
+            // formulae should be last, but that's WRONG if the new
+            // formulae are Goals, since they remain in the first
+            // position
+            // it's faster to kill ALL the alternatives
+            // reset Vars and try another rule
+            // backtrack to previous level
+            Blast.trace_prover<K>(state, brs0, mut vm)?
+            if Int.lt(lim3, num(1), vm) {
+                Blast.cond_tracing<K>(trace, Blast.fun_<K>(64), mut vm)?
+                vm.sp = sf
+                return Blast.backtrack<K>(trace, choices, mut vm)?
+            } else {
+                let h1_5 = vm.sp
+                return leave(
+                    try {
+                        Blast.prove_deeper_2<K>(
+                            state,
+                            H2,
+                            ntrail,
+                            t19,
+                            vars3,
+                            rules2,
+                            lim3,
+                            md2,
+                            trace,
+                            nclosed,
+                            ntried,
+                            stats,
+                            start,
+                            cont,
+                            safeList,
+                            ctxt,
+                            unsafeList,
+                            tacs,
+                            brs0,
+                            trs,
+                            PRV2,
+                            choices,
+                            Hs,
+                            lits4,
+                            brs3,
+                            rules2,
+                            mut vm
+                        )?
+                    } catch { Ex { v } => {
+                        vm.sp = h1_5
+                        let exn6 = closed(v)
+                        if exn6.a(0, vm) == vm.g(Blast.at<K>(Blast.NEWBRANCHES)) {
+                            let t21 = cons(brs0, trs, mut vm)
+                            let pairs7 = cons(tup2(nil, Hs, mut vm), nil, mut vm)
+                            let lits5 = cons(H2, lits4, mut vm)
+                            let t20 = tup4(lim3, lits5, vars3, pairs7, mut vm)
+                            Blast.prove_prv<K>(
+                                state,
+                                trace,
+                                stats,
+                                start,
+                                cont,
+                                ntrail,
+                                safeList,
+                                nclosed,
+                                ntried,
+                                ctxt,
+                                unsafeList,
+                                tacs,
+                                t21,
+                                choices,
+                                cons(t20, brs3, mut vm),
+                                mut vm
+                            )?
+                        } else {
+                            fail reraise(exn6)
+                        }
+                    } },
+                    sf,
+                    mut vm
+                )
+            }
+        } else {
+            return Blast.backtrack<K>(trace, choices, mut vm)?
+        }
+    }
+}
+
+pub fn Blast.prove_newBr<K: Blast.ARG>(md: V, br: V, unsafe: V, pairs: V, lits: V, brs: V, vars_: V, lim_: V, prems: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter8(br, brs, lim_, lits, pairs, prems, unsafe, vars_, mut vm)
+    let t = List.map(closure7(Blast.code<K>(65), md, br, unsafe, pairs, lits, lim_, vars_, mut vm), prems, mut vm)?
+    vm.sp = sf
+    List.at(t, brs, mut vm)
+}
+
+pub fn Blast.prove_fn<K: Blast.ARG>(md: V, br: V, unsafe: V, pairs: V, lits: V, lim_: V, vars_: V, prem: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(br, lim_, lits, pairs, prem, unsafe, vars_, mut vm)
+    if List.exists(Blast.fun_<K>(66), prem, mut vm)? {
+        let t = keep(tup2(Blast.joinMd<K>(md.b(), prem, mut vm), nil, mut vm), sf + 7, mut vm)
+        let t2 = tup2(br, unsafe, mut vm)
+        let t3 = Blast.negOfGoals<K>(cons(t2, pairs, mut vm), mut vm)?
+        let pairs2 = keep(cons(t, t3, mut vm), sf + 8, mut vm)
+        let lits2 = List.map(Blast.fun_<K>(67), lits, mut vm)?
+        leave(tup4(lim_, lits2, vars_, pairs2, mut vm), sf, mut vm)
+    } else {
+        let t4 = tup2(Blast.joinMd<K>(md.b(), prem, mut vm), nil, mut vm)
+        let t5 = tup2(br, unsafe, mut vm)
+        let t6 = cons(t5, pairs, mut vm)
+        let pairs3 = cons(t4, t6, mut vm)
+        leave(tup4(lim_, lits, vars_, pairs3, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Blast.prove_deeper<K: Blast.ARG>(state: V, G: V, ntrail: V, t: V, rules: V, lim: V, vars: V, nbrs: V, PRV: V, choices: V, tacs: V, trace: bool, nclosed: V, stats: bool, start: V, cont: V, safeList: V, ntried: V, ctxt: V, unsafeList: V, brs0: V, trs: V, nxtVars: V, brs: V, md: V, br: V, unsafe: V, pairs: V, lits: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            fail exn(vm.g(Blast.at<K>(Blast.NEWBRANCHES)), S_NEWBRANCHES, unit, L_blast_972, mut vm)
+        } else {
+            let P = x1.a(0, vm).a(0, vm).a(0, vm)
+            let prems = x1.a(0, vm).a(0, vm).a(1, vm)
+            let tac = x1.a(0, vm).a(1, vm)
+            let grls = x1.a(1, vm)
+            let sf = enter30(
+                G,
+                P,
+                PRV,
+                br,
+                brs,
+                brs0,
+                choices,
+                cont,
+                ctxt,
+                grls,
+                lim,
+                lits,
+                nbrs,
+                nclosed,
+                ntrail,
+                ntried,
+                nxtVars,
+                pairs,
+                prems,
+                rules,
+                safeList,
+                start,
+                state,
+                t,
+                tac,
+                tacs,
+                trs,
+                unsafe,
+                unsafeList,
+                vars,
+                mut vm
+            )
+            if Blast.unify<K>(state, Blast.add_term_vars<K>(P, nil, mut vm), P, G, mut vm)? {
+                let t2 = get(ntrail, vm)
+                let updated = Int.lt(t, t2, vm)
+                let lim_ = keep(
+                    if updated {
+                        let t3 = Blast.log<K>(length(rules, mut vm), mut vm)?
+                        let t4 = Int.add(num(1), t3, mut vm)
+                        Int.sub(lim, t4, mut vm)
+                    } else {
+                        lim
+                    },
+                    sf + 30,
+                    mut vm
+                )
+                let vars2 = Blast.add_vars_vars<K>(vars, nil, mut vm)
+                let vars_ = keep(List.foldr(Blast.fun_<K>(68), vars2, prems, mut vm)?, sf + 31, mut vm)
+                let t5 = tup3(t, nbrs, exn_value(PRV, S_PRV, unit, mut vm), mut vm)
+                let choices_ = keep(cons(t5, choices, mut vm), sf + 32, mut vm)
+                let t6 = ap_3(tac, vbool(updated), vfalse, vtrue, mut vm)?
+                let tacs_ = keep(cons(t6, tacs, mut vm), sf + 33, mut vm)
+                Blast.traceNew<K>(trace, prems, mut vm)?
+                Blast.traceVars<K>(state, t, mut vm)?
+                let h1 = vm.sp
+                return leave(
+                    try {
+                        if List.null(prems, mut vm) {
+                            let t7 = get(nclosed, vm)
+                            let t8 = Int.add(t7, num(1), mut vm)
+                            set(nclosed, t8, mut vm)
+                            Blast.prove_prv<K>(
+                                state,
+                                trace,
+                                stats,
+                                start,
+                                cont,
+                                ntrail,
+                                safeList,
+                                nclosed,
+                                ntried,
+                                ctxt,
+                                unsafeList,
+                                tacs_,
+                                keep(cons(brs0, trs, mut vm), sf + 34, mut vm),
+                                Blast.prune<K>(state, nbrs, nxtVars, choices_, mut vm)?,
+                                brs,
+                                mut vm
+                            )?
+                        } else if Int.lt(lim_, num(0), vm) {
+                            Blast.cond_tracing<K>(trace, Blast.fun_<K>(69), mut vm)?
+                            Blast.clearTo<K>(state, t, mut vm)?
+                            fail exn(vm.g(Blast.at<K>(Blast.NEWBRANCHES)), S_NEWBRANCHES, unit, L_blast_995, mut vm)
+                        } else {
+                            let t9 = keep(get(ntried, vm), sf + 34, mut vm)
+                            let t10 = length(prems, mut vm)
+                            let t11 = Int.add(t9, t10, mut vm)
+                            let t12 = Int.sub(t11, num(1), mut vm)
+                            set(ntried, t12, mut vm)
+                            Blast.prove_prv<K>(
+                                state,
+                                trace,
+                                stats,
+                                start,
+                                cont,
+                                ntrail,
+                                safeList,
+                                nclosed,
+                                ntried,
+                                ctxt,
+                                unsafeList,
+                                tacs_,
+                                keep(cons(brs0, trs, mut vm), sf + 35, mut vm),
+                                choices_,
+                                Blast.prove_newBr<K>(md, br, unsafe, pairs, lits, brs, vars_, lim_, prems, mut vm)?,
+                                mut vm
+                            )?
+                        }
+                    } catch { Ex { v } => {
+                        vm.sp = h1
+                        let exn2 = closed(v)
+                        if exn2.a(0, vm) == PRV {
+                            if updated {
+                                Blast.clearTo<K>(state, t, mut vm)?
+                                Blast.prove_deeper<K>(
+                                    state,
+                                    G,
+                                    ntrail,
+                                    t,
+                                    rules,
+                                    lim,
+                                    vars,
+                                    nbrs,
+                                    PRV,
+                                    choices,
+                                    tacs,
+                                    trace,
+                                    nclosed,
+                                    stats,
+                                    start,
+                                    cont,
+                                    safeList,
+                                    ntried,
+                                    ctxt,
+                                    unsafeList,
+                                    brs0,
+                                    trs,
+                                    nxtVars,
+                                    brs,
+                                    md,
+                                    br,
+                                    unsafe,
+                                    pairs,
+                                    lits,
+                                    grls,
+                                    mut vm
+                                )?
+                            } else {
+                                Blast.backtrack<K>(trace, choices, mut vm)?
+                            }
+                        } else {
+                            fail reraise(exn2)
+                        }
+                    } },
+                    sf,
+                    mut vm
+                )
+            } else {
+                x1 = grls
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub fn Blast.prove_fn_2<K: Blast.ARG>(mut vm: VM) -> V {
+    S_Excessive_branching_KILLED
+}
+
+pub fn Blast.prove_closeF<K: Blast.ARG>(state: V, G: V, trace: bool, t: V, nbrs: V, nxtVars: V, PRV: V, choices: V, nclosed: V, stats: bool, start: V, cont: V, ntrail: V, safeList: V, ntried: V, ctxt: V, unsafeList: V, tacs: V, brs0: V, trs: V, brs: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            fail exn(vm.g(Blast.at<K>(Blast.CLOSEF)), S_CLOSEF, unit, L_blast_1010, mut vm)
+        } else {
+            let L = x1.a(0, vm)
+            let Ls = x1.a(1, vm)
+            let sf = enter21(
+                G,
+                L,
+                Ls,
+                PRV,
+                brs,
+                brs0,
+                choices,
+                cont,
+                ctxt,
+                nbrs,
+                nclosed,
+                ntrail,
+                ntried,
+                nxtVars,
+                safeList,
+                start,
+                state,
+                t,
+                tacs,
+                trs,
+                unsafeList,
+                mut vm
+            )
+            let t2 = Blast.tryClose<K>(state, G, L, mut vm)?
+            if t2 == NONE {
+                x1 = Ls
+                vm.sp = sf
+                continue
+            } else {
+                let tac = keep(t2.a(0, vm), sf + 21, mut vm)
+                if trace {
+                    Private_Output.tracing(S_branch_closed, mut vm)?
+                    Blast.traceVars<K>(state, t, mut vm)?
+                } else {
+                    ()
+                }
+                let t3 = tup3(t, nbrs, exn_value(PRV, S_PRV, unit, mut vm), mut vm)
+                let choices_ = Blast.prune<K>(state, nbrs, nxtVars, cons(t3, choices, mut vm), mut vm)?
+                let t4 = get(nclosed, vm)
+                let t5 = Int.add(t4, num(1), mut vm)
+                set(nclosed, t5, mut vm)
+                let h1 = vm.sp
+                return leave(
+                    try {
+                        Blast.prove_prv<K>(
+                            state,
+                            trace,
+                            stats,
+                            start,
+                            cont,
+                            ntrail,
+                            safeList,
+                            nclosed,
+                            ntried,
+                            ctxt,
+                            unsafeList,
+                            cons(tac, tacs, mut vm),
+                            cons(brs0, trs, mut vm),
+                            choices_,
+                            brs,
+                            mut vm
+                        )?
+                    } catch { Ex { v } => {
+                        vm.sp = h1
+                        let exn2 = closed(v)
+                        if exn2.a(0, vm) == PRV {
+                            Blast.clearTo<K>(state, t, mut vm)?
+                            Blast.prove_closeF<K>(
+                                state,
+                                G,
+                                trace,
+                                t,
+                                nbrs,
+                                nxtVars,
+                                PRV,
+                                choices,
+                                nclosed,
+                                stats,
+                                start,
+                                cont,
+                                ntrail,
+                                safeList,
+                                ntried,
+                                ctxt,
+                                unsafeList,
+                                tacs,
+                                brs0,
+                                trs,
+                                brs,
+                                Ls,
+                                mut vm
+                            )?
+                        } else {
+                            fail reraise(exn2)
+                        }
+                    } },
+                    sf,
+                    mut vm
+                )
+            }
+        }
+    }
+}
+
+pub fn Blast.prove_closeFl<K: Blast.ARG>(state: V, G: V, trace: bool, t: V, nbrs: V, nxtVars: V, PRV: V, choices: V, nclosed: V, stats: bool, start: V, cont: V, ntrail: V, safeList: V, ntried: V, ctxt: V, unsafeList: V, tacs: V, brs0: V, trs: V, brs: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        fail exn(vm.g(Blast.at<K>(Blast.CLOSEF)), S_CLOSEF, unit, L_blast_1029, mut vm)
+    } else {
+        let br = x1.a(0, vm).a(0, vm)
+        let unsafe = x1.a(0, vm).a(1, vm)
+        let pairs = x1.a(1, vm)
+        let sf = enter22(
+            G,
+            PRV,
+            br,
+            brs,
+            brs0,
+            choices,
+            cont,
+            ctxt,
+            nbrs,
+            nclosed,
+            ntrail,
+            ntried,
+            nxtVars,
+            pairs,
+            safeList,
+            start,
+            state,
+            t,
+            tacs,
+            trs,
+            unsafe,
+            unsafeList,
+            mut vm
+        )
+        let h1 = vm.sp
+        leave(
+            try {
+                Blast.prove_closeF<K>(
+                    state,
+                    G,
+                    trace,
+                    t,
+                    nbrs,
+                    nxtVars,
+                    PRV,
+                    choices,
+                    nclosed,
+                    stats,
+                    start,
+                    cont,
+                    ntrail,
+                    safeList,
+                    ntried,
+                    ctxt,
+                    unsafeList,
+                    tacs,
+                    brs0,
+                    trs,
+                    brs,
+                    List.map(Library.fst_f, br, mut vm)?,
+                    mut vm
+                )?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.CLOSEF)) {
+                    let h1_2 = vm.sp
+                    try {
+                        Blast.prove_closeF<K>(
+                            state,
+                            G,
+                            trace,
+                            t,
+                            nbrs,
+                            nxtVars,
+                            PRV,
+                            choices,
+                            nclosed,
+                            stats,
+                            start,
+                            cont,
+                            ntrail,
+                            safeList,
+                            ntried,
+                            ctxt,
+                            unsafeList,
+                            tacs,
+                            brs0,
+                            trs,
+                            brs,
+                            List.map(Library.fst_f, unsafe, mut vm)?,
+                            mut vm
+                        )?
+                    } catch { Ex { v } => {
+                        vm.sp = h1_2
+                        let exn3 = closed(v)
+                        if exn3.a(0, vm) == vm.g(Blast.at<K>(Blast.CLOSEF)) {
+                            Blast.prove_closeFl<K>(
+                                state,
+                                G,
+                                trace,
+                                t,
+                                nbrs,
+                                nxtVars,
+                                PRV,
+                                choices,
+                                nclosed,
+                                stats,
+                                start,
+                                cont,
+                                ntrail,
+                                safeList,
+                                ntried,
+                                ctxt,
+                                unsafeList,
+                                tacs,
+                                brs0,
+                                trs,
+                                brs,
+                                pairs,
+                                mut vm
+                            )?
+                        } else {
+                            fail reraise(exn3)
+                        }
+                    } }
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub fn Blast.prove_fn_3<K: Blast.ARG>(mut vm: VM) -> V {
+    S_Limit_reached
+}
+
+pub fn Blast.prove_fn_4<K: Blast.ARG>(mut vm: VM) -> V {
+    S_moving_formula_to_literals
+}
+
+pub fn Blast.prove_fn_5<K: Blast.ARG>(mut vm: VM) -> V {
+    S_moving_formula_to_unsafe_list
+}
+
+pub fn Blast.prove_newPrem<K: Blast.ARG>(Hs: V, H: V, md: V, lits: V, vars: V, P: V, dup: V, lim_: V, prem: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(H, Hs, P, lim_, lits, prem, vars, mut vm)
+    let Gs_ = keep(List.map(Blast.fun_<K>(70), prem, mut vm)?, sf + 7, mut vm)
+    let Hs_ = keep(
+        if dup.b() {
+            List.at(Hs, cons(tup2(Blast.negOfGoal<K>(H, mut vm), md, mut vm), nil, mut vm), mut vm)
+        } else {
+            Hs
+        },
+        sf + 8,
+        mut vm
+    )
+    let lits_ = keep(
+        if List.exists(Blast.fun_<K>(66), prem, mut vm)? { List.map(Blast.fun_<K>(67), lits, mut vm)? } else { lits },
+        sf + 9,
+        mut vm
+    )
+    let pairs = if List.exists(closure1(Blast.code<K>(71), P, mut vm), prem, mut vm)? {
+        cons(tup2(Gs_, Hs_, mut vm), nil, mut vm)
+    } else {
+        list([tup2(Gs_, nil, mut vm), tup2(nil, Hs_, mut vm)], mut vm)
+    }
+    leave(tup4(lim_, lits_, vars, pairs, mut vm), sf, mut vm)
+}
+
+pub fn Blast.prove_fn_6<K: Blast.ARG>(Q: V, mut vm: VM) -> V {
+    tup2(Q, vfalse, mut vm)
+}
+
+pub fn Blast.prove_newBr_2<K: Blast.ARG>(Hs: V, H: V, md: V, lits: V, brs: V, x: V, prems: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(H, Hs, brs, lits, prems, x, mut vm)
+    let t = List.map(
+        closure8(Blast.code<K>(72), Hs, H, md, lits, x.a(0, vm), x.a(1, vm), x.a(2, vm), x.a(3, vm), mut vm),
+        prems,
+        mut vm
+    )?
+    vm.sp = sf
+    List.at(t, brs, mut vm)
+}
+
+pub fn Blast.prove_deeper_2<K: Blast.ARG>(state: V, H: V, ntrail: V, t: V, vars: V, rules: V, lim: V, md: V, trace: bool, nclosed: V, ntried: V, stats: bool, start: V, cont: V, safeList: V, ctxt: V, unsafeList: V, tacs: V, brs0: V, trs: V, PRV: V, choices: V, Hs: V, lits: V, brs: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            fail exn(vm.g(Blast.at<K>(Blast.NEWBRANCHES)), S_NEWBRANCHES, unit, L_blast_1103, mut vm)
+        } else {
+            let P = x1.a(0, vm).a(0, vm).a(0, vm)
+            let prems = x1.a(0, vm).a(0, vm).a(1, vm)
+            let tac = x1.a(0, vm).a(1, vm)
+            let grls = x1.a(1, vm)
+            let sf = enter26(
+                H,
+                Hs,
+                P,
+                PRV,
+                brs,
+                brs0,
+                choices,
+                cont,
+                ctxt,
+                grls,
+                lim,
+                lits,
+                nclosed,
+                ntrail,
+                ntried,
+                prems,
+                rules,
+                safeList,
+                start,
+                state,
+                t,
+                tac,
+                tacs,
+                trs,
+                unsafeList,
+                vars,
+                mut vm
+            )
+            if Blast.unify<K>(state, Blast.add_term_vars<K>(P, nil, mut vm), P, H, mut vm)? {
+                let t2 = get(ntrail, vm)
+                let updated = Int.lt(t, t2, vm)
+                let vars2 = keep(Blast.add_vars_vars<K>(vars, nil, mut vm), sf + 26, mut vm)
+                let vars_ = keep(List.foldr(Blast.fun_<K>(68), vars2, prems, mut vm)?, sf + 27, mut vm)
+                let recur_ = List.exists(
+                    closure1(List.exists_c1, closure1(Blast.code<K>(71), P, mut vm), mut vm),
+                    prems,
+                    mut vm
+                )?
+                let lim_ = keep(
+                    if updated {
+                        let t3 = Blast.log<K>(length(rules, mut vm), mut vm)?
+                        let t4 = Int.add(num(1), t3, mut vm)
+                        Int.sub(lim, t4, mut vm)
+                    } else {
+                        Int.sub(lim, num(1), mut vm)
+                    },
+                    sf + 28,
+                    mut vm
+                )
+                let mayUndo = !List.null(grls, mut vm) || updated || equal(vars2, vars_, vm)
+                let tac_ = keep(ap_3(tac, vbool(updated), md, vtrue, mut vm)?, sf + 29, mut vm)
+                if Int.lt(lim_, num(0), vm) && !List.null(prems, mut vm) {
+                    Blast.cond_tracing<K>(trace, Blast.fun_<K>(73), mut vm)?
+                    Blast.clearTo<K>(state, t, mut vm)?
+                    fail exn(vm.g(Blast.at<K>(Blast.NEWBRANCHES)), S_NEWBRANCHES, unit, L_blast_1145, mut vm)
+                } else {
+                    Blast.traceNew<K>(trace, prems, mut vm)?
+                }
+                Blast.cond_tracing<K>(trace && md.b(), Blast.fun_<K>(74), mut vm)?
+                Blast.cond_tracing<K>(trace && recur_, Blast.fun_<K>(75), mut vm)?
+                Blast.traceVars<K>(state, t, mut vm)?
+                if List.null(prems, mut vm) {
+                    let t5 = get(nclosed, vm)
+                    let t6 = Int.add(t5, num(1), mut vm)
+                    set(nclosed, t6, mut vm)
+                } else {
+                    let t7 = keep(get(ntried, vm), sf + 30, mut vm)
+                    let t8 = length(prems, mut vm)
+                    let t9 = Int.add(t7, t8, mut vm)
+                    let t10 = Int.sub(t9, num(1), mut vm)
+                    set(ntried, t10, mut vm)
+                }
+                let h1 = vm.sp
+                return leave(
+                    try {
+                        let t12 = keep(cons(tac_, tacs, mut vm), sf + 30, mut vm)
+                        let t13 = keep(cons(brs0, trs, mut vm), sf + 31, mut vm)
+                        let t11 = tup3(t, length(brs0, mut vm), exn_value(PRV, S_PRV, unit, mut vm), mut vm)
+                        Blast.prove_prv<K>(
+                            state,
+                            trace,
+                            stats,
+                            start,
+                            cont,
+                            ntrail,
+                            safeList,
+                            nclosed,
+                            ntried,
+                            ctxt,
+                            unsafeList,
+                            t12,
+                            t13,
+                            keep(cons(t11, choices, mut vm), sf + 32, mut vm),
+                            Blast.prove_newBr_2<K>(
+                                Hs,
+                                H,
+                                md,
+                                lits,
+                                brs,
+                                tup4(vars_, P, md, lim_, mut vm),
+                                prems,
+                                mut vm
+                            )?,
+                            mut vm
+                        )?
+                    } catch { Ex { v } => {
+                        vm.sp = h1
+                        let exn2 = closed(v)
+                        if exn2.a(0, vm) == PRV {
+                            if mayUndo {
+                                Blast.clearTo<K>(state, t, mut vm)?
+                                Blast.prove_deeper_2<K>(
+                                    state,
+                                    H,
+                                    ntrail,
+                                    t,
+                                    vars,
+                                    rules,
+                                    lim,
+                                    md,
+                                    trace,
+                                    nclosed,
+                                    ntried,
+                                    stats,
+                                    start,
+                                    cont,
+                                    safeList,
+                                    ctxt,
+                                    unsafeList,
+                                    tacs,
+                                    brs0,
+                                    trs,
+                                    PRV,
+                                    choices,
+                                    Hs,
+                                    lits,
+                                    brs,
+                                    grls,
+                                    mut vm
+                                )?
+                            } else {
+                                Blast.backtrack<K>(trace, choices, mut vm)?
+                            }
+                        } else {
+                            fail reraise(exn2)
+                        }
+                    } },
+                    sf,
+                    mut vm
+                )
+            } else {
+                x1 = grls
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub fn Blast.prove_fn_7<K: Blast.ARG>(mut vm: VM) -> V {
+    S_Excessive_branching_KILLED
+}
+
+pub fn Blast.prove_fn_8<K: Blast.ARG>(mut vm: VM) -> V {
+    S_duplicating
+}
+
+pub fn Blast.prove_fn_9<K: Blast.ARG>(mut vm: VM) -> V {
+    S_recursive
+}
+
+pub fn Blast.prove_fn_10<K: Blast.ARG>(mut vm: VM) -> V {
+    S_Limit_reached
+}
+
+/// state * Timing.start * {lim: int, lits: term list, vars: term option ref list, pairs: ((term * bool) list * (term * bool) list) list} list * ((int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) list * {lim: int, lits: term list, vars: term option ref list, pairs: ((term * bool) list * (term * bool) list) list} list list * (int * int * exn) list -> 'a) -> 'a
+pub fn Blast.prove<K: Blast.ARG>(state: V, start: V, brs: V, cont: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ctxt = state.a(0, vm)
+    let ntrail = state.a(3, vm)
+    let ntried = state.a(4, vm)
+    let nclosed = state.a(5, vm)
+    let sf = enter8(brs, cont, ctxt, nclosed, ntrail, ntried, start, state, mut vm)
+    let trace = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b()
+    let stats = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.stats)), mut vm)?.b()
+    let t = K.Classical_rep_cs(Blast.arg_Classical_claset_of<K>(ctxt, mut vm)?, mut vm)
+    let safe0_netpair = t.a(8, vm)
+    let safep_netpair = t.a(9, vm)
+    let unsafe_netpair = t.a(10, vm)
+    let safeList = keep(list([safe0_netpair, safep_netpair], mut vm), sf + 8, mut vm)
+    let unsafeList = keep(cons(unsafe_netpair, nil, mut vm), sf + 9, mut vm)
+    let t2 = get(ntrail, vm)
+    let t3 = cons(
+        tup3(t2, length(brs, mut vm), exn_value(vm.g(Blast.at<K>(Blast.PROVE)), S_PROVE, unit, mut vm), mut vm),
+        nil,
+        mut vm
+    )
+    vm.sp = sf
+    Blast.prove_prv<K>(
+        state,
+        trace,
+        stats,
+        start,
+        cont,
+        ntrail,
+        safeList,
+        nclosed,
+        ntried,
+        ctxt,
+        unsafeList,
+        nil,
+        nil,
+        t3,
+        brs,
+        mut vm
+    )?
+}
+
+// cannot close branch: move H to literals
+// Construct an initial branch.
+pub fn Blast.initBranch_fn<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    tup2(t, vtrue, mut vm)
+}
+
+/// term list * 'a -> {lim: 'a, lits: 'b list, vars: term option ref list, pairs: ((term * bool) list * 'c list) list}
+pub fn Blast.initBranch<K: Blast.ARG>(ts: V, lim: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(lim, ts, mut vm)
+    let pairs = keep(cons(tup2(List.map(Blast.fun_<K>(76), ts, mut vm)?, nil, mut vm), nil, mut vm), sf + 2, mut vm)
+    let vars = Blast.add_terms_vars<K>(ts, nil, mut vm)
+    leave(tup4(lim, nil, vars, pairs, mut vm), sf, mut vm)
+}
+
+// ** Conversion & Skolemization of the Isabelle proof state **
+// Make a list of all the parameters in a subgoal, even if nested
+/// Term.term -> Term.term
+pub fn Blast.discard_foralls<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    let t = t
+    loop {
+        if (t.tag(vm) == Term.dollar)
+            && (t.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(t.a(0, vm).a(0, vm), S_Pure_all, vm)
+            && (t.a(1, vm).tag(vm) == Term.Abs) {
+            let t2 = t.a(1, vm).a(2, vm)
+            t = t2
+            continue
+        } else {
+            return t
+        }
+    }
+}
+
+// List of variables not appearing as arguments to the given parameter
+/// ('a * ('b * int list)) list -> int -> 'b list
+pub fn Blast.getVars<K: Blast.ARG>(x1: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return nil
+        } else {
+            let v2 = x1.a(0, vm).a(1, vm).a(0, vm)
+            let is_ = x1.a(0, vm).a(1, vm).a(1, vm)
+            let alist = x1.a(1, vm)
+            let sf = enter4(alist, i, is_, v2, mut vm)
+            if Library.member(Prim.eq_int_f, is_, i, mut vm)? {
+                x1 = alist
+                vm.sp = sf
+                continue
+            } else {
+                let t = Blast.getVars<K>(alist, i, mut vm)?
+                return leave(cons(v2, t, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+pub fn Blast.init_TRANS_print<K: Blast.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(1), x, depth, mut vm)?
+}
+
+pub const Blast.TRANS: u32 = 91
+
+// Translation of a subgoal: Skolemize all parameters
+pub fn Blast.fromSubgoal_hdvar<K: Blast.ARG>(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.ptr() {
+        let v2 = x1.a(0, vm).a(1, vm).a(0, vm)
+        v2
+    } else {
+        fail match_failure(L_blast_1211, mut vm)
+    }
+}
+
+pub fn Blast.fromSubgoal_from_<K: Blast.ARG>(thy: V, alistTVar: V, alistVar: V, lev: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(alistTVar, alistVar, lev, t, thy, mut vm)
+    let t2 = Term.strip_comb(t, mut vm)
+    let ht = t2.a(0, vm)
+    let ts = keep(t2.a(1, vm), sf + 5, mut vm)
+    if ht.tag(vm) == Term.Const {
+        let aT1 = ht.a(0, vm)
+        let aT2 = ht.a(1, vm)
+        let aT = tup2(aT1, aT2, mut vm)
+        let t3 = Blast.fromConst<K>(thy, alistTVar, aT.a(0, vm), aT.a(1, vm), mut vm)?
+        vm.sp = sf
+        Blast.fromSubgoal_apply_<K>(thy, alistTVar, alistVar, lev, ts, t3, mut vm)?
+    } else if ht.tag(vm) == Term.Free {
+        let a = ht.a(0, vm)
+        let t4 = con1(Blast.Free, a, mut vm)
+        vm.sp = sf
+        Blast.fromSubgoal_apply_<K>(thy, alistTVar, alistVar, lev, ts, t4, mut vm)?
+    } else if ht.tag(vm) == Term.Bound {
+        let i = ht.a(0, vm)
+        let t5 = con1(Blast.Bound, i, mut vm)
+        vm.sp = sf
+        Blast.fromSubgoal_apply_<K>(thy, alistTVar, alistVar, lev, ts, t5, mut vm)?
+    } else if ht.tag(vm) == Term.Var {
+        let ix = keep(ht.a(0, vm), sf + 6, mut vm)
+        let t6 = get(alistVar, vm)
+        let t7 = AList.lookup(Prim.eq_2_f, t6, ix, mut vm)?
+        if t7 == NONE {
+            let t8 = tup2(
+                ix,
+                tup2(keep(ref_(NONE, mut vm), sf + 7, mut vm), Blast.fromSubgoal_bounds<K>(lev, ts, mut vm)?, mut vm),
+                mut vm
+            )
+            let t9 = get(alistVar, vm)
+            let t10 = cons(t8, t9, mut vm)
+            set(alistVar, t10, mut vm)
+            let t11 = get(alistVar, vm)
+            let t12 = Blast.fromSubgoal_hdvar<K>(t11, mut vm)?
+            leave(con1(Blast.Var, t12, mut vm), sf, mut vm)
+        } else {
+            let v2 = keep(t7.a(0, vm).a(0, vm), sf + 7, mut vm)
+            let is_ = keep(t7.a(0, vm).a(1, vm), sf + 8, mut vm)
+            if equal(is_, Blast.fromSubgoal_bounds<K>(lev, ts, mut vm)?, vm) {
+                leave(con1(Blast.Var, v2, mut vm), sf, mut vm)
+            } else {
+                let t13 = hat(
+                    S_Discrepancy_among_occurrences_of,
+                    Term.string_of_vname(ix.a(0, vm), ix.a(1, vm), mut vm)?,
+                    mut vm
+                )?
+                fail raise_(exn_value(vm.g(Blast.at<K>(Blast.TRANS)), S_TRANS, t13, mut vm), L_blast_1233, mut vm)
+            }
+        }
+    } else if ht.tag(vm) == Term.Abs {
+        let a2 = keep(ht.a(0, vm), sf + 6, mut vm)
+        let body = ht.a(2, vm)
+        if List.null(ts, mut vm) {
+            let t14 = Blast.fromSubgoal_from_<K>(thy, alistTVar, alistVar, Int.add(lev, num(1), mut vm), body, mut vm)?
+            leave(con2(Blast.Abs, a2, t14, mut vm), sf, mut vm)
+        } else {
+            fail exn(vm.g(Blast.at<K>(Blast.TRANS)), S_TRANS, S_argument_not_in_normal_form, L_blast_1238, mut vm)
+        }
+    } else {
+        fail match_failure(L_blast_1223, mut vm)
+    }
+}
+
+pub fn Blast.fromSubgoal_apply_<K: Blast.ARG>(thy: V, alistTVar: V, alistVar: V, lev: V, ts: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(alistTVar, alistVar, lev, thy, ts, u, mut vm)
+    let t = vm.g(Blast.at<K>(Blast.list_comb))
+    let t2 = List.map(closure4(Blast.code<K>(77), thy, alistTVar, alistVar, lev, mut vm), ts, mut vm)?
+    vm.sp = sf
+    ap_2(t, u, t2, mut vm)?
+}
+
+pub fn Blast.fromSubgoal_bounds<K: Blast.ARG>(lev: V, ts: V, mut vm: VM) -> V fails { Ex } {
+    if ts == nil {
+        nil
+    } else if ts.ptr() && (ts.a(0, vm).tag(vm) == Term.Bound) {
+        let i = ts.a(0, vm).a(0, vm)
+        let ts2 = ts.a(1, vm)
+        if Int.lt(i, lev, vm) {
+            fail exn(vm.g(Blast.at<K>(Blast.TRANS)), S_TRANS, S_Function_unknown_s_argument_not_, L_blast_1217, mut vm)
+        } else {
+            let t = Int.sub(i, lev, mut vm)
+            let sf = enter3(lev, t, ts2, mut vm)
+            let t2 = Blast.fromSubgoal_bounds<K>(lev, ts2, mut vm)?
+            leave(cons(t, t2, mut vm), sf, mut vm)
+        }
+    } else {
+        fail exn(vm.g(Blast.at<K>(Blast.TRANS)), S_TRANS, S_Function_unknown_s_argument_not__2, L_blast_1220, mut vm)
+    }
+}
+
+pub fn Blast.fromSubgoal_skoSubgoal<K: Blast.ARG>(npars: V, state: V, alistVar: V, i: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let i = i
+    let t = t
+    loop {
+        if Int.lt(i, npars, vm) {
+            let sf = enter5(alistVar, i, npars, state, t, mut vm)
+            let t5 = keep(Int.add(i, num(1), mut vm), sf + 5, mut vm)
+            let t2 = keep(Blast.gensym<K>(state, S_T, mut vm)?, sf + 6, mut vm)
+            let t3 = get(alistVar, vm)
+            let t4 = Blast.getVars<K>(t3, i, mut vm)?
+            let t6 = t5
+            t = Blast.subst_bound<K>(con2(Blast.Skolem, t2, t4, mut vm), t, mut vm)
+            i = t6
+            vm.sp = sf
+            continue
+        } else {
+            return t
+        }
+    }
+}
+
+/// state -> Basic_Term.term -> term
+pub fn Blast.fromSubgoal<K: Blast.ARG>(state: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ctxt = state.a(0, vm)
+    let thy = if ctxt.ptr() {
+        let t2 = ctxt.a(2, vm)
+        t2
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let alistVar = ref_(nil, mut vm)
+    let alistTVar = ref_(nil, mut vm)
+    let sf = enter5(alistTVar, alistVar, state, t, thy, mut vm)
+    let npars = keep(length(Logic.strip_params(t, mut vm), mut vm), sf + 5, mut vm)
+    let t3 = Blast.fromSubgoal_from_<K>(thy, alistTVar, alistVar, num(0), Blast.discard_foralls<K>(t, mut vm), mut vm)?
+    vm.sp = sf
+    Blast.fromSubgoal_skoSubgoal<K>(npars, state, alistVar, num(0), t3, mut vm)?
+}
+
+// Skolemize a subgoal from a proof state
+// Tableau engine and proof reconstruction operating on subgoal 1.
+// "start" is CPU time at start, for printing SEARCH time (also prints reconstruction time)
+// "lim" is depth limit.
+pub fn Blast.raw_blast_cont<K: Blast.ARG>(st: V, trace: bool, lim: V, stats: bool, tacs: V, x2: V, choices: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(choices, lim, st, tacs, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let start = keep(Timing.start(mut vm), sf + 4, mut vm)
+            let t = keep(
+                Seq.pull(
+                    ap_1(Tactical.EVERY_(List.revAppend(tacs, nil, mut vm), num(1), mut vm)?, st, mut vm)?,
+                    mut vm
+                )?,
+                sf + 5,
+                mut vm
+            )
+            if t == NONE {
+                Blast.cond_tracing<K>(trace, closure1(Blast.code<K>(80), lim, mut vm), mut vm)?
+                Blast.backtrack<K>(trace, choices, mut vm)?
+            } else {
+                Blast.cond_tracing<K>(trace || stats, closure1(Blast.code<K>(81), start, mut vm), mut vm)?
+                con1(Seq.Seq, closure1(Blast.code<K>(82), t, mut vm), mut vm)
+            }
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Term.TERM) {
+                Blast.cond_tracing<K>(trace, closure1(Blast.code<K>(83), lim, mut vm), mut vm)?
+                Blast.backtrack<K>(trace, choices, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Blast.raw_blast_fn<K: Blast.ARG>(lim: V, mut vm: VM) -> V fails { Ex } {
+    hat(S_PROOF_FAILED_for_depth, Library.string_of_int(lim, mut vm)?, mut vm)?
+}
+
+pub fn Blast.raw_blast_fn_2<K: Blast.ARG>(start: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Timing.result(start, mut vm)
+    hat(Timing.message(t.a(0, vm), t.a(1, vm), t.a(2, vm), mut vm)?, S_for_reconstruction, mut vm)?
+}
+
+pub fn Blast.raw_blast_fn_3<K: Blast.ARG>(cell: V, mut vm: VM) -> V {
+    cell
+}
+
+pub fn Blast.raw_blast_fn_4<K: Blast.ARG>(lim: V, mut vm: VM) -> V fails { Ex } {
+    hat(S_PROOF_RAISED_EXN_TERM_for_depth, Library.string_of_int(lim, mut vm)?, mut vm)?
+}
+
+pub fn Blast.raw_blast_fn_5<K: Blast.ARG>(s: V, mut vm: VM) -> V fails { Ex } {
+    hat(S_Blast, s, mut vm)?
+}
+
+/// Timing.start -> Proof.context -> int -> Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.raw_blast<K: Blast.ARG>(start: V, ctxt: V, lim: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, lim, st, start, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let state = keep(Blast.initialize<K>(ctxt, mut vm)?, sf + 4, mut vm)
+            let trace = Config.get_generic(
+                con1(Context.Proof, ctxt, mut vm),
+                vm.g(Blast.at<K>(Blast.trace)),
+                mut vm
+            )?.b()
+            let stats = Config.get_generic(
+                con1(Context.Proof, ctxt, mut vm),
+                vm.g(Blast.at<K>(Blast.stats)),
+                mut vm
+            )?.b()
+            let t = st.a(1, vm)
+            let r = Logic.dest_implies(t.a(2, vm), mut vm)?
+            let skoprem = keep(Blast.fromSubgoal<K>(state, r.a(0, vm), mut vm)?, sf + 5, mut vm)
+            let hyps = Blast.strip_imp_prems<K>(skoprem, mut vm)
+            let concl = Blast.strip_imp_concl<K>(skoprem, mut vm)
+            let t2 = Blast.mkGoal<K>(concl, mut vm)
+            Blast.prove<K>(
+                state,
+                start,
+                cons(Blast.initBranch<K>(cons(t2, hyps, mut vm), lim, mut vm)?, nil, mut vm),
+                closure4(Blast.code<K>(78), st, vbool(trace), lim, vbool(stats), mut vm),
+                mut vm
+            )?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.PROVE)) {
+                vm.g(Seq.empty)
+            } else if exn2.a(0, vm) == vm.g(Blast.at<K>(Blast.TRANS)) {
+                let s = keep(exn2.a(2, vm), sf + 4, mut vm)
+                Blast.cond_tracing<K>(
+                    Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.trace)), mut vm)?.b(),
+                    closure1(Blast.code<K>(79), s, mut vm),
+                    mut vm
+                )?
+                vm.g(Seq.empty)
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Blast.depth_tac_THEN<K: Blast.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+/// Proof.context -> int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.depth_tac<K: Blast.ARG>(ctxt: V, lim: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Tactical.CONVERSION_c2, closure1(Object_Logic.atomize_prems_c1, ctxt, mut vm), num(1), mut vm)
+    let t2 = closure3(Blast.code<K>(84), Timing.start(mut vm), ctxt, lim, mut vm)
+    Goal.SELECT_GOAL(closure2(Blast.code<K>(85), t2, t, mut vm), i, st, mut vm)?
+}
+
+pub fn Blast.blast_tac_fn<K: Blast.ARG>(start: V, ctxt: V, m: V, x1: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Blast.raw_blast<K>(start, ctxt, m, st, mut vm)?
+}
+
+pub fn Blast.blast_tac_THEN<K: Blast.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+/// Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Blast.blast_tac<K: Blast.ARG>(ctxt: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let start = Timing.start(mut vm)
+    let sf = enter4(ctxt, i, st, start, mut vm)
+    let lim = Config.get_generic(con1(Context.Proof, ctxt, mut vm), vm.g(Blast.at<K>(Blast.depth_limit)), mut vm)?
+    let t = closure2(Tactical.CONVERSION_c2, closure1(Object_Logic.atomize_prems_c1, ctxt, mut vm), num(1), mut vm)
+    let t2 = Search.DEEPEN(num(1), lim, closure2(Blast.code<K>(86), start, ctxt, mut vm), num(0), num(1), mut vm)
+    let t3 = closure2(Blast.code<K>(89), t2, t, mut vm)
+    vm.sp = sf
+    Goal.SELECT_GOAL(t3, i, st, mut vm)?
+}
+
+pub fn Blast.init_lift<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Scan.bar_bar(Blast.fun_<K>(90), Blast.fun_<K>(91), t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    leave(tup2(t4, tup2(t, t5, mut vm), mut vm), sf, mut vm)
+}
+
+pub fn Blast.init_gt_gt<K: Blast.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Parse.nat(t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(some(t3, mut vm), t4, mut vm)
+}
+
+pub fn Blast.init_succeed<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    tup2(NONE, t, mut vm)
+}
+
+pub fn Blast.init_gt_gt_2<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    let t6 = if t4 == NONE {
+        Blast.fun_<K>(92)
+    } else {
+        // ** For debugging: these apply the prover to a subgoal and return
+        // the resulting tactics, trace, etc.                            **
+        // Read a string to make an initial, singleton branch
+        // * method setup *
+        let lim = t4.a(0, vm)
+        closure1(Blast.code<K>(93), lim, mut vm)
+    }
+    tup2(t6, t5, mut vm)
+}
+
+pub fn Blast.init_o<K: Blast.ARG>(t: V, mut vm: VM) -> V {
+    let t2 = closure1(Blast.code<K>(94), t, mut vm)
+    closure1(Blast.code<K>(96), t2, mut vm)
+}
+
+pub fn Blast.init_Method.SIMPLE_METHOD__<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Method.SIMPLE_METHOD__(Tactical.HEADGOAL_f, t, t2, mut vm)?
+}
+
+pub fn Blast.init_fn<K: Blast.ARG>(lim: V, ctxt: V, mut vm: VM) -> V {
+    let t = closure2(Blast.code<K>(97), ctxt, lim, mut vm)
+    closure1(Blast.code<K>(99), t, mut vm)
+}
+
+pub fn Blast.init_Method.SIMPLE_METHOD___2<K: Blast.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Method.SIMPLE_METHOD__(Tactical.HEADGOAL_f, t, t2, mut vm)?
+}
+
+pub fn Blast.init_part1<K: Blast.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(
+        Blast.at<K>(Blast.depth_limit),
+        Attrib.setup_config(Attrib.config_int_f, vm.g(Isabelle48504.binding), Blast.fun_<K>(100), mut vm)?
+    )
+    let trace = Attrib.config_bool(vm.g(Isabelle48504.bindinga), Blast.fun_<K>(101), mut vm)?.a(0, vm)
+    vm.set_g(Blast.at<K>(Blast.trace), trace)
+    let stats = Attrib.config_bool(vm.g(Isabelle48504.bindingb), Blast.fun_<K>(102), mut vm)?.a(0, vm)
+    vm.set_g(Blast.at<K>(Blast.stats), stats)
+    vm.set_g(Blast.at<K>(Blast.list_comb), Library.foldl(Blast.dollar_con_f, mut vm))
+    let TruepropC = K.Trueprop_const(mut vm).a(0, vm)
+    let TruepropT = K.Trueprop_const(mut vm).a(1, vm)
+    vm.set_g(Blast.at<K>(Blast.TruepropC), TruepropC)
+    vm.set_g(Blast.at<K>(Blast.TruepropT), TruepropT)
+    vm.set_g(Blast.at<K>(Blast.UNIFY), new_exn(mut vm))
+    vm.set_g(Blast.at<K>(Blast.ElimBadConcl), new_exn(mut vm))
+    vm.set_g(Blast.at<K>(Blast.ElimBadPrem), new_exn(mut vm))
+    vm.set_g(Blast.at<K>(Blast.dummyVar), con2(Term.Var, tup2(S_etc, num(0), mut vm), vm.g(Term.dummyT), mut vm))
+    vm.set_g(Blast.at<K>(Blast.dummyTVar), con2(Term.TVar, tup2(S_a_2, num(0), mut vm), nil, mut vm))
+    vm.set_g(Blast.at<K>(Blast.dummyVar2), con2(Term.Var, tup2(S_var, num(0), mut vm), vm.g(Term.dummyT), mut vm))
+    vm.set_g(Blast.at<K>(Blast.DEST_EQ), new_exn(mut vm))
+}
+
+pub fn Blast.init_part2<K: Blast.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Blast.at<K>(Blast.NEWBRANCHES), new_exn(mut vm))
+    vm.set_g(Blast.at<K>(Blast.CLOSEF), new_exn(mut vm))
+    vm.set_g(Blast.at<K>(Blast.PROVE), new_exn(mut vm))
+    vm.set_g(Blast.at<K>(Blast.TRANS), ref_(some(Blast.fun_<K>(103), mut vm), mut vm))
+    let t3 = vm.g(Context.generic_context_var)
+    let sf = enter0(mut vm)
+    let t2 = vm.g(Isabelle48504.bindingc)
+    let t = Scan.minus_minus_bar(Blast.fun_<K>(104), Method.sections(K.Classical_cla_modifiers(mut vm), mut vm), mut vm)
+    Thread_Data.put(
+        t3,
+        some(
+            con1(
+                Context.Theory,
+                ap_1(
+                    keep(
+                        Method.setup(t2, closure1(Blast.code<K>(105), t, mut vm), S_classical_tableau_prover, mut vm),
+                        sf + 0,
+                        mut vm
+                    ),
+                    Context.the_theory(Context.the_generic_context(mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.sp = sf
+}
+
+pub fn Blast.init<K: Blast.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    Blast.init_part1<K>(mut vm)?
+    Blast.init_part2<K>(mut vm)?
+}
+

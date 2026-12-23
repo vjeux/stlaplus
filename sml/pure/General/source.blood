@@ -1,0 +1,168 @@
+// Title:      Pure/General/source.ML
+//     Author:     Markus Wenzel, TU Muenchen
+//
+// Coalgebraic data sources -- efficient purely functional input streams.
+namespace isabelle
+
+// signature SOURCE =
+// sig
+//   type ('a, 'b) source
+//   val get: ('a, 'b) source -> 'a list * ('a, 'b) source
+//   val unget: 'a list * ('a, 'b) source -> ('a, 'b) source
+//   val get_single: ('a, 'b) source -> ('a * ('a, 'b) source) option
+//   val exhaust: ('a, 'b) source -> 'a list
+//   val map_filter: ('a -> 'b option) -> ('a, 'c) source -> ('b, ('a, 'c) source) source
+//   val filter: ('a -> bool) -> ('a, 'b) source -> ('a, ('a, 'b) source) source
+//   val of_list: 'a list -> ('a, 'a list) source
+//   val of_string: string -> (string, string list) source
+//   val exhausted: ('a, 'b) source -> ('a, 'a list) source
+//   val source': 'a -> 'b Scan.stopper -> ('a * 'b list -> 'c list * ('a * 'b list)) ->
+//     ('b, 'e) source -> ('c, 'a * ('b, 'e) source) source
+//   val source: 'a Scan.stopper -> ('a list -> 'b list * 'a list) ->
+//     ('a, 'd) source -> ('b, ('a, 'd) source) source
+// end;
+
+// * datatype source *
+// datatype ('a, 'b) source =
+//   Source of
+//    {buffer: 'a list,
+//     info: 'b,
+//     drain: 'b -> 'a list * 'b};
+pub const Source.Source: u32 = 0
+
+// get / unget
+pub const Source.get__c: u32 = 0x80101c58
+pub const Source.get__f: V = V { r: 13198 }
+/// ('a, 'b) source -> 'a list * ('a, 'b) source
+pub fn Source.get_(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.a(2, vm) == nil {
+        let info = x1.a(0, vm)
+        let drain = x1.a(1, vm)
+        let sf = enter2(drain, info, mut vm)
+        let t = ap_1(drain, info, mut vm)?
+        let xs = t.a(0, vm)
+        let info_ = t.a(1, vm)
+        leave(tup2(xs, con3(Source.Source, info_, drain, nil, mut vm), mut vm), sf, mut vm)
+    } else {
+        let info2 = x1.a(0, vm)
+        let drain2 = x1.a(1, vm)
+        let buffer = x1.a(2, vm)
+        tup2(buffer, con3(Source.Source, info2, drain2, nil, mut vm), mut vm)
+    }
+}
+
+/// 'a list * ('a, 'b) source -> ('a, 'b) source
+pub fn Source.unget(xs: V, x2: V, mut vm: VM) -> V {
+    let info = x2.a(0, vm)
+    let drain = x2.a(1, vm)
+    let buffer = x2.a(2, vm)
+    let sf = enter4(buffer, drain, info, xs, mut vm)
+    let t = List.at(xs, buffer, mut vm)
+    leave(con3(Source.Source, info, drain, t, mut vm), sf, mut vm)
+}
+
+// variations on get
+/// ('a, 'b) source -> ('a * ('a, 'b) source) option
+pub fn Source.get_single(src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Source.get_(src, mut vm)?
+    if t.a(0, vm) == nil {
+        NONE
+    } else {
+        let x = t.a(0, vm).a(0, vm)
+        let xs = t.a(0, vm).a(1, vm)
+        let src_ = t.a(1, vm)
+        let sf = enter3(src_, x, xs, mut vm)
+        let t2 = tup2(x, Source.unget(xs, src_, mut vm), mut vm)
+        leave(some(t2, mut vm), sf, mut vm)
+    }
+}
+
+/// ('a, 'b) source -> 'a list
+pub fn Source.exhaust(src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Source.get_(src, mut vm)?
+    if t.a(0, vm) == nil {
+        nil
+    } else {
+        let xs = t.a(0, vm)
+        let src_ = t.a(1, vm)
+        let sf = enter2(src_, xs, mut vm)
+        let t2 = Source.exhaust(src_, mut vm)?
+        vm.sp = sf
+        List.at(xs, t2, mut vm)
+    }
+}
+
+// (map)filter
+// * build sources *
+// list source
+pub const Source.of_list_fn_c: u32 = 0x80101c59
+pub const Source.of_list_fn_f: V = V { r: 13200 }
+pub fn Source.of_list_fn(xs: V, mut vm: VM) -> V {
+    tup2(xs, nil, mut vm)
+}
+
+/// 'a list -> ('a, 'a list) source
+pub fn Source.of_list(xs: V, mut vm: VM) -> V {
+    con3(Source.Source, xs, Source.of_list_fn_f, nil, mut vm)
+}
+
+// * cascade sources *
+// state-based
+pub const Source.drain_source__c2: u32 = 0x802005a2
+/// 'a Scan.stopper -> ('b * 'a list -> 'c list * ('b * 'a list)) -> 'b * ('a, 'd) source -> 'c list * ('b * ('a, 'd) source)
+pub fn Source.drain_source_(stopper: V, scan2: V, state: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let drain = closure2(Scan.drain_c2, Source.get__f, stopper, mut vm)
+    let sf = enter4(drain, scan2, src, state, mut vm)
+    let t = Source.get_(src, mut vm)?
+    let xs = t.a(0, vm)
+    let s = t.a(1, vm)
+    let t2 = if List.null(xs, mut vm) {
+        tup2(tup2(nil, tup2(state, nil, mut vm), mut vm), s, mut vm)
+    } else {
+        ap_1_2(drain, closure1(Scan.error_c1, scan2, mut vm), tup2(state, xs, mut vm), s, mut vm)?
+    }
+    let t3 = t2.a(0, vm)
+    let ys = keep(t3.a(0, vm), sf + 4, mut vm)
+    let t4 = t3.a(1, vm)
+    let state_ = keep(t4.a(0, vm), sf + 5, mut vm)
+    let xs_ = t4.a(1, vm)
+    let src_ = t2.a(1, vm)
+    leave(tup2(ys, tup2(state_, Source.unget(xs_, src_, mut vm), mut vm), mut vm), sf, mut vm)
+}
+
+pub const Source.source__c3: u32 = 0x80101c5b
+/// 'a -> 'b Scan.stopper -> ('a * 'b list -> 'c list * ('a * 'b list)) -> ('b, 'd) source -> ('c, 'a * ('b, 'd) source) source
+pub fn Source.source_(init_state: V, stopper: V, scan2: V, src: V, mut vm: VM) -> V {
+    let t = tup2(init_state, src, mut vm)
+    let t2 = closure2(Source.drain_source__c2, stopper, scan2, mut vm)
+    con3(Source.Source, t, t2, nil, mut vm)
+}
+
+// non state-based
+pub const Source.drain_source_lift_c: u32 = 0x802005a3
+pub fn Source.drain_source_lift(scan2: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(scan2, t, t2, mut vm)
+    let t3 = ap_1(scan2, t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = t3.a(1, vm)
+    leave(tup2(t4, tup2(t, t5, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Source.drain_source_unlift_c: u32 = 0x80101c57
+pub fn Source.drain_source_unlift(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Scan.pass(unit, t, t2, mut vm)?
+}
+
+/// 'a Scan.stopper -> ('a list -> 'b list * 'a list) -> ('a, 'c) source -> 'b list * ('a, 'c) source
+pub fn Source.drain_source(stopper: V, scan2: V, mut vm: VM) -> V {
+    let t = closure2(Source.drain_source__c2, stopper, closure1(Source.drain_source_lift_c, scan2, mut vm), mut vm)
+    closure1(Source.drain_source_unlift_c, t, mut vm)
+}
+
+pub const Source.source_c2: u32 = 0x80101c5a
+/// 'a Scan.stopper -> ('a list -> 'b list * 'a list) -> ('a, 'c) source -> ('b, ('a, 'c) source) source
+pub fn Source.source(stopper: V, scan2: V, src: V, mut vm: VM) -> V {
+    let t = Source.drain_source(stopper, scan2, mut vm)
+    con3(Source.Source, src, t, nil, mut vm)
+}
+

@@ -1,0 +1,2743 @@
+// Title:      Nearly final version of the PolyML structure
+// Author:     David Matthews
+// Copyright   David Matthews 2008-9, 2014, 2015-17, 2019-21
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+pub const ValueKind: u32 = 5
+pub const TypeConstrKind: u32 = 4
+pub const StructureKind: u32 = 3
+pub const SignatureKind: u32 = 2
+pub const FunctorKind: u32 = 1
+pub const FixStatusKind: u32 = 0
+
+// Based on:
+//
+//     Title:      Poly Make Program.
+//     Author:     Dave Matthews, Cambridge University Computer Laboratory
+//     Copyright   Cambridge University 1985
+// This is the version of the PolyML structure that can be compiled after we
+// have the rest of the basis library.  In particular it binds in TextIO.stdIn
+// and TextIO.stdOut.
+//
+// This contains the top-level read-eval-print loop as well as "use" and
+// Poly/ML's "make".
+//
+// The rootFunction has now been pulled out into a separate file and is added on
+// after this.
+// A hash table with a mutex that protects against multiple threads
+// rehashing the table by entering values at the same time.
+//         type 'a ptable = 'a hash * mutex
+
+pub const ProtectedTable.lookup_fn_c: u32 = 0x8010194f
+pub fn ProtectedTable.lookup_fn(tab: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    HashArray.sub(tab, s, mut vm)?
+}
+
+pub const ProtectedTable.lookup_c1: u32 = 0x8010194e
+/// 'a HashArray.hash * Mutex.mutex -> string -> 'a option
+pub fn ProtectedTable.lookup(tab: V, mutx: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(mutx, closure1(ProtectedTable.lookup_fn_c, tab, mut vm), a, mut vm)?
+}
+
+pub const ProtectedTable.enter_fn_c: u32 = 0x802004fb
+pub fn ProtectedTable.enter_fn(tab: V, s: V, v2: V, mut vm: VM) needs { Os } fails { Ex } {
+    HashArray.update(tab, s, v2, mut vm)?
+}
+
+pub const ProtectedTable.enter_c1: u32 = 0x8010194d
+/// 'a HashArray.hash * Mutex.mutex -> string * 'a -> unit
+pub fn ProtectedTable.enter(tab: V, mutx: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(mutx, closure1(ProtectedTable.enter_fn_c, tab, mut vm), a, mut vm)?
+}
+
+pub const ProtectedTable.all__fn_c: u32 = 0x80000136
+pub fn ProtectedTable.all__fn(tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    HashArray.fold(ProtectedTable.all__fn_2_f, nil, tab, mut vm)?
+}
+
+pub const ProtectedTable.all__fn_2_c: u32 = 0x80300095
+pub const ProtectedTable.all__fn_2_f: V = V { r: 12530 }
+pub fn ProtectedTable.all__fn_2(s: V, v2: V, l: V, mut vm: VM) -> V {
+    let t = tup2(s, v2, mut vm)
+    cons(t, l, mut vm)
+}
+
+pub const ProtectedTable.all__c1: u32 = 0x8010194b
+/// 'a HashArray.hash * Mutex.mutex -> unit -> (string * 'a) list
+pub fn ProtectedTable.all_(tab: V, mutx: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(mutx, closure1(ProtectedTable.all__fn_c, tab, mut vm), a, mut vm)?
+}
+
+pub const ProtectedTable.delete_fn_c: u32 = 0x8010194c
+pub fn ProtectedTable.delete_fn(tab: V, s: V, mut vm: VM) needs { Os } fails { Ex } {
+    HashArray.delete(tab, s, mut vm)?
+}
+
+/// 'a HashArray.hash * Mutex.mutex -> string -> unit
+pub fn ProtectedTable.delete(tab: V, mutx: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(mutx, closure1(ProtectedTable.delete_fn_c, tab, mut vm), a, mut vm)?
+}
+
+pub const fixTable: u32 = 629
+
+pub const sigTable: u32 = 630
+
+pub const valTable: u32 = 631
+
+pub const typTable: u32 = 632
+
+pub const fncTable: u32 = 633
+
+pub const strTable: u32 = 634
+
+pub const globalNameSpace: u32 = 635
+
+pub const forgetVal_c: u32 = 0x801025a2
+pub const forgetVal_f: V = V { r: 16000 }
+/// string -> unit
+pub fn forgetVal(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ProtectedTable.delete(vm.g(valTable).a(0, vm), vm.g(valTable).a(1, vm), a, mut vm)?
+}
+
+pub const forgetStruct_c: u32 = 0x801025a1
+pub const forgetStruct_f: V = V { r: 15998 }
+/// string -> unit
+pub fn forgetStruct(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ProtectedTable.delete(vm.g(strTable).a(0, vm), vm.g(strTable).a(1, vm), a, mut vm)?
+}
+
+// For prettyprint datatype
+// Install a pretty printer for parsetree properties.  This isn't done in
+// the compiler.
+pub const prettyProps_c: u32 = 0x819000c7
+pub const prettyProps_f: V = V { r: 16032 }
+pub const prettyProps_c1: u32 = 0x80a003d0
+pub const prettyProps_c2: u32 = 0x801025ba
+/// int -> 'a -> ptProperties -> pretty
+pub fn prettyProps(depth: V, x2: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Fixed.le(depth, num(0)) {
+        con1(PolyML.PrettyString, S_2E2E2E, mut vm)
+    } else {
+        prettyProp(l, Fixed.sub(depth, num(1), mut vm)?, mut vm)?
+    }
+}
+
+// Use prettyRepresentation to print most of the arguments
+/// ptProperties * int -> pretty
+pub fn prettyProp(x1: V, d: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.is(PolyML.PTbreakPoint, vm) {
+        let b = x1.a(0, vm)
+        blockArg(S_PTbreakPoint, pretty_type(num(7), b, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTcompletions, vm) {
+        let s = x1.a(0, vm)
+        blockArg(S_PTcompletions, pretty_type(num(9), s, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTdeclaredAt, vm) {
+        let l = x1.a(0, vm)
+        blockArg(S_PTdeclaredAt, pretty_type(num(10), l, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTdefId, vm) {
+        let i = x1.a(0, vm)
+        blockArg(S_PTdefId, pretty_type(num(11), i, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTfirstChild, vm) {
+        blockArg(S_PTfirstChild, con1(PolyML.PrettyString, S_fn, mut vm), mut vm)
+    } else if x1.is(PolyML.PTnextSibling, vm) {
+        blockArg(S_PTnextSibling, con1(PolyML.PrettyString, S_fn, mut vm), mut vm)
+    } else if x1.is(PolyML.PTopenedAt, vm) {
+        let f = x1.a(0, vm)
+        blockArg(S_PTopenedAt, pretty_type(num(10), f, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTparent, vm) {
+        blockArg(S_PTparent, con1(PolyML.PrettyString, S_fn, mut vm), mut vm)
+    } else if x1.is(PolyML.PTpreviousSibling, vm) {
+        blockArg(S_PTpreviousSibling, con1(PolyML.PrettyString, S_fn, mut vm), mut vm)
+    } else if x1.is(PolyML.PTprint, vm) {
+        blockArg(S_PTprint, con1(PolyML.PrettyString, S_fn, mut vm), mut vm)
+    } else if x1.is(PolyML.PTreferences, vm) {
+        let f1 = x1.a(0, vm)
+        let f2 = x1.a(1, vm)
+        let f3 = tup2(f1, f2, mut vm)
+        blockArg(S_PTreferences, pretty_type(num(12), f3, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTrefId, vm) {
+        let f4 = x1.a(0, vm)
+        blockArg(S_PTrefId, pretty_type(num(11), f4, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTstructureAt, vm) {
+        let f5 = x1.a(0, vm)
+        blockArg(S_PTstructureAt, pretty_type(num(10), f5, d, mut vm)?, mut vm)
+    } else if x1.is(PolyML.PTtype, vm) {
+        let f6 = x1.a(0, vm)
+        blockArg(S_PTtype, pretty_type(num(14), f6, d, mut vm)?, mut vm)
+    } else {
+        fail match_failure(L_FinalPolyML_sml_120, mut vm)
+    }
+}
+
+/// string * pretty -> pretty
+pub fn blockArg(s: V, arg: V, mut vm: VM) -> V {
+    let t = list(
+        [
+            con1(PolyML.PrettyString, s, mut vm),
+            con2(PolyML.PrettyBreak, num(1), num(1), mut vm),
+            parenthesise__2(arg, mut vm)
+        ],
+        mut vm
+    )
+    con4(PolyML.PrettyBlock, num(3), vtrue, nil, t, mut vm)
+}
+
+/// pretty -> pretty
+pub fn parenthesise__2(p: V, mut vm: VM) -> V {
+    if p.is(PolyML.PrettyBlock, vm)
+        && p.a(3, vm).ptr()
+        && p.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(p.a(3, vm).a(0, vm).a(0, vm), S_28, vm) {
+        p
+    } else if p.is(PolyML.PrettyBlock, vm)
+        && p.a(3, vm).ptr()
+        && p.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(p.a(3, vm).a(0, vm).a(0, vm), S_7B, vm) {
+        p
+    } else if p.is(PolyML.PrettyBlock, vm)
+        && p.a(3, vm).ptr()
+        && p.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(p.a(3, vm).a(0, vm).a(0, vm), S_5B, vm) {
+        p
+    } else if p.is(PolyML.PrettyBlock, vm) && p.a(3, vm).ptr() {
+        let t = list(
+            [
+                con1(PolyML.PrettyString, S_28, mut vm),
+                con2(PolyML.PrettyBreak, num(0), num(0), mut vm),
+                p,
+                con2(PolyML.PrettyBreak, num(0), num(0), mut vm),
+                con1(PolyML.PrettyString, S_29, mut vm)
+            ],
+            mut vm
+        )
+        con4(PolyML.PrettyBlock, num(3), vtrue, nil, t, mut vm)
+    } else {
+        p
+    }
+}
+
+pub const Printer.ptProperties: u32 = 636
+
+// PolyML.compiler takes a list of these parameter values.  They all
+// default so it's possible to pass only those that are actually
+// needed.
+//     datatype compilerParameters =
+//         CPOutStream of string->unit
+//         (* Output stream for debugging and other output from the compiler.
+//            Provides a default stream for other output.  Default: TextIO.print *)
+//     |   CPNameSpace of PolyML.NameSpace.nameSpace
+//         (* Name space to look up and enter results.  Default: globalNameSpace *)
+//     |   CPErrorMessageProc of
+//             { message: PolyML.pretty, hard: bool, location: PolyML.location, context: PolyML.pretty option } -> unit
+//         (* Called by the compiler to generate error messages.
+//            Arguments (message, isHard, lineNo, context).  message is the message.
+//            isHard is true if this is an error, false if a warning.
+//            location is the file-name, line number and position.  context is an
+//            optional extra piece of information showing the part of the parse tree
+//            where the error was detected.
+//            Default: print this to CPOutStream value using CPLineNo and CPFileName. *)
+//     |   CPLineNo of unit -> int
+//         (* Called by the compiler to get the current "line number".  This is passed
+//            to CPErrorMessageProc and the debugger.  It may actually be a more general
+//            location than a source line.  Default: fn () => 0 i.e. no line numbering. *)
+//     |   CPLineOffset of unit -> int
+//         (* Called by the compiler to get the current "offset".  This is passed
+//            to CPErrorMessageProc and the debugger.  This may either be an offset on
+//            the current file, a byte offset or simply zero.
+//            Default: fn () => 0 i.e. no line offset. *)
+//     |   CPFileName of string
+//         (* The current file being compiled.  This is used by the default CPErrorMessageProc
+//            and the debugger.  Default: "" i.e. interactive stream. *)
+//     |   CPPrintInAlphabeticalOrder of bool
+//         (* Whether to sort the results by alphabetical order before printing them.  Applies
+//            only to the default CPResultFun.  Default value of printInAlphabeticalOrder. *)
+//     |   CPResultFun of {
+//             fixes: (string * Infixes.fixity) list, values: (string * Values.value) list,
+//             structures: (string * Structures.structureVal) list, signatures: (string * Signatures.signatureVal) list,
+//             functors: (string * Functors.functorVal) list, types: (string * TypeConstrs.typeConstr) list} -> unit
+//         (* Function to apply to the result of compiling and running the code.
+//            Default: print and enter the values into CPNameSpace. *)
+//     |   CPCompilerResultFun of
+//             PolyML.parseTree option *
+//             ( unit -> {
+//                 fixes: (string * Infixes.fixity) list, values: (string * Values.value) list,
+//                 structures: (string * Structures.structureVal) list, signatures: (string * Signatures.signatureVal) list,
+//                 functors: (string * Functors.functorVal) list, types: (string * TypeConstrs.typeConstr) list}) option -> unit -> unit
+//         (* Function to process the result of compilation.  This can be used to capture the
+//            parse tree even if type-checking fails.
+//            Default: Execute the code and call the result function if the compilation
+//            succeeds.  Raise an exception if the compilation failed. *)
+//     |   CPProfiling of int
+//         (* Deprecated: No longer used. *)
+//     |   CPTiming of bool
+//         (* Deprecated: No longer used.  *)
+//     |   CPDebug of bool
+//         (* Control whether calls to the debugger should be inserted into the compiled
+//            code.  This allows breakpoints to be set, values to be examined and printed
+//            and functions to be traced at the cost of extra run-time overhead.
+//            Default: value of PolyML.Compiler.debug *)
+//     |   CPPrintDepth of unit->int
+//         (* This controls the depth of printing if the default CPResultFun is used.  It
+//            is also bound into any use of PolyML.print in the compiled code and will
+//            be called to get the print depth whenever that code is executed.
+//            Default: Get the current value of PolyML.print_depth. *)
+//     |   CPPrintStream of string->unit
+//         (* This is bound into any occurrence of PolyML.print and is used to produce
+//            the outut.  Default: CPOutStream. *)
+//     |   CPErrorDepth of int
+//         (* Controls the depth of context to produce in error messages.
+//            Default : value of PolyML.error_depth. *)
+//     |   CPLineLength of int
+//         (* Bound into any occurrences of PolyML.print.  This is the length of a line
+//            used in the pretty printer.  Default: value of PolyML.line_length. *)
+//     |   CPRootTree of
+//         {
+//             parent: (unit -> PolyML.parseTree) option,
+//             next: (unit -> PolyML.parseTree) option,
+//             previous: (unit -> PolyML.parseTree) option
+//         }
+//         (* This can be used to provide a parent for parse trees created by the
+//            compiler.  This appears as a PTparent property in the tree.
+//            The default is NONE which does not to provide a parent.  *)
+//     |   CPAllocationProfiling of int
+//         (* Controls whether to add profiling information to each allocation.  Currently
+//            zero means no profiling and one means add the allocating function. *)
+//
+//     |   CPDebuggerFunction of int * Values.value * int * string * string * nameSpace -> unit
+//         (* Deprecated: No longer used. *)
+//
+//     |   CPBindingSeq of unit -> int
+pub const CPAllocationProfiling: u32 = 0
+pub const CPBindingSeq: u32 = 1
+pub const CPCompilerResultFun: u32 = 2
+pub const CPDebug: u32 = 3
+pub const CPDebuggerFunction: u32 = 4
+pub const CPErrorDepth: u32 = 5
+pub const CPErrorMessageProc: u32 = 6
+pub const CPFileName: u32 = 7
+pub const CPLineLength: u32 = 8
+pub const CPLineNo: u32 = 9
+pub const CPLineOffset: u32 = 10
+pub const CPNameSpace: u32 = 11
+pub const CPOutStream: u32 = 12
+pub const CPPrintDepth: u32 = 13
+pub const CPPrintInAlphabeticalOrder: u32 = 14
+pub const CPPrintStream: u32 = 15
+pub const CPProfiling: u32 = 16
+pub const CPResultFun: u32 = 17
+pub const CPRootTree: u32 = 18
+pub const CPTiming: u32 = 19
+
+pub const timing: u32 = 637
+
+pub const printDepth: u32 = 638
+
+pub const errorDepth: u32 = 639
+
+pub const lineLength: u32 = 640
+
+pub const allocationProfiling: u32 = 641
+
+pub const assemblyCode: u32 = 642
+
+pub const codetree: u32 = 643
+
+pub const codetreeAfterOpt: u32 = 644
+
+pub const icode: u32 = 645
+
+pub const parsetree: u32 = 646
+
+pub const compilerDebug: u32 = 647
+
+pub const reportUnreferencedIds: u32 = 648
+
+pub const reportExhaustiveHandlers: u32 = 649
+
+pub const narrowOverloadFlexRecord: u32 = 650
+
+pub const createPrintFunctions: u32 = 651
+
+pub const reportDiscardFunction: u32 = 652
+
+pub const reportDiscardNonUnit: u32 = 653
+
+pub const lowlevelOptimise: u32 = 654
+
+pub const debug: u32 = 655
+
+pub const inlineFunctors: u32 = 656
+
+pub const maxInlineSize: u32 = 657
+
+pub const printInAlphabeticalOrder: u32 = 658
+
+pub const traceCompiler: u32 = 659
+
+// Used to create a sequence no for PTdefId properties.  This can be used in an IDE
+// to allocate a unique Id for an identifier.  Default fn _ => 0.
+// References for control and debugging.
+// No longer used.
+pub const prettyPrintWithIDEMarkup_beginMarkup_c: u32 = 0x801025b5
+pub fn prettyPrintWithIDEMarkup_beginMarkup(stream_: V, context: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(context, stream_, mut vm)
+    let t = List.find(prettyPrintWithIDEMarkup_fn_f, context, mut vm)?
+    if t.ptr() && (t.a(0, vm).tag(vm) == PolyML.ContextLocation) {
+        let file = keep(t.a(0, vm).a(0, vm).a(0, vm), sf + 2, mut vm)
+        let startLine = t.a(0, vm).a(0, vm).a(2, vm)
+        let endPosition = t.a(0, vm).a(0, vm).a(3, vm)
+        let startPosition = t.a(0, vm).a(0, vm).a(4, vm)
+        // In the unlikely event there's an escape character in the
+        // file name convert it to ESC-ESC.
+        let _ = ap_1(stream_, S_D, mut vm)?
+        let _ = ap_1(stream_, String_.translate(prettyPrintWithIDEMarkup_escapeEscapes_f, file, mut vm)?, mut vm)?
+        let _ = ap_1(stream_, S_1B2C, mut vm)?
+        let _ = ap_1(stream_, FixedInt.toString(startLine, mut vm)?, mut vm)?
+        let _ = ap_1(stream_, S_1B2C, mut vm)?
+        let _ = ap_1(stream_, FixedInt.toString(startPosition, mut vm)?, mut vm)?
+        let _ = ap_1(stream_, S_1B2C, mut vm)?
+        let _ = ap_1(stream_, FixedInt.toString(endPosition, mut vm)?, mut vm)?
+        let _ = ap_1(stream_, S_1B3B, mut vm)?
+        vm.sp = sf
+    } else {
+        vm.sp = sf
+    }
+}
+
+pub const prettyPrintWithIDEMarkup_fn_c: u32 = 0x801025b8
+pub const prettyPrintWithIDEMarkup_fn_f: V = V { r: 16030 }
+pub fn prettyPrintWithIDEMarkup_fn(x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == PolyML.ContextLocation { true } else { false }
+}
+
+pub const prettyPrintWithIDEMarkup_escapeEscapes_c: u32 = 0x801025b7
+pub const prettyPrintWithIDEMarkup_escapeEscapes_f: V = V { r: 16028 }
+pub fn prettyPrintWithIDEMarkup_escapeEscapes(c: V, mut vm: VM) -> V {
+    if c == chr(27) { S_1B1B } else { load_word(vm.g(charMap), c, vm) }
+}
+
+pub const prettyPrintWithIDEMarkup_endMarkup_c: u32 = 0x801025b6
+pub fn prettyPrintWithIDEMarkup_endMarkup(stream_: V, context: V, mut vm: VM) needs { Os } fails { Ex } {
+    List.app(closure1(prettyPrintWithIDEMarkup_fn_2_c, stream_, mut vm), context, mut vm)?
+}
+
+pub const prettyPrintWithIDEMarkup_fn_2_c: u32 = 0x801025b9
+pub fn prettyPrintWithIDEMarkup_fn_2(stream_: V, x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    if x1.tag(vm) == PolyML.ContextLocation {
+        let _ = ap_1(stream_, S_d, mut vm)?
+    }
+}
+
+/// (string -> unit) * int -> pretty -> unit
+pub fn prettyPrintWithIDEMarkup(stream_: V, lineWidth: V, mut vm: VM) -> V {
+    closure4(
+        PolyML.prettyMarkup_c2,
+        closure1(prettyPrintWithIDEMarkup_beginMarkup_c, stream_, mut vm),
+        closure1(prettyPrintWithIDEMarkup_endMarkup_c, stream_, mut vm),
+        stream_,
+        lineWidth,
+        mut vm
+    )
+}
+
+pub const useMarkupInOutput: u32 = 660
+
+// useMarkupInOutput is set according to the setting of
+/// (string -> unit) * int -> pretty -> unit
+pub fn prettyPrintWithOptionalMarkup(stream_: V, lineWidth: V, mut vm: VM) -> V {
+    // Top-level prompts.
+    // If we get an exception while writing to stdOut we've got
+    // a big problem and can't continue.  It could happen if
+    // we have closed stdOut.  Try reporting the error through
+    // stdErr and exit.
+    // probably unnecessary.
+    // Get out without trying to do anything else.
+    // Default function to print and enter a value.
+    // We need to merge the lists to sort them alphabetically.
+    // Don't sort the declarations if we want them in declaration order.
+    let t = get(vm.g(useMarkupInOutput), vm)
+    if t.b() {
+        prettyPrintWithIDEMarkup(stream_, lineWidth, mut vm)
+    } else {
+        closure2(PolyML.prettyPrint_c1, stream_, lineWidth, mut vm)
+    }
+}
+
+pub const prompt1: u32 = 661
+
+pub const prompt2: u32 = 662
+
+pub const printOut_c: u32 = 0x801025ca
+pub const printOut_f: V = V { r: 16064 }
+/// string -> unit
+pub fn printOut(s: V, mut vm: VM) needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        TextIO.print(s, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == num(1) {
+            fail exn(num(1), S_Interrupt, unit, L_FinalPolyML_sml_318, mut vm)
+        } else {
+            let h1_2 = vm.sp
+            try {
+                BasicImperativeIO.output<TextIO.ImpIO>(
+                    vm.g(TextIO.stdErr),
+                    String_.concat(
+                        list([S_Exception, load_word(exn2, word(1), vm), S_raised_while_writing_to_stdOut], mut vm),
+                        mut vm
+                    )?,
+                    mut vm
+                )?
+                let t = BasicImperativeIO.getOutstream<TextIO.ImpIO>(vm.g(TextIO.stdErr), mut vm)?
+                let _ = BasicStreamIO.protectOut<TextIO.TextStreamIO.BasicTextStreamIO>(
+                    BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(7),
+                    t,
+                    mut vm
+                )?
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn3 = closed(v)
+                ()
+            } }
+            let _ = OS.Process.terminate(vm.g(OS.Process.failure), mut vm)?
+        }
+    } }
+}
+
+// Value constructors are printed with the datatype.
+// First add the declarations to the name space and then print them.  Doing it this way
+// improves the printing of types since these require look-ups in the name space.  For
+// instance the constructors of a datatype from an opened structure should not include
+// the structure name but that will only work once the datatype itself is in the global
+// name-space.
+// To allow for the possibility of changing the representation we don't make Universal
+// be the same as Bootstrap.Universal.
+// Default error message function.
+// IDE mark-up of error messages.  This is actually the same as within the IDE.
+// TODO double any escapes.
+// Plain text form.
+// ( (if hard then ["Error-"] else ["Warning-"]) @
+// (if file = "" then [] else [" in '", file, "',"]) @
+// (if startLine = 0 then [] else [" line ", Int.toString startLine]) @
+// (if startLine = 0 andalso file = "" then [] else [".\n"])));
+// This function ends up as PolyML.compiler.
+pub const polyCompiler_code_c: u32 = 0x800001e2
+pub fn polyCompiler_code(n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Rts.PolyRunProgram(n, mut vm)?
+}
+
+/// (unit -> char option) * compilerParameters list -> unit -> unit
+pub fn polyCompiler(getChar: V, parameters: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(getChar, parameters, mut vm)
+    let n = Rts.PolyReadProgram(getChar, mut vm)?
+    leave(Rts.PolyCompilerResult(parameters, closure1(polyCompiler_code_c, n, mut vm), mut vm)?, sf, mut vm)
+}
+
+// Find the first item that matches or return the default.
+// Default is to filter the parse tree argument.
+// TODO: Make this available as a parameter.
+// Parent tree defaults to empty.
+// Pass all the settings.  Some of these aren't included in the parameters datatype (yet?).
+// Top-level read-eval-print loop.  This is the normal top-level loop and is
+// also used for the debugger.
+pub const topLevel_readin_c: u32 = 0x80000204
+pub fn topLevel_readin(isInteractive: V, lastWasEol: V, realDataRead: V, isDebug: V, endOfFile: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // This is used as the main read-eval-print loop.  It is also invoked
+    // by running code that has been compiled with the debug option on
+    // when it stops at a breakpoint.  In that case debugEnv contains an
+    // environment formed from the local variables.  This is placed in front
+    // of the normal top-level environment.
+    // Don't use the end_of_stream because it may have been set by typing
+    // EOT to the command we were running.
+    // Each character typed is fed into the compiler but leading
+    // blank lines result in the prompt remaining as firstPrompt until
+    // significant characters are typed.
+    if if isInteractive.b() {
+        let t = get(lastWasEol, vm)
+        t.b()
+    } else {
+        false
+    } {
+        let t2 = get(realDataRead, vm)
+        if t2.b() {
+            let sf = enter3(endOfFile, lastWasEol, realDataRead, mut vm)
+            let t5 = if isDebug.b() {
+                let t3 = get(vm.g(prompt2), vm)
+                hat(S_debug, t3, mut vm)?
+            } else {
+                let t4 = get(vm.g(prompt2), vm)
+                t4
+            }
+            printOut(t5, mut vm)?
+            vm.sp = sf
+        } else {
+            let sf = enter3(endOfFile, lastWasEol, realDataRead, mut vm)
+            let t8 = if isDebug.b() {
+                let t6 = get(vm.g(prompt1), vm)
+                hat(S_debug, t6, mut vm)?
+            } else {
+                let t7 = get(vm.g(prompt1), vm)
+                t7
+            }
+            printOut(t8, mut vm)?
+            vm.sp = sf
+        }
+    } else {
+        ()
+    }
+    let sf = enter3(endOfFile, lastWasEol, realDataRead, mut vm)
+    let t9 = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+    if t9 == NONE {
+        // Start of line
+        set(endOfFile, vtrue, mut vm)
+        leave(NONE, sf, mut vm)
+    } else if t9.ptr() && (t9.a(0, vm) == chr(10)) {
+        set(lastWasEol, vtrue, mut vm)
+        leave(some(chr(10), mut vm), sf, mut vm)
+    } else {
+        let ch = t9.a(0, vm)
+        set(lastWasEol, vfalse, mut vm)
+        if ch != chr(' ') { set(realDataRead, vtrue, mut vm) } else { () }
+        leave(some(ch, mut vm), sf, mut vm)
+    }
+}
+
+pub fn topLevel_flushInput(mut vm: VM) needs { Os } fails { Ex } {
+    loop {
+        poll0(mut vm)
+        let t = BasicImperativeIO.canInput<TextIO.ImpIO>(vm.g(TextIO.stdIn), num(1), mut vm)?
+        if t.ptr() && (t.a(0, vm) == num(1)) {
+            // readin
+            // Remove all buffered but unread input.
+            let _ = BasicImperativeIO.inputN<TextIO.ImpIO>(vm.g(TextIO.stdIn), num(1), mut vm)?
+            continue
+        } else {
+            return ()
+        }
+    }
+}
+
+pub fn topLevel_readEvalPrint(realDataRead: V, isInteractive: V, lastWasEol: V, isDebug: V, endOfFile: V, nameSpace: V, startExec: V, endExec: V, mut vm: VM) needs { Os } fails { Ex } {
+    // No input waiting or we're at EOF.
+    // Compile and then run the code.
+    set(realDataRead, vfalse, mut vm)
+    let startCompile = Timer.startCPUTimer(mut vm)
+    let sf = enter7(endExec, endOfFile, lastWasEol, nameSpace, realDataRead, startCompile, startExec, mut vm)
+    let h1 = vm.sp
+    // Compile a top-level declaration/expression.
+    let code = keep(
+        try {
+            polyCompiler(
+                closure5(topLevel_readin_c, isInteractive, lastWasEol, realDataRead, isDebug, endOfFile, mut vm),
+                list([con1(CPNameSpace, nameSpace, mut vm), con1(CPOutStream, printOut_f, mut vm)], mut vm),
+                mut vm
+            )?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = keep(closed(v), sf + 7, mut vm)
+            if exn2.a(0, vm) == num(2) {
+                // Don't print any times if this raises an exception.
+                let s = exn2.a(2, vm)
+                printOut(hat(s, S_0A, mut vm)?, mut vm)?
+                topLevel_flushInput(mut vm)?
+                set(lastWasEol, vtrue, mut vm)
+                PolyML.Exception.reraise_(exn2, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 7,
+        mut vm
+    )
+    let endCompile = keep(
+        Timer.checkCPUTimer(
+            startCompile.a(0, vm),
+            startCompile.a(1, vm),
+            startCompile.a(2, vm),
+            startCompile.a(3, vm),
+            mut vm
+        ),
+        sf + 8,
+        mut vm
+    )
+    // Run the code
+    let startRun = keep(Timer.startCPUTimer(mut vm), sf + 9, mut vm)
+    let _ = ap_0(startExec, mut vm)?
+    let h1_2 = vm.sp
+    // Enable any debugging
+    // Run the code and capture any exception (temporarily).
+    let finalResult = keep(
+        try {
+            let _ = ap_0(code, mut vm)?
+            NONE
+        } catch { Ex { v } => {
+            vm.sp = h1_2
+            let exn3 = closed(v)
+            some(exn3, mut vm)
+        } },
+        sf + 10,
+        mut vm
+    )
+    let _ = ap_0(endExec, mut vm)?
+    // Turn off debugging
+    // Print the times if required.
+    let endRun = keep(
+        Timer.checkCPUTimer(startRun.a(0, vm), startRun.a(1, vm), startRun.a(2, vm), startRun.a(3, vm), mut vm),
+        sf + 11,
+        mut vm
+    )
+    let t = get(vm.g(timing), vm)
+    if t.b() {
+        let t2 = endCompile.a(1, vm)
+        let t3 = endCompile.a(0, vm)
+        let t6 = keep(Time.fmt(num(1), Int.add(t2, t3, mut vm), mut vm)?, sf + 12, mut vm)
+        let t4 = endRun.a(1, vm)
+        let t5 = endRun.a(0, vm)
+        printOut(
+            String_.concat(
+                list([S_Timing_compile, t6, S_run, Time.fmt(num(1), Int.add(t4, t5, mut vm), mut vm)?, S_0A], mut vm),
+                mut vm
+            )?,
+            mut vm
+        )?
+    } else {
+        ()
+    }
+    if finalResult == NONE {
+        vm.sp = sf
+    } else {
+        // No exceptions raised.
+        let exn_ = keep(finalResult.a(0, vm), sf + 12, mut vm)
+        let t7 = PolyML.Exception.exceptionLocation(exn_, mut vm)
+        // Report exceptions in running code.
+        let exLoc = if t7 == NONE {
+            nil
+        } else {
+            let loc = t7.a(0, vm)
+            cons(con1(PolyML.ContextLocation, loc, mut vm), nil, mut vm)
+        }
+        let t8 = get(vm.g(lineLength), vm)
+        let t14 = keep(prettyPrintWithOptionalMarkup(TextIO.print_f, t8, mut vm), sf + 13, mut vm)
+        let t9 = cons(con1(PolyML.PrettyString, S_Exception_2, mut vm), nil, mut vm)
+        let t11 = keep(con4(PolyML.PrettyBlock, num(0), vfalse, exLoc, t9, mut vm), sf + 14, mut vm)
+        let t12 = keep(con2(PolyML.PrettyBreak, num(1), num(3), mut vm), sf + 15, mut vm)
+        let t10 = get(vm.g(printDepth), vm)
+        let depth = FixedInt.fromInt(t10, mut vm)?
+        let t13 = list(
+            [
+                t11,
+                t12,
+                pretty_type(num(6), exn_, depth, mut vm)?,
+                con2(PolyML.PrettyBreak, num(1), num(3), mut vm),
+                con1(PolyML.PrettyString, S_raised, mut vm)
+            ],
+            mut vm
+        )
+        let _ = ap_1(t14, con4(PolyML.PrettyBlock, num(0), vfalse, nil, t13, mut vm), mut vm)?
+        let _ = PolyML.Exception.reraise_(exn_, mut vm)?
+        vm.sp = sf
+    }
+}
+
+pub fn topLevel_handledLoop(realDataRead: V, isInteractive: V, lastWasEol: V, isDebug: V, endOfFile: V, nameSpace: V, startExec: V, endExec: V, exitOnError: V, exitLoop: V, mut vm: VM) needs { Os } fails { Ex } {
+    loop {
+        let sf = enter7(endExec, endOfFile, exitLoop, lastWasEol, nameSpace, realDataRead, startExec, mut vm)
+        let h1 = vm.sp
+        // readEvalPrint
+        // Process a single top-level command.
+        // Allow ^C to terminate the debugger and raise Interrupt in
+        // the called program.
+        // Exit if we've seen end-of-file or we're in the debugger
+        // and we've run "continue".
+        try {
+            topLevel_readEvalPrint(
+                realDataRead,
+                isInteractive,
+                lastWasEol,
+                isDebug,
+                endOfFile,
+                nameSpace,
+                startExec,
+                endExec,
+                mut vm
+            )?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == num(1) {
+                if exitOnError.b() {
+                    let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+                } else if isDebug.b() {
+                    topLevel_flushInput(mut vm)?
+                    fail exn(num(1), S_Interrupt, unit, L_FinalPolyML_sml_662, mut vm)
+                } else {
+                    ()
+                }
+            } else if exitOnError.b() {
+                let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+            } else {
+                ()
+            }
+        } }
+        let t = get(endOfFile, vm)
+        if t.b() || ap_0(exitLoop, mut vm)?.b() {
+            vm.sp = sf
+            return ()
+        } else {
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// {endExec: unit -> unit, isDebug: bool, exitLoop: unit -> bool, nameSpace: {allFix: unit -> (string * fixity) list, allSig: unit -> (string * signatureVal) list, allVal: unit -> (string * value) list, allType: unit -> (string * typeConstr) list, allFunct: unit -> (string * functorVal) list, enterFix: string * fixity -> unit, enterSig: string * signatureVal -> unit, enterVal: string * value -> unit, allStruct: unit -> (string * structureVal) list, enterType: string * typeConstr -> unit, lookupFix: string -> fixity option, lookupSig: string -> signatureVal option, lookupVal: string -> value option, enterFunct: string * functorVal -> unit, lookupType: string -> typeConstr option, enterStruct: string * structureVal -> unit, lookupFunct: string -> functorVal option, lookupStruct: string -> structureVal option}, startExec: unit -> unit, exitOnError: bool, isInteractive: bool} -> unit
+pub fn topLevel(endExec: V, isDebug: V, exitLoop: V, nameSpace: V, startExec: V, exitOnError: V, isInteractive: V, mut vm: VM) needs { Os } fails { Ex } {
+    let endOfFile = ref_(vfalse, mut vm)
+    let realDataRead = ref_(vfalse, mut vm)
+    let lastWasEol = ref_(vtrue, mut vm)
+    topLevel_handledLoop(
+        realDataRead,
+        isInteractive,
+        lastWasEol,
+        isDebug,
+        endOfFile,
+        nameSpace,
+        startExec,
+        endExec,
+        exitOnError,
+        exitLoop,
+        mut vm
+    )?
+}
+
+pub const suffixes: u32 = 663
+
+pub const useFileTag: u32 = 664
+
+// ***************************************************************************
+// "use": compile from a file.
+// ***************************************************************************
+pub fn use_trySuffixes(originalName: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        let sf = enter1(originalName, mut vm)
+        leave(
+            tup2(
+                BasicImperativeIO.getInstream<TextIO.ImpIO>(TextIO.openIn(originalName, mut vm)?, mut vm)?,
+                originalName,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        // use "f" first tries to open "f" but if that fails it tries "f.ML", "f.sml" etc.
+        // We use the functional layer and a reference here rather than TextIO.input1 because
+        // that requires locking round every read to make it thread-safe.  We know there's
+        // only one thread accessing the stream so we don't need it here.
+        // Not found - attempt to open the original and pass back the
+        // exception.
+        let s = x1.a(0, vm)
+        let l = x1.a(1, vm)
+        let sf = enter3(l, originalName, s, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                tup2(
+                    BasicImperativeIO.getInstream<TextIO.ImpIO>(
+                        TextIO.openIn(hat(originalName, s, mut vm)?, mut vm)?,
+                        mut vm
+                    )?,
+                    hat(originalName, s, mut vm)?,
+                    mut vm
+                )
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(IO.Io) {
+                    use_trySuffixes(originalName, l, mut vm)?
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const use_getChar_c: u32 = 0x80000206
+pub fn use_getChar(stream_: V, lineNo: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(lineNo, stream_, mut vm)
+    let t = get(stream_, vm)
+    let t2 = BasicStreamIO.input1<TextIO.TextStreamIO.BasicTextStreamIO>(t, mut vm)?
+    if t2 == NONE {
+        leave(NONE, sf, mut vm)
+    } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr(10)) {
+        // First in list is the name with no suffix.
+        // Record the file name.  This allows nested calls to "use" to set the
+        // correct path.
+        let eoln = t2.a(0, vm).a(0, vm)
+        let strm = t2.a(0, vm).a(1, vm)
+        let t3 = get(lineNo, vm)
+        let t4 = Int.add(t3, num(1), mut vm)
+        set(lineNo, t4, mut vm)
+        set(stream_, strm, mut vm)
+        leave(some(eoln, mut vm), sf, mut vm)
+    } else {
+        let c = t2.a(0, vm).a(0, vm)
+        let strm2 = t2.a(0, vm).a(1, vm)
+        set(stream_, strm2, mut vm)
+        leave(some(c, mut vm), sf, mut vm)
+    }
+}
+
+pub const use_fn_c: u32 = 0x80000205
+pub fn use_fn(lineNo: V, mut vm: VM) -> V {
+    let t = get(lineNo, vm)
+    t
+}
+
+/// string -> unit
+pub fn use(originalName: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(vm.g(suffixes), vm)
+    let t2 = use_trySuffixes(originalName, cons(S_empty, t, mut vm), mut vm)?
+    let inStream = t2.a(0, vm)
+    let fileName2 = t2.a(1, vm)
+    let stream_ = ref_(inStream, mut vm)
+    let sf = enter2(fileName2, stream_, mut vm)
+    let oldName = keep(Option.join(Thread.Thread.getLocal(vm.g(useFileTag), mut vm)?, mut vm), sf + 2, mut vm)
+    Thread.Thread.setLocal(vm.g(useFileTag), some(fileName2, mut vm), mut vm)?
+    let lineNo = keep(ref_(num(1), mut vm), sf + 3, mut vm)
+    loop {
+        vm.look()
+        let t3 = get(stream_, vm)
+        if BasicStreamIO.endOfStream<TextIO.TextStreamIO.BasicTextStreamIO>(t3, mut vm)? {
+            break
+        }
+        let h1 = vm.sp
+        let code = try {
+            polyCompiler(
+                closure2(use_getChar_c, stream_, lineNo, mut vm),
+                list(
+                    [con1(CPFileName, fileName2, mut vm), con1(CPLineNo, closure1(use_fn_c, lineNo, mut vm), mut vm)],
+                    mut vm
+                ),
+                mut vm
+            )?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = keep(closed(v), sf + 4, mut vm)
+            let t4 = get(stream_, vm)
+            BasicStreamIO.closeIn<TextIO.TextStreamIO.BasicTextStreamIO>(t4, mut vm)?
+            PolyML.Exception.reraise_(exn2, mut vm)?
+        } }
+        let h1_2 = vm.sp
+        try {
+            let _ = ap_0(code, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1_2
+            let exn3 = keep(closed(v), sf + 4, mut vm)
+            // Report exceptions in running code.
+            TextIO.print(
+                hat(hat(S_Exception_3, make_string(num(6), exn3, mut vm)?, mut vm)?, S_raised_2, mut vm)?,
+                mut vm
+            )?
+            let t5 = get(stream_, vm)
+            BasicStreamIO.closeIn<TextIO.TextStreamIO.BasicTextStreamIO>(t5, mut vm)?
+            Thread.Thread.setLocal(vm.g(useFileTag), oldName, mut vm)?
+            let _ = PolyML.Exception.reraise_(exn3, mut vm)?
+        } }
+    }
+    let t6 = get(stream_, vm)
+    // Normal termination: close the stream.
+    BasicStreamIO.closeIn<TextIO.TextStreamIO.BasicTextStreamIO>(t6, mut vm)?
+    let t7 = vm.g(useFileTag)
+    vm.sp = sf
+    Thread.Thread.setLocal(t7, oldName, mut vm)?
+}
+
+pub const ObjNotFile: u32 = 665
+
+// use
+//     type 'a tag = 'a Universal.tag;
+
+// Make
+// There are three possible states - The object may have been checked,
+// it may be currently being compiled, or it may not have been
+// processed yet.
+//     datatype compileState = NotProcessed | Searching | Checked;
+pub const Checked: V = V { r: 0x80000000 }
+pub const NotProcessed: V = V { r: 0x80000001 }
+pub const Searching: V = V { r: 0x80000002 }
+
+// Test whether a file really exists rather than a case-insensitive version.
+// Construct suffixes with the architecture and version number in so
+// we can compile architecture- and version-specific code.
+// For each of the suffixes in the list try it.
+// See if the corresponding file is there and if it is a directory.
+// No such file.
+// Time stamps.
+//     type timeStamp = Time.time;
+
+pub const timeStampTable: u32 = 666
+
+pub const dependencyTable: u32 = 667
+
+// Global tables to hold information about entities that have been made using "make".
+// When was the entity last built?  Returns zeroTime if it hasn't.
+// Get the dependencies as an option type.
+// Set the time stamp and dependencies.
+// Main make function
+// Get the current time.
+// Get the date of a file.
+// This serves two purposes. It provides a list of objects which have been
+// re-made to prevent them being made more than once, and it also prevents
+// circular dependencies from causing infinite loops (e.g. let x = f(x))
+// Remove leading directory names to get the name of the object itself.
+// e.g. "../compiler/parsetree/gencode" yields simply "gencode".
+// Looks to see if the file is in the current directory. If it is and
+// the file is newer than the corresponding object then it must be
+// remade. If it is a directory then we attempt to remake the
+// directory by compiling the "bind" file. This will only actually be
+// executed if it involves some identifier which is newer than the
+// result object.
+// Find a directory that contains this object. An exception will be
+// raised if it is not there.
+// Work around for bug.
+// Look to see if the file exists, possibly with an extension,
+// and get the extended version.
+// If the object is a directory the source is in the bind file.
+// Look in this directory then in the ones above.
+// not in this directory
+// Compiles a file.
+// Keep a list of the dependencies.
+// Called by the compiler to look-up a global identifier.
+// Have we re-declared it ?
+// Compile the dependency.
+// Add this to the dependencies.
+// In the process of making it
+// Add this to the dependencies.
+// There was previously a comment about returning NONE here if
+// we had a problem remaking a dependency.
+// lookupMakeEnv
+// Enter the declared value in the table. Usually this will be the
+// target we are making. Also set the state to "Checked". The
+// state is set to checked when we finish making the object but
+// setting it now suppresses messages about circular dependencies
+// if we use the identifier within the file.
+// Put in the value.
+// The name we're declaring may appear to be a dependency
+// but isn't, so don't include it in the list.
+// Put in the dependencies i.e. those names set to true in the table.
+// Put in a time stamp for the new object.  We need to make
+// sure that it is no older than the newest object it depends
+// on.  In theory that should not be a problem but clocks on
+// different machines can get out of step leading to objects
+// made later having earlier time stamps.
+// enterMakeEnv
+// local for makeEnv
+// scope of exception handler to close inStream
+// End of file
+// body of scope of inStream
+// close inStream if an error occurs
+// remake normal termination
+// remakeCurrentObj
+// body of remakeObj
+// If the file is newer than the object then we definitely must remake it.
+// Otherwise we look at the dependency list and check those. If the result
+// of that check is that one of the dependencies is newer than the object
+// (probably because it has just been recompiled) we have to recompile
+// the file. Compiling a file also checks the dependencies and recompiles
+// them, generating a new dependency list. That is why we don't check the
+// dependency list if the object is out of date with the file. Also if the
+// file has been changed it may no longer depend on the things it used to
+// depend on.
+// see if it's a file.
+// Compile the dependency.
+// In the process of making it
+// do nothing
+// Process each entry and return true if
+// any is newer than the target.
+// Find its date and see if it is newer.
+// Get the dependency list. There may not be one if
+// this object has not been compiled with "make".
+// No dependency list - must use "make" on it.
+// Mark it as having been checked.
+// body of remakeObj
+// If the object is not a file mark it is checked. It may be a
+// pervasive or it may be missing. In either case mark it as checked
+// to save searching for it again.
+// Compilation (or execution) error.
+// Mark as checked to prevent spurious messages.
+// body of make
+// Check that the target exists.
+// If the target we are making is a directory all the objects
+// must be in the directory. If it is a file we allow references
+// to other objects in the same directory. Objects not found must
+// be pervasive.
+// make
+// We must not have a signature on the result otherwise print and makestring
+// will be given polymorphic types and will only produce "?"
+//             datatype compilerParameters = datatype compilerParameters
+
+// Debugger control.  Extend DebuggerInterface set up by INITIALISE.  Replaces the original DebuggerInterface.
+pub fn PolyML.DebuggerInterface.debugState_toList(r: V, mut vm: VM) -> V {
+    let r = r
+    loop {
+        poll1(r, mut vm)
+        if !r.ptr() {
+            return nil
+        } else {
+            // Turn the chain of saved entries along with the current top entry
+            // into a list.  The bottom entry will generally be the state from
+            // non-debugging code and needs to be filtered out.
+            let s = load_word(r, word(0), vm)
+            let d = load_word(r, word(1), vm)
+            let l = load_word(r, word(2), vm)
+            let n = load_word(r, word(3), vm)
+            if !s.ptr() || !l.ptr() {
+                r = n
+                continue
+            } else {
+                let t = tup3(s, d, l, mut vm)
+                let sf = enter2(n, t, mut vm)
+                let t2 = PolyML.DebuggerInterface.debugState_toList(n, mut vm)
+                return leave(cons(t, t2, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+/// Thread.thread -> (environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int}) list
+pub fn PolyML.DebuggerInterface.debugState(t: V, mut vm: VM) -> V {
+    let stack = load_word(t, word(5), vm)
+    let static = load_word(t, word(6), vm)
+    let dynamic = load_word(t, word(7), vm)
+    let locationInfo = load_word(t, word(8), vm)
+    if !static.ptr() || !locationInfo.ptr() {
+        PolyML.DebuggerInterface.debugState_toList(stack, mut vm)
+    } else {
+        let t2 = tup3(static, dynamic, locationInfo, mut vm)
+        let sf = enter2(stack, t2, mut vm)
+        let t3 = PolyML.DebuggerInterface.debugState_toList(stack, mut vm)
+        leave(cons(t2, t3, mut vm), sf, mut vm)
+    }
+}
+
+/// (environEntry * 'a -> 'b option) -> environEntry list * 'a list -> 'b option
+pub fn PolyML.DebuggerInterface.searchEnvs(match_: V, x2: V, dlist: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    let dlist = dlist
+    loop {
+        if x2.ptr() && dlist.ptr() {
+            let staticEntry = x2.a(0, vm)
+            let statics = x2.a(1, vm)
+            let dynamicEntry = dlist.a(0, vm)
+            let dynamics = dlist.a(1, vm)
+            let sf = enter6(dlist, dynamicEntry, dynamics, match_, staticEntry, statics, mut vm)
+            let t = ap_2(match_, staticEntry, dynamicEntry, mut vm)?
+            if t.ptr() {
+                let result = t.a(0, vm)
+                return leave(some(result, mut vm), sf, mut vm)
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvTypeid, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvVConstr, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvValue, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvException, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvStructure, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvStartFunction, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvEndFunction, vm) {
+                x2 = statics
+                dlist = dynamics
+                vm.sp = sf
+                continue
+            } else if (t == NONE) && staticEntry.is(PolyML.EnvTConstr, vm) {
+                x2 = statics
+                vm.sp = sf
+                continue
+            } else {
+                fail match_failure(L_FinalPolyML_sml_1296, mut vm)
+            }
+        } else {
+            return NONE
+        }
+    }
+}
+
+// EnvTConstr doesn't have an entry in the dynamic list
+// N.B.  It is possible to have ([EnvTConstr ...], []) in the arguments so we can't assume
+// that if either the static or dynamic list is nil and the other non-nil it's an error.
+// Function argument.  This should always be present but if
+// it isn't just return unit.  That's probably better than
+// an exception here.
+pub const PolyML.DebuggerInterface.debugFunctionArg_match__c: u32 = 0x80200444
+pub fn PolyML.DebuggerInterface.debugFunctionArg_match_(state1: V, state2: V, state3: V, x1: V, valu: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.is(PolyML.EnvStartFunction, vm) {
+        let ty = x1.a(2, vm)
+        let t = ap_2(missing(S_PolyML_DebuggerInterface_makeAno, mut vm)?, ty, valu, mut vm)?
+        some(t, mut vm)
+    } else {
+        NONE
+    }
+}
+
+/// environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> value
+pub fn PolyML.DebuggerInterface.debugFunctionArg(state1: V, state2: V, state3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Option.getOpt(
+        PolyML.DebuggerInterface.searchEnvs(
+            closure3(PolyML.DebuggerInterface.debugFunctionArg_match__c, state1, state2, state3, mut vm),
+            state1,
+            state2,
+            mut vm
+        )?,
+        unit,
+        mut vm
+    )
+}
+
+// Function result - only valid in exit function.
+pub const PolyML.DebuggerInterface.debugFunctionResult_match__c: u32 = 0x80200445
+pub fn PolyML.DebuggerInterface.debugFunctionResult_match_(state1: V, state2: V, state3: V, x1: V, valu: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.is(PolyML.EnvEndFunction, vm) {
+        let ty = x1.a(2, vm)
+        let t = ap_2(missing(S_PolyML_DebuggerInterface_makeAno, mut vm)?, ty, valu, mut vm)?
+        some(t, mut vm)
+    } else {
+        NONE
+    }
+}
+
+/// environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> value
+pub fn PolyML.DebuggerInterface.debugFunctionResult(state1: V, state2: V, state3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Option.getOpt(
+        PolyML.DebuggerInterface.searchEnvs(
+            closure3(PolyML.DebuggerInterface.debugFunctionResult_match__c, state1, state2, state3, mut vm),
+            state1,
+            state2,
+            mut vm
+        )?,
+        unit,
+        mut vm
+    )
+}
+
+// debugFunction just looks at the static data.
+// There should always be an EnvStartFunction entry.
+pub const PolyML.DebuggerInterface.debugFunction_fn_c: u32 = 0x801015f6
+pub const PolyML.DebuggerInterface.debugFunction_fn_f: V = V { r: 11476 }
+pub fn PolyML.DebuggerInterface.debugFunction_fn(x1: V, mut vm: VM) -> bool {
+    if x1.is(PolyML.EnvStartFunction, vm) { true } else { false }
+}
+
+/// environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> string
+pub fn PolyML.DebuggerInterface.debugFunction(cList: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = List.find(PolyML.DebuggerInterface.debugFunction_fn_f, cList, mut vm)?
+    if t.ptr() && t.a(0, vm).is(PolyML.EnvStartFunction, vm) {
+        let s = t.a(0, vm).a(0, vm)
+        s
+    } else {
+        S_3F
+    }
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_lookupValues_c1: u32 = 0x801015fa
+pub fn PolyML.DebuggerInterface.nameSpace_lookupValues(state1: V, state2: V, state3: V, localOnly: bool, x1: V, vl: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let vl = vl
+    loop {
+        poll6(state1, state2, state3, x1, vl, s, mut vm)
+        if x1.ptr() && x1.a(0, vm).is(PolyML.EnvValue, vm) && vl.ptr() {
+            // Lookup and "all" functions for the environment.  We can't easily use a general
+            // function for the lookup because we have dynamic entries for values and structures
+            // but not for type constructors.
+            let name = x1.a(0, vm).a(0, vm)
+            let ty = x1.a(0, vm).a(1, vm)
+            let location = x1.a(0, vm).a(2, vm)
+            let ntl = x1.a(1, vm)
+            let valu = vl.a(0, vm)
+            let vl2 = vl.a(1, vm)
+            if str_eq(name, s, vm) {
+                let t = ap_4(missing(S_PolyML_DebuggerInterface_makeVal, mut vm)?, name, ty, location, valu, mut vm)?
+                return some(t, mut vm)
+            } else {
+                x1 = ntl
+                vl = vl2
+                continue
+            }
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvException, vm) && vl.ptr() {
+            let name2 = x1.a(0, vm).a(0, vm)
+            let ty2 = x1.a(0, vm).a(1, vm)
+            let location2 = x1.a(0, vm).a(2, vm)
+            let ntl2 = x1.a(1, vm)
+            let valu2 = vl.a(0, vm)
+            let vl3 = vl.a(1, vm)
+            if str_eq(name2, s, vm) {
+                let t2 = ap_4(
+                    missing(S_PolyML_DebuggerInterface_makeExc, mut vm)?,
+                    name2,
+                    ty2,
+                    location2,
+                    valu2,
+                    mut vm
+                )?
+                return some(t2, mut vm)
+            } else {
+                x1 = ntl2
+                vl = vl3
+                continue
+            }
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvVConstr, vm) && vl.ptr() {
+            let name3 = x1.a(0, vm).a(0, vm)
+            let ty3 = x1.a(0, vm).a(1, vm)
+            let nullary = x1.a(0, vm).a(2, vm)
+            let count = x1.a(0, vm).a(3, vm)
+            let location3 = x1.a(0, vm).a(4, vm)
+            let ntl3 = x1.a(1, vm)
+            let valu3 = vl.a(0, vm)
+            let vl4 = vl.a(1, vm)
+            if str_eq(name3, s, vm) {
+                let t3 = ap_6(
+                    missing(S_PolyML_DebuggerInterface_makeCon, mut vm)?,
+                    name3,
+                    ty3,
+                    nullary,
+                    count,
+                    location3,
+                    valu3,
+                    mut vm
+                )?
+                return some(t3, mut vm)
+            } else {
+                x1 = ntl3
+                vl = vl4
+                continue
+            }
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvTConstr, vm) {
+            let ntl4 = x1.a(1, vm)
+            x1 = ntl4
+            continue
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStartFunction, vm) && vl.ptr() {
+            let ntl5 = x1.a(1, vm)
+            let vl5 = vl.a(1, vm)
+            if localOnly {
+                return NONE
+            } else {
+                x1 = ntl5
+                vl = vl5
+                continue
+            }
+        } else if x1.ptr() && vl.ptr() {
+            let ntl6 = x1.a(1, vm)
+            let vl6 = vl.a(1, vm)
+            x1 = ntl6
+            vl = vl6
+            continue
+        } else {
+            return NONE
+        }
+    }
+}
+
+pub fn PolyML.DebuggerInterface.nameSpace_allValues(state1: V, state2: V, state3: V, localOnly: bool, x1: V, vl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let vl = vl
+    loop {
+        poll5(state1, state2, state3, x1, vl, mut vm)
+        if x1.ptr() && x1.a(0, vm).is(PolyML.EnvValue, vm) && vl.ptr() {
+            // The name we are looking for isn't in
+            // the environment.
+            // The lists should be the same length.
+            let name = x1.a(0, vm).a(0, vm)
+            let ty = x1.a(0, vm).a(1, vm)
+            let location = x1.a(0, vm).a(2, vm)
+            let ntl = x1.a(1, vm)
+            let valu = vl.a(0, vm)
+            let vl2 = vl.a(1, vm)
+            let sf = enter9(location, name, ntl, state1, state2, state3, ty, valu, vl2, mut vm)
+            let t = keep(
+                tup2(
+                    name,
+                    ap_4(missing(S_PolyML_DebuggerInterface_makeVal, mut vm)?, name, ty, location, valu, mut vm)?,
+                    mut vm
+                ),
+                sf + 9,
+                mut vm
+            )
+            let t2 = PolyML.DebuggerInterface.nameSpace_allValues(state1, state2, state3, localOnly, ntl, vl2, mut vm)?
+            return leave(cons(t, t2, mut vm), sf, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvException, vm) && vl.ptr() {
+            let name2 = x1.a(0, vm).a(0, vm)
+            let ty2 = x1.a(0, vm).a(1, vm)
+            let location2 = x1.a(0, vm).a(2, vm)
+            let ntl2 = x1.a(1, vm)
+            let valu2 = vl.a(0, vm)
+            let vl3 = vl.a(1, vm)
+            let sf = enter9(location2, name2, ntl2, state1, state2, state3, ty2, valu2, vl3, mut vm)
+            let t3 = keep(
+                tup2(
+                    name2,
+                    ap_4(missing(S_PolyML_DebuggerInterface_makeExc, mut vm)?, name2, ty2, location2, valu2, mut vm)?,
+                    mut vm
+                ),
+                sf + 9,
+                mut vm
+            )
+            let t4 = PolyML.DebuggerInterface.nameSpace_allValues(state1, state2, state3, localOnly, ntl2, vl3, mut vm)?
+            return leave(cons(t3, t4, mut vm), sf, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvVConstr, vm) && vl.ptr() {
+            let name3 = x1.a(0, vm).a(0, vm)
+            let ty3 = x1.a(0, vm).a(1, vm)
+            let nullary = x1.a(0, vm).a(2, vm)
+            let count = x1.a(0, vm).a(3, vm)
+            let location3 = x1.a(0, vm).a(4, vm)
+            let ntl3 = x1.a(1, vm)
+            let valu3 = vl.a(0, vm)
+            let vl4 = vl.a(1, vm)
+            let sf = enter10(count, location3, name3, ntl3, state1, state2, state3, ty3, valu3, vl4, mut vm)
+            let t5 = keep(
+                tup2(
+                    name3,
+                    ap_6(
+                        missing(S_PolyML_DebuggerInterface_makeCon, mut vm)?,
+                        name3,
+                        ty3,
+                        nullary,
+                        count,
+                        location3,
+                        valu3,
+                        mut vm
+                    )?,
+                    mut vm
+                ),
+                sf + 10,
+                mut vm
+            )
+            let t6 = PolyML.DebuggerInterface.nameSpace_allValues(state1, state2, state3, localOnly, ntl3, vl4, mut vm)?
+            return leave(cons(t5, t6, mut vm), sf, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvTConstr, vm) {
+            let ntl4 = x1.a(1, vm)
+            x1 = ntl4
+            continue
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStartFunction, vm) && vl.ptr() {
+            let ntl5 = x1.a(1, vm)
+            let vl5 = vl.a(1, vm)
+            if localOnly {
+                return nil
+            } else {
+                x1 = ntl5
+                vl = vl5
+                continue
+            }
+        } else if x1.ptr() && vl.ptr() {
+            let ntl6 = x1.a(1, vm)
+            let vl6 = vl.a(1, vm)
+            x1 = ntl6
+            vl = vl6
+            continue
+        } else {
+            return nil
+        }
+    }
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_lookupTypes_c1: u32 = 0x801015f9
+pub fn PolyML.DebuggerInterface.nameSpace_lookupTypes(state1: V, state2: V, state3: V, localOnly: bool, x1: V, vl: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let vl = vl
+    loop {
+        poll6(state1, state2, state3, x1, vl, s, mut vm)
+        if x1.ptr() && x1.a(0, vm).is(PolyML.EnvTConstr, vm) {
+            let name = x1.a(0, vm).a(0, vm)
+            let tCons = x1.a(0, vm).a(1, vm)
+            let ntl = x1.a(1, vm)
+            if str_eq(name, s, vm) {
+                let t = ap_1(missing(S_PolyML_DebuggerInterface_makeTyp, mut vm)?, tCons, mut vm)?
+                return some(t, mut vm)
+            } else {
+                x1 = ntl
+                continue
+            }
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStartFunction, vm) && vl.ptr() {
+            let ntl2 = x1.a(1, vm)
+            let vl2 = vl.a(1, vm)
+            if localOnly {
+                return NONE
+            } else {
+                x1 = ntl2
+                vl = vl2
+                continue
+            }
+        } else if x1.ptr() && vl.ptr() {
+            let ntl3 = x1.a(1, vm)
+            let vl3 = vl.a(1, vm)
+            x1 = ntl3
+            vl = vl3
+            continue
+        } else {
+            return NONE
+        }
+    }
+}
+
+pub fn PolyML.DebuggerInterface.nameSpace_allTypes(state1: V, state2: V, state3: V, localOnly: bool, x1: V, vl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let vl = vl
+    loop {
+        poll5(state1, state2, state3, x1, vl, mut vm)
+        if x1.ptr() && x1.a(0, vm).is(PolyML.EnvTConstr, vm) {
+            let name = x1.a(0, vm).a(0, vm)
+            let tCons = x1.a(0, vm).a(1, vm)
+            let ntl = x1.a(1, vm)
+            let sf = enter7(name, ntl, state1, state2, state3, tCons, vl, mut vm)
+            let t = keep(
+                tup2(name, ap_1(missing(S_PolyML_DebuggerInterface_makeTyp, mut vm)?, tCons, mut vm)?, mut vm),
+                sf + 7,
+                mut vm
+            )
+            let t2 = PolyML.DebuggerInterface.nameSpace_allTypes(state1, state2, state3, localOnly, ntl, vl, mut vm)?
+            return leave(cons(t, t2, mut vm), sf, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStartFunction, vm) && vl.ptr() {
+            let ntl2 = x1.a(1, vm)
+            let vl2 = vl.a(1, vm)
+            if localOnly {
+                return nil
+            } else {
+                x1 = ntl2
+                vl = vl2
+                continue
+            }
+        } else if x1.ptr() && vl.ptr() {
+            let ntl3 = x1.a(1, vm)
+            let vl3 = vl.a(1, vm)
+            x1 = ntl3
+            vl = vl3
+            continue
+        } else {
+            return nil
+        }
+    }
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_lookupStructs_c1: u32 = 0x801015f8
+pub fn PolyML.DebuggerInterface.nameSpace_lookupStructs(state1: V, state2: V, state3: V, localOnly: bool, x1: V, vl: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let vl = vl
+    loop {
+        poll6(state1, state2, state3, x1, vl, s, mut vm)
+        if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStructure, vm) && vl.ptr() {
+            let name = x1.a(0, vm).a(0, vm)
+            let rSig = x1.a(0, vm).a(1, vm)
+            let locations = x1.a(0, vm).a(2, vm)
+            let ntl = x1.a(1, vm)
+            let valu = vl.a(0, vm)
+            let vl2 = vl.a(1, vm)
+            if str_eq(name, s, vm) {
+                let t = ap_4(missing(S_PolyML_DebuggerInterface_makeStr, mut vm)?, name, rSig, locations, valu, mut vm)?
+                return some(t, mut vm)
+            } else {
+                x1 = ntl
+                vl = vl2
+                continue
+            }
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvTConstr, vm) {
+            let ntl2 = x1.a(1, vm)
+            x1 = ntl2
+            continue
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStartFunction, vm) && vl.ptr() {
+            let ntl3 = x1.a(1, vm)
+            let vl3 = vl.a(1, vm)
+            if localOnly {
+                return NONE
+            } else {
+                x1 = ntl3
+                vl = vl3
+                continue
+            }
+        } else if x1.ptr() && vl.ptr() {
+            let ntl4 = x1.a(1, vm)
+            let vl4 = vl.a(1, vm)
+            x1 = ntl4
+            vl = vl4
+            continue
+        } else {
+            return NONE
+        }
+    }
+}
+
+pub fn PolyML.DebuggerInterface.nameSpace_allStructs(state1: V, state2: V, state3: V, localOnly: bool, x1: V, vl: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let vl = vl
+    loop {
+        poll5(state1, state2, state3, x1, vl, mut vm)
+        if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStructure, vm) && vl.ptr() {
+            let name = x1.a(0, vm).a(0, vm)
+            let rSig = x1.a(0, vm).a(1, vm)
+            let locations = x1.a(0, vm).a(2, vm)
+            let ntl = x1.a(1, vm)
+            let valu = vl.a(0, vm)
+            let vl2 = vl.a(1, vm)
+            let sf = enter9(locations, name, ntl, rSig, state1, state2, state3, valu, vl2, mut vm)
+            let t = keep(
+                tup2(
+                    name,
+                    ap_4(missing(S_PolyML_DebuggerInterface_makeStr, mut vm)?, name, rSig, locations, valu, mut vm)?,
+                    mut vm
+                ),
+                sf + 9,
+                mut vm
+            )
+            let t2 = PolyML.DebuggerInterface.nameSpace_allStructs(state1, state2, state3, localOnly, ntl, vl2, mut vm)?
+            return leave(cons(t, t2, mut vm), sf, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvTypeid, vm) && vl.ptr() {
+            let ntl2 = x1.a(1, vm)
+            let vl3 = vl.a(1, vm)
+            x1 = ntl2
+            vl = vl3
+            continue
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.EnvStartFunction, vm) && vl.ptr() {
+            let ntl3 = x1.a(1, vm)
+            let vl4 = vl.a(1, vm)
+            if localOnly {
+                return nil
+            } else {
+                x1 = ntl3
+                vl = vl4
+                continue
+            }
+        } else if x1.ptr() {
+            let ntl4 = x1.a(1, vm)
+            x1 = ntl4
+            continue
+        } else {
+            return nil
+        }
+    }
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_noLook_c: u32 = 0x801015fc
+pub const PolyML.DebuggerInterface.nameSpace_noLook_f: V = V { r: 11482 }
+pub fn PolyML.DebuggerInterface.nameSpace_noLook(x1: V, mut vm: VM) -> V {
+    NONE
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_noEnter_c: u32 = 0x801015fb
+pub const PolyML.DebuggerInterface.nameSpace_noEnter_f: V = V { r: 11480 }
+pub fn PolyML.DebuggerInterface.nameSpace_noEnter(x1: V, mut vm: VM) -> V fails { Ex } {
+    fail exn(num(2), S_Fail, S_Cannot_update_this_name_space, L_FinalPolyML_sml_1443, mut vm)
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_allEmpty_c: u32 = 0x801015f7
+pub const PolyML.DebuggerInterface.nameSpace_allEmpty_f: V = V { r: 11478 }
+pub fn PolyML.DebuggerInterface.nameSpace_allEmpty(x1: V, mut vm: VM) -> V {
+    nil
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_allVal_c: u32 = 0x80000119
+pub fn PolyML.DebuggerInterface.nameSpace_allVal(state1: V, state2: V, state3: V, localOnly: bool, debugEnviron: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    PolyML.DebuggerInterface.nameSpace_allValues(
+        state1,
+        state2,
+        state3,
+        localOnly,
+        debugEnviron.a(0, vm),
+        debugEnviron.a(1, vm),
+        mut vm
+    )?
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_allType_c: u32 = 0x80000118
+pub fn PolyML.DebuggerInterface.nameSpace_allType(state1: V, state2: V, state3: V, localOnly: bool, debugEnviron: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    PolyML.DebuggerInterface.nameSpace_allTypes(
+        state1,
+        state2,
+        state3,
+        localOnly,
+        debugEnviron.a(0, vm),
+        debugEnviron.a(1, vm),
+        mut vm
+    )?
+}
+
+pub const PolyML.DebuggerInterface.nameSpace_allStruct_c: u32 = 0x80000117
+pub fn PolyML.DebuggerInterface.nameSpace_allStruct(state1: V, state2: V, state3: V, localOnly: bool, debugEnviron: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    PolyML.DebuggerInterface.nameSpace_allStructs(
+        state1,
+        state2,
+        state3,
+        localOnly,
+        debugEnviron.a(0, vm),
+        debugEnviron.a(1, vm),
+        mut vm
+    )?
+}
+
+/// bool -> environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> {allFix: unit -> (string * fixity) list, allSig: unit -> (string * signatureVal) list, allVal: unit -> (string * value) list, allType: unit -> (string * typeConstr) list, allFunct: unit -> (string * functorVal) list, enterFix: string * fixity -> unit, enterSig: string * signatureVal -> unit, enterVal: string * value -> unit, allStruct: unit -> (string * structureVal) list, enterType: string * typeConstr -> unit, lookupFix: string -> fixity option, lookupSig: string -> signatureVal option, lookupVal: string -> value option, enterFunct: string * functorVal -> unit, lookupType: string -> typeConstr option, enterStruct: string * structureVal -> unit, lookupFunct: string -> functorVal option, lookupStruct: string -> structureVal option}
+pub fn PolyML.DebuggerInterface.nameSpace(localOnly: bool, state1: V, state2: V, state3: V, mut vm: VM) -> V {
+    let debugEnviron = tup2(state1, state2, mut vm)
+    let lookupVal = closure6(
+        PolyML.DebuggerInterface.nameSpace_lookupValues_c1,
+        state1,
+        state2,
+        state3,
+        vbool(localOnly),
+        debugEnviron.a(0, vm),
+        debugEnviron.a(1, vm),
+        mut vm
+    )
+    let lookupType = closure6(
+        PolyML.DebuggerInterface.nameSpace_lookupTypes_c1,
+        state1,
+        state2,
+        state3,
+        vbool(localOnly),
+        debugEnviron.a(0, vm),
+        debugEnviron.a(1, vm),
+        mut vm
+    )
+    let lookupStruct = closure6(
+        PolyML.DebuggerInterface.nameSpace_lookupStructs_c1,
+        state1,
+        state2,
+        state3,
+        vbool(localOnly),
+        debugEnviron.a(0, vm),
+        debugEnviron.a(1, vm),
+        mut vm
+    )
+    tup18(
+        PolyML.DebuggerInterface.nameSpace_allEmpty_f,
+        PolyML.DebuggerInterface.nameSpace_allEmpty_f,
+        closure5(
+            PolyML.DebuggerInterface.nameSpace_allVal_c,
+            state1,
+            state2,
+            state3,
+            vbool(localOnly),
+            debugEnviron,
+            mut vm
+        ),
+        closure5(
+            PolyML.DebuggerInterface.nameSpace_allType_c,
+            state1,
+            state2,
+            state3,
+            vbool(localOnly),
+            debugEnviron,
+            mut vm
+        ),
+        PolyML.DebuggerInterface.nameSpace_allEmpty_f,
+        PolyML.DebuggerInterface.nameSpace_noEnter_f,
+        PolyML.DebuggerInterface.nameSpace_noEnter_f,
+        PolyML.DebuggerInterface.nameSpace_noEnter_f,
+        closure5(
+            PolyML.DebuggerInterface.nameSpace_allStruct_c,
+            state1,
+            state2,
+            state3,
+            vbool(localOnly),
+            debugEnviron,
+            mut vm
+        ),
+        PolyML.DebuggerInterface.nameSpace_noEnter_f,
+        PolyML.DebuggerInterface.nameSpace_noLook_f,
+        PolyML.DebuggerInterface.nameSpace_noLook_f,
+        lookupVal,
+        PolyML.DebuggerInterface.nameSpace_noEnter_f,
+        lookupType,
+        PolyML.DebuggerInterface.nameSpace_noEnter_f,
+        PolyML.DebuggerInterface.nameSpace_noLook_f,
+        lookupStruct,
+        mut vm
+    )
+}
+
+// We have a full environment here for future expansion but at
+// the moment only some of the entries are used.
+/// environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> {allFix: unit -> (string * fixity) list, allSig: unit -> (string * signatureVal) list, allVal: unit -> (string * value) list, allType: unit -> (string * typeConstr) list, allFunct: unit -> (string * functorVal) list, enterFix: string * fixity -> unit, enterSig: string * signatureVal -> unit, enterVal: string * value -> unit, allStruct: unit -> (string * structureVal) list, enterType: string * typeConstr -> unit, lookupFix: string -> fixity option, lookupSig: string -> signatureVal option, lookupVal: string -> value option, enterFunct: string * functorVal -> unit, lookupType: string -> typeConstr option, enterStruct: string * structureVal -> unit, lookupFunct: string -> functorVal option, lookupStruct: string -> structureVal option}
+pub fn PolyML.DebuggerInterface.debugNameSpace(state1: V, state2: V, state3: V, mut vm: VM) -> V {
+    PolyML.DebuggerInterface.nameSpace(false, state1, state2, state3, mut vm)
+}
+
+/// environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> {allFix: unit -> (string * fixity) list, allSig: unit -> (string * signatureVal) list, allVal: unit -> (string * value) list, allType: unit -> (string * typeConstr) list, allFunct: unit -> (string * functorVal) list, enterFix: string * fixity -> unit, enterSig: string * signatureVal -> unit, enterVal: string * value -> unit, allStruct: unit -> (string * structureVal) list, enterType: string * typeConstr -> unit, lookupFix: string -> fixity option, lookupSig: string -> signatureVal option, lookupVal: string -> value option, enterFunct: string * functorVal -> unit, lookupType: string -> typeConstr option, enterStruct: string * structureVal -> unit, lookupFunct: string -> functorVal option, lookupStruct: string -> structureVal option}
+pub fn PolyML.DebuggerInterface.debugLocalNameSpace(state1: V, state2: V, state3: V, mut vm: VM) -> V {
+    PolyML.DebuggerInterface.nameSpace(true, state1, state2, state3, mut vm)
+}
+
+/// environEntry list * machineWord list * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int}
+pub fn PolyML.debugLocation(d1: V, d2: V, d3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(d1, d2, d3, mut vm)
+    leave(tup2(PolyML.DebuggerInterface.debugFunction(d1, d2, d3, mut vm)?, d3, mut vm), sf, mut vm)
+}
+
+pub const PolyML.inDebugger: u32 = 668
+
+pub const PolyML.currentStack: u32 = 669
+
+pub const PolyML.debugLevel: u32 = 670
+
+pub const PolyML.exitLoop: u32 = 671
+
+pub const PolyML.debugExPacket: u32 = 672
+
+pub const PolyML.tracing: u32 = 673
+
+pub const PolyML.breakNext: u32 = 674
+
+pub const PolyML.stepDebug: u32 = 675
+
+pub const PolyML.stepDepth: u32 = 676
+
+pub const PolyML.lineBreakPoints: u32 = 677
+
+pub const PolyML.fnBreakPoints: u32 = 678
+
+pub const PolyML.exBreakPoints: u32 = 679
+
+// These are only relevant when we are stopped at the debugger but
+// we need to use globals here so that the debug functions such
+// as "variables" and "continue" will work.
+// Current stack and debug level.
+// Set to true to exit the debug loop.  Set by commands such as "continue".
+// Exception packet sent if this was continueWithEx.
+// Call tracing.
+// Single stepping.
+// Only break at a stack size less than this.
+// Break points.  We have three breakpoint lists: a list of file-line
+// pairs, a list of function names and a list of exceptions.
+pub fn PolyML.checkLineBreak_findBreak(line: V, file: V, x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return false
+        } else {
+            let f = x1.a(0, vm).a(0, vm)
+            let l = x1.a(0, vm).a(1, vm)
+            let rest = x1.a(1, vm)
+            if (l == line) && str_eq(f, file, vm) {
+                return true
+            } else {
+                x1 = rest
+                continue
+            }
+        }
+    }
+}
+
+/// string * int -> bool
+pub fn PolyML.checkLineBreak(file: V, line: V, mut vm: VM) -> bool {
+    let t = get(vm.g(PolyML.lineBreakPoints), vm)
+    PolyML.checkLineBreak_findBreak(line, file, t, mut vm)
+}
+
+pub const PolyML.checkFnBreak_matchName_c: u32 = 0x801015fe
+pub fn PolyML.checkFnBreak_matchName(name: V, exact: bool, n: V, mut vm: VM) -> bool fails { Ex } {
+    if str_eq(name, n, vm) {
+        true
+    } else if exact {
+        false
+    } else {
+        // When matching a function name we allow match if the name
+        // we're looking for matches the last component of the name
+        // we have.  e.g. if we set a break for "f" we match F().S.f .
+        let nameLen = load_untagged(name, word(0), vm)
+        let nLen = load_untagged(n, word(0), vm)
+        if Int.gt(nameLen, nLen, vm) {
+            if str_eq(String_.substring(name, Int.sub(nameLen, nLen, mut vm), nLen, mut vm)?, n, vm) {
+                let t = Int.sub(nameLen, nLen, mut vm)
+                PolyML.checkFnBreak_isSeparator(String_.sub(name, Int.sub(t, num(1), mut vm), mut vm)?, mut vm)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+}
+
+pub fn PolyML.checkFnBreak_isSeparator(x1: V, mut vm: VM) -> bool {
+    if x1 == chr('-') {
+        true
+    } else if x1 == chr(')') {
+        true
+    } else if x1 == chr('.') {
+        true
+    } else {
+        false
+    }
+}
+
+/// bool -> string -> bool
+pub fn PolyML.checkFnBreak(exact: bool, name: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let t2 = closure2(PolyML.checkFnBreak_matchName_c, name, vbool(exact), mut vm)
+    let t = get(vm.g(PolyML.fnBreakPoints), vm)
+    List.exists(t2, t, mut vm)?
+}
+
+// Get the exception id from an exception packet.  The id is
+// the first word in the packet.  It's a mutable so treat it
+// as an int ref here.  The packet, though, is immutable.
+pub const PolyML.checkExnBreak_fn_c: u32 = 0x801015fd
+pub fn PolyML.checkExnBreak_fn(exnId: V, n: V, mut vm: VM) -> bool {
+    n == exnId
+}
+
+/// exn -> bool
+pub fn PolyML.checkExnBreak(ex: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let exnId = load_word(ex, word(0), vm)
+    let t2 = closure1(PolyML.checkExnBreak_fn_c, exnId, mut vm)
+    let t = get(vm.g(PolyML.exBreakPoints), vm)
+    List.exists(t2, t, mut vm)?
+}
+
+/// string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} * 'a list * pretty list -> unit
+pub fn PolyML.printTrace(funName: V, location: V, stack: V, argsAndResult: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter4(argsAndResult, funName, location, stack, mut vm)
+    let t = FixedInt.fromInt(length(stack, mut vm), mut vm)?
+    let t5 = keep(con2(PolyML.PrettyBreak, t, num(0), mut vm), sf + 4, mut vm)
+    let t2 = cons(con1(PolyML.ContextLocation, location, mut vm), nil, mut vm)
+    let t3 = cons(con1(PolyML.PrettyString, funName, mut vm), nil, mut vm)
+    let t4 = List.at(
+        list(
+            [
+                con4(PolyML.PrettyBlock, num(0), vfalse, t2, t3, mut vm),
+                con2(PolyML.PrettyBreak, num(1), num(3), mut vm)
+            ],
+            mut vm
+        ),
+        argsAndResult,
+        mut vm
+    )
+    let t6 = list([t5, con4(PolyML.PrettyBlock, num(0), vfalse, nil, t4, mut vm)], mut vm)
+    // This prints a block with the argument and, if we're exiting the result.
+    // The function name is decorated with the location.
+    // TODO: This works fine so long as the recursion depth is not too deep
+    // but once it gets too wide the pretty-printer starts breaking the lines.
+    let block = con4(PolyML.PrettyBlock, num(0), vfalse, nil, t6, mut vm)
+    let t7 = get(vm.g(lineLength), vm)
+    let _ = ap_1(prettyPrintWithOptionalMarkup(TextIO.print_f, t7, mut vm), block, mut vm)?
+    vm.sp = sf
+}
+
+// Try to print the appropriate line from the file.
+pub fn PolyML.printSourceLine_pLine(fd: V, n: V, mut vm: VM) needs { Os } fails { Ex } {
+    let n = n
+    loop {
+        let sf = enter1(fd, mut vm)
+        let t = BasicImperativeIO.protect<TextIO.ImpIO>(fd, TextIO.inputLine__f, mut vm)?
+        if t == NONE {
+            vm.sp = sf
+            return ()
+        } else {
+            // Use the pretty printer here because that allows us to provide a link to the
+            // function in the markup so the IDE can go straight to it.
+            // First just print where we are.
+            // Try to print it.  This may fail if the file name was not a full path
+            // name and we're not in the correct directory.
+            let s = t.a(0, vm)
+            if n == num(1) {
+                vm.sp = sf
+                return printOut(s, mut vm)?
+            } else {
+                n = Fixed.sub(n, num(1), mut vm)?
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+/// string * string * FixedInt.int * string * bool -> unit
+pub fn PolyML.printSourceLine(prefix: V, fileName2: V, line: V, funName: V, justLocation: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(vm.g(lineLength), vm)
+    let prettyOut = prettyPrintWithOptionalMarkup(printOut_f, t, mut vm)
+    let sf = enter4(fileName2, funName, prefix, prettyOut, mut vm)
+    let t4 = keep(cons(prefix, nil, mut vm), sf + 4, mut vm)
+    let t2 = keep(if str_eq(fileName2, S_empty, vm) { nil } else { list([fileName2, S_20], mut vm) }, sf + 5, mut vm)
+    let t3 = if line == num(0) { nil } else { list([S_line, FixedInt.toString(line, mut vm)?, S_20], mut vm) }
+    let lineInfo = String_.concat(
+        List.at(t4, List.at(t2, List.at(t3, list([S_function, funName], mut vm), mut vm), mut vm), mut vm),
+        mut vm
+    )?
+    let t5 = tup5(fileName2, line, line, num(0), num(0), mut vm)
+    let t6 = cons(con1(PolyML.ContextLocation, t5, mut vm), nil, mut vm)
+    let t7 = cons(con1(PolyML.PrettyString, lineInfo, mut vm), nil, mut vm)
+    let _ = ap_1(prettyOut, con4(PolyML.PrettyBlock, num(0), vtrue, t6, t7, mut vm), mut vm)?
+    if justLocation.b() || str_eq(fileName2, S_empty, vm) {
+        vm.sp = sf
+    } else {
+        let h1 = vm.sp
+        try {
+            let fd = keep(TextIO.openIn(fileName2, mut vm)?, sf + 4, mut vm)
+            PolyML.printSourceLine_pLine(fd, line, mut vm)?
+            BasicImperativeIO.closeIn<TextIO.ImpIO>(fd, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(IO.Io) { () } else { fail reraise(exn2) }
+        } }
+        vm.sp = sf
+    }
+}
+
+// If it failed simply ignore the error.
+// These functions are installed as global callbacks if necessary.
+pub const PolyML.onEntry_2_c: u32 = 0x80200447
+pub const PolyML.onEntry_2_f: V = V { r: 11518 }
+/// string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> unit
+pub fn PolyML.onEntry_2(funName: V, location: V, mut vm: VM) needs { Os } fails { Ex } {
+    let file = location.a(0, vm)
+    let startLine = location.a(2, vm)
+    let t = get(vm.g(PolyML.tracing), vm)
+    // We don't actually break here because at this stage we don't
+    // have any variables declared.
+    // TODO: If for whatever reason we fail to find the breakpoint we need to cancel
+    // the pending break in the exit code.  Otherwise we could try and break
+    // in some other code.
+    if t.b() {
+        let sf = enter3(file, funName, location, mut vm)
+        let stack = keep(PolyML.DebuggerInterface.debugState(vm.thread(), mut vm), sf + 3, mut vm)
+        let arg = if stack.ptr() {
+            let t2 = stack.a(0, vm)
+            let t4 = PolyML.DebuggerInterface.debugFunctionArg(t2.a(0, vm), t2.a(1, vm), t2.a(2, vm), mut vm)?
+            let t3 = get(vm.g(printDepth), vm)
+            missing(S_PolyML_NameSpace_Values_print, mut vm)?
+        } else {
+            con1(PolyML.PrettyString, S_3F, mut vm)
+        }
+        PolyML.printTrace(funName, location, stack, cons(arg, nil, mut vm), mut vm)?
+        vm.sp = sf
+    } else {
+        ()
+    }
+    if PolyML.checkLineBreak(file, startLine, mut vm) || PolyML.checkFnBreak(false, funName, mut vm)? {
+        set(vm.g(PolyML.breakNext), vtrue, mut vm)
+    }
+}
+
+pub const PolyML.onExit_c: u32 = 0x80200448
+pub const PolyML.onExit_f: V = V { r: 11520 }
+/// string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> unit
+pub fn PolyML.onExit(funName: V, location: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(vm.g(PolyML.tracing), vm)
+    if t.b() {
+        let sf = enter2(funName, location, mut vm)
+        let stack = keep(PolyML.DebuggerInterface.debugState(vm.thread(), mut vm), sf + 2, mut vm)
+        let arg = keep(
+            if stack.ptr() {
+                let t2 = stack.a(0, vm)
+                let t4 = PolyML.DebuggerInterface.debugFunctionArg(t2.a(0, vm), t2.a(1, vm), t2.a(2, vm), mut vm)?
+                let t3 = get(vm.g(printDepth), vm)
+                missing(S_PolyML_NameSpace_Values_print, mut vm)?
+            } else {
+                con1(PolyML.PrettyString, S_3F, mut vm)
+            },
+            sf + 3,
+            mut vm
+        )
+        let res = if stack.ptr() {
+            let t5 = stack.a(0, vm)
+            let t7 = PolyML.DebuggerInterface.debugFunctionResult(t5.a(0, vm), t5.a(1, vm), t5.a(2, vm), mut vm)?
+            let t6 = get(vm.g(printDepth), vm)
+            missing(S_PolyML_NameSpace_Values_print, mut vm)?
+        } else {
+            con1(PolyML.PrettyString, S_3F, mut vm)
+        }
+        let t8 = list(
+            [
+                arg,
+                con2(PolyML.PrettyBreak, num(1), num(3), mut vm),
+                con1(PolyML.PrettyString, S_3D, mut vm),
+                con2(PolyML.PrettyBreak, num(1), num(3), mut vm),
+                res
+            ],
+            mut vm
+        )
+        vm.sp = sf
+        PolyML.printTrace(funName, location, stack, t8, mut vm)?
+    }
+}
+
+pub const PolyML.onExitException_c: u32 = 0x8100004d
+pub const PolyML.onExitException_f: V = V { r: 11522 }
+pub const PolyML.onExitException_c1: u32 = 0x8010160c
+/// string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> exn -> unit
+pub fn PolyML.onExitException(funName: V, location: V, exn_: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(vm.g(PolyML.tracing), vm)
+    if t.b() {
+        let sf = enter3(exn_, funName, location, mut vm)
+        let stack = keep(PolyML.DebuggerInterface.debugState(vm.thread(), mut vm), sf + 3, mut vm)
+        let arg = if stack.ptr() {
+            let t2 = stack.a(0, vm)
+            let t4 = PolyML.DebuggerInterface.debugFunctionArg(t2.a(0, vm), t2.a(1, vm), t2.a(2, vm), mut vm)?
+            let t3 = get(vm.g(printDepth), vm)
+            missing(S_PolyML_NameSpace_Values_print, mut vm)?
+        } else {
+            con1(PolyML.PrettyString, S_3F, mut vm)
+        }
+        let t6 = con2(PolyML.PrettyBreak, num(1), num(3), mut vm)
+        let t7 = con1(PolyML.PrettyString, S_3D, mut vm)
+        let t8 = con2(PolyML.PrettyBreak, num(1), num(3), mut vm)
+        let t9 = con1(PolyML.PrettyString, S_raised, mut vm)
+        let t10 = con2(PolyML.PrettyBreak, num(1), num(3), mut vm)
+        let t5 = load_word(exn_, word(1), vm)
+        PolyML.printTrace(
+            funName,
+            location,
+            stack,
+            list([arg, t6, t7, t8, t9, t10, con1(PolyML.PrettyString, t5, mut vm)], mut vm),
+            mut vm
+        )?
+        vm.sp = sf
+    } else {
+        ()
+    }
+    if PolyML.checkExnBreak(exn_, mut vm)? {
+        PolyML.enterDebugger(mut vm)?
+    }
+}
+
+pub const PolyML.onBreakPoint_c: u32 = 0x80200446
+pub const PolyML.onBreakPoint_f: V = V { r: 11516 }
+/// {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} * bool ref -> unit
+pub fn PolyML.onBreakPoint(x1: V, x2: V, mut vm: VM) needs { Os } fails { Ex } {
+    let file = x1.a(0, vm)
+    let startLine = x1.a(2, vm)
+    let t = get(vm.g(PolyML.stepDebug), vm)
+    if if if t.b() {
+        let t2 = get(vm.g(PolyML.stepDepth), vm)
+        if Int.lt(t2, num(0), vm) {
+            true
+        } else {
+            let sf = enter1(file, mut vm)
+            let t3 = length(PolyML.DebuggerInterface.debugState(vm.thread(), mut vm), mut vm)
+            let t4 = get(vm.g(PolyML.stepDepth), vm)
+            leave(Int.le(t3, t4, vm), sf, mut vm)
+        }
+    } else {
+        false
+    } {
+        true
+    } else if PolyML.checkLineBreak(file, startLine, mut vm) {
+        true
+    } else {
+        let t5 = get(vm.g(PolyML.breakNext), vm)
+        t5.b()
+    } {
+        PolyML.enterDebugger(mut vm)?
+    }
+}
+
+// Set the callbacks when beginning to run some code.
+pub const PolyML.setCallBacks_c: u32 = 0x80000123
+pub const PolyML.setCallBacks_f: V = V { r: 11534 }
+/// unit -> unit
+pub fn PolyML.setCallBacks(mut vm: VM) {
+    let t = get(vm.g(PolyML.tracing), vm)
+    let t3 = if if t.b() {
+        true
+    } else {
+        let t2 = get(vm.g(PolyML.fnBreakPoints), vm)
+        !List.null(t2, mut vm)
+    } {
+        some(PolyML.onEntry_2_f, mut vm)
+    } else {
+        NONE
+    }
+    let t4 = get(vm.g(PolyML.tracing), vm)
+    let t5 = if t4.b() { some(PolyML.onExit_f, mut vm) } else { NONE }
+    let t6 = get(vm.g(PolyML.tracing), vm)
+    let t8 = if if t6.b() {
+        true
+    } else {
+        let t7 = get(vm.g(PolyML.exBreakPoints), vm)
+        !List.null(t7, mut vm)
+    } {
+        some(PolyML.onExitException_f, mut vm)
+    } else {
+        NONE
+    }
+    let t9 = get(vm.g(PolyML.tracing), vm)
+    let t12 = if if t9.b() {
+        true
+    } else {
+        let t10 = get(vm.g(PolyML.stepDebug), vm)
+        if t10.b() {
+            true
+        } else {
+            let t11 = get(vm.g(PolyML.lineBreakPoints), vm)
+            !List.null(t11, mut vm)
+        }
+    } {
+        some(PolyML.onBreakPoint_f, mut vm)
+    } else {
+        NONE
+    }
+}
+
+// Clear all callbacks when exiting debuggable code.
+pub const PolyML.clearCallBacks_c: u32 = 0x8000011a
+pub const PolyML.clearCallBacks_f: V = V { r: 11484 }
+/// unit -> unit
+pub fn PolyML.clearCallBacks(mut vm: VM) {
+    // Clear all stepping.
+    set(vm.g(PolyML.breakNext), vfalse, mut vm)
+    set(vm.g(PolyML.stepDebug), vfalse, mut vm)
+    // Clear the debugger state
+    set(vm.g(PolyML.stepDepth), num(-1), mut vm)
+    set(vm.g(PolyML.debugLevel), num(0), mut vm)
+    set(vm.g(PolyML.currentStack), nil, mut vm)
+}
+
+pub fn PolyML.enterDebugger_flushInput(mut vm: VM) needs { Os } fails { Ex } {
+    loop {
+        poll0(mut vm)
+        let t = BasicImperativeIO.canInput<TextIO.ImpIO>(vm.g(TextIO.stdIn), num(1), mut vm)?
+        if t.ptr() && (t.a(0, vm) == num(1)) {
+            // Clear the onXXX functions to prevent any recursion.
+            // Remove any type-ahead.
+            let _ = BasicImperativeIO.inputN<TextIO.ImpIO>(vm.g(TextIO.stdIn), num(1), mut vm)?
+            continue
+        } else {
+            return ()
+        }
+    }
+}
+
+pub fn PolyML.enterDebugger_debugEnv(mut vm: VM) -> V fails { Ex } {
+    let t = get(vm.g(PolyML.currentStack), vm)
+    let t2 = get(vm.g(PolyML.debugLevel), vm)
+    let t3 = List.nth(t, t2, mut vm)?
+    PolyML.DebuggerInterface.debugNameSpace(t3.a(0, vm), t3.a(1, vm), t3.a(2, vm), mut vm)
+}
+
+pub const PolyML.enterDebugger_dolookup_c2: u32 = 0x801015ff
+pub fn PolyML.enterDebugger_dolookup(f: V, t: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, s, t, mut vm)
+    let t2 = ProtectedTable.lookup(t.a(0, vm), t.a(1, vm), s, mut vm)?
+    if t2 == NONE {
+        let t3 = ap_1_1(f, PolyML.enterDebugger_debugEnv(mut vm)?, s, mut vm)?
+        if t3 == NONE {
+            let t4 = vm.g(globalNameSpace)
+            vm.sp = sf
+            ap_1_1(f, t4, s, mut vm)?
+        } else {
+            leave(t3, sf, mut vm)
+        }
+    } else {
+        leave(t2, sf, mut vm)
+    }
+}
+
+pub const PolyML.enterDebugger_getAll_c2: u32 = 0x8000011e
+pub fn PolyML.enterDebugger_getAll(f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(f, t, mut vm)
+    let t2 = keep(ProtectedTable.all_(t.a(0, vm), t.a(1, vm), unit, mut vm)?, sf + 2, mut vm)
+    let t3 = List.at(
+        keep(ap_1_0(f, PolyML.enterDebugger_debugEnv(mut vm)?, mut vm)?, sf + 3, mut vm),
+        ap_1_0(f, vm.g(globalNameSpace), mut vm)?,
+        mut vm
+    )
+    vm.sp = sf
+    List.at(t2, t3, mut vm)
+}
+
+pub const PolyML.enterDebugger_sel_c: u32 = 0x80101600
+pub const PolyML.enterDebugger_sel_f: V = V { r: 11492 }
+pub fn PolyML.enterDebugger_sel(r: V, mut vm: VM) -> V {
+    r.a(10, vm)
+}
+
+pub const PolyML.enterDebugger_sel_2_c: u32 = 0x80101604
+pub const PolyML.enterDebugger_sel_2_f: V = V { r: 11500 }
+pub fn PolyML.enterDebugger_sel_2(r: V, mut vm: VM) -> V {
+    r.a(11, vm)
+}
+
+pub const PolyML.enterDebugger_sel_3_c: u32 = 0x80101605
+pub const PolyML.enterDebugger_sel_3_f: V = V { r: 11502 }
+pub fn PolyML.enterDebugger_sel_3(r: V, mut vm: VM) -> V {
+    r.a(12, vm)
+}
+
+pub const PolyML.enterDebugger_sel_4_c: u32 = 0x80101606
+pub const PolyML.enterDebugger_sel_4_f: V = V { r: 11504 }
+pub fn PolyML.enterDebugger_sel_4(r: V, mut vm: VM) -> V {
+    r.a(14, vm)
+}
+
+pub const PolyML.enterDebugger_sel_5_c: u32 = 0x80101607
+pub const PolyML.enterDebugger_sel_5_f: V = V { r: 11506 }
+pub fn PolyML.enterDebugger_sel_5(r: V, mut vm: VM) -> V {
+    r.a(16, vm)
+}
+
+pub const PolyML.enterDebugger_sel_6_c: u32 = 0x80101608
+pub const PolyML.enterDebugger_sel_6_f: V = V { r: 11508 }
+pub fn PolyML.enterDebugger_sel_6(r: V, mut vm: VM) -> V {
+    r.a(17, vm)
+}
+
+pub const PolyML.enterDebugger_sel_7_c: u32 = 0x80101609
+pub const PolyML.enterDebugger_sel_7_f: V = V { r: 11510 }
+pub fn PolyML.enterDebugger_sel_7(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const PolyML.enterDebugger_sel_8_c: u32 = 0x8010160a
+pub const PolyML.enterDebugger_sel_8_f: V = V { r: 11512 }
+pub fn PolyML.enterDebugger_sel_8(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const PolyML.enterDebugger_sel_9_c: u32 = 0x8010160b
+pub const PolyML.enterDebugger_sel_9_f: V = V { r: 11514 }
+pub fn PolyML.enterDebugger_sel_9(r: V, mut vm: VM) -> V {
+    r.a(2, vm)
+}
+
+pub const PolyML.enterDebugger_sel_10_c: u32 = 0x80101601
+pub const PolyML.enterDebugger_sel_10_f: V = V { r: 11494 }
+pub fn PolyML.enterDebugger_sel_10(r: V, mut vm: VM) -> V {
+    r.a(3, vm)
+}
+
+pub const PolyML.enterDebugger_sel_11_c: u32 = 0x80101602
+pub const PolyML.enterDebugger_sel_11_f: V = V { r: 11496 }
+pub fn PolyML.enterDebugger_sel_11(r: V, mut vm: VM) -> V {
+    r.a(4, vm)
+}
+
+pub const PolyML.enterDebugger_sel_12_c: u32 = 0x80101603
+pub const PolyML.enterDebugger_sel_12_f: V = V { r: 11498 }
+pub fn PolyML.enterDebugger_sel_12(r: V, mut vm: VM) -> V {
+    r.a(8, vm)
+}
+
+pub const PolyML.enterDebugger_fn_c: u32 = 0x8000011b
+pub const PolyML.enterDebugger_fn_f: V = V { r: 11486 }
+pub fn PolyML.enterDebugger_fn(mut vm: VM) {
+}
+
+pub const PolyML.enterDebugger_fn_2_c: u32 = 0x8000011c
+pub const PolyML.enterDebugger_fn_2_f: V = V { r: 11488 }
+pub fn PolyML.enterDebugger_fn_2(mut vm: VM) -> bool {
+    let t = get(vm.g(PolyML.exitLoop), vm)
+    t.b()
+}
+
+pub const PolyML.enterDebugger_fn_3_c: u32 = 0x8000011d
+pub const PolyML.enterDebugger_fn_3_f: V = V { r: 11490 }
+pub fn PolyML.enterDebugger_fn_3(mut vm: VM) {
+}
+
+/// unit -> unit
+pub fn PolyML.enterDebugger(mut vm: VM) needs { Os } fails { Ex } {
+    PolyML.clearCallBacks(mut vm)
+    set(vm.g(PolyML.inDebugger), vtrue, mut vm)
+    PolyML.enterDebugger_flushInput(mut vm)?
+    set(vm.g(PolyML.exitLoop), vfalse, mut vm)
+    let t = PolyML.DebuggerInterface.debugState(vm.thread(), mut vm)
+    // Save the stack on entry.  If we execute any code with
+    // debugging enabled while we're in the debugger we could
+    // change this.
+    set(vm.g(PolyML.currentStack), t, mut vm)
+    let t2 = get(vm.g(PolyML.currentStack), vm)
+    let t3 = t2
+    if t3.ptr() {
+        let hd = t3.a(0, vm)
+        let t4 = PolyML.debugLocation(hd.a(0, vm), hd.a(1, vm), hd.a(2, vm), mut vm)?
+        let funName = t4.a(0, vm)
+        let t5 = t4.a(1, vm)
+        let file = t5.a(0, vm)
+        let startLine = t5.a(2, vm)
+        PolyML.printSourceLine(S_empty, file, startLine, funName, vfalse, mut vm)?
+    } else {
+        ()
+    }
+    // Shouldn't happen.
+    // Compose any debugEnv with the global environment.  Create a new temporary environment
+    // to contain any bindings made within the shell.  They are discarded when we continue
+    // from the break-point.  Previously, bindings were made in the global environment but
+    // that is problematic.  It is possible to capture local types in the bindings which
+    // could actually be different at the next breakpoint.
+    let fixTab = tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm)
+    let sigTab = tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm)
+    let valTab = tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm)
+    let typTab = tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm)
+    let fncTab = tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm)
+    let strTab = tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm)
+    let lookupFix = closure2(PolyML.enterDebugger_dolookup_c2, PolyML.enterDebugger_sel_f, fixTab, mut vm)
+    let lookupSig = closure2(PolyML.enterDebugger_dolookup_c2, PolyML.enterDebugger_sel_2_f, sigTab, mut vm)
+    let lookupVal = closure2(PolyML.enterDebugger_dolookup_c2, PolyML.enterDebugger_sel_3_f, valTab, mut vm)
+    let lookupType = closure2(PolyML.enterDebugger_dolookup_c2, PolyML.enterDebugger_sel_4_f, typTab, mut vm)
+    let lookupFunct = closure2(PolyML.enterDebugger_dolookup_c2, PolyML.enterDebugger_sel_5_f, fncTab, mut vm)
+    let lookupStruct = closure2(PolyML.enterDebugger_dolookup_c2, PolyML.enterDebugger_sel_6_f, strTab, mut vm)
+    let enterFix = closure2(ProtectedTable.enter_c1, fixTab.a(0, vm), fixTab.a(1, vm), mut vm)
+    let enterSig = closure2(ProtectedTable.enter_c1, sigTab.a(0, vm), sigTab.a(1, vm), mut vm)
+    let enterVal = closure2(ProtectedTable.enter_c1, valTab.a(0, vm), valTab.a(1, vm), mut vm)
+    let enterType = closure2(ProtectedTable.enter_c1, typTab.a(0, vm), typTab.a(1, vm), mut vm)
+    let enterFunct = closure2(ProtectedTable.enter_c1, fncTab.a(0, vm), fncTab.a(1, vm), mut vm)
+    let enterStruct = closure2(ProtectedTable.enter_c1, strTab.a(0, vm), strTab.a(1, vm), mut vm)
+    let allFix = closure2(PolyML.enterDebugger_getAll_c2, PolyML.enterDebugger_sel_7_f, fixTab, mut vm)
+    let allSig = closure2(PolyML.enterDebugger_getAll_c2, PolyML.enterDebugger_sel_8_f, sigTab, mut vm)
+    let allVal = closure2(PolyML.enterDebugger_getAll_c2, PolyML.enterDebugger_sel_9_f, valTab, mut vm)
+    let allType = closure2(PolyML.enterDebugger_getAll_c2, PolyML.enterDebugger_sel_10_f, typTab, mut vm)
+    let allFunct = closure2(PolyML.enterDebugger_getAll_c2, PolyML.enterDebugger_sel_11_f, fncTab, mut vm)
+    let allStruct = closure2(PolyML.enterDebugger_getAll_c2, PolyML.enterDebugger_sel_12_f, strTab, mut vm)
+    let compositeNameSpace = tup18(
+        allFix,
+        allSig,
+        allVal,
+        allType,
+        allFunct,
+        enterFix,
+        enterSig,
+        enterVal,
+        allStruct,
+        enterType,
+        lookupFix,
+        lookupSig,
+        lookupVal,
+        enterFunct,
+        lookupType,
+        enterStruct,
+        lookupFunct,
+        lookupStruct,
+        mut vm
+    )
+    let h1 = vm.sp
+    // The debugging environment depends on the currently selected stack frame.
+    // Don't enable debugging for anything run within the debug level.
+    // If we type control-C to the debugger we exit it and
+    // raise Interrupt within the debuggee without re-enabling
+    // any breakpoints.
+    try {
+        topLevel(
+            PolyML.enterDebugger_fn_f,
+            vtrue,
+            PolyML.enterDebugger_fn_2_f,
+            compositeNameSpace,
+            PolyML.enterDebugger_fn_3_f,
+            vfalse,
+            vtrue,
+            mut vm
+        )?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        set(vm.g(PolyML.inDebugger), vfalse, mut vm)
+        fail raise_(exn2, L_FinalPolyML_sml_1762, mut vm)
+    } }
+    set(vm.g(PolyML.inDebugger), vfalse, mut vm)
+    // Re-enable debugging.
+    // If this was continueWithEx raise the exception.
+    PolyML.setCallBacks(mut vm)
+    let t6 = get(vm.g(PolyML.debugExPacket), vm)
+    let t7 = t6
+    if t7 == NONE {
+    } else {
+        let exn_ = t7.a(0, vm)
+        set(vm.g(PolyML.debugExPacket), NONE, mut vm)
+        fail raise_(exn_, L_FinalPolyML_sml_1770, mut vm)
+    }
+}
+
+// Normal, non-debugging top-level loop.
+pub fn PolyML.shell_switchOption(argList: V, option: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    List.exists(closure1(PolyML.shell_fn_c, option, mut vm), argList, mut vm)?
+}
+
+pub const PolyML.shell_fn_c: u32 = 0x80101613
+pub fn PolyML.shell_fn(option: V, s: V, mut vm: VM) -> bool {
+    str_eq(s, option, vm)
+}
+
+pub const PolyML.shell_fn_2_c: u32 = 0x80000124
+pub const PolyML.shell_fn_2_f: V = V { r: 11536 }
+pub fn PolyML.shell_fn_2(mut vm: VM) -> bool {
+    false
+}
+
+/// unit -> unit
+pub fn PolyML.shell(mut vm: VM) needs { Os } fails { Ex } {
+    let argList = Rts.PolyGetCommandlineArguments(mut vm)
+    let sf = enter1(argList, mut vm)
+    let t = vbool(PolyML.shell_switchOption(argList, S_with_markup, mut vm)?)
+    // Generate mark-up in IDE code when printing if the option has been given
+    // on the command line.
+    set(vm.g(useMarkupInOutput), t, mut vm)
+    let exitOnError = PolyML.shell_switchOption(argList, S_error_exit, mut vm)?
+    let interactive = if PolyML.shell_switchOption(argList, S_i, mut vm)? {
+        true
+    } else {
+        let s = BasicImperativeIO.getInstream<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+        let t2 = BasicStreamIO.getReader<TextIO.TextStreamIO.BasicTextStreamIO>(s, mut vm)?
+        let r = t2.a(0, vm)
+        let v2 = t2.a(1, vm)
+        let ioDesc = keep(r.a(6, vm), sf + 1, mut vm)
+        BasicImperativeIO.setInstream<TextIO.ImpIO>(
+            vm.g(TextIO.stdIn),
+            BasicStreamIO.mkInstream<TextIO.TextStreamIO.BasicTextStreamIO>(r, v2, mut vm)?,
+            mut vm
+        )?
+        if ioDesc.ptr() {
+            let io = ioDesc.a(0, vm)
+            let h1_2 = vm.sp
+            try {
+                equal(OS.IO.kind(io, mut vm)?, vm.g(OS.IO.Kind.tty), vm)
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(9) { false } else { fail reraise(exn2) }
+            } }
+        } else {
+            false
+        }
+    }
+    let t3 = vm.g(globalNameSpace)
+    let t4 = vbool(exitOnError)
+    let t5 = vbool(interactive)
+    vm.sp = sf
+    topLevel(PolyML.clearCallBacks_f, vfalse, PolyML.shell_fn_2_f, t3, PolyML.setCallBacks_f, t4, t5, mut vm)?
+}
+
+// Functions that are only relevant when called from the debugger.  These
+// check the debugging state using getCurrentStack which raises an
+// exception if we're not in the debugger.
+// "step" causes the debugger to be entered on the next call.
+// "stepOver" enters the debugger on the next call when the stack is no larger
+// than it is at present.
+// "stepOut" enters the debugger on the next call when the stack is smaller
+// than it is at present.
+// Stack traversal.
+// Just print the functions without any other context.
+// If this is the current level prefix it with >
+// Print all variables at the current level.
+// Print all the levels.
+// Print local variables at the current level.
+// Functions to adjust tracing and breakpointing.  May be called
+// either within or outside the debugger.
+// Already there.
+// Already there.
+// Already there.
+// Add options to the code-generation phase.
+// Original print_depth etc functions.
+// Legacy exception_trace.
+// Backwards compatibility
+// Include it in the PolyML structure for backwards compatibility.
+// Sort in ascending order.
+//                 datatype profileMode =
+//                     ProfileTime             (* old mode 1 *)
+//                 |   ProfileAllocations      (* old mode 2 *)
+//                 |   ProfileLongIntEmulation (* old mode 3  - No longer used*)
+//                 |   ProfileTimeThisThread   (* old mode 6 *)
+//                 |   ProfileMutexContention
+pub const PolyML.Profiling.ProfileAllocations: V = V { r: 0x80000000 }
+pub const PolyML.Profiling.ProfileLongIntEmulation: V = V { r: 0x80000001 }
+pub const PolyML.Profiling.ProfileMutexContention: V = V { r: 0x80000002 }
+pub const PolyML.Profiling.ProfileTime: V = V { r: 0x80000003 }
+pub const PolyML.Profiling.ProfileTimeThisThread: V = V { r: 0x80000004 }
+
+/// ((int * string) list -> unit) -> profileMode -> ('a -> 'b) -> 'a -> 'b
+pub fn PolyML.Profiling.profileStream(stream_: V, mode: V, f: V, arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Control profiling.  This may raise Fail if profiling is turned on when it
+    // is already on or if there is insufficient memory.
+    let code = if mode == PolyML.Profiling.ProfileTime {
+        num(1)
+    } else if mode == PolyML.Profiling.ProfileAllocations {
+        num(2)
+    } else if mode == PolyML.Profiling.ProfileLongIntEmulation {
+        num(3)
+    } else if mode == PolyML.Profiling.ProfileTimeThisThread {
+        num(6)
+    } else {
+        num(7)
+    }
+    let _ = missing(S_PolyProfiling, mut vm)?
+    let sf = enter3(arg, f, stream_, mut vm)
+    let h1 = vm.sp
+    // Discard the result
+    let result = keep(
+        try {
+            ap_1(f, arg, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = keep(closed(v), sf + 3, mut vm)
+            let _ = ap_1(stream_, missing(S_PolyProfiling, mut vm)?, mut vm)?
+            PolyML.Exception.reraise_(exn2, mut vm)?
+        } },
+        sf + 3,
+        mut vm
+    )
+    let _ = ap_1(stream_, missing(S_PolyProfiling, mut vm)?, mut vm)?
+    leave(result, sf, mut vm)
+}
+
+// Live data profiles show the current state.  We need to run the
+// GC to produce the counts.
+//                 datatype profileDataMode =
+//                     ProfileLiveData
+//                 |   ProfileLiveMutableData
+pub const PolyML.Profiling.ProfileLiveData: V = V { r: 0x80000000 }
+pub const PolyML.Profiling.ProfileLiveMutableData: V = V { r: 0x80000001 }
+
+pub const PolyML.SaveState.getOS: u32 = 680
+
+pub const PolyML.SaveState.Tags.structureTag: u32 = 681
+
+pub const PolyML.SaveState.Tags.functorTag: u32 = 682
+
+pub const PolyML.SaveState.Tags.signatureTag: u32 = 683
+
+pub const PolyML.SaveState.Tags.valueTag: u32 = 684
+
+pub const PolyML.SaveState.Tags.typeTag: u32 = 685
+
+pub const PolyML.SaveState.Tags.fixityTag: u32 = 686
+
+pub const PolyML.SaveState.Tags.startupTag: u32 = 687
+
+pub fn Init.FinalPolyML_sml_381_part1(mut vm: VM) fails { Ex } {
+    vm.set_g(fixTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(sigTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(valTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(typTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(fncTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(strTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(
+        globalNameSpace,
+        tup18(
+            closure2(ProtectedTable.all__c1, vm.g(fixTable).a(0, vm), vm.g(fixTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.all__c1, vm.g(sigTable).a(0, vm), vm.g(sigTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.all__c1, vm.g(valTable).a(0, vm), vm.g(valTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.all__c1, vm.g(typTable).a(0, vm), vm.g(typTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.all__c1, vm.g(fncTable).a(0, vm), vm.g(fncTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.enter_c1, vm.g(fixTable).a(0, vm), vm.g(fixTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.enter_c1, vm.g(sigTable).a(0, vm), vm.g(sigTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.enter_c1, vm.g(valTable).a(0, vm), vm.g(valTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.all__c1, vm.g(strTable).a(0, vm), vm.g(strTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.enter_c1, vm.g(typTable).a(0, vm), vm.g(typTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.lookup_c1, vm.g(fixTable).a(0, vm), vm.g(fixTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.lookup_c1, vm.g(sigTable).a(0, vm), vm.g(sigTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.lookup_c1, vm.g(valTable).a(0, vm), vm.g(valTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.enter_c1, vm.g(fncTable).a(0, vm), vm.g(fncTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.lookup_c1, vm.g(typTable).a(0, vm), vm.g(typTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.enter_c1, vm.g(strTable).a(0, vm), vm.g(strTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.lookup_c1, vm.g(fncTable).a(0, vm), vm.g(fncTable).a(1, vm), mut vm),
+            closure2(ProtectedTable.lookup_c1, vm.g(strTable).a(0, vm), vm.g(strTable).a(1, vm), mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(Printer.ptProperties, prettyProps_f)
+    vm.set_g(timing, ref_(vfalse, mut vm))
+    vm.set_g(printDepth, ref_(num(0), mut vm))
+    vm.set_g(errorDepth, ref_(num(6), mut vm))
+    vm.set_g(lineLength, ref_(num(77), mut vm))
+}
+
+pub fn Init.FinalPolyML_sml_381_part2(mut vm: VM) {
+    vm.set_g(allocationProfiling, ref_(vfalse, mut vm))
+    vm.set_g(assemblyCode, ref_(vfalse, mut vm))
+    vm.set_g(codetree, ref_(vfalse, mut vm))
+    vm.set_g(codetreeAfterOpt, ref_(vfalse, mut vm))
+    vm.set_g(icode, ref_(vfalse, mut vm))
+    vm.set_g(parsetree, ref_(vfalse, mut vm))
+    vm.set_g(compilerDebug, ref_(num(0), mut vm))
+    vm.set_g(reportUnreferencedIds, ref_(vfalse, mut vm))
+    vm.set_g(reportExhaustiveHandlers, ref_(vfalse, mut vm))
+    vm.set_g(narrowOverloadFlexRecord, ref_(vfalse, mut vm))
+    vm.set_g(createPrintFunctions, ref_(vtrue, mut vm))
+    vm.set_g(reportDiscardFunction, ref_(vtrue, mut vm))
+}
+
+pub fn Init.FinalPolyML_sml_381_part3(mut vm: VM) {
+    vm.set_g(reportDiscardNonUnit, ref_(vfalse, mut vm))
+    vm.set_g(lowlevelOptimise, ref_(vtrue, mut vm))
+    vm.set_g(debug, ref_(vfalse, mut vm))
+    vm.set_g(inlineFunctors, ref_(vtrue, mut vm))
+    vm.set_g(maxInlineSize, ref_(num(80), mut vm))
+    vm.set_g(printInAlphabeticalOrder, ref_(vtrue, mut vm))
+    vm.set_g(traceCompiler, ref_(vfalse, mut vm))
+    vm.set_g(useMarkupInOutput, ref_(vfalse, mut vm))
+    vm.set_g(prompt1, ref_(S_3E20, mut vm))
+    vm.set_g(prompt2, ref_(S_2320, mut vm))
+    vm.set_g(suffixes, ref_(list([S_empty, S_ML, S_sml, S_sig], mut vm), mut vm))
+    vm.set_g(useFileTag, Universal.tag(mut vm))
+}
+
+pub fn Init.FinalPolyML_sml_381_part4(mut vm: VM) fails { Ex } {
+    vm.set_g(ObjNotFile, new_exn(mut vm))
+    vm.set_g(timeStampTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(dependencyTable, tup2(HashArray.hash(num(10), mut vm)?, new_mutex(mut vm), mut vm))
+    vm.set_g(PolyML.inDebugger, ref_(vfalse, mut vm))
+    vm.set_g(PolyML.currentStack, ref_(nil, mut vm))
+    vm.set_g(PolyML.debugLevel, ref_(num(0), mut vm))
+    vm.set_g(PolyML.exitLoop, ref_(vfalse, mut vm))
+    vm.set_g(PolyML.debugExPacket, ref_(NONE, mut vm))
+    vm.set_g(PolyML.tracing, ref_(vfalse, mut vm))
+    vm.set_g(PolyML.breakNext, ref_(vfalse, mut vm))
+    vm.set_g(PolyML.stepDebug, ref_(vfalse, mut vm))
+    vm.set_g(PolyML.stepDepth, ref_(num(-1), mut vm))
+}
+
+pub fn Init.FinalPolyML_sml_381_part5(mut vm: VM) {
+    vm.set_g(PolyML.lineBreakPoints, ref_(nil, mut vm))
+    vm.set_g(PolyML.fnBreakPoints, ref_(nil, mut vm))
+    vm.set_g(PolyML.exBreakPoints, ref_(nil, mut vm))
+    vm.set_g(PolyML.SaveState.getOS, Rts.PolyGetOSType(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.structureTag, Universal.tag(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.functorTag, Universal.tag(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.signatureTag, Universal.tag(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.valueTag, Universal.tag(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.typeTag, Universal.tag(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.fixityTag, Universal.tag(mut vm))
+    vm.set_g(PolyML.SaveState.Tags.startupTag, Universal.tag(mut vm))
+}
+
+pub fn Init.FinalPolyML_sml_381(mut vm: VM) fails { Ex } {
+    Init.FinalPolyML_sml_381_part1(mut vm)?
+    Init.FinalPolyML_sml_381_part2(mut vm)
+    Init.FinalPolyML_sml_381_part3(mut vm)
+    Init.FinalPolyML_sml_381_part4(mut vm)?
+    Init.FinalPolyML_sml_381_part5(mut vm)
+}
+

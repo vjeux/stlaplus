@@ -1,0 +1,93 @@
+// Title:      Pure/General/utf8.ML
+//     Author:     Makarius
+//
+// Variations on UTF-8.
+namespace isabelle
+
+// signature UTF8 =
+// sig
+//   type codepoint = int
+//   val decode_permissive: string -> codepoint list
+// end;
+
+// type codepoint = int;
+
+// permissive UTF-8 decoding
+// see also https://en.wikipedia.org/wiki/UTF-8#Description
+// overlong encodings enable byte-stuffing of low-ASCII
+// type state = codepoint list * codepoint * int;
+
+/// codepoint list * codepoint * int -> codepoint list * codepoint * int
+pub fn UTF8.flush(buf_: V, code: V, rest: V, mut vm: VM) -> V {
+    if code != num(-1) {
+        let t = if (rest == num(0)) && Int.le(code, num(1114111), vm) { code } else { num(65533) }
+        tup3(cons(t, buf_, mut vm), num(-1), num(0), mut vm)
+    } else {
+        tup3(buf_, code, rest, mut vm)
+    }
+}
+
+pub const UTF8.init_c2: u32 = 0x803000c7
+/// Word8.word -> int -> codepoint list * codepoint * int -> codepoint list * codepoint * int
+pub fn UTF8.init(x: V, n: V, state1: V, state2: V, state3: V, mut vm: VM) -> V {
+    let r = UTF8.flush(state1, state2, state3, mut vm)
+    tup3(r.a(0, vm), x, n, mut vm)
+}
+
+pub const UTF8.push_c1: u32 = 0x803000c8
+/// Word8.word -> codepoint list * codepoint * int -> codepoint list * codepoint * int
+pub fn UTF8.push(x: V, buf_: V, code: V, rest: V, mut vm: VM) -> V {
+    if Int.le(rest, num(0), vm) {
+        UTF8.init(x, num(-1), buf_, code, rest, mut vm)
+    } else {
+        let t = Int.mul(code, num(64), mut vm)
+        let t2 = x
+        tup3(buf_, Int.add(t, t2, mut vm), Int.sub(rest, num(1), mut vm), mut vm)
+    }
+}
+
+pub const UTF8.append_c1: u32 = 0x803000c6
+/// Word8.word -> codepoint list * codepoint * int -> codepoint list * codepoint * int
+pub fn UTF8.append(x: V, buf_: V, code: V, rest: V, mut vm: VM) -> V {
+    let t = x
+    tup3(cons(t, buf_, mut vm), code, rest, mut vm)
+}
+
+pub const UTF8.decode_c: u32 = 0x8020077b
+pub const UTF8.decode_f: V = V { r: 15544 }
+/// Word8.word * (codepoint list * codepoint * int) -> codepoint list * codepoint * int
+pub fn UTF8.decode(c: V, state: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Word.lt(c, word(128)) {
+        let t = UTF8.flush(state.a(0, vm), state.a(1, vm), state.a(2, vm), mut vm)
+        let t2 = closure1(UTF8.append_c1, c, mut vm)
+        ap_1(t2, t, mut vm)?
+    } else if equal(Word.andb(c, word(192)), word(128), vm) {
+        let t3 = closure1(UTF8.push_c1, Word.andb(c, word(63)), mut vm)
+        ap_1(t3, state, mut vm)?
+    } else if equal(Word.andb(c, word(224)), word(192), vm) {
+        let t4 = closure2(UTF8.init_c2, Word.andb(c, word(31)), num(1), mut vm)
+        ap_1(t4, state, mut vm)?
+    } else if equal(Word.andb(c, word(240)), word(224), vm) {
+        let t5 = closure2(UTF8.init_c2, Word.andb(c, word(15)), num(2), mut vm)
+        ap_1(t5, state, mut vm)?
+    } else if equal(Word.andb(c, word(248)), word(240), vm) {
+        let t6 = closure2(UTF8.init_c2, Word.andb(c, word(7)), num(3), mut vm)
+        ap_1(t6, state, mut vm)?
+    } else {
+        state
+    }
+}
+
+/// string -> codepoint list
+pub fn UTF8.decode_permissive(text: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = VectorOperations.foldl<Word8Vector.VectorOps>(
+        UTF8.decode_f,
+        tup3(nil, num(-1), num(0), mut vm),
+        text,
+        mut vm
+    )?
+    let t2 = UTF8.flush(t.a(0, vm), t.a(1, vm), t.a(2, vm), mut vm)
+    let t3 = t2.a(0, vm)
+    List.revAppend(t3, nil, mut vm)
+}
+

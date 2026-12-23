@@ -1,0 +1,482 @@
+// Title:      Pure/more_pattern.ML
+//     Author:     Tobias Nipkow, TU Muenchen
+//     Author:     Stefan Berghofer, TU Muenchen
+//
+// Add-ons to Higher-Order Patterns, outside the inference kernel.
+namespace isabelle
+
+// signature PATTERN =
+// sig
+//   include PATTERN
+//   val matches: theory -> term * term -> bool
+//   val matchess: theory -> term list * term list -> bool
+//   val equiv: theory -> term * term -> bool
+//   val first_order: term -> bool
+//   val match_rew: theory -> term -> term * term -> (term * term) option
+//   val rewrite_term: theory -> (term * term) list -> (term -> term option) list -> term -> term
+//   val rewrite_term_topdown: theory -> (term * term) list -> (term -> term option) list -> term -> term
+//   val rewrite_term_yoyo: theory -> (term * term) list -> (term -> term option) list -> term -> term
+// end;
+
+/// Basic_Context.theory -> Basic_Term.term * Basic_Term.term -> bool
+pub fn Pattern.matches(thy: V, po: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let _ = Pattern.match_(
+            thy,
+            po,
+            vm.g(Table.at<Vartab>(Table.empty)),
+            vm.g(Table.at<Vartab>(Table.empty)),
+            mut vm
+        )?
+        true
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Pattern.MATCH) { false } else { fail reraise(exn2) }
+    } }
+}
+
+/// Basic_Context.theory -> Basic_Term.term list * Basic_Term.term list -> bool
+pub fn Pattern.matchess(thy: V, ps: V, os: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(os, ps, thy, mut vm)
+    leave(
+        if Int.eq(keep(length(ps, mut vm), sf + 3, mut vm), length(os, mut vm), vm) {
+            let h1_2 = vm.sp
+            try {
+                let _ = Basics.fold(
+                    keep(closure1(Pattern.match__c1, thy, mut vm), sf + 3, mut vm),
+                    Library.tilde_tilde(ps, os, mut vm)?,
+                    tup2(vm.g(Table.at<Vartab>(Table.empty)), vm.g(Table.at<Vartab>(Table.empty)), mut vm),
+                    mut vm
+                )?
+                true
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Pattern.MATCH) { false } else { fail reraise(exn2) }
+            } }
+        } else {
+            false
+        },
+        sf,
+        mut vm
+    )
+}
+
+/// Basic_Context.theory -> Basic_Term.term * Basic_Term.term -> bool
+pub fn Pattern.equiv(thy: V, t: V, u: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(t, thy, u, mut vm)
+    leave(
+        Pattern.matches(thy, tup2(t, u, mut vm), mut vm)? && Pattern.matches(thy, tup2(u, t, mut vm), mut vm)?,
+        sf,
+        mut vm
+    )
+}
+
+/// Basic_Term.term -> bool
+pub fn Pattern.first_order(x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        if x1.tag(vm) == Term.Abs {
+            let t = x1.a(2, vm)
+            x1 = t
+            continue
+        } else if (x1.tag(vm) == Term.dollar) && (x1.a(0, vm).tag(vm) == Term.Var) {
+            return false
+        } else if x1.tag(vm) == Term.dollar {
+            let t2 = x1.a(0, vm)
+            let u = x1.a(1, vm)
+            if Pattern.first_order(t2, mut vm) {
+                x1 = u
+                continue
+            } else {
+                return false
+            }
+        } else {
+            return true
+        }
+    }
+}
+
+// rewriting -- simple but fast
+pub const Pattern.match_rew_c1: u32 = 0x80b00042
+pub const Pattern.match_rew_c2: u32 = 0x8020043d
+/// Basic_Context.theory -> Term.term -> Term.term * Term.term -> (Basic_Term.term * Term.term) option
+pub fn Pattern.match_rew(thy: V, tm: V, tm1: V, tm2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Term.rename_abs_c2, tm1, tm, mut vm)
+    let sf = enter5(t, thy, tm, tm1, tm2, mut vm)
+    let rtm = keep(Basics.the_default(tm2, ap_1(t, tm2, mut vm)?, mut vm), sf + 5, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t2 = Pattern.match_(
+                thy,
+                tup2(tm1, tm, mut vm),
+                vm.g(Table.at<Vartab>(Table.empty)),
+                vm.g(Table.at<Vartab>(Table.empty)),
+                mut vm
+            )?
+            let t3 = tup2(ap_1(Envir.subst_term(t2.a(0, vm), t2.a(1, vm), mut vm), rtm, mut vm)?, rtm, mut vm)
+            some(t3, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Pattern.MATCH) { NONE } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Pattern.skel0: u32 = 1780
+
+/// Basic_Term.term -> Basic_Term.term
+pub fn Pattern.skel_fun(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.dollar {
+        let skel = x1.a(0, vm)
+        skel
+    } else {
+        vm.g(Pattern.skel0)
+    }
+}
+
+/// Basic_Term.term -> Basic_Term.term
+pub fn Pattern.skel_arg(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.dollar {
+        let skel = x1.a(1, vm)
+        skel
+    } else {
+        vm.g(Pattern.skel0)
+    }
+}
+
+/// Basic_Term.term -> Basic_Term.term
+pub fn Pattern.skel_body(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Term.Abs {
+        let skel = x1.a(2, vm)
+        skel
+    } else {
+        vm.g(Pattern.skel0)
+    }
+}
+
+// datatype mode = Bottom | Top | Yoyo;
+pub const Pattern.Bottom: V = V { r: 0x80000000 }
+pub const Pattern.Top: V = V { r: 0x80000001 }
+pub const Pattern.Yoyo: V = V { r: 0x80000002 }
+
+pub fn Pattern.rewrite_term_mode_variant_absfree(bounds: V, x: V, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(bounds, tm, x, mut vm)
+    let h1 = vm.sp
+    let t = try {
+        Term.dest_abs_fresh(Name.bound(bounds, mut vm)?, tm, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.USED_FREE) { Term.dest_abs_global(tm, mut vm)? } else { fail reraise(exn2) }
+    } }
+    let t2 = t.a(0, vm)
+    let x_ = t2.a(0, vm)
+    let T = t2.a(1, vm)
+    let t_ = t.a(1, vm)
+    leave(tup2(closure3(Pattern.rewrite_term_mode_abs_c, x_, T, x, mut vm), t_, mut vm), sf, mut vm)
+}
+
+pub const Pattern.rewrite_term_mode_abs_c: u32 = 0x801015d6
+pub fn Pattern.rewrite_term_mode_abs(x_: V, T: V, x: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(T, u, x, x_, mut vm)
+    let t = Term.abstract_over(con2(Term.Free, x_, T, mut vm), u, mut vm)?
+    leave(con3(Term.Abs, x, T, t, mut vm), sf, mut vm)
+}
+
+pub fn Pattern.rewrite_term_mode_rew(thy: V, rules: V, procs: V, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (tm.tag(vm) == Term.dollar) && (tm.a(0, vm).tag(vm) == Term.Abs) {
+        // FIXME proper context
+        let body = tm.a(0, vm).a(2, vm)
+        let t = tm.a(1, vm)
+        let t2 = tup2(Term.subst_bound(t, body, mut vm)?, vm.g(Pattern.skel0), mut vm)
+        some(t2, mut vm)
+    } else {
+        let sf = enter4(procs, rules, thy, tm, mut vm)
+        let t3 = Library.get_first(closure2(Pattern.match_rew_c2, thy, tm, mut vm), rules, mut vm)?
+        if t3 == NONE {
+            let t4 = Library.get_first(closure1(Pattern.rewrite_term_mode_fn_c, tm, mut vm), procs, mut vm)?
+            vm.sp = sf
+            Option.map(Pattern.rewrite_term_mode_rpair_f, t4, mut vm)?
+        } else {
+            leave(t3, sf, mut vm)
+        }
+    }
+}
+
+pub const Pattern.rewrite_term_mode_rpair_c: u32 = 0x801015df
+pub const Pattern.rewrite_term_mode_rpair_f: V = V { r: 11448 }
+pub fn Pattern.rewrite_term_mode_rpair(t: V, mut vm: VM) -> V {
+    tup2(t, vm.g(Pattern.skel0), mut vm)
+}
+
+pub const Pattern.rewrite_term_mode_fn_c: u32 = 0x801015d7
+pub fn Pattern.rewrite_term_mode_fn(tm: V, proc: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(proc, tm, mut vm)?
+}
+
+pub const Pattern.rewrite_term_mode_rew_sub_c3: u32 = 0x801015db
+pub fn Pattern.rewrite_term_mode_rew_sub(rw: V, bounds: V, skel: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (t.tag(vm) == Term.dollar) && (t.a(0, vm).tag(vm) == Term.Abs) {
+        let body = t.a(0, vm).a(2, vm)
+        let t2 = t.a(1, vm)
+        let sf = enter4(body, bounds, rw, t2, mut vm)
+        let t_ = keep(Term.subst_bound(t2, body, mut vm)?, sf + 4, mut vm)
+        let t3 = closure3(Pattern.rewrite_term_mode_rew_sub_c3, rw, bounds, vm.g(Pattern.skel0), mut vm)
+        let t4 = Basics.the_default(t_, ap_1(t3, t_, mut vm)?, mut vm)
+        leave(some(t4, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.dollar {
+        let t5 = t.a(0, vm)
+        let u = t.a(1, vm)
+        let sf = enter5(bounds, rw, skel, t5, u, mut vm)
+        let t6 = keep(ap_1_1(ap_1(rw, bounds, mut vm)?, Pattern.skel_fun(skel, mut vm), t5, mut vm)?, sf + 5, mut vm)
+        let t7 = ap_1_1(ap_1(rw, bounds, mut vm)?, Pattern.skel_arg(skel, mut vm), u, mut vm)?
+        if t6.ptr() && t7.ptr() {
+            let t_2 = t6.a(0, vm)
+            let u_ = t7.a(0, vm)
+            let t8 = con2(Term.dollar, t_2, u_, mut vm)
+            leave(some(t8, mut vm), sf, mut vm)
+        } else if t6.ptr() && (t7 == NONE) {
+            let t_3 = t6.a(0, vm)
+            let t9 = con2(Term.dollar, t_3, u, mut vm)
+            leave(some(t9, mut vm), sf, mut vm)
+        } else if (t6 == NONE) && t7.ptr() {
+            let u_2 = t7.a(0, vm)
+            let t10 = con2(Term.dollar, t5, u_2, mut vm)
+            leave(some(t10, mut vm), sf, mut vm)
+        } else {
+            leave(NONE, sf, mut vm)
+        }
+    } else if t.tag(vm) == Term.Abs {
+        let x = t.a(0, vm)
+        let sf = enter5(bounds, rw, skel, t, x, mut vm)
+        let t11 = Pattern.rewrite_term_mode_variant_absfree(bounds, x, t, mut vm)?
+        let abs = keep(t11.a(0, vm), sf + 5, mut vm)
+        let t_4 = keep(t11.a(1, vm), sf + 6, mut vm)
+        let t12 = ap_1_1(
+            ap_1(rw, Int.add(bounds, num(1), mut vm), mut vm)?,
+            Pattern.skel_body(skel, mut vm),
+            t_4,
+            mut vm
+        )?
+        vm.sp = sf
+        Option.map(abs, t12, mut vm)?
+    } else {
+        NONE
+    }
+}
+
+pub const Pattern.rewrite_term_mode_rew_bottom_c: u32 = 0x8190007d
+pub const Pattern.rewrite_term_mode_rew_bottom_c1: u32 = 0x80a00212
+pub const Pattern.rewrite_term_mode_rew_bottom_c2: u32 = 0x801015da
+pub fn Pattern.rewrite_term_mode_rew_bottom(thy: V, rules: V, procs: V, bounds: V, skel: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if skel.tag(vm) == Term.Var {
+        NONE
+    } else {
+        let sf = enter6(bounds, procs, rules, skel, t, thy, mut vm)
+        let t2 = Pattern.rewrite_term_mode_rew_sub(
+            closure3(Pattern.rewrite_term_mode_rew_bottom_c, thy, rules, procs, mut vm),
+            bounds,
+            skel,
+            t,
+            mut vm
+        )?
+        if t2.ptr() {
+            // bottom-up with skeleton
+            let t1 = keep(t2.a(0, vm), sf + 6, mut vm)
+            let t3 = Pattern.rewrite_term_mode_rew(thy, rules, procs, t1, mut vm)?
+            if t3.ptr() {
+                let t2_2 = keep(t3.a(0, vm).a(0, vm), sf + 7, mut vm)
+                let skel_ = t3.a(0, vm).a(1, vm)
+                let t4 = closure5(Pattern.rewrite_term_mode_rew_bottom_c2, thy, rules, procs, bounds, skel_, mut vm)
+                let t5 = Basics.the_default(t2_2, ap_1(t4, t2_2, mut vm)?, mut vm)
+                leave(some(t5, mut vm), sf, mut vm)
+            } else {
+                leave(some(t1, mut vm), sf, mut vm)
+            }
+        } else {
+            let t6 = Pattern.rewrite_term_mode_rew(thy, rules, procs, t, mut vm)?
+            if t6.ptr() {
+                let t1_2 = keep(t6.a(0, vm).a(0, vm), sf + 6, mut vm)
+                let skel_2 = t6.a(0, vm).a(1, vm)
+                let t7 = closure5(Pattern.rewrite_term_mode_rew_bottom_c2, thy, rules, procs, bounds, skel_2, mut vm)
+                let t8 = Basics.the_default(t1_2, ap_1(t7, t1_2, mut vm)?, mut vm)
+                leave(some(t8, mut vm), sf, mut vm)
+            } else {
+                leave(NONE, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const Pattern.rewrite_term_mode_rew_top_c: u32 = 0x8190007e
+pub const Pattern.rewrite_term_mode_rew_top_c1: u32 = 0x80a00213
+pub const Pattern.rewrite_term_mode_rew_top_c2: u32 = 0x801015dc
+pub fn Pattern.rewrite_term_mode_rew_top(thy: V, rules: V, procs: V, bounds: V, x2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(bounds, procs, rules, t, thy, mut vm)
+    let t2 = Pattern.rewrite_term_mode_rew(thy, rules, procs, t, mut vm)?
+    if t2.ptr() {
+        // top-down
+        let t1 = keep(t2.a(0, vm).a(0, vm), sf + 5, mut vm)
+        let t3 = Pattern.rewrite_term_mode_rew_sub(
+            closure3(Pattern.rewrite_term_mode_rew_top_c, thy, rules, procs, mut vm),
+            bounds,
+            vm.g(Pattern.skel0),
+            t1,
+            mut vm
+        )?
+        if t3.ptr() {
+            let t2_2 = keep(t3.a(0, vm), sf + 6, mut vm)
+            let t4 = closure5(
+                Pattern.rewrite_term_mode_rew_top_c2,
+                thy,
+                rules,
+                procs,
+                bounds,
+                vm.g(Pattern.skel0),
+                mut vm
+            )
+            let t5 = Basics.the_default(t2_2, ap_1(t4, t2_2, mut vm)?, mut vm)
+            leave(some(t5, mut vm), sf, mut vm)
+        } else {
+            leave(some(t1, mut vm), sf, mut vm)
+        }
+    } else {
+        let t6 = Pattern.rewrite_term_mode_rew_sub(
+            closure3(Pattern.rewrite_term_mode_rew_top_c, thy, rules, procs, mut vm),
+            bounds,
+            vm.g(Pattern.skel0),
+            t,
+            mut vm
+        )?
+        if t6.ptr() {
+            let t1_2 = keep(t6.a(0, vm), sf + 5, mut vm)
+            let t7 = closure5(
+                Pattern.rewrite_term_mode_rew_top_c2,
+                thy,
+                rules,
+                procs,
+                bounds,
+                vm.g(Pattern.skel0),
+                mut vm
+            )
+            let t8 = Basics.the_default(t1_2, ap_1(t7, t1_2, mut vm)?, mut vm)
+            leave(some(t8, mut vm), sf, mut vm)
+        } else {
+            leave(NONE, sf, mut vm)
+        }
+    }
+}
+
+pub const Pattern.rewrite_term_mode_sel_c: u32 = 0x801015e0
+pub const Pattern.rewrite_term_mode_sel_f: V = V { r: 11450 }
+pub fn Pattern.rewrite_term_mode_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Pattern.rewrite_term_mode_hash_gt_c: u32 = 0x801015d8
+pub fn Pattern.rewrite_term_mode_hash_gt(thy: V, rules: V, procs: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(procs, rules, t, t2, thy, mut vm)
+    let t3 = Pattern.rewrite_term_mode_rew(thy, rules, procs, t2, mut vm)?
+    vm.sp = sf
+    ap_1(t, t3, mut vm)?
+}
+
+pub const Pattern.rewrite_term_mode_rew_yoyo2_c: u32 = 0x8190007f
+pub const Pattern.rewrite_term_mode_rew_yoyo2_c1: u32 = 0x80a00215
+pub const Pattern.rewrite_term_mode_rew_yoyo2_c2: u32 = 0x801015de
+pub fn Pattern.rewrite_term_mode_rew_yoyo2(rew_yoyo1: V, bounds: V, x2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(bounds, rew_yoyo1, t, mut vm)
+    let t2 = ap_1(rew_yoyo1, t, mut vm)?
+    if t2.ptr() {
+        // yoyo: see also Ast.normalize
+        let t1 = keep(t2.a(0, vm), sf + 3, mut vm)
+        let t3 = Pattern.rewrite_term_mode_rew_sub(
+            closure1(Pattern.rewrite_term_mode_rew_yoyo2_c, rew_yoyo1, mut vm),
+            bounds,
+            vm.g(Pattern.skel0),
+            t1,
+            mut vm
+        )?
+        if t3.ptr() {
+            let t2_2 = keep(t3.a(0, vm), sf + 4, mut vm)
+            let t4 = Basics.the_default(t2_2, ap_1(rew_yoyo1, t2_2, mut vm)?, mut vm)
+            leave(some(t4, mut vm), sf, mut vm)
+        } else {
+            leave(some(t1, mut vm), sf, mut vm)
+        }
+    } else {
+        let t5 = Pattern.rewrite_term_mode_rew_sub(
+            closure1(Pattern.rewrite_term_mode_rew_yoyo2_c, rew_yoyo1, mut vm),
+            bounds,
+            vm.g(Pattern.skel0),
+            t,
+            mut vm
+        )?
+        if t5.ptr() {
+            let t1_2 = keep(t5.a(0, vm), sf + 3, mut vm)
+            let t6 = Basics.the_default(t1_2, ap_1(rew_yoyo1, t1_2, mut vm)?, mut vm)
+            leave(some(t6, mut vm), sf, mut vm)
+        } else {
+            leave(NONE, sf, mut vm)
+        }
+    }
+}
+
+pub const Pattern.rewrite_term_mode_rew_yoyo_c: u32 = 0x80a00214
+pub const Pattern.rewrite_term_mode_rew_yoyo_c1: u32 = 0x801015dd
+pub fn Pattern.rewrite_term_mode_rew_yoyo(rew_yoyo1: V, bounds: V, skel: V, mut vm: VM) -> V {
+    closure1(
+        Library.perhaps_loop_c1,
+        closure3(Pattern.rewrite_term_mode_rew_yoyo2_c2, rew_yoyo1, bounds, skel, mut vm),
+        mut vm
+    )
+}
+
+pub const Pattern.rewrite_term_mode_perhaps_c: u32 = 0x801015d9
+pub fn Pattern.rewrite_term_mode_perhaps(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, t2, mut vm)?
+    vm.sp = sf
+    Basics.the_default(t2, t3, mut vm)
+}
+
+/// mode -> Basic_Context.theory -> (Term.term * Term.term) list -> (Term.term -> Basic_Term.term option) list -> Basic_Term.term -> Basic_Term.term
+pub fn Pattern.rewrite_term_mode(mode: V, thy: V, rules: V, procs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure1(Option.map_c1, Pattern.rewrite_term_mode_sel_f, mut vm)
+    let rew_yoyo1 = closure1(
+        Library.perhaps_loop_c1,
+        closure4(Pattern.rewrite_term_mode_hash_gt_c, thy, rules, procs, t, mut vm),
+        mut vm
+    )
+    let t2 = if mode == Pattern.Bottom {
+        closure3(Pattern.rewrite_term_mode_rew_bottom_c, thy, rules, procs, mut vm)
+    } else if mode == Pattern.Top {
+        closure3(Pattern.rewrite_term_mode_rew_top_c, thy, rules, procs, mut vm)
+    } else {
+        closure1(Pattern.rewrite_term_mode_rew_yoyo_c, rew_yoyo1, mut vm)
+    }
+    let t3 = ap_1_1(t2, num(0), vm.g(Pattern.skel0), mut vm)?
+    closure1(Pattern.rewrite_term_mode_perhaps_c, t3, mut vm)
+}
+
+/// Basic_Context.theory -> (Term.term * Term.term) list -> (Term.term -> Basic_Term.term option) list -> Basic_Term.term -> Basic_Term.term
+pub fn Pattern.rewrite_term(thy: V, rules: V, procs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pattern.rewrite_term_mode(Pattern.Bottom, thy, rules, procs, mut vm)?
+}
+
+/// Basic_Context.theory -> (Term.term * Term.term) list -> (Term.term -> Basic_Term.term option) list -> Basic_Term.term -> Basic_Term.term
+pub fn Pattern.rewrite_term_yoyo(thy: V, rules: V, procs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Pattern.rewrite_term_mode(Pattern.Yoyo, thy, rules, procs, mut vm)?
+}
+
+pub fn Init.more_pattern_ML_958(mut vm: VM) {
+    vm.set_g(Pattern.skel0, con1(Term.Bound, num(0), mut vm))
+}
+

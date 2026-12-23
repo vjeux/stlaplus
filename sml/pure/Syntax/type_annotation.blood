@@ -1,0 +1,194 @@
+// Title:      Pure/Syntax/type_annotation.ML
+//     Author:     Makarius
+//
+// Type annotations within syntax trees, notably for pretty printing.
+namespace isabelle
+
+// signature TYPE_ANNOTATION =
+// sig
+//   val ignore_type: typ -> typ
+//   val ignore_free_types: term -> term
+//   val is_ignored: typ -> bool
+//   val is_omitted: typ -> bool
+//   val clean: typ -> typ
+//   val smash: typ -> typ
+//   val print: {clean: bool} -> typ -> typ
+//   val fastype_of: typ list -> term -> typ
+// end;
+
+// annotations
+/// Basic_Term.typ -> Basic_Term.typ
+pub fn Type_Annotation.ignore_type(T: V, mut vm: VM) -> V {
+    let t = cons(T, nil, mut vm)
+    con2(Term.Type, S_ignore_type, t, mut vm)
+}
+
+pub const Init.type_annotation_ML_fn_c: u32 = 0x8010103d
+pub const Init.type_annotation_ML_fn_f: V = V { r: 10014 }
+pub fn Init.type_annotation_ML_fn(a: V, mut vm: VM) -> V {
+    if a.tag(vm) == Term.Free {
+        let x = a.a(0, vm)
+        let T = a.a(1, vm)
+        let t = Type_Annotation.ignore_type(T, mut vm)
+        con2(Term.Free, x, t, mut vm)
+    } else {
+        a
+    }
+}
+
+pub const Type_Annotation.ignore_free_types: u32 = 1521
+
+/// Basic_Term.typ -> bool
+pub fn Type_Annotation.is_ignored(x1: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Term.Type) && str_eq(x1.a(0, vm), S_ignore_type, vm) { true } else { false }
+}
+
+/// Basic_Term.typ -> bool
+pub fn Type_Annotation.is_omitted(T: V, mut vm: VM) -> bool {
+    Type_Annotation.is_ignored(T, mut vm) || equal(T, vm.g(Term.dummyT), vm)
+}
+
+pub const Type_Annotation.clean_c: u32 = 0x801023de
+pub const Type_Annotation.clean_f: V = V { r: 15522 }
+/// Basic_Term.typ -> Basic_Term.typ
+pub fn Type_Annotation.clean(T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let T = T
+    loop {
+        poll1(T, mut vm)
+        if (T.tag(vm) == Term.Type)
+            && str_eq(T.a(0, vm), S_ignore_type, vm)
+            && T.a(1, vm).ptr()
+            && (T.a(1, vm).a(1, vm) == nil) {
+            let T2 = T.a(1, vm).a(0, vm)
+            T = T2
+            continue
+        } else if T.tag(vm) == Term.Type {
+            let a = T.a(0, vm)
+            let Ts = T.a(1, vm)
+            let sf = enter2(Ts, a, mut vm)
+            let t = List.map(Type_Annotation.clean_f, Ts, mut vm)?
+            return leave(con2(Term.Type, a, t, mut vm), sf, mut vm)
+        } else {
+            return T
+        }
+    }
+}
+
+pub const Type_Annotation.smash_c: u32 = 0x801023df
+pub const Type_Annotation.smash_f: V = V { r: 15524 }
+/// Basic_Term.typ -> Basic_Term.typ
+pub fn Type_Annotation.smash(T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (T.tag(vm) == Term.Type)
+        && str_eq(T.a(0, vm), S_ignore_type, vm)
+        && T.a(1, vm).ptr()
+        && (T.a(1, vm).a(1, vm) == nil) {
+        vm.g(Term.dummyT)
+    } else if T.tag(vm) == Term.Type {
+        let a = T.a(0, vm)
+        let Ts = T.a(1, vm)
+        let sf = enter2(Ts, a, mut vm)
+        let t = List.map(Type_Annotation.smash_f, Ts, mut vm)?
+        leave(con2(Term.Type, a, t, mut vm), sf, mut vm)
+    } else {
+        T
+    }
+}
+
+/// {clean: bool} -> Basic_Term.typ -> Basic_Term.typ
+pub fn Type_Annotation.print(x1: V, mut vm: VM) -> V {
+    if x1.b() { Type_Annotation.clean_f } else { Type_Annotation.smash_f }
+}
+
+// determine type -- propagate annotations
+/// bool -> Basic_Term.typ -> Basic_Term.typ option
+pub fn Type_Annotation.dest_fun(ignored: bool, x2: V, mut vm: VM) -> V {
+    let ignored = ignored
+    let x2 = x2
+    loop {
+        poll1(x2, mut vm)
+        if (x2.tag(vm) == Term.Type)
+            && str_eq(x2.a(0, vm), S_fun, vm)
+            && x2.a(1, vm).ptr()
+            && x2.a(1, vm).a(1, vm).ptr()
+            && (x2.a(1, vm).a(1, vm).a(1, vm) == nil) {
+            let T = x2.a(1, vm).a(1, vm).a(0, vm)
+            let t = if ignored { Type_Annotation.ignore_type(T, mut vm) } else { T }
+            return some(t, mut vm)
+        } else if (x2.tag(vm) == Term.Type)
+            && str_eq(x2.a(0, vm), S_ignore_type, vm)
+            && x2.a(1, vm).ptr()
+            && (x2.a(1, vm).a(1, vm) == nil) {
+            let T2 = x2.a(1, vm).a(0, vm)
+            ignored = true
+            x2 = T2
+            continue
+        } else {
+            return NONE
+        }
+    }
+}
+
+/// Basic_Term.typ list -> Basic_Term.term -> Basic_Term.typ
+pub fn Type_Annotation.fastype_of(Ts: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    if x2.tag(vm) == Term.dollar {
+        let t = x2.a(0, vm)
+        let u = x2.a(1, vm)
+        let sf = enter3(Ts, t, u, mut vm)
+        let t2 = Type_Annotation.dest_fun(false, Type_Annotation.fastype_of(Ts, t, mut vm)?, mut vm)
+        if t2.ptr() {
+            let T = t2.a(0, vm)
+            leave(T, sf, mut vm)
+        } else {
+            let t3 = tup2(
+                S_fastype_of_expected_function_typ,
+                cons(con2(Term.dollar, t, u, mut vm), nil, mut vm),
+                mut vm
+            )
+            fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t3, mut vm), L_type_annotation_58, mut vm)
+        }
+    } else if x2.tag(vm) == Term.Const {
+        let T2 = x2.a(1, vm)
+        T2
+    } else if x2.tag(vm) == Term.Free {
+        let T3 = x2.a(1, vm)
+        T3
+    } else if x2.tag(vm) == Term.Var {
+        let T4 = x2.a(1, vm)
+        T4
+    } else if x2.tag(vm) == Term.Bound {
+        let i = x2.a(0, vm)
+        let sf = enter2(Ts, i, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                List.nth(Ts, i, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(8) {
+                    let t4 = tup2(S_fastype_of_Bound, cons(con1(Term.Bound, i, mut vm), nil, mut vm), mut vm)
+                    fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t4, mut vm), L_type_annotation_63, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else {
+        let T5 = x2.a(1, vm)
+        let u2 = x2.a(2, vm)
+        let sf = enter3(T5, Ts, u2, mut vm)
+        let t5 = Type_Annotation.fastype_of(cons(T5, Ts, mut vm), u2, mut vm)?
+        vm.sp = sf
+        Term.minus_minus_gt(T5, t5, mut vm)
+    }
+}
+
+pub fn Init.type_annotation_ML_819(mut vm: VM) {
+    vm.set_g(
+        Type_Annotation.ignore_free_types,
+        closure1(Same.commit_c1, Term.map_aterms_same(Init.type_annotation_ML_fn_f, mut vm), mut vm)
+    )
+}
+

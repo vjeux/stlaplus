@@ -1,0 +1,252 @@
+// Title:      Pure/Concurrent/thread_attributes.ML
+//     Author:     Makarius
+//
+// Thread attributes for interrupt handling.
+namespace isabelle
+
+// signature THREAD_ATTRIBUTES =
+// sig
+//   type attributes
+//   val get_attributes: unit -> attributes
+//   val set_attributes: attributes -> unit
+//   val convert_attributes: attributes -> Thread.Thread.threadAttribute list
+//   val no_interrupts: attributes
+//   val test_interrupts: attributes
+//   val public_interrupts: attributes
+//   val private_interrupts: attributes
+//   val sync_interrupts: attributes -> attributes
+//   val safe_interrupts: attributes -> attributes
+//   val with_attributes: attributes -> (attributes -> 'a) -> 'a
+//   val uninterruptible: ((('c -> 'd) -> 'c -> 'd) -> 'a -> 'b) -> 'a -> 'b
+//   val uninterruptible_body: ((('b -> 'c) -> 'b -> 'c) -> 'a) -> 'a
+// end;
+
+// abstype attributes = Attributes of Word.word
+// with
+//
+// (* thread attributes *)
+//
+// val thread_attributes = 0w7;
+//
+// val broadcast = 0w1;
+//
+// val interrupt_state = 0w6;
+// val interrupt_defer = 0w0;
+// val interrupt_synch = 0w2;
+// val interrupt_asynch = 0w4;
+// val interrupt_asynch_once = 0w6;
+//
+//
+// (* access thread flags *)
+//
+// val thread_flags = 0w1;
+//
+// fun load_word () : word =
+//   RunCall.loadWord (RunCall.unsafeCast (Thread.Thread.self ()), thread_flags);
+//
+// fun get_attributes () = Attributes (Word.andb (load_word (), thread_attributes));
+//
+// fun set_attributes (Attributes w) =
+//   let
+//     val w' = Word.orb (Word.andb (load_word (), Word.notb thread_attributes), w);
+//     val _ = RunCall.storeWord (RunCall.unsafeCast (Thread.Thread.self ()), thread_flags, w');
+//   in
+//     if Word.andb (w', interrupt_asynch) = interrupt_asynch
+//     then Thread.Thread.testInterrupt () else ()
+//   end;
+//
+// fun convert_attributes (Attributes w) =
+//   [Thread.Thread.EnableBroadcastInterrupt (Word.andb (w, broadcast) = broadcast),
+//    Thread.Thread.InterruptState
+//       let val w' = Word.andb (w, interrupt_state) in
+//         if w' = interrupt_defer then Thread.Thread.InterruptDefer
+//         else if w' = interrupt_synch then Thread.Thread.InterruptSynch
+//         else if w' = interrupt_asynch then Thread.Thread.InterruptAsynch
+//         else Thread.Thread.InterruptAsynchOnce
+//       end];
+//
+//
+// (* common configurations *)
+//
+// val no_interrupts = Attributes interrupt_defer;
+// val test_interrupts = Attributes interrupt_synch;
+// val public_interrupts = Attributes (Word.orb (broadcast, interrupt_asynch_once));
+// val private_interrupts = Attributes interrupt_asynch_once;
+//
+// fun sync_interrupts (Attributes w) =
+//   let
+//     val w' = Word.andb (w, interrupt_state);
+//     val w'' = Word.andb (w, Word.notb interrupt_state);
+//   in Attributes (if w' = interrupt_defer then w else Word.orb (w'', interrupt_synch)) end;
+//
+// fun safe_interrupts (Attributes w) =
+//   let
+//     val w' = Word.andb (w, interrupt_state);
+//     val w'' = Word.andb (w, Word.notb interrupt_state);
+//   in Attributes (if w' = interrupt_asynch then Word.orb (w'', interrupt_asynch_once) else w) end;
+//
+// fun with_attributes new_atts e =
+//   let
+//     val atts1 = safe_interrupts (get_attributes ());
+//     val atts2 = safe_interrupts new_atts;
+//   in
+//     if atts1 = atts2 then e atts1
+//     else
+//       let
+//         val result = Exn.capture0 (fn () => (set_attributes atts2; e atts1)) ();
+//         val _ = set_attributes atts1;
+//       in Exn.release result end
+//   end;
+//
+// end;
+pub const Thread_Attributes.Attributes: u32 = 0
+
+pub const Thread_Attributes.thread_attributes: u32 = 711
+
+pub const Thread_Attributes.broadcast: u32 = 712
+
+pub const Thread_Attributes.interrupt_state: u32 = 713
+
+pub const Thread_Attributes.interrupt_defer: u32 = 714
+
+pub const Thread_Attributes.interrupt_synch: u32 = 715
+
+pub const Thread_Attributes.interrupt_asynch: u32 = 716
+
+pub const Thread_Attributes.interrupt_asynch_once: u32 = 717
+
+pub const Thread_Attributes.thread_flags: u32 = 718
+
+/// unit -> attributes
+pub fn Thread_Attributes.get_attributes(mut vm: VM) -> V {
+    let t = Word.andb(
+        load_word(vm.thread(), vm.g(Thread_Attributes.thread_flags), vm),
+        vm.g(Thread_Attributes.thread_attributes)
+    )
+    con1(Thread_Attributes.Attributes, t, mut vm)
+}
+
+/// attributes -> unit
+pub fn Thread_Attributes.set_attributes(x1: V, mut vm: VM) {
+    let w = x1.a(0, vm)
+    let w_ = Word.orb(
+        Word.andb(
+            load_word(vm.thread(), vm.g(Thread_Attributes.thread_flags), vm),
+            Word.xorb(vm.g(maxWordAsWord), vm.g(Thread_Attributes.thread_attributes))
+        ),
+        w
+    )
+    store_word(vm.thread(), vm.g(Thread_Attributes.thread_flags), w_, mut vm)
+    if Word.andb(w_, vm.g(Thread_Attributes.interrupt_asynch)) == vm.g(Thread_Attributes.interrupt_asynch) {
+        Thread.Thread.testInterrupt(mut vm)
+    }
+}
+
+/// attributes -> Thread.threadAttribute list
+pub fn Thread_Attributes.convert_attributes(x1: V, mut vm: VM) -> V {
+    let w = x1.a(0, vm)
+    let t = vbool(Word.andb(w, vm.g(Thread_Attributes.broadcast)) == vm.g(Thread_Attributes.broadcast))
+    let t3 = con1(Thread.Thread.EnableBroadcastInterrupt, t, mut vm)
+    let w_ = Word.andb(w, vm.g(Thread_Attributes.interrupt_state))
+    let t2 = if w_ == vm.g(Thread_Attributes.interrupt_defer) {
+        Thread.Thread.InterruptDefer
+    } else if w_ == vm.g(Thread_Attributes.interrupt_synch) {
+        Thread.Thread.InterruptSynch
+    } else if w_ == vm.g(Thread_Attributes.interrupt_asynch) {
+        Thread.Thread.InterruptAsynch
+    } else {
+        Thread.Thread.InterruptAsynchOnce
+    }
+    list([t3, con1(Thread.Thread.InterruptState, t2, mut vm)], mut vm)
+}
+
+pub const Thread_Attributes.no_interrupts: u32 = 719
+
+pub const Thread_Attributes.test_interrupts: u32 = 720
+
+pub const Thread_Attributes.public_interrupts: u32 = 721
+
+pub const Thread_Attributes.private_interrupts: u32 = 722
+
+/// attributes -> attributes
+pub fn Thread_Attributes.sync_interrupts(x1: V, mut vm: VM) -> V {
+    let w = x1.a(0, vm)
+    let w_ = Word.andb(w, vm.g(Thread_Attributes.interrupt_state))
+    let w__ = Word.andb(w, Word.xorb(vm.g(maxWordAsWord), vm.g(Thread_Attributes.interrupt_state)))
+    let t = if w_ == vm.g(Thread_Attributes.interrupt_defer) {
+        w
+    } else {
+        Word.orb(w__, vm.g(Thread_Attributes.interrupt_synch))
+    }
+    con1(Thread_Attributes.Attributes, t, mut vm)
+}
+
+/// attributes -> attributes
+pub fn Thread_Attributes.safe_interrupts(x1: V, mut vm: VM) -> V {
+    let w = x1.a(0, vm)
+    let w_ = Word.andb(w, vm.g(Thread_Attributes.interrupt_state))
+    let w__ = Word.andb(w, Word.xorb(vm.g(maxWordAsWord), vm.g(Thread_Attributes.interrupt_state)))
+    let t = if w_ == vm.g(Thread_Attributes.interrupt_asynch) {
+        Word.orb(w__, vm.g(Thread_Attributes.interrupt_asynch_once))
+    } else {
+        w
+    }
+    con1(Thread_Attributes.Attributes, t, mut vm)
+}
+
+pub const Thread_Attributes.with_attributes_fn_c: u32 = 0x800001c3
+pub fn Thread_Attributes.with_attributes_fn(atts2: V, e: V, atts1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thread_Attributes.set_attributes(atts2, mut vm)
+    ap_1(e, atts1, mut vm)?
+}
+
+/// attributes -> (attributes -> 'a) -> 'a
+pub fn Thread_Attributes.with_attributes(new_atts: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let atts1 = Thread_Attributes.safe_interrupts(Thread_Attributes.get_attributes(mut vm), mut vm)
+    let atts2 = Thread_Attributes.safe_interrupts(new_atts, mut vm)
+    if equal(atts1, atts2, vm) {
+        ap_1(e, atts1, mut vm)?
+    } else {
+        let sf = enter3(atts1, atts2, e, mut vm)
+        let result = Exn.capture0(
+            closure3(Thread_Attributes.with_attributes_fn_c, atts2, e, atts1, mut vm),
+            unit,
+            mut vm
+        )
+        Thread_Attributes.set_attributes(atts1, mut vm)
+        vm.sp = sf
+        Exn.release(result, mut vm)?
+    }
+}
+
+pub fn Init.thread_attributes_ML_417(mut vm: VM) {
+    vm.set_g(Thread_Attributes.thread_attributes, word(7))
+    vm.set_g(Thread_Attributes.broadcast, word(1))
+    vm.set_g(Thread_Attributes.interrupt_state, word(6))
+    vm.set_g(Thread_Attributes.interrupt_defer, word(0))
+    vm.set_g(Thread_Attributes.interrupt_synch, word(2))
+    vm.set_g(Thread_Attributes.interrupt_asynch, word(4))
+    vm.set_g(Thread_Attributes.interrupt_asynch_once, word(6))
+    vm.set_g(Thread_Attributes.thread_flags, word(1))
+    vm.set_g(
+        Thread_Attributes.no_interrupts,
+        con1(Thread_Attributes.Attributes, vm.g(Thread_Attributes.interrupt_defer), mut vm)
+    )
+    vm.set_g(
+        Thread_Attributes.test_interrupts,
+        con1(Thread_Attributes.Attributes, vm.g(Thread_Attributes.interrupt_synch), mut vm)
+    )
+    vm.set_g(
+        Thread_Attributes.public_interrupts,
+        con1(
+            Thread_Attributes.Attributes,
+            Word.orb(vm.g(Thread_Attributes.broadcast), vm.g(Thread_Attributes.interrupt_asynch_once)),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Thread_Attributes.private_interrupts,
+        con1(Thread_Attributes.Attributes, vm.g(Thread_Attributes.interrupt_asynch_once), mut vm)
+    )
+}
+

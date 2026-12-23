@@ -1,0 +1,259 @@
+// Title:      Pure/item_net.ML
+//     Author:     Markus Wenzel, TU Muenchen
+//
+// Efficient storage of items indexed by terms; preserves order and
+// prefers later entries.
+namespace isabelle
+
+// signature ITEM_NET =
+// sig
+//   type 'a T
+//   val init: ('a * 'a -> bool) -> ('a -> term list) -> 'a T
+//   val is_empty: 'a T -> bool
+//   val content: 'a T -> 'a list
+//   val length: 'a T -> int
+//   val retrieve: 'a T -> term -> 'a list
+//   val retrieve_matching: 'a T -> term -> 'a list
+//   val member: 'a T -> 'a -> bool
+//   val lookup: 'a T -> 'a -> 'a list
+//   val merge: 'a T * 'a T -> 'a T
+//   val remove: 'a -> 'a T -> 'a T
+//   val update: 'a -> 'a T -> 'a T
+//   val filter: ('a -> bool) -> 'a T -> 'a T
+// end;
+
+// datatype
+// datatype 'a T =
+//   Items of {
+//     eq: 'a * 'a -> bool,
+//     index: 'a -> term list,
+//     content: 'a list,
+//     next: int,
+//     net: (int * 'a) Net.net};
+pub const Item_Net.Items: u32 = 0
+
+/// ('a * 'a -> bool) -> ('a -> Basic_Term.term list) -> 'a list -> int -> (int * 'a) Net.net -> 'a T
+pub fn Item_Net.mk_items(eq: V, index: V, content: V, next: V, net: V, mut vm: VM) -> V {
+    con5(Item_Net.Items, eq, net, next, index, content, mut vm)
+}
+
+/// ('a * 'a -> bool) -> ('a -> Basic_Term.term list) -> 'a T
+pub fn Item_Net.init(eq: V, index: V, mut vm: VM) -> V {
+    Item_Net.mk_items(eq, index, nil, num(-1), vm.g(Net.empty), mut vm)
+}
+
+/// 'a T -> bool
+pub fn Item_Net.is_empty(x1: V, mut vm: VM) -> bool {
+    let content = x1.a(4, vm)
+    List.null(content, mut vm)
+}
+
+/// 'a T -> int
+pub fn Item_Net.length(items: V, mut vm: VM) -> V {
+    let t = items.a(4, vm)
+    isabelle.length(t, mut vm)
+}
+
+pub const Item_Net.retrieve_o_c: u32 = 0x8010110e
+pub fn Item_Net.retrieve_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Library.order_list(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+/// 'a T -> Basic_Term.term -> 'a list
+pub fn Item_Net.retrieve(x1: V, mut vm: VM) -> V {
+    let net = x1.a(1, vm)
+    let t = closure1(Net.unify_term_c1, net, mut vm)
+    closure1(Item_Net.retrieve_o_c, t, mut vm)
+}
+
+pub const Item_Net.retrieve_matching_o_c: u32 = 0x8010110d
+pub fn Item_Net.retrieve_matching_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Library.order_list(ap_1(t, t2, mut vm)?, mut vm)?
+}
+
+/// 'a T -> Basic_Term.term -> 'a list
+pub fn Item_Net.retrieve_matching(x1: V, mut vm: VM) -> V {
+    let net = x1.a(1, vm)
+    let t = closure1(Net.match_term_c1, net, mut vm)
+    closure1(Item_Net.retrieve_matching_o_c, t, mut vm)
+}
+
+// standard operations
+pub const Item_Net.member_fn_c: u32 = 0x80200345
+pub fn Item_Net.member_fn(eq: V, x: V, x1: V, y: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    ap_2(eq, x, y, mut vm)?.b()
+}
+
+/// 'a T -> 'a -> bool
+pub fn Item_Net.member(x1: V, x: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let eq = x1.a(0, vm)
+    let net = x1.a(1, vm)
+    let index = x1.a(3, vm)
+    let content = x1.a(4, vm)
+    let sf = enter5(content, eq, index, net, x, mut vm)
+    let t = ap_1(index, x, mut vm)?
+    if t == nil {
+        vm.sp = sf
+        Library.member(eq, content, x, mut vm)?
+    } else {
+        let t2 = t.a(0, vm)
+        let t3 = keep(closure2(Item_Net.member_fn_c, eq, x, mut vm), sf + 5, mut vm)
+        let t4 = Net.unify_term(net, t2, mut vm)?
+        vm.sp = sf
+        List.exists(t3, t4, mut vm)?
+    }
+}
+
+pub const Item_Net.lookup_sel_c: u32 = 0x80101107
+pub const Item_Net.lookup_sel_f: V = V { r: 10190 }
+pub fn Item_Net.lookup_sel(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const Item_Net.lookup_fn_c: u32 = 0x80101106
+pub fn Item_Net.lookup_fn(eq: V, x: V, y: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    ap_2(eq, x, y, mut vm)?.b()
+}
+
+/// 'a T -> 'a -> 'a list
+pub fn Item_Net.lookup(x1: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let eq = x1.a(0, vm)
+    let net = x1.a(1, vm)
+    let index = x1.a(3, vm)
+    let content = x1.a(4, vm)
+    let sf = enter5(content, eq, index, net, x, mut vm)
+    let t = ap_1(index, x, mut vm)?
+    let t3 = if t == nil {
+        content
+    } else {
+        let t2 = t.a(0, vm)
+        List.map(Item_Net.lookup_sel_f, Net.unify_term(net, t2, mut vm)?, mut vm)?
+    }
+    let t4 = closure1(List.filter_c1, closure2(Item_Net.lookup_fn_c, eq, x, mut vm), mut vm)
+    vm.sp = sf
+    ap_1(t4, t3, mut vm)?
+}
+
+pub const Item_Net.cons__fn_c: u32 = 0x80101105
+pub fn Item_Net.cons__fn(next: V, x: V, t: V, mut vm: VM) -> V fails { Ex } {
+    Net.insert_term(Item_Net.cons__K__f, t, tup2(next, x, mut vm), mut vm)?
+}
+
+pub const Item_Net.cons__K__c: u32 = 0x80101104
+pub const Item_Net.cons__K__f: V = V { r: 10188 }
+pub fn Item_Net.cons__K_(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Item_Net.cons__c1: u32 = 0x80101103
+/// 'a -> 'a T -> 'a T
+pub fn Item_Net.cons_(x: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let eq = x2.a(0, vm)
+    let net = x2.a(1, vm)
+    let next = x2.a(2, vm)
+    let index = x2.a(3, vm)
+    let content = x2.a(4, vm)
+    let sf = enter6(content, eq, index, net, next, x, mut vm)
+    let t = keep(cons(x, content, mut vm), sf + 6, mut vm)
+    let t2 = keep(Int.sub(next, num(1), mut vm), sf + 7, mut vm)
+    let t3 = Basics.fold(
+        keep(closure2(Item_Net.cons__fn_c, next, x, mut vm), sf + 8, mut vm),
+        ap_1(index, x, mut vm)?,
+        net,
+        mut vm
+    )?
+    vm.sp = sf
+    Item_Net.mk_items(eq, index, t, t2, t3, mut vm)
+}
+
+pub const Item_Net.merge_fn_c: u32 = 0x80101108
+pub fn Item_Net.merge_fn(items1: V, y: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(items1, y, mut vm)
+    if Item_Net.member(items1, y, mut vm)? {
+        leave(Library.I_f, sf, mut vm)
+    } else {
+        leave(closure1(Item_Net.cons__c1, y, mut vm), sf, mut vm)
+    }
+}
+
+pub const Item_Net.merge_c: u32 = 0x80200346
+pub const Item_Net.merge_f: V = V { r: 10192 }
+/// 'a T * 'a T -> 'a T
+pub fn Item_Net.merge(items1: V, items2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if items1 == items2 {
+        items1
+    } else if Item_Net.is_empty(items1, mut vm) {
+        items2
+    } else {
+        let t2 = closure1(Item_Net.merge_fn_c, items1, mut vm)
+        let t = items2.a(4, vm)
+        Basics.fold_rev(t2, t, items1, mut vm)?
+    }
+}
+
+pub const Item_Net.remove_o_c: u32 = 0x8010110b
+pub fn Item_Net.remove_o(eq: V, x: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(!ap_2(eq, x, t, mut vm)?.b())
+}
+
+pub const Item_Net.remove_fn_c: u32 = 0x8010110a
+pub fn Item_Net.remove_fn(eq: V, x: V, t: V, mut vm: VM) -> V {
+    closure3(Net.delete_term_safe_c2, closure1(Item_Net.remove_o_2_c, eq, mut vm), t, tup2(num(0), x, mut vm), mut vm)
+}
+
+pub fn Item_Net.remove_t(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const Item_Net.remove_o_2_c: u32 = 0x8010110c
+pub fn Item_Net.remove_o_2(eq: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    ap_1(eq, tup2(Item_Net.remove_t(t2, mut vm), Item_Net.remove_t(t3, mut vm), mut vm), mut vm)?
+}
+
+pub const Item_Net.remove_c: u32 = 0x80a001a0
+pub const Item_Net.remove_f: V = V { r: 10194 }
+pub const Item_Net.remove_c1: u32 = 0x80101109
+/// 'a -> 'a T -> 'a T
+pub fn Item_Net.remove(x: V, items: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let eq = items.a(0, vm)
+    let net = items.a(1, vm)
+    let next = items.a(2, vm)
+    let index = items.a(3, vm)
+    let content = items.a(4, vm)
+    let sf = enter7(content, eq, index, items, net, next, x, mut vm)
+    if Item_Net.member(items, x, mut vm)? {
+        let t = keep(
+            if Library.member(eq, content, x, mut vm)? {
+                List.filter(closure2(Item_Net.remove_o_c, eq, x, mut vm), content, mut vm)?
+            } else {
+                content
+            },
+            sf + 7,
+            mut vm
+        )
+        let t2 = Basics.fold(
+            keep(closure2(Item_Net.remove_fn_c, eq, x, mut vm), sf + 8, mut vm),
+            ap_1(index, x, mut vm)?,
+            net,
+            mut vm
+        )?
+        vm.sp = sf
+        Item_Net.mk_items(eq, index, t, next, t2, mut vm)
+    } else {
+        leave(items, sf, mut vm)
+    }
+}
+
+pub const Item_Net.update_c: u32 = 0x80a001a1
+pub const Item_Net.update_f: V = V { r: 10196 }
+pub const Item_Net.update_c1: u32 = 0x8010110f
+/// 'a -> 'a T -> 'a T
+pub fn Item_Net.update(x: V, items: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(items, x, mut vm)
+    let t = Item_Net.remove(x, items, mut vm)?
+    vm.sp = sf
+    Item_Net.cons_(x, t, mut vm)?
+}
+

@@ -1,0 +1,1130 @@
+// Title:      Pure/Concurrent/task_queue.ML
+//     Author:     Makarius
+//
+// Ordered queue of grouped tasks.
+namespace isabelle
+
+// signature TASK_QUEUE =
+// sig
+//   type group
+//   val new_group: group option -> group
+//   val group_id: group -> int
+//   val eq_group: group * group -> bool
+//   val cancel_group: group -> exn -> unit
+//   val is_canceled: group -> bool
+//   val group_status: group -> exn list
+//   val str_of_group: group -> string
+//   val str_of_groups: group -> string
+//   val urgent_pri: int
+//   type task
+//   val dummy_task: task
+//   val group_of_task: task -> group
+//   val name_of_task: task -> string
+//   val pri_of_task: task -> int
+//   val eq_task: task * task -> bool
+//   val str_of_task: task -> string
+//   val str_of_task_groups: task -> string
+//   val task_statistics: task -> Properties.T
+//   val running: task -> (unit -> 'a) -> 'a
+//   val joining: task -> (unit -> 'a) -> 'a
+//   val waiting: task -> task list -> (unit -> 'a) -> 'a
+//   type queue
+//   val empty: queue
+//   val group_tasks: queue -> group list -> task list
+//   val known_task: queue -> task -> bool
+//   val all_passive: queue -> bool
+//   val total_jobs: queue -> int
+//   val status: queue -> {ready: int, pending: int, running: int, passive: int, urgent: int}
+//   val cancel: queue -> group -> Isabelle_Thread.T list
+//   val cancel_all: queue -> group list * Isabelle_Thread.T list
+//   val finish: task -> queue -> bool * queue
+//   val enroll: Isabelle_Thread.T -> string -> group -> queue -> task * queue
+//   val enqueue_passive: group -> string -> (unit -> bool) -> queue -> task * queue
+//   val enqueue: string -> group -> task list -> int -> (bool -> bool) -> queue -> task * queue
+//   val extend: task -> (bool -> bool) -> queue -> queue option
+//   val dequeue_passive: Isabelle_Thread.T -> task -> queue -> bool option * queue
+//   val dequeue: Isabelle_Thread.T -> bool -> queue -> (task * (bool -> bool) list) option * queue
+//   val dequeue_deps: Isabelle_Thread.T -> task list -> queue ->
+//     (((task * (bool -> bool) list) option * task list) * queue)
+// end;
+
+pub const Task_Queue.new_id: u32 = 1487
+
+// * nested groups of tasks *
+// groups
+// abstype group = Group of
+//  {parent: group option,
+//   id: int,
+//   status: exn option Unsynchronized.ref}
+// with
+//
+// fun make_group (parent, id, status) = Group {parent = parent, id = id, status = status};
+//
+// fun new_group parent =
+//   make_group (parent, new_id (), Unsynchronized.ref NONE);
+//
+// fun group_id (Group {id, ...}) = id;
+// fun eq_group (group1, group2) = group_id group1 = group_id group2;
+//
+// fun fold_groups f (g as Group {parent = NONE, ...}) a = f g a
+//   | fold_groups f (g as Group {parent = SOME group, ...}) a = fold_groups f group (f g a);
+//
+//
+// (* group status *)
+//
+// local
+//
+// fun is_canceled_unsynchronized (Group {parent, status, ...}) =
+//   is_some (! status) orelse
+//     (case parent of NONE => false | SOME group => is_canceled_unsynchronized group);
+//
+// fun group_status_unsynchronized (Group {parent, status, ...}) =
+//   the_list (! status) @
+//     (case parent of NONE => [] | SOME group => group_status_unsynchronized group);
+//
+// val lock = Thread.Mutex.mutex ();
+// fun SYNCHRONIZED e = Multithreading.synchronized "group_status" lock e;
+//
+// in
+//
+// fun cancel_group (Group {status, ...}) exn =
+//   SYNCHRONIZED (fn () =>
+//     Unsynchronized.change status (fn exns => SOME (Par_Exn.make (exn :: the_list exns))));
+//
+// fun is_canceled group =
+//   SYNCHRONIZED (fn () => is_canceled_unsynchronized group);
+//
+// fun group_status group =
+//   SYNCHRONIZED (fn () => group_status_unsynchronized group);
+//
+// end;
+//
+// fun str_of_group group =
+//   (is_canceled group ? enclose "(" ")") (string_of_int (group_id group));
+//
+// fun str_of_groups group =
+//   space_implode "/" (map str_of_group (rev (fold_groups cons group [])));
+//
+// end;
+pub const Task_Queue.Group: u32 = 0
+
+/// group option -> group
+pub fn Task_Queue.new_group(parent: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(parent, mut vm)
+    let t = ap_0(vm.g(Task_Queue.new_id), mut vm)?
+    let t2 = ref_(NONE, mut vm)
+    leave(con3(Task_Queue.Group, t, parent, t2, mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.eq_group_c: u32 = 0x80200650
+pub const Task_Queue.eq_group_f: V = V { r: 14182 }
+/// group * group -> bool
+pub fn Task_Queue.eq_group(group1: V, group2: V, mut vm: VM) -> bool {
+    let t = group1.a(0, vm)
+    let t2 = group2.a(0, vm)
+    Int.eq(t, t2, vm)
+}
+
+/// (group -> 'a -> 'a) -> group -> 'a -> 'a
+pub fn Task_Queue.fold_groups(f: V, g: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let g = g
+    let a = a
+    loop {
+        if g.a(1, vm) == NONE {
+            return ap_1_1(f, g, a, mut vm)?
+        } else {
+            let group = g.a(1, vm).a(0, vm)
+            let sf = enter4(a, f, g, group, mut vm)
+            let t = group
+            a = ap_1_1(f, g, a, mut vm)?
+            g = t
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// group -> bool
+pub fn Task_Queue.is_canceled_unsynchronized(x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        let parent = x1.a(1, vm)
+        let status = x1.a(2, vm)
+        // tasks
+        // run, wait, wait dependencies
+        // timing
+        // * queue of jobs and groups *
+        // known group members
+        // job dependency graph
+        // queue
+        // job status
+        // queue status
+        // * task queue operations *
+        // cancel -- peers and sub-groups
+        // finish
+        // enroll
+        // enqueue
+        // dequeue
+        let t = get(status, vm)
+        if Basics.is_some(t, mut vm) {
+            return true
+        } else if parent == NONE {
+            return false
+        } else {
+            let group = parent.a(0, vm)
+            x1 = group
+            continue
+        }
+    }
+}
+
+/// group -> exn list
+pub fn Task_Queue.group_status_unsynchronized(x1: V, mut vm: VM) -> V {
+    let parent = x1.a(1, vm)
+    let status = x1.a(2, vm)
+    let sf = enter2(parent, status, mut vm)
+    let t = get(status, vm)
+    let t2 = keep(Basics.the_list(t, mut vm), sf + 2, mut vm)
+    let t3 = if parent == NONE {
+        nil
+    } else {
+        let group = parent.a(0, vm)
+        Task_Queue.group_status_unsynchronized(group, mut vm)
+    }
+    vm.sp = sf
+    List.at(t2, t3, mut vm)
+}
+
+pub const Task_Queue.lock: u32 = 1488
+
+pub const Task_Queue.cancel_group_fn_c: u32 = 0x800001a5
+pub fn Task_Queue.cancel_group_fn(status: V, exn_: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(status, vm)
+    let sf = enter3(exn_, status, t, mut vm)
+    let t2 = Basics.the_list(t, mut vm)
+    let t3 = Par_Exn.make(cons(exn_, t2, mut vm), mut vm)?
+    let t4 = some(t3, mut vm)
+    set(status, t4, mut vm)
+    vm.sp = sf
+}
+
+/// group -> exn -> unit
+pub fn Task_Queue.cancel_group(x1: V, exn_: V, mut vm: VM) needs { Os } fails { Ex } {
+    let status = x1.a(2, vm)
+    let _ = Multithreading.synchronized(
+        S_group_status,
+        vm.g(Task_Queue.lock),
+        closure2(Task_Queue.cancel_group_fn_c, status, exn_, mut vm),
+        mut vm
+    )?
+}
+
+pub const Task_Queue.is_canceled_fn_c: u32 = 0x800001a7
+pub fn Task_Queue.is_canceled_fn(group: V, mut vm: VM) -> bool {
+    Task_Queue.is_canceled_unsynchronized(group, mut vm)
+}
+
+/// group -> bool
+pub fn Task_Queue.is_canceled(group: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Multithreading.synchronized(
+        S_group_status,
+        vm.g(Task_Queue.lock),
+        closure1(Task_Queue.is_canceled_fn_c, group, mut vm),
+        mut vm
+    )?.b()
+}
+
+pub const Task_Queue.group_status_fn_c: u32 = 0x800001a6
+pub fn Task_Queue.group_status_fn(group: V, mut vm: VM) -> V {
+    Task_Queue.group_status_unsynchronized(group, mut vm)
+}
+
+pub const Task_Queue.group_status_c: u32 = 0x80101fc9
+pub const Task_Queue.group_status_f: V = V { r: 14188 }
+/// group -> exn list
+pub fn Task_Queue.group_status(group: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Multithreading.synchronized(
+        S_group_status,
+        vm.g(Task_Queue.lock),
+        closure1(Task_Queue.group_status_fn_c, group, mut vm),
+        mut vm
+    )?
+}
+
+/// group -> string
+pub fn Task_Queue.str_of_group(group: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(group, mut vm)
+    let t = vbool(Task_Queue.is_canceled(group, mut vm)?)
+    let t2 = keep(closure2(Library.enclose_c2, S_28, S_29, mut vm), sf + 1, mut vm)
+    let t3 = group.a(0, vm)
+    let t4 = Library.string_of_int(t3, mut vm)?
+    if t.b() {
+        vm.sp = sf
+        ap_1(t2, t4, mut vm)?
+    } else {
+        leave(t4, sf, mut vm)
+    }
+}
+
+pub const Task_Queue.urgent_pri: u32 = 1489
+
+// type timing = Time.time * Time.time * string list;  (*run, wait, wait dependencies*)
+
+pub const Task_Queue.timing_start: u32 = 1490
+
+/// unit -> (Time.time * Time.time * string list) Synchronized.var option
+pub fn Task_Queue.new_timing(mut vm: VM) -> V {
+    let t = get(vm.g(Multithreading.trace), vm)
+    if Int.lt(t, num(2), vm) {
+        NONE
+    } else {
+        let t2 = Synchronized.var(S_timing, vm.g(Task_Queue.timing_start), mut vm)
+        some(t2, mut vm)
+    }
+}
+
+// abstype task = Task of
+//  {group: group,
+//   name: string,
+//   id: int,
+//   pri: int option,
+//   timing: timing Synchronized.var option,
+//   pos: Position.T}
+// with
+//
+// val dummy_task =
+//   Task {group = new_group NONE, name = "", id = 0, pri = NONE, timing = NONE,
+//     pos = Position.none};
+//
+// fun new_task group name pri =
+//   Task {group = group, name = name, id = new_id (), pri = pri, timing = new_timing (),
+//     pos = Position.thread_data ()};
+//
+// fun group_of_task (Task {group, ...}) = group;
+// fun name_of_task (Task {name, ...}) = name;
+// fun id_of_task (Task {id, ...}) = id;
+// fun pri_of_task (Task {pri, ...}) = the_default 0 pri;
+//
+// fun eq_task (task1, task2) = id_of_task task1 = id_of_task task2;
+//
+// fun str_of_task (Task {name, id, ...}) =
+//   if name = "" then string_of_int id else string_of_int id ^ " (" ^ name ^ ")";
+//
+// fun str_of_task_groups task = str_of_task task ^ " in " ^ str_of_groups (group_of_task task);
+//
+// fun update_timing update (Task {timing, ...}) e =
+//   Thread_Attributes.uninterruptible_body (fn run =>
+//     let
+//       val start = Time.now ();
+//       val result = Exn.capture_body (run e);
+//       val t = Time.now () - start;
+//       val _ = (case timing of NONE => () | SOME var => Synchronized.change var (update t));
+//     in Exn.release result end);
+//
+// fun task_ord (Task {id = id1, pri = pri1, ...}, Task {id = id2, pri = pri2, ...}) =
+//   prod_ord (rev_order o option_ord int_ord) int_ord ((pri1, id1), (pri2, id2));
+//
+// fun task_statistics (Task {name, id, timing, pos, ...}) =
+//   let
+//     val (run, wait, wait_deps) =
+//       (case timing of NONE => timing_start | SOME var => Synchronized.value var);
+//     fun micros time = string_of_int (Time.toNanoseconds time div 1000);
+//   in
+//     [("now", Value.print_real (Time.toReal (Time.now ()))),
+//      ("task_name", name), ("task_id", Value.print_int id),
+//      ("run", micros run), ("wait", micros wait), ("wait_deps", commas wait_deps)] @
+//     Position.properties_of pos
+//   end;
+//
+// end;
+pub const Task_Queue.Task: u32 = 0
+
+pub const Task_Queue.dummy_task: u32 = 1491
+
+/// group -> string -> int option -> task
+pub fn Task_Queue.new_task(group: V, name: V, pri: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(group, name, pri, mut vm)
+    let id = keep(ap_0(vm.g(Task_Queue.new_id), mut vm)?, sf + 3, mut vm)
+    let timing2 = keep(Task_Queue.new_timing(mut vm), sf + 4, mut vm)
+    let pos = Position.thread_data(unit, mut vm)?
+    leave(con6(Task_Queue.Task, id, pos, pri, name, group, timing2, mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.group_of_task_c: u32 = 0x80101fc8
+pub const Task_Queue.group_of_task_f: V = V { r: 14186 }
+/// task -> group
+pub fn Task_Queue.group_of_task(x1: V, mut vm: VM) -> V {
+    let group = x1.a(4, vm)
+    group
+}
+
+/// task -> int
+pub fn Task_Queue.pri_of_task(x1: V, mut vm: VM) -> V {
+    let pri = x1.a(2, vm)
+    Basics.the_default(num(0), pri, mut vm)
+}
+
+pub const Task_Queue.eq_task_c: u32 = 0x80200651
+pub const Task_Queue.eq_task_f: V = V { r: 14184 }
+/// task * task -> bool
+pub fn Task_Queue.eq_task(task1: V, task2: V, mut vm: VM) -> bool {
+    let t = task1.a(0, vm)
+    let t2 = task2.a(0, vm)
+    Int.eq(t, t2, vm)
+}
+
+/// task -> string
+pub fn Task_Queue.str_of_task(x1: V, mut vm: VM) -> V fails { Ex } {
+    let id = x1.a(0, vm)
+    let name = x1.a(3, vm)
+    if str_eq(name, S_empty, vm) {
+        Library.string_of_int(id, mut vm)?
+    } else {
+        let sf = enter2(id, name, mut vm)
+        let t = hat(hat(Library.string_of_int(id, mut vm)?, S_2028, mut vm)?, name, mut vm)?
+        vm.sp = sf
+        hat(t, S_29, mut vm)?
+    }
+}
+
+pub const Task_Queue.update_timing_fn_c: u32 = 0x80101fcf
+pub fn Task_Queue.update_timing_fn(e: V, timing2: V, update: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let start = Time.now_(mut vm)
+    let t2 = closure2(Task_Queue.update_timing_run_c1, t, e, mut vm)
+    let sf = enter4(start, t2, timing2, update, mut vm)
+    let result = keep(Isabelle_Thread.Exn.capture(t2, unit, mut vm)?, sf + 4, mut vm)
+    let t3 = Time.now_(mut vm)
+    let t4 = Int.sub(t3, start, mut vm)
+    if timing2 == NONE {
+        ()
+    } else {
+        let var = keep(timing2.a(0, vm), sf + 5, mut vm)
+        let t5 = ap_1(update, t4, mut vm)?
+        let _ = Synchronized.guarded_access(var, closure1(Task_Queue.update_timing_o_c, t5, mut vm), mut vm)?
+    }
+    vm.sp = sf
+    Exn.release(result, mut vm)?
+}
+
+pub const Task_Queue.update_timing_run_c1: u32 = 0x80101fd2
+pub fn Task_Queue.update_timing_run(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thread_Attributes.with_attributes(t, closure2(Task_Queue.update_timing_fn_2_c, t2, t3, mut vm), mut vm)?
+}
+
+pub const Task_Queue.update_timing_fn_2_c: u32 = 0x80101fd0
+pub fn Task_Queue.update_timing_fn_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, t2, mut vm)?
+}
+
+pub const Task_Queue.update_timing_o_c: u32 = 0x80101fd1
+pub fn Task_Queue.update_timing_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = tup2(unit, ap_1(t, t2, mut vm)?, mut vm)
+    some(t3, mut vm)
+}
+
+/// (Time.time -> Time.time * Time.time * string list -> Time.time * Time.time * string list) -> task -> (unit -> 'a) -> 'a
+pub fn Task_Queue.update_timing(update: V, x2: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let timing2 = x2.a(5, vm)
+    Thread_Attributes.with_attributes(
+        vm.g(Thread_Attributes.no_interrupts),
+        closure3(Task_Queue.update_timing_fn_c, e, timing2, update, mut vm),
+        mut vm
+    )?
+}
+
+pub const Task_Queue.task_ord_c: u32 = 0x80200653
+pub const Task_Queue.task_ord_f: V = V { r: 14198 }
+/// task * task -> order
+pub fn Task_Queue.task_ord(x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let id1 = x1.a(0, vm)
+    let pri1 = x1.a(2, vm)
+    let id2 = x2.a(0, vm)
+    let pri2 = x2.a(2, vm)
+    let t = closure1(Library.option_ord_c1, LargeInt.compare_f, mut vm)
+    let t2 = tup2(pri1, pri2, mut vm)
+    let sf = enter4(id1, id2, t, t2, mut vm)
+    let t3 = Library.rev_order(ap_1(t, t2, mut vm)?, mut vm)
+    if t3 == EQUAL {
+        vm.sp = sf
+        LargeInt.compare(id1, id2, mut vm)
+    } else {
+        leave(t3, sf, mut vm)
+    }
+}
+
+pub fn Task_Queue.task_statistics_micros(time: V, mut vm: VM) -> V fails { Ex } {
+    Library.string_of_int(LargeInt.div(Time.toNanoseconds(time, mut vm)?, num(1000), mut vm)?, mut vm)?
+}
+
+/// task -> (string * string) list
+pub fn Task_Queue.task_statistics(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let id = x1.a(0, vm)
+    let pos = x1.a(1, vm)
+    let name = x1.a(3, vm)
+    let timing2 = x1.a(5, vm)
+    let t = if timing2 == NONE {
+        vm.g(Task_Queue.timing_start)
+    } else {
+        let var = timing2.a(0, vm)
+        let sf = enter4(id, name, pos, var, mut vm)
+        leave(Synchronized.value(var, mut vm)?, sf, mut vm)
+    }
+    let run = t.a(0, vm)
+    let wait = t.a(1, vm)
+    let wait_deps = t.a(2, vm)
+    let sf = enter6(id, name, pos, run, wait, wait_deps, mut vm)
+    let t2 = Time.now_(mut vm)
+    let t3 = keep(
+        list(
+            [
+                keep(
+                    tup2(
+                        S_now,
+                        Value.print_real(
+                            Real.div_(Rts.PolyFloatArbitraryPrecision(t2, mut vm), vm.g(Time.realTicks), mut vm),
+                            mut vm
+                        )?,
+                        mut vm
+                    ),
+                    sf + 6,
+                    mut vm
+                ),
+                keep(tup2(S_task_name, name, mut vm), sf + 7, mut vm),
+                keep(tup2(S_task_id, Library.signed_string_of_int(id, mut vm)?, mut vm), sf + 8, mut vm),
+                keep(tup2(S_run_2, Task_Queue.task_statistics_micros(run, mut vm)?, mut vm), sf + 9, mut vm),
+                keep(tup2(S_wait, Task_Queue.task_statistics_micros(wait, mut vm)?, mut vm), sf + 10, mut vm),
+                tup2(S_wait_deps, String_.concatWith(S_2C20, wait_deps, mut vm)?, mut vm)
+            ],
+            mut vm
+        ),
+        sf + 6,
+        mut vm
+    )
+    let t4 = Position.properties_of(pos, mut vm)?
+    vm.sp = sf
+    List.at(t3, t4, mut vm)
+}
+
+// structure Tasks = Set(type key = task val ord = task_ord);
+
+pub struct Task_Queue.Tasks {}
+impl Set.ARG for Task_Queue.Tasks {
+    fn base() -> u32 { 4345 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a0029f, 1 => 0x80101b21, 2 => 0x80a0028b, 3 => 0x80101b0d, 7 => 0x80a002a8, 8 => 0x80101b3f, 9 => 0x80101b56, 10 => 0x80101b35, 11 => 0x8020056f, 12 => 0x80a002b6, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 7 => 12980, 11 => 12962, 12 => 13010, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Task_Queue.task_ord_f
+    }
+}
+
+pub struct Task_Queue.Task_Graph {}
+impl Graph.ARG for Task_Queue.Task_Graph {
+    fn base() -> u32 { 4350 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x8010084a, 1 => 0x8010084d, 7 => 0x80100855, 17 => 0x80a000e8, 18 => 0x8010083d, 19 => 0x8020021b, 20 => 0x80100826, 52 => 0x8010086b, 62 => 0x80200223, 63 => 0x8020022b, 73 => 0x80101ee8, 74 => 0x80101e5f, 75 => 0x80101f3a, 76 => 0x80101f55, 78 => 0x80101f03, 106 => 0x80101e51, 112 => 0x80101e71, 123 => 0x802005fb, 124 => 0x80200626, 125 => 0x80a0029b, 126 => 0x80101b1d, 127 => 0x80a00287, 128 => 0x80101b09, 130 => 0x80101b47, 134 => 0x80101b52, 135 => 0x80101b31, 136 => 0x8020056b, 137 => 0x80a002b2, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 62 => 7556, 63 => 7572, 73 => 14060, 74 => 13812, 123 => 13870, 124 => 13956, 136 => 12954, 137 => 13002, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Task_Queue.task_ord_f
+    }
+}
+
+pub const Task_Queue.running_fn_c: u32 = 0x80c00009
+pub const Task_Queue.running_fn_f: V = V { r: 14196 }
+pub const Task_Queue.running_fn_c1: u32 = 0x803000bc
+pub fn Task_Queue.running_fn(t: V, a: V, b: V, ds: V, mut vm: VM) -> V {
+    tup3(Int.add(a, t, mut vm), b, ds, mut vm)
+}
+
+/// task -> (unit -> 'a) -> 'a
+pub fn Task_Queue.running(task: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Task_Queue.update_timing(Task_Queue.running_fn_f, task, e, mut vm)?
+}
+
+pub const Task_Queue.joining_fn_c: u32 = 0x80c00008
+pub const Task_Queue.joining_fn_f: V = V { r: 14190 }
+pub const Task_Queue.joining_fn_c1: u32 = 0x803000bb
+pub fn Task_Queue.joining_fn(t: V, a: V, b: V, ds: V, mut vm: VM) -> V {
+    tup3(Int.sub(a, t, mut vm), b, ds, mut vm)
+}
+
+/// task -> (unit -> 'a) -> 'a
+pub fn Task_Queue.joining(task: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Task_Queue.update_timing(Task_Queue.joining_fn_f, task, e, mut vm)?
+}
+
+pub const Task_Queue.waiting_fn_c: u32 = 0x80c0000a
+pub const Task_Queue.waiting_fn_c1: u32 = 0x803000bd
+pub fn Task_Queue.waiting_fn(deps: V, t: V, a: V, b: V, ds: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(a, b, deps, ds, t, mut vm)
+    let t4 = keep(Int.sub(a, t, mut vm), sf + 5, mut vm)
+    let t5 = keep(Int.add(b, t, mut vm), sf + 6, mut vm)
+    let t2 = get(vm.g(Multithreading.trace), vm)
+    let t6 = if Int.gt(t2, num(0), vm) {
+        let t3 = closure1(Library.insert_c1, Prim.eq_string_f, mut vm)
+        Basics.fold(closure1(Task_Queue.waiting_o_c, t3, mut vm), deps, ds, mut vm)?
+    } else {
+        ds
+    }
+    leave(tup3(t4, t5, t6, mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.waiting_o_c: u32 = 0x80101fd3
+pub fn Task_Queue.waiting_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(3, vm)
+    ap_1(t, t3, mut vm)?
+}
+
+/// task -> task list -> (unit -> 'a) -> 'a
+pub fn Task_Queue.waiting(task: V, deps: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Task_Queue.update_timing(closure1(Task_Queue.waiting_fn_c, deps, mut vm), task, e, mut vm)?
+}
+
+// type groups = Tasks.T Inttab.table;
+
+/// Tasks.T Inttab.table -> Inttab.key -> Tasks.T
+pub fn Task_Queue.get_tasks(groups: V, gid: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.the_default(vm.g(Set.at<Task_Queue.Tasks>(Set.empty)), Table.lookup<Inttab>(groups, gid, mut vm)?, mut vm)
+}
+
+pub const Task_Queue.add_task_c1: u32 = 0x80101fb9
+/// Inttab.key * Tasks.elem -> Tasks.T Inttab.table -> Tasks.T Inttab.table
+pub fn Task_Queue.add_task(gid: V, task: V, groups: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(gid, groups, task, mut vm)
+    let t = Set.insert<Task_Queue.Tasks>(task, Task_Queue.get_tasks(groups, gid, mut vm)?, mut vm)?
+    vm.sp = sf
+    Table.update<Inttab>(gid, t, groups, mut vm)?
+}
+
+pub const Task_Queue.del_task_c1: u32 = 0x80101fbb
+/// Inttab.key * Tasks.elem -> Tasks.T Inttab.table -> Tasks.T Inttab.table
+pub fn Task_Queue.del_task(gid: V, task: V, groups: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(gid, groups, task, mut vm)
+    let tasks = Set.remove<Task_Queue.Tasks>(task, Task_Queue.get_tasks(groups, gid, mut vm)?, mut vm)?
+    if Set.is_empty<Task_Queue.Tasks>(tasks, mut vm) {
+        vm.sp = sf
+        Table.delete_safe<Inttab>(gid, groups, mut vm)?
+    } else {
+        vm.sp = sf
+        Table.update<Inttab>(gid, tasks, groups, mut vm)?
+    }
+}
+
+// datatype job =
+//   Job of (bool -> bool) list |
+//   Running of Isabelle_Thread.T |
+//   Passive of unit -> bool;
+pub const Task_Queue.Job: u32 = 0
+pub const Task_Queue.Passive: u32 = 1
+pub const Task_Queue.Running: u32 = 2
+
+// type jobs = job Task_Graph.T;
+
+pub const Task_Queue.set_job_K__c: u32 = 0x80101fce
+pub fn Task_Queue.set_job_K_(job: V, t: V, mut vm: VM) -> V {
+    job
+}
+
+/// Task_Graph.key -> job -> job Task_Graph.T -> job Task_Graph.T
+pub fn Task_Queue.set_job(task: V, job: V, jobs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Graph.map_node<Task_Queue.Task_Graph>(task, closure1(Task_Queue.set_job_K__c, job, mut vm), jobs, mut vm)?
+}
+
+pub const Task_Queue.add_job_c1: u32 = 0x80a00348
+pub const Task_Queue.add_job_c2: u32 = 0x80101fb8
+/// Task_Graph.key -> Task_Graph.key -> job Task_Graph.T -> job Task_Graph.T
+pub fn Task_Queue.add_job(task: V, dep: V, jobs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(dep, jobs, task, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            Graph.add_edge<Task_Queue.Task_Graph>(dep, task, jobs, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Table.at<Graph.Table<Task_Queue.Task_Graph>>(Table.UNDEF)) {
+                jobs
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+// datatype queue = Queue of {groups: groups, jobs: jobs, urgent: int, total: int};
+pub const Task_Queue.Queue: u32 = 0
+
+pub const Task_Queue.empty: u32 = 1492
+
+pub const Task_Queue.group_tasks_fn_c: u32 = 0x80a00349
+pub const Task_Queue.group_tasks_fn_c1: u32 = 0x80101fca
+pub fn Task_Queue.group_tasks_fn(groups: V, g: V, tasks: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(g, groups, tasks, mut vm)
+    let t = g.a(0, vm)
+    let t2 = Task_Queue.get_tasks(groups, t, mut vm)?
+    vm.sp = sf
+    Set.merge<Task_Queue.Tasks>(tasks, t2, mut vm)?
+}
+
+/// queue -> group list -> Tasks.elem list
+pub fn Task_Queue.group_tasks(x1: V, gs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let groups = x1.a(2, vm)
+    let t = Basics.fold(
+        closure1(Task_Queue.group_tasks_fn_c, groups, mut vm),
+        gs,
+        vm.g(Set.at<Task_Queue.Tasks>(Set.empty)),
+        mut vm
+    )?
+    ap_1(vm.g(Set.at<Task_Queue.Tasks>(Set.dest)), t, mut vm)?
+}
+
+pub const Task_Queue.known_task_c1: u32 = 0x80101fcb
+/// queue -> Task_Graph.key -> bool
+pub fn Task_Queue.known_task(x1: V, task: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let jobs = x1.a(0, vm)
+    ap_1(Graph.defined<Task_Queue.Task_Graph>(jobs, mut vm), task, mut vm)?.b()
+}
+
+pub const Task_Queue.ready_job_fn_c: u32 = 0x80101fcc
+pub fn Task_Queue.ready_job_fn(abort: V, x1: bool, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    ap_0(abort, mut vm)?.b()
+}
+
+pub const Task_Queue.ready_job_c: u32 = 0x80200652
+pub const Task_Queue.ready_job_f: V = V { r: 14192 }
+/// task * (job * (Keys.T * 'a)) -> (task * (bool -> bool) list) option
+pub fn Task_Queue.ready_job(task: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.a(0, vm).tag(vm) == Task_Queue.Job {
+        let list_ = x2.a(0, vm).a(0, vm)
+        let deps = x2.a(1, vm).a(0, vm)
+        if Graph.Keys.is_empty<Task_Queue.Task_Graph>(deps, mut vm) {
+            let sf = enter2(list_, task, mut vm)
+            let t = tup2(task, List.revAppend(list_, nil, mut vm), mut vm)
+            leave(some(t, mut vm), sf, mut vm)
+        } else {
+            NONE
+        }
+    } else if x2.a(0, vm).tag(vm) == Task_Queue.Passive {
+        let abort = x2.a(0, vm).a(0, vm)
+        let deps2 = x2.a(1, vm).a(0, vm)
+        if if Graph.Keys.is_empty<Task_Queue.Task_Graph>(deps2, mut vm) {
+            let sf = enter2(abort, task, mut vm)
+            let t2 = task.a(4, vm)
+            leave(Task_Queue.is_canceled(t2, mut vm)?, sf, mut vm)
+        } else {
+            false
+        } {
+            let t3 = tup2(task, cons(closure1(Task_Queue.ready_job_fn_c, abort, mut vm), nil, mut vm), mut vm)
+            some(t3, mut vm)
+        } else {
+            NONE
+        }
+    } else {
+        NONE
+    }
+}
+
+pub const Task_Queue.ready_job_urgent_fn_c: u32 = 0x80101fcd
+pub const Task_Queue.ready_job_urgent_fn_f: V = V { r: 14194 }
+pub fn Task_Queue.ready_job_urgent_fn(entry: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let task = entry.a(0, vm)
+    let t = Task_Queue.pri_of_task(task, mut vm)
+    if Int.ge(t, vm.g(Task_Queue.urgent_pri), vm) {
+        Task_Queue.ready_job(entry.a(0, vm), entry.a(1, vm), mut vm)?
+    } else {
+        NONE
+    }
+}
+
+/// bool -> task * (job * (Keys.T * 'a)) -> (task * (bool -> bool) list) option
+pub fn Task_Queue.ready_job_urgent(x1: bool, mut vm: VM) -> V {
+    if !vbool(x1).b() { Task_Queue.ready_job_f } else { Task_Queue.ready_job_urgent_fn_f }
+}
+
+pub const Task_Queue.cancel_fn_c: u32 = 0x80101fba
+pub fn Task_Queue.cancel_fn(jobs: V, task: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ap_1(Graph.get_node<Task_Queue.Task_Graph>(jobs, mut vm), task, mut vm)?
+    if t.tag(vm) == Task_Queue.Running {
+        let thread = t.a(0, vm)
+        closure2(Library.insert_c2, Isabelle_Thread.equal__f, thread, mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+/// queue -> group -> Isabelle_Thread.T list
+pub fn Task_Queue.cancel(x1: V, group: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = x1.a(0, vm)
+    let groups = x1.a(2, vm)
+    let sf = enter3(group, groups, jobs, mut vm)
+    Task_Queue.cancel_group(group, vm.g(Isabelle_Thread.interrupt), mut vm)?
+    let t = keep(closure1(Task_Queue.cancel_fn_c, jobs, mut vm), sf + 3, mut vm)
+    let t2 = group.a(0, vm)
+    let running = Set.fold_set_fold<Task_Queue.Tasks>(t, Task_Queue.get_tasks(groups, t2, mut vm)?, nil, mut vm)?
+    leave(running, sf, mut vm)
+}
+
+pub const Task_Queue.finish_fn_c: u32 = 0x80101fc7
+pub fn Task_Queue.finish_fn(task: V, g: V, mut vm: VM) -> V {
+    let t = g.a(0, vm)
+    closure2(Task_Queue.del_task_c1, t, task, mut vm)
+}
+
+pub const Task_Queue.finish_c1: u32 = 0x80101fc6
+/// task -> queue -> bool * queue
+pub fn Task_Queue.finish(task: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = x2.a(0, vm)
+    let total = x2.a(1, vm)
+    let groups = x2.a(2, vm)
+    let urgent = x2.a(3, vm)
+    let t = task.a(4, vm)
+    let sf = enter6(groups, jobs, t, task, total, urgent, mut vm)
+    let groups_ = keep(
+        Task_Queue.fold_groups(closure1(Task_Queue.finish_fn_c, task, mut vm), t, groups, mut vm)?,
+        sf + 6,
+        mut vm
+    )
+    let jobs_ = keep(Graph.del_node<Task_Queue.Task_Graph>(task, jobs, mut vm)?, sf + 7, mut vm)
+    let total_ = keep(Int.sub(total, num(1), mut vm), sf + 8, mut vm)
+    let maximal = Graph.is_maximal<Task_Queue.Task_Graph>(jobs, task, mut vm)?
+    leave(tup2(vbool(maximal), con4(Task_Queue.Queue, jobs_, total_, groups_, urgent, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.enroll_fn_c: u32 = 0x80101fc4
+pub fn Task_Queue.enroll_fn(task: V, g: V, mut vm: VM) -> V {
+    let t = g.a(0, vm)
+    closure2(Task_Queue.add_task_c1, t, task, mut vm)
+}
+
+pub const Task_Queue.enroll_c3: u32 = 0x80101fc3
+/// Isabelle_Thread.T -> string -> group -> queue -> task * queue
+pub fn Task_Queue.enroll(thread: V, name: V, group: V, x4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = x4.a(0, vm)
+    let total = x4.a(1, vm)
+    let groups = x4.a(2, vm)
+    let urgent = x4.a(3, vm)
+    let sf = enter7(group, groups, jobs, name, thread, total, urgent, mut vm)
+    let task = keep(Task_Queue.new_task(group, name, NONE, mut vm)?, sf + 7, mut vm)
+    let groups_ = keep(
+        Task_Queue.fold_groups(closure1(Task_Queue.enroll_fn_c, task, mut vm), group, groups, mut vm)?,
+        sf + 8,
+        mut vm
+    )
+    let t = closure2(Graph.code<Task_Queue.Task_Graph>(52), task, con1(Task_Queue.Running, thread, mut vm), mut vm)
+    let jobs_ = ap_1(t, jobs, mut vm)?
+    let total_ = Int.add(total, num(1), mut vm)
+    leave(tup2(task, con4(Task_Queue.Queue, jobs_, total_, groups_, urgent, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.enqueue_passive_fn_c: u32 = 0x80101fc2
+pub fn Task_Queue.enqueue_passive_fn(task: V, g: V, mut vm: VM) -> V {
+    let t = g.a(0, vm)
+    closure2(Task_Queue.add_task_c1, t, task, mut vm)
+}
+
+pub const Task_Queue.enqueue_passive_c3: u32 = 0x80101fc1
+/// group -> string -> (unit -> bool) -> queue -> task * queue
+pub fn Task_Queue.enqueue_passive(group: V, name: V, abort: V, x4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = x4.a(0, vm)
+    let total = x4.a(1, vm)
+    let groups = x4.a(2, vm)
+    let urgent = x4.a(3, vm)
+    let sf = enter7(abort, group, groups, jobs, name, total, urgent, mut vm)
+    let task = keep(Task_Queue.new_task(group, name, NONE, mut vm)?, sf + 7, mut vm)
+    let groups_ = keep(
+        Task_Queue.fold_groups(closure1(Task_Queue.enqueue_passive_fn_c, task, mut vm), group, groups, mut vm)?,
+        sf + 8,
+        mut vm
+    )
+    let t = closure2(Graph.code<Task_Queue.Task_Graph>(52), task, con1(Task_Queue.Passive, abort, mut vm), mut vm)
+    let jobs_ = ap_1(t, jobs, mut vm)?
+    let total_ = Int.add(total, num(1), mut vm)
+    leave(tup2(task, con4(Task_Queue.Queue, jobs_, total_, groups_, urgent, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.enqueue_fn_c: u32 = 0x80101fc0
+pub fn Task_Queue.enqueue_fn(task: V, g: V, mut vm: VM) -> V {
+    let t = g.a(0, vm)
+    closure2(Task_Queue.add_task_c1, t, task, mut vm)
+}
+
+/// string -> group -> Task_Graph.key list -> int -> (bool -> bool) -> queue -> task * queue
+pub fn Task_Queue.enqueue(name: V, group: V, deps: V, pri: V, job: V, x6: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = x6.a(0, vm)
+    let total = x6.a(1, vm)
+    let groups = x6.a(2, vm)
+    let urgent = x6.a(3, vm)
+    let sf = enter9(deps, group, groups, job, jobs, name, pri, total, urgent, mut vm)
+    let task = keep(Task_Queue.new_task(group, name, some(pri, mut vm), mut vm)?, sf + 9, mut vm)
+    let groups_ = keep(
+        Task_Queue.fold_groups(closure1(Task_Queue.enqueue_fn_c, task, mut vm), group, groups, mut vm)?,
+        sf + 10,
+        mut vm
+    )
+    let t = cons(job, nil, mut vm)
+    let t2 = closure2(Graph.code<Task_Queue.Task_Graph>(52), task, con1(Task_Queue.Job, t, mut vm), mut vm)
+    let t3 = ap_1(t2, jobs, mut vm)?
+    let t4 = closure2(Basics.fold_c2, closure1(Task_Queue.add_job_c1, task, mut vm), deps, mut vm)
+    let jobs_ = ap_1(t4, t3, mut vm)?
+    let urgent_ = if Int.ge(pri, vm.g(Task_Queue.urgent_pri), vm) { Int.add(urgent, num(1), mut vm) } else { urgent }
+    let total_ = Int.add(total, num(1), mut vm)
+    leave(tup2(task, con4(Task_Queue.Queue, jobs_, total_, groups_, urgent_, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Task_Queue.extend__get_job_c: u32 = 0x80101fc5
+pub fn Task_Queue.extend__get_job(jobs: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(Graph.get_node<Task_Queue.Task_Graph>(jobs, mut vm), t, mut vm)?
+}
+
+/// Task_Graph.key -> (bool -> bool) -> queue -> queue option
+pub fn Task_Queue.extend_(task: V, job: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = x3.a(0, vm)
+    let total = x3.a(1, vm)
+    let groups = x3.a(2, vm)
+    let urgent = x3.a(3, vm)
+    let sf = enter6(groups, job, jobs, task, total, urgent, mut vm)
+    let t = Basics.try_(closure1(Task_Queue.extend__get_job_c, jobs, mut vm), task, mut vm)?
+    if t.ptr() && (t.a(0, vm).tag(vm) == Task_Queue.Job) {
+        let list_ = t.a(0, vm).a(0, vm)
+        let t2 = cons(job, list_, mut vm)
+        let t3 = Task_Queue.set_job(task, con1(Task_Queue.Job, t2, mut vm), jobs, mut vm)?
+        let t4 = con4(Task_Queue.Queue, t3, total, groups, urgent, mut vm)
+        leave(some(t4, mut vm), sf, mut vm)
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub const Task_Queue.dequeue_passive_get_job_c: u32 = 0x80101fbf
+pub fn Task_Queue.dequeue_passive_get_job(jobs: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(Graph.get_node<Task_Queue.Task_Graph>(jobs, mut vm), t, mut vm)?
+}
+
+pub const Task_Queue.dequeue_passive_c2: u32 = 0x80101fbe
+/// Isabelle_Thread.T -> Task_Graph.key -> queue -> bool option * queue
+pub fn Task_Queue.dequeue_passive(thread: V, task: V, queue: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = queue.a(0, vm)
+    let total = queue.a(1, vm)
+    let groups = queue.a(2, vm)
+    let urgent = queue.a(3, vm)
+    let sf = enter7(groups, jobs, queue, task, thread, total, urgent, mut vm)
+    let t = Basics.try_(closure1(Task_Queue.dequeue_passive_get_job_c, jobs, mut vm), task, mut vm)?
+    if t.ptr() && (t.a(0, vm).tag(vm) == Task_Queue.Passive) {
+        let jobs_ = Task_Queue.set_job(task, con1(Task_Queue.Running, thread, mut vm), jobs, mut vm)?
+        leave(
+            tup2(some(vtrue, mut vm), con4(Task_Queue.Queue, jobs_, total, groups, urgent, mut vm), mut vm),
+            sf,
+            mut vm
+        )
+    } else if t.ptr() {
+        leave(tup2(some(vfalse, mut vm), queue, mut vm), sf, mut vm)
+    } else {
+        leave(tup2(NONE, queue, mut vm), sf, mut vm)
+    }
+}
+
+pub const Task_Queue.dequeue_c2: u32 = 0x80101fbc
+/// Isabelle_Thread.T -> bool -> queue -> (Task_Graph.key * (bool -> bool) list) option * queue
+pub fn Task_Queue.dequeue(thread: V, urgent_only: bool, queue: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = queue.a(0, vm)
+    let total = queue.a(1, vm)
+    let groups = queue.a(2, vm)
+    let urgent = queue.a(3, vm)
+    if !urgent_only || Int.gt(urgent, num(0), vm) {
+        let sf = enter6(groups, jobs, queue, thread, total, urgent, mut vm)
+        let t = Graph.get_first<Task_Queue.Task_Graph>(Task_Queue.ready_job_urgent(urgent_only, mut vm), jobs, mut vm)?
+        if t.ptr() {
+            let result = keep(t.a(0, vm), sf + 6, mut vm)
+            let task = keep(t.a(0, vm).a(0, vm), sf + 7, mut vm)
+            let jobs_ = Task_Queue.set_job(task, con1(Task_Queue.Running, thread, mut vm), jobs, mut vm)?
+            let t2 = Task_Queue.pri_of_task(task, mut vm)
+            let urgent_ = if Int.ge(t2, vm.g(Task_Queue.urgent_pri), vm) {
+                Int.sub(urgent, num(1), mut vm)
+            } else {
+                urgent
+            }
+            leave(
+                tup2(some(result, mut vm), con4(Task_Queue.Queue, jobs_, total, groups, urgent_, mut vm), mut vm),
+                sf,
+                mut vm
+            )
+        } else {
+            leave(tup2(NONE, queue, mut vm), sf, mut vm)
+        }
+    } else {
+        tup2(NONE, queue, mut vm)
+    }
+}
+
+// dequeue wrt. dynamic dependencies
+pub fn Task_Queue.dequeue_deps_ready(jobs: V, x1: V, rest: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let rest = rest
+    loop {
+        if x1 == nil {
+            return tup2(NONE, List.revAppend(rest, nil, mut vm), mut vm)
+        } else {
+            let task = x1.a(0, vm)
+            let tasks = x1.a(1, vm)
+            let sf = enter4(jobs, rest, task, tasks, mut vm)
+            let t = Basics.try_(closure1(Graph.code<Task_Queue.Task_Graph>(0), jobs, mut vm), task, mut vm)?
+            if t == NONE {
+                x1 = tasks
+                vm.sp = sf
+                continue
+            } else {
+                let entry = t.a(0, vm).a(1, vm)
+                let t2 = keep(Task_Queue.ready_job(task, entry, mut vm)?, sf + 4, mut vm)
+                if t2 == NONE {
+                    x1 = tasks
+                    rest = cons(task, rest, mut vm)
+                    vm.sp = sf
+                    continue
+                } else {
+                    return leave(tup2(t2, Basics.fold(Basics.cons__f, rest, tasks, mut vm)?, mut vm), sf, mut vm)
+                }
+            }
+        }
+    }
+}
+
+pub fn Task_Queue.dequeue_deps_ready_dep(jobs: V, seen: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let seen = seen
+    let x2 = x2
+    loop {
+        if x2 == nil {
+            return NONE
+        } else {
+            let task = x2.a(0, vm)
+            let tasks = x2.a(1, vm)
+            let sf = enter4(jobs, seen, task, tasks, mut vm)
+            if Set.member<Task_Queue.Tasks>(seen, task, mut vm)? {
+                x2 = tasks
+                vm.sp = sf
+                continue
+            } else {
+                let r = Graph.get_entry<Task_Queue.Task_Graph>(jobs, task, mut vm)?
+                let entry = r.a(1, vm)
+                let t = entry.a(1, vm)
+                let ds = keep(t.a(0, vm), sf + 4, mut vm)
+                let t2 = Task_Queue.ready_job(task, entry, mut vm)?
+                if t2 == NONE {
+                    seen = keep(Set.insert<Task_Queue.Tasks>(task, seen, mut vm)?, sf + 5, mut vm)
+                    x2 = List.at(
+                        ap_1(Graph.Keys.fold_rev<Task_Queue.Task_Graph>(Basics.cons__f, ds, mut vm), nil, mut vm)?,
+                        tasks,
+                        mut vm
+                    )
+                    vm.sp = sf
+                    continue
+                } else {
+                    return leave(t2, sf, mut vm)
+                }
+            }
+        }
+    }
+}
+
+pub fn Task_Queue.dequeue_deps_result(thread: V, jobs: V, urgent: V, total: V, groups: V, res: V, deps_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let task = res.a(0, vm)
+    let sf = enter8(deps_, groups, jobs, res, task, thread, total, urgent, mut vm)
+    let jobs_ = Task_Queue.set_job(task, con1(Task_Queue.Running, thread, mut vm), jobs, mut vm)?
+    let t = Task_Queue.pri_of_task(task, mut vm)
+    let urgent_ = if Int.ge(t, vm.g(Task_Queue.urgent_pri), vm) { Int.sub(urgent, num(1), mut vm) } else { urgent }
+    leave(
+        tup2(
+            tup2(some(res, mut vm), deps_, mut vm),
+            con4(Task_Queue.Queue, jobs_, total, groups, urgent_, mut vm),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Task_Queue.dequeue_deps_c2: u32 = 0x80101fbd
+/// Isabelle_Thread.T -> task list -> queue -> ((Task_Graph.key * (bool -> bool) list) option * Tasks.elem list) * queue
+pub fn Task_Queue.dequeue_deps(thread: V, deps: V, queue: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let jobs = queue.a(0, vm)
+    let total = queue.a(1, vm)
+    let groups = queue.a(2, vm)
+    let urgent = queue.a(3, vm)
+    let sf = enter7(deps, groups, jobs, queue, thread, total, urgent, mut vm)
+    let t = Task_Queue.dequeue_deps_ready(jobs, deps, nil, mut vm)?
+    if t.a(0, vm).ptr() {
+        let res = t.a(0, vm).a(0, vm)
+        let deps_ = t.a(1, vm)
+        vm.sp = sf
+        Task_Queue.dequeue_deps_result(thread, jobs, urgent, total, groups, res, deps_, mut vm)?
+    } else {
+        let deps_2 = keep(t.a(1, vm), sf + 7, mut vm)
+        let t2 = Task_Queue.dequeue_deps_ready_dep(jobs, vm.g(Set.at<Task_Queue.Tasks>(Set.empty)), deps_2, mut vm)?
+        if t2.ptr() {
+            let res2 = t2.a(0, vm)
+            vm.sp = sf
+            Task_Queue.dequeue_deps_result(thread, jobs, urgent, total, groups, res2, deps_2, mut vm)?
+        } else {
+            leave(tup2(tup2(NONE, deps_2, mut vm), queue, mut vm), sf, mut vm)
+        }
+    }
+}
+
+pub const Init.task_queue_ML_fn_c: u32 = 0x8190005c
+pub const Init.task_queue_ML_fn_f: V = V { r: 9950 }
+pub const Init.task_queue_ML_fn_c1: u32 = 0x80a00185
+pub const Init.task_queue_ML_fn_c2: u32 = 0x80101010
+pub fn Init.task_queue_ML_fn(x1: V, x1_2: V, t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Task_Queue.str_of_task(t, mut vm)?
+    con1(PolyML.PrettyString, t2, mut vm)
+}
+
+pub const Printer.task: u32 = 1493
+
+pub const Init.task_queue_ML_fn_2_c: u32 = 0x8190005d
+pub const Init.task_queue_ML_fn_2_f: V = V { r: 9952 }
+pub const Init.task_queue_ML_fn_2_c1: u32 = 0x80a00186
+pub const Init.task_queue_ML_fn_2_c2: u32 = 0x80101011
+pub fn Init.task_queue_ML_fn_2(x1: V, x1_2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Task_Queue.str_of_group(t, mut vm)?
+    con1(PolyML.PrettyString, t2, mut vm)
+}
+
+pub const Printer.group: u32 = 1494
+
+pub fn Init.task_queue_ML_786(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Task_Queue.new_id, Counter.make(mut vm))
+    vm.set_g(Task_Queue.lock, new_mutex(mut vm))
+    vm.set_g(Task_Queue.urgent_pri, num(1000))
+    vm.set_g(Task_Queue.timing_start, tup3(vm.g(Time.zeroTime), vm.g(Time.zeroTime), nil, mut vm))
+    let group = Task_Queue.new_group(NONE, mut vm)?
+    vm.set_g(
+        Task_Queue.dummy_task,
+        con6(Task_Queue.Task, num(0), vm.g(Position.none), NONE, S_empty, group, NONE, mut vm)
+    )
+    Set.init<Task_Queue.Tasks>(mut vm)
+    Graph.init<Task_Queue.Task_Graph>(mut vm)
+    vm.set_g(
+        Task_Queue.empty,
+        con4(
+            Task_Queue.Queue,
+            vm.g(Graph.at<Task_Queue.Task_Graph>(Graph.empty)),
+            num(0),
+            vm.g(Table.at<Inttab>(Table.empty)),
+            num(0),
+            mut vm
+        )
+    )
+    vm.set_g(Printer.task, Init.task_queue_ML_fn_f)
+    vm.set_g(Printer.group, Init.task_queue_ML_fn_2_f)
+}
+

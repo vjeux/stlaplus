@@ -1,0 +1,433 @@
+// Title:      Pure/conv.ML
+//     Author:     Amine Chaieb, TU Muenchen
+//     Author:     Sascha Boehme, TU Muenchen
+//     Author:     Makarius
+//
+// Conversions: primitive equality reasoning.
+namespace isabelle
+
+// infix 1 then_conv;
+
+// infix 0 else_conv;
+
+// signature BASIC_CONV =
+// sig
+//   val then_conv: conv * conv -> conv
+//   val else_conv: conv * conv -> conv
+// end;
+
+// signature CONV =
+// sig
+//   include BASIC_CONV
+//   val no_conv: conv
+//   val all_conv: conv
+//   val first_conv: conv list -> conv
+//   val every_conv: conv list -> conv
+//   val try_conv: conv -> conv
+//   val repeat_conv: conv -> conv
+//   val changed_conv: conv -> conv
+//   val repeat_changed_conv: conv -> conv
+//   val cache_conv: conv -> conv
+//   val abs_conv: (cterm * Proof.context -> conv) -> Proof.context -> conv
+//   val combination_conv: conv -> conv -> conv
+//   val comb_conv: conv -> conv
+//   val arg_conv: conv -> conv
+//   val fun_conv: conv -> conv
+//   val arg1_conv: conv -> conv
+//   val fun2_conv: conv -> conv
+//   val binop_conv: conv -> conv
+//   val binder_conv: (cterm * Proof.context -> conv) -> Proof.context -> conv
+//   val forall_conv: (cterm * Proof.context -> conv) -> Proof.context -> conv
+//   val implies_conv: conv -> conv -> conv
+//   val implies_concl_conv: conv -> conv
+//   val rewr_conv: thm -> conv
+//   val rewrs_conv: thm list -> conv
+//   val bottom_rewrs_conv: thm list -> Proof.context -> conv
+//   val top_rewrs_conv: thm list -> Proof.context -> conv
+//   val top_sweep_rewrs_conv: thm list -> Proof.context -> conv
+//   val sub_conv: (Proof.context -> conv) -> Proof.context -> conv
+//   val bottom_conv: (Proof.context -> conv) -> Proof.context -> conv
+//   val top_conv: (Proof.context -> conv) -> Proof.context -> conv
+//   val top_sweep_conv: (Proof.context -> conv) -> Proof.context -> conv
+//   val params_conv: int -> (Proof.context -> conv) -> Proof.context -> conv
+//   val prems_conv: int -> conv -> conv
+//   val concl_conv: int -> conv -> conv
+//   val fconv_rule: conv -> thm -> thm
+//   val gconv_rule: conv -> int -> thm -> thm
+// end;
+
+// basic conversionals
+pub const Conv.no_conv_c: u32 = 0x8010049f
+pub const Conv.no_conv_f: V = V { r: 6636 }
+/// 'a -> 'b
+pub fn Conv.no_conv(x1: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup2(S_no_conversion, nil, mut vm)
+    fail raise_(exn_value(vm.g(Thm.CTERM), S_CTERM, t, mut vm), L_conv_63, mut vm)
+}
+
+pub const Conv.then_conv_c1: u32 = 0x801004a4
+/// ('a -> Thm.thm) * (Thm.cterm -> Thm.thm) -> 'a -> Thm.thm
+pub fn Conv.then_conv(cv1: V, cv2: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ct, cv1, cv2, mut vm)
+    let eq1 = keep(ap_1(cv1, ct, mut vm)?, sf + 3, mut vm)
+    let eq2 = ap_1(cv2, Thm.dest_equals_rhs(Thm.cprop_of(eq1, mut vm), mut vm)?, mut vm)?
+    if Thm.is_reflexive(eq1, mut vm)? {
+        leave(eq2, sf, mut vm)
+    } else if Thm.is_reflexive(eq2, mut vm)? {
+        leave(eq1, sf, mut vm)
+    } else {
+        vm.sp = sf
+        Thm.transitive(eq1, eq2, mut vm)?
+    }
+}
+
+pub const Conv.else_conv_c1: u32 = 0x80100498
+/// ('a -> 'b) * ('a -> 'b) -> 'a -> 'b
+pub fn Conv.else_conv(cv1: V, cv2: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ct, cv1, cv2, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            ap_1(cv1, ct, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Thm.THM) {
+                ap_1(cv2, ct, mut vm)?
+            } else if exn2.a(0, vm) == vm.g(Thm.CTERM) {
+                ap_1(cv2, ct, mut vm)?
+            } else if exn2.a(0, vm) == vm.g(Term.TERM) {
+                ap_1(cv2, ct, mut vm)?
+            } else if exn2.a(0, vm) == vm.g(Term.TYPE) {
+                ap_1(cv2, ct, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Conv.first_conv_curry_c: u32 = 0x81900013
+pub const Conv.first_conv_curry_f: V = V { r: 6634 }
+pub const Conv.first_conv_curry_c1: u32 = 0x80a00081
+pub const Conv.first_conv_curry_c2: u32 = 0x80100499
+pub fn Conv.first_conv_curry(t: V, t2: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Conv.else_conv(t, t2, ct, mut vm)?
+}
+
+/// ('a -> 'b) list -> 'a -> 'b
+pub fn Conv.first_conv(cvs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold_rev(Conv.first_conv_curry_f, cvs, Conv.no_conv_f, mut vm)?
+}
+
+pub const Conv.try_conv_c1: u32 = 0x801004a5
+/// (Thm.cterm -> Thm.thm) -> Thm.cterm -> Thm.thm
+pub fn Conv.try_conv(cv: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Conv.else_conv(cv, Thm.reflexive_f, ct, mut vm)?
+}
+
+// * Pure conversions *
+// lambda terms
+pub const Conv.abs_conv_c2: u32 = 0x80100495
+/// (Basic_Thm.cterm * Proof.context -> Basic_Thm.cterm -> Thm.thm) -> Proof.context -> Basic_Thm.cterm -> Thm.thm
+pub fn Conv.abs_conv(cv: V, ctxt: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // subterm structure
+    // cf. SUB_CONV in HOL
+    // cf. BOTTOM_CONV in HOL
+    // cf. TOP_CONV in HOL
+    // cf. TOP_SWEEP_CONV in HOL
+    // primitive logic
+    // rewrite steps
+    // cf. REWR_CONV in HOL
+    // conversions on HHF rules
+    // rewrite B in \<And>x1 ... xn. B
+    // rewrite the A's in A1 \<Longrightarrow> ... \<Longrightarrow> An \<Longrightarrow> B
+    // rewrite B in A1 \<Longrightarrow> ... \<Longrightarrow> An \<Longrightarrow> B
+    // conversions as inference rules
+    // forward conversion, cf. FCONV_RULE in LCF
+    // goal conversion
+    let t = ct.a(1, vm)
+    let t2 = t
+    if t2.tag(vm) == Term.Abs {
+        let a = t2.a(0, vm)
+        let sf = enter4(a, ct, ctxt, cv, mut vm)
+        let t3 = Variable.dest_abs_cterm(ct, ctxt, mut vm)?
+        let t4 = t3.a(0, vm)
+        let v2 = keep(t4.a(0, vm), sf + 4, mut vm)
+        let ct_ = t4.a(1, vm)
+        let ctxt_ = t3.a(1, vm)
+        let eq = ap_2_1(cv, v2, ctxt_, ct_, mut vm)?
+        if Thm.is_reflexive(eq, mut vm)? {
+            vm.sp = sf
+            Thm.reflexive(ct, mut vm)?
+        } else {
+            vm.sp = sf
+            Thm.abstract_rule(a, v2, eq, mut vm)?
+        }
+    } else {
+        let t5 = tup2(S_abs_conv, cons(ct, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.CTERM), S_CTERM, t5, mut vm), L_conv_110, mut vm)
+    }
+}
+
+pub const Conv.arg1_conv_c1: u32 = 0x80100496
+/// (Thm.cterm -> Thm.thm) -> Thm.cterm -> Thm.thm
+pub fn Conv.arg1_conv(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Thm.dest_comb(t2, mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+    let t6 = Thm.dest_comb(t4, mut vm)?
+    let t7 = t6.a(0, vm)
+    let t8 = keep(t6.a(1, vm), sf + 3, mut vm)
+    let t9 = keep(
+        Thm.combination(keep(Thm.reflexive(t7, mut vm)?, sf + 4, mut vm), ap_1(t, t8, mut vm)?, mut vm)?,
+        sf + 4,
+        mut vm
+    )
+    let t10 = Thm.reflexive(t5, mut vm)?
+    vm.sp = sf
+    Thm.combination(t9, t10, mut vm)?
+}
+
+pub const Conv.forall_conv_c2: u32 = 0x8010049a
+/// (Basic_Thm.cterm * Proof.context -> Basic_Thm.cterm -> Thm.thm) -> Proof.context -> Thm.cterm -> Thm.thm
+pub fn Conv.forall_conv(cv: V, ctxt: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ct.a(1, vm)
+    let t2 = t
+    if (t2.tag(vm) == Term.dollar)
+        && (t2.a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t2.a(0, vm).a(0, vm), S_Pure_all, vm)
+        && (t2.a(1, vm).tag(vm) == Term.Abs) {
+        let t3 = closure2(Conv.abs_conv_c2, cv, ctxt, mut vm)
+        let sf = enter2(ct, t3, mut vm)
+        let t4 = Thm.dest_comb(ct, mut vm)?
+        let t5 = t4.a(0, vm)
+        let t6 = keep(t4.a(1, vm), sf + 2, mut vm)
+        let t7 = keep(Thm.reflexive(t5, mut vm)?, sf + 3, mut vm)
+        let t8 = ap_1(t3, t6, mut vm)?
+        vm.sp = sf
+        Thm.combination(t7, t8, mut vm)?
+    } else {
+        let t9 = tup2(S_forall_conv, cons(ct, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.CTERM), S_CTERM, t9, mut vm), L_conv_154, mut vm)
+    }
+}
+
+pub const Conv.implies_conv_c2: u32 = 0x8010049e
+/// (Thm.cterm -> Thm.thm) -> (Thm.cterm -> Thm.thm) -> Thm.cterm -> Thm.thm
+pub fn Conv.implies_conv(cv1: V, cv2: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ct.a(1, vm)
+    let t2 = t
+    if (t2.tag(vm) == Term.dollar)
+        && (t2.a(0, vm).tag(vm) == Term.dollar)
+        && (t2.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t2.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm) {
+        let sf = enter3(ct, cv1, cv2, mut vm)
+        let t3 = Thm.dest_comb(ct, mut vm)?
+        let t4 = t3.a(0, vm)
+        let t5 = keep(t3.a(1, vm), sf + 3, mut vm)
+        let t6 = Thm.dest_comb(t4, mut vm)?
+        let t7 = t6.a(0, vm)
+        let t8 = keep(t6.a(1, vm), sf + 4, mut vm)
+        let t9 = keep(
+            Thm.combination(keep(Thm.reflexive(t7, mut vm)?, sf + 5, mut vm), ap_1(cv1, t8, mut vm)?, mut vm)?,
+            sf + 5,
+            mut vm
+        )
+        let t10 = ap_1(cv2, t5, mut vm)?
+        vm.sp = sf
+        Thm.combination(t9, t10, mut vm)?
+    } else {
+        let t11 = tup2(S_implies_conv, cons(ct, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.CTERM), S_CTERM, t11, mut vm), L_conv_159, mut vm)
+    }
+}
+
+pub const Conv.implies_concl_conv_c1: u32 = 0x8010049d
+/// (Thm.cterm -> Thm.thm) -> Thm.cterm -> Thm.thm
+pub fn Conv.implies_concl_conv(cv: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = ct.a(1, vm)
+    let t2 = t
+    if (t2.tag(vm) == Term.dollar)
+        && (t2.a(0, vm).tag(vm) == Term.dollar)
+        && (t2.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t2.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm) {
+        let sf = enter2(ct, cv, mut vm)
+        let t3 = Thm.dest_comb(ct, mut vm)?
+        let t4 = t3.a(0, vm)
+        let t5 = keep(t3.a(1, vm), sf + 2, mut vm)
+        let t6 = keep(Thm.reflexive(t4, mut vm)?, sf + 3, mut vm)
+        let t7 = ap_1(cv, t5, mut vm)?
+        vm.sp = sf
+        Thm.combination(t6, t7, mut vm)?
+    } else {
+        let t8 = tup2(S_implies_concl_conv, cons(ct, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.CTERM), S_CTERM, t8, mut vm), L_conv_164, mut vm)
+    }
+}
+
+pub const Conv.rewr_conv_c: u32 = 0x80a00084
+pub const Conv.rewr_conv_f: V = V { r: 6638 }
+pub const Conv.rewr_conv_c1: u32 = 0x801004a3
+/// Thm.thm -> Thm.cterm -> Thm.thm
+pub fn Conv.rewr_conv(rule: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ct, rule, mut vm)
+    let t = ct.a(4, vm)
+    let rule1 = keep(Thm.incr_indexes(Int.add(t, num(1), mut vm), rule, mut vm)?, sf + 2, mut vm)
+    let lhs = keep(Thm.dest_equals_lhs(Thm.cprop_of(rule1, mut vm), mut vm)?, sf + 3, mut vm)
+    let t2 = lhs.a(1, vm)
+    let t3 = ct.a(1, vm)
+    let rule2 = keep(Thm.rename_boundvars(t2, t3, rule1, mut vm)?, sf + 4, mut vm)
+    let h1 = vm.sp
+    let rule3 = keep(
+        try {
+            let t4 = Thm.match_(lhs, ct, mut vm)?
+            Thm.instantiate(t4.a(0, vm), t4.a(1, vm), rule2, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Pattern.MATCH) {
+                let t5 = tup2(S_rewr_conv, list([lhs, ct], mut vm), mut vm)
+                fail raise_(exn_value(vm.g(Thm.CTERM), S_CTERM, t5, mut vm), L_conv_177, mut vm)
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 5,
+        mut vm
+    )
+    let rule4 = keep(
+        if Thm.aconvc(Thm.dest_equals_lhs(Thm.cprop_of(rule3, mut vm), mut vm)?, ct, mut vm).b() {
+            rule3
+        } else {
+            let ceq = keep(Thm.dest_fun2(Thm.cprop_of(rule3, mut vm), mut vm)?, sf + 6, mut vm)
+            let t6 = Thm.trivial(
+                Thm.mk_binop(ceq, ct, Thm.dest_equals_rhs(Thm.cprop_of(rule3, mut vm), mut vm)?, mut vm)?,
+                mut vm
+            )?
+            Drule.comp(false, rule3, t6, mut vm)?
+        },
+        sf + 6,
+        mut vm
+    )
+    let t7 = Thm.beta_conversion(true, Thm.dest_equals_rhs(Thm.cprop_of(rule4, mut vm), mut vm)?, mut vm)?
+    vm.sp = sf
+    Thm.transitive(rule4, t7, mut vm)?
+}
+
+pub const Conv.params_conv_o_c: u32 = 0x801004a1
+pub fn Conv.params_conv_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, t2.a(1, vm), mut vm)?
+}
+
+pub const Conv.params_conv_c2: u32 = 0x80a00082
+pub const Conv.params_conv_c3: u32 = 0x801004a0
+/// int -> (Proof.context -> Thm.cterm -> Thm.thm) -> Proof.context -> Basic_Thm.cterm -> Thm.thm
+pub fn Conv.params_conv(n: V, cv: V, ctxt: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if if n != num(0) {
+        let t = ct.a(1, vm)
+        Logic.is_all(t, mut vm)
+    } else {
+        false
+    } {
+        let t2 = closure2(Conv.params_conv_c2, Int.sub(n, num(1), mut vm), cv, mut vm)
+        let t3 = closure2(Conv.abs_conv_c2, closure1(Conv.params_conv_o_c, t2, mut vm), ctxt, mut vm)
+        let sf = enter2(ct, t3, mut vm)
+        let t4 = Thm.dest_comb(ct, mut vm)?
+        let t5 = t4.a(0, vm)
+        let t6 = keep(t4.a(1, vm), sf + 2, mut vm)
+        let t7 = keep(Thm.reflexive(t5, mut vm)?, sf + 3, mut vm)
+        let t8 = ap_1(t3, t6, mut vm)?
+        vm.sp = sf
+        Thm.combination(t7, t8, mut vm)?
+    } else {
+        ap_1_1(cv, ctxt, ct, mut vm)?
+    }
+}
+
+pub const Conv.prems_conv_c1: u32 = 0x80a00083
+pub const Conv.prems_conv_c2: u32 = 0x801004a2
+/// int -> (Thm.cterm -> Basic_Thm.thm) -> Thm.cterm -> Basic_Thm.thm
+pub fn Conv.prems_conv(n: V, cv: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n == num(0) {
+        Thm.reflexive(ct, mut vm)?
+    } else {
+        let sf = enter3(ct, cv, n, mut vm)
+        let t = Basics.try_(Thm.dest_implies_f, ct, mut vm)?
+        if t == NONE {
+            vm.sp = sf
+            Thm.reflexive(ct, mut vm)?
+        } else {
+            let A = t.a(0, vm).a(0, vm)
+            let B = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+            let t2 = keep(ap_1(vm.g(Drule.imp_cong_rule), ap_1(cv, A, mut vm)?, mut vm)?, sf + 4, mut vm)
+            let t3 = Conv.prems_conv(Int.sub(n, num(1), mut vm), cv, B, mut vm)?
+            vm.sp = sf
+            ap_1(t2, t3, mut vm)?
+        }
+    }
+}
+
+pub const Conv.concl_conv_c2: u32 = 0x80100497
+/// int -> (Thm.cterm -> Basic_Thm.thm) -> Thm.cterm -> Basic_Thm.thm
+pub fn Conv.concl_conv(n: V, cv: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n == num(0) {
+        ap_1(cv, ct, mut vm)?
+    } else {
+        let sf = enter3(ct, cv, n, mut vm)
+        let t = Basics.try_(Thm.dest_implies_f, ct, mut vm)?
+        if t == NONE {
+            vm.sp = sf
+            ap_1(cv, ct, mut vm)?
+        } else {
+            let A = t.a(0, vm).a(0, vm)
+            let B = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+            let t2 = keep(ap_1(vm.g(Drule.imp_cong_rule), Thm.reflexive(A, mut vm)?, mut vm)?, sf + 4, mut vm)
+            let t3 = Conv.concl_conv(Int.sub(n, num(1), mut vm), cv, B, mut vm)?
+            vm.sp = sf
+            ap_1(t2, t3, mut vm)?
+        }
+    }
+}
+
+pub const Conv.gconv_rule_K__c: u32 = 0x8010049b
+pub fn Conv.gconv_rule_K_(eq: V, t: V, mut vm: VM) -> V {
+    eq
+}
+
+pub const Conv.gconv_rule_fconv_rule_c: u32 = 0x8010049c
+pub fn Conv.gconv_rule_fconv_rule(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(t, Thm.cprop_of(t2, mut vm), mut vm)?
+    if Thm.is_reflexive(t3, mut vm)? {
+        leave(t2, sf, mut vm)
+    } else {
+        vm.sp = sf
+        Thm.equal_elim(t3, t2, mut vm)?
+    }
+}
+
+/// (Thm.cterm -> Thm.thm) -> int -> Basic_Thm.thm -> Basic_Thm.thm
+pub fn Conv.gconv_rule(cv: V, i: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(cv, i, th, mut vm)
+    let t = Basics.try_(closure1(Thm.cprem_of_c1, th, mut vm), i, mut vm)?
+    if t.ptr() {
+        let ct = t.a(0, vm)
+        let eq = ap_1(cv, ct, mut vm)?
+        if Thm.is_reflexive(eq, mut vm)? {
+            leave(th, sf, mut vm)
+        } else {
+            let t2 = closure1(Conv.arg1_conv_c1, closure1(Conv.gconv_rule_K__c, eq, mut vm), mut vm)
+            let t3 = Drule.with_subgoal(i, closure1(Conv.gconv_rule_fconv_rule_c, t2, mut vm), mut vm)
+            vm.sp = sf
+            ap_1(t3, th, mut vm)?
+        }
+    } else {
+        let t4 = tup3(S_gconv_rule, i, cons(th, nil, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Thm.THM), S_THM, t4, mut vm), L_conv_232, mut vm)
+    }
+}
+

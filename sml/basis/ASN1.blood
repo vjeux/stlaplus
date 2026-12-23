@@ -1,0 +1,446 @@
+// Title:      ASN1 support.
+// Author:     David Matthews
+// Copyright   David Matthews 2015-16, 2019, 2020
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// *
+// These functions provide assistance in the encoding and decoding of ASN1
+// binary encoding.
+// *
+// signature ASN1 =
+// sig
+//     datatype form = Primitive | Constructed
+//
+//     datatype tagType =
+//         Universal of int * form
+//     |   Application of int * form
+//     |   Context of int * form
+//     |   Private of int * form
+//
+//     val asn1Boolean: tagType  and asn1Integer: tagType
+//     and asn1BitString: tagType and asn1OctetString: tagType
+//
+//     (* Parse the tag and length information to extract the first tag/value pair from the
+//        input.  Returns with the reader pointing at the start of the data. *)
+//     val readHeader: (Word8.word, 'a) StringCvt.reader -> ((tagType * int), 'a) StringCvt.reader
+//
+//     (* Parse the tag and length information to extract the first tag/value pair from the
+//        input.  Returns the remainder of the input. *)
+//     val decodeItem: Word8VectorSlice.slice ->
+//         {tag: tagType, data: Word8VectorSlice.slice, remainder: Word8VectorSlice.slice} option
+//
+//     val decodeInt: Word8VectorSlice.slice -> int
+//     and decodeLargeInt: Word8VectorSlice.slice -> LargeInt.int
+//     and decodeString: Word8VectorSlice.slice -> string
+//     and decodeBool: Word8VectorSlice.slice -> bool
+//
+//     (* Encode a tag/value pair. *)
+//     val encodeItem: tagType * Word8Vector.vector list -> Word8Vector.vector list
+//
+//     val encodeInt: int -> Word8Vector.vector
+//     and encodeString: string -> Word8Vector.vector
+//     and encodeBool: bool -> Word8Vector.vector
+// end;
+
+//     datatype form = Primitive | Constructed
+pub const Asn1.Constructed: V = V { r: 0x80000000 }
+pub const Asn1.Primitive: V = V { r: 0x80000001 }
+
+//     datatype tagType =
+//         Universal of int * form
+//     |   Application of int * form
+//     |   Context of int * form
+//     |   Private of int * form
+pub const Asn1.Application: u32 = 0
+pub const Asn1.Context: u32 = 1
+pub const Asn1.Private: u32 = 2
+pub const Asn1.Universal: u32 = 3
+
+pub const Asn1.asn1Boolean: u32 = 623
+
+pub const Asn1.asn1Integer: u32 = 624
+
+pub const Asn1.asn1BitString: u32 = 625
+
+pub const Asn1.asn1OctetString: u32 = 626
+
+// A few standard tags
+// Could also be constructed
+// Could also be constructed
+// Convert the length data.  The first byte is either the length itself, if it
+// is less than 128 otherwise it is the number of bytes containing the length.
+pub fn Asn1.getLength_getL(getNext: V, n: V, m: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let n = n
+    let m = m
+    let l = l
+    loop {
+        if n == word(0) {
+            let t = tup2(m, l, mut vm)
+            return some(t, mut vm)
+        } else {
+            let sf = enter4(getNext, l, m, n, mut vm)
+            let t2 = ap_1(getNext, l, mut vm)?
+            if t2.ptr() {
+                let hd = t2.a(0, vm).a(0, vm)
+                let tl = t2.a(0, vm).a(1, vm)
+                let t5 = Word8.minus(n, word(1), mut vm)
+                let t3 = Int.mul(m, num(256), mut vm)
+                let t4 = hd
+                n = t5
+                m = Int.add(t3, t4, mut vm)
+                l = tl
+                vm.sp = sf
+                continue
+            } else {
+                return leave(NONE, sf, mut vm)
+            }
+        }
+    }
+}
+
+/// ('a -> (Word8.word * 'a) option) -> 'a -> (Int.int * 'a) option
+pub fn Asn1.getLength(getNext: V, p: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(getNext, p, mut vm)
+    let t = ap_1(getNext, p, mut vm)?
+    if t.ptr() {
+        let n = t.a(0, vm).a(0, vm)
+        let t2 = t.a(0, vm).a(1, vm)
+        if Word.lt(n, word(128)) {
+            let t3 = tup2(n, t2, mut vm)
+            leave(some(t3, mut vm), sf, mut vm)
+        } else {
+            let lengthOfLength = Word.andb(n, word(127))
+            if equal(lengthOfLength, word(0), vm) {
+                fail exn(num(2), S_Fail, S_Indefinite_length_is_not_impleme, L_ASN1_sml_94, mut vm)
+            } else {
+                vm.sp = sf
+                Asn1.getLength_getL(getNext, lengthOfLength, num(0), t2, mut vm)?
+            }
+        }
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub fn Asn1.readHeader_decode(getNext: V, acc: V, seq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let acc = acc
+    let seq = seq
+    loop {
+        let sf = enter3(acc, getNext, seq, mut vm)
+        let t = ap_1(getNext, seq, mut vm)?
+        if t.ptr() {
+            // The type is encoded in the top two bits of the first byte.
+            // The tag is the bottom five bits except that if it is 0x1f
+            // the tag is encoded in subsequent bytes.
+            // This is a long-format tag
+            let code = t.a(0, vm).a(0, vm)
+            let seq_ = t.a(0, vm).a(1, vm)
+            let t2 = Int.mul(acc, num(128), mut vm)
+            let t3 = Word.andb(code, word(127))
+            // Keep accumulating the tags until we find a byte with the
+            // top bit clear.
+            let tag_ = Int.add(t2, t3, mut vm)
+            if equal(Word.andb(code, word(128)), word(0), vm) {
+                let t4 = tup2(tag_, seq_, mut vm)
+                return leave(some(t4, mut vm), sf, mut vm)
+            } else {
+                acc = tag_
+                seq = seq_
+                vm.sp = sf
+                continue
+            }
+        } else {
+            return leave(NONE, sf, mut vm)
+        }
+    }
+}
+
+/// ('a -> (Word8.word * 'a) option) -> 'a -> ((tagType * Int.int) * 'a) option
+pub fn Asn1.readHeader(getNext: V, input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(getNext, input, mut vm)
+    let t = ap_1(getNext, input, mut vm)?
+    if t.ptr() {
+        let code = t.a(0, vm).a(0, vm)
+        let t2 = t.a(0, vm).a(1, vm)
+        let t3 = Word.andb(code, word(192))
+        let tagType = keep(
+            if t3 == word(0) {
+                Asn1.Universal_con_f
+            } else if t3 == word(64) {
+                Asn1.Application_con_f
+            } else if t3 == word(128) {
+                Asn1.Context_con_f
+            } else {
+                Asn1.Private_con_f
+            },
+            sf + 2,
+            mut vm
+        )
+        let sc = if equal(Word.andb(code, word(32)), word(0), vm) { Asn1.Primitive } else { Asn1.Constructed }
+        let t4 = Word.andb(code, word(31))
+        let tagRest = if t4 == word(31) {
+            Asn1.readHeader_decode(getNext, num(0), t2, mut vm)?
+        } else {
+            let t5 = tup2(t4, t2, mut vm)
+            some(t5, mut vm)
+        }
+        if tagRest.ptr() {
+            let tag = keep(tagRest.a(0, vm).a(0, vm), sf + 3, mut vm)
+            let rest = tagRest.a(0, vm).a(1, vm)
+            let t6 = Asn1.getLength(getNext, rest, mut vm)?
+            if t6.ptr() {
+                let len = keep(t6.a(0, vm).a(0, vm), sf + 4, mut vm)
+                let tail = keep(t6.a(0, vm).a(1, vm), sf + 5, mut vm)
+                let t7 = tup2(tup2(ap_2(tagType, tag, sc, mut vm)?, len, mut vm), tail, mut vm)
+                leave(some(t7, mut vm), sf, mut vm)
+            } else {
+                leave(NONE, sf, mut vm)
+            }
+        } else {
+            leave(NONE, sf, mut vm)
+        }
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+// Decode Word8VectorSlice.slice input.
+pub const Asn1.getNext_c: u32 = 0x80100060
+pub const Asn1.getNext_f: V = V { r: 5566 }
+/// Word8VectorSlice.slice -> (Word8VectorSlice.elem * Word8VectorSlice.slice) option
+pub fn Asn1.getNext(n: V, mut vm: VM) -> V fails { Ex } {
+    let t = n.a(1, vm)
+    if t == num(0) {
+        NONE
+    } else {
+        let t2 = tup2(
+            VectorSliceOperations.sub<Word8VectorSlice.VectorSliceOps>(n, num(0), mut vm)?,
+            VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(n, num(1), NONE, mut vm)?,
+            mut vm
+        )
+        some(t2, mut vm)
+    }
+}
+
+/// Word8VectorSlice.slice -> {tag: tagType, data: Word8VectorSlice.slice, remainder: Word8VectorSlice.slice} option
+pub fn Asn1.decodeItem(input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Asn1.readHeader(Asn1.getNext_f, input, mut vm)?
+    if t.ptr() {
+        let tag = t.a(0, vm).a(0, vm).a(0, vm)
+        let len = t.a(0, vm).a(0, vm).a(1, vm)
+        let tail = t.a(0, vm).a(1, vm)
+        let t2 = tup3(
+            tag,
+            VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(tail, num(0), some(len, mut vm), mut vm)?,
+            VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(tail, len, NONE, mut vm)?,
+            mut vm
+        )
+        some(t2, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub fn Asn1.decodeLargeInt_parseRest(n: V, p: V, mut vm: VM) -> V fails { Ex } {
+    let n = n
+    let p = p
+    loop {
+        poll2(n, p, mut vm)
+        let t = Asn1.getNext(p, mut vm)?
+        if t == NONE {
+            return n
+        } else {
+            let hd = t.a(0, vm).a(0, vm)
+            let tl = t.a(0, vm).a(1, vm)
+            let t2 = Int.mul(n, num(256), mut vm)
+            let t3 = hd
+            n = Int.add(t2, t3, mut vm)
+            p = tl
+            continue
+        }
+    }
+}
+
+/// Word8VectorSlice.slice -> LargeInt.int
+pub fn Asn1.decodeLargeInt(p: V, mut vm: VM) -> V fails { Ex } {
+    let t = Asn1.getNext(p, mut vm)?
+    if t == NONE {
+        num(0)
+    } else {
+        let h2 = t.a(0, vm).a(0, vm)
+        let tl = t.a(0, vm).a(1, vm)
+        Asn1.decodeLargeInt_parseRest(Word8.toIntX(h2, mut vm), tl, mut vm)?
+    }
+}
+
+pub const Asn1.decodeString_c: u32 = 0x8010005f
+pub const Asn1.decodeString_f: V = V { r: 5562 }
+/// Word8VectorSlice.slice -> string
+pub fn Asn1.decodeString(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Word8VectorSlice.vector(t, mut vm)?
+    t2
+}
+
+pub fn Asn1.encodeItem_encodeTag(tagType: V, tagValue: V, mut vm: VM) -> V fails { Ex } {
+    if Int.lt(tagValue, num(31), vm) {
+        cons(Word.orb(tagType, Word8.fromInt(tagValue, mut vm)), nil, mut vm)
+    } else {
+        let t = Word.orb(tagType, word(31))
+        let sf = enter2(t, tagValue, mut vm)
+        let t2 = Asn1.encodeItem_encode(tagValue, nil, mut vm)?
+        leave(cons(t, t2, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Asn1.encodeItem_addToList(n: V, t: V, mut vm: VM) -> V {
+    if t == nil {
+        cons(Word8.fromInt(n, mut vm), nil, mut vm)
+    } else {
+        let t2 = Word8.fromInt(Int.add(num(128), n, mut vm), mut vm)
+        cons(t2, t, mut vm)
+    }
+}
+
+pub fn Asn1.encodeItem_encode(n: V, t: V, mut vm: VM) -> V fails { Ex } {
+    let n = n
+    let t = t
+    loop {
+        poll2(n, t, mut vm)
+        if Int.lt(n, num(128), vm) {
+            return Asn1.encodeItem_addToList(n, t, mut vm)
+        } else {
+            let t2 = LargeInt.div(n, num(128), mut vm)?
+            t = Asn1.encodeItem_addToList(LargeInt.mod(n, num(128), mut vm)?, t, mut vm)
+            n = t2
+            continue
+        }
+    }
+}
+
+pub const Asn1.encodeItem_fn_c: u32 = 0x8020001d
+pub const Asn1.encodeItem_fn_f: V = V { r: 5564 }
+pub fn Asn1.encodeItem_fn(a: V, b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(a, b, mut vm)
+    let t = ap_1(vm.g(Word.toInt), load_untagged(a, word(0), vm), mut vm)?
+    leave(Int.add(t, b, mut vm), sf, mut vm)
+}
+
+pub fn Asn1.encodeItem_encodeLength(v2: V, t: V, mut vm: VM) -> V fails { Ex } {
+    let v2 = v2
+    let t = t
+    loop {
+        poll2(v2, t, mut vm)
+        if v2 == num(0) {
+            return t
+        } else {
+            let t3 = LargeInt.div(v2, num(256), mut vm)?
+            let t2 = Word8.fromInt(LargeInt.mod(v2, num(256), mut vm)?, mut vm)
+            let t4 = t3
+            t = cons(t2, t, mut vm)
+            v2 = t4
+            continue
+        }
+    }
+}
+
+/// tagType * Word8Vector.vector list -> Word8Vector.vector list
+pub fn Asn1.encodeItem(tag: V, value: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Set the top bit on all bytes except the last.
+    let tagCode = if (tag.tag(vm) == Asn1.Universal) && (tag.a(1, vm) == Asn1.Primitive) {
+        let t = tag.a(0, vm)
+        let sf = enter2(t, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(0), t, mut vm)?, sf, mut vm)
+    } else if (tag.tag(vm) == Asn1.Universal) && (tag.a(1, vm) == Asn1.Constructed) {
+        let t2 = tag.a(0, vm)
+        let sf = enter2(t2, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(32), t2, mut vm)?, sf, mut vm)
+    } else if (tag.tag(vm) == Asn1.Application) && (tag.a(1, vm) == Asn1.Primitive) {
+        let t3 = tag.a(0, vm)
+        let sf = enter2(t3, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(64), t3, mut vm)?, sf, mut vm)
+    } else if (tag.tag(vm) == Asn1.Application) && (tag.a(1, vm) == Asn1.Constructed) {
+        let t4 = tag.a(0, vm)
+        let sf = enter2(t4, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(96), t4, mut vm)?, sf, mut vm)
+    } else if (tag.tag(vm) == Asn1.Context) && (tag.a(1, vm) == Asn1.Primitive) {
+        let t5 = tag.a(0, vm)
+        let sf = enter2(t5, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(128), t5, mut vm)?, sf, mut vm)
+    } else if (tag.tag(vm) == Asn1.Context) && (tag.a(1, vm) == Asn1.Constructed) {
+        let t6 = tag.a(0, vm)
+        let sf = enter2(t6, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(160), t6, mut vm)?, sf, mut vm)
+    } else if (tag.tag(vm) == Asn1.Private) && (tag.a(1, vm) == Asn1.Primitive) {
+        let t7 = tag.a(0, vm)
+        let sf = enter2(t7, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(192), t7, mut vm)?, sf, mut vm)
+    } else {
+        let t8 = tag.a(0, vm)
+        let sf = enter2(t8, value, mut vm)
+        leave(Asn1.encodeItem_encodeTag(word(224), t8, mut vm)?, sf, mut vm)
+    }
+    let sf = enter2(tagCode, value, mut vm)
+    // Encode the length the argument.
+    let length2 = List.foldl(Asn1.encodeItem_fn_f, num(0), value, mut vm)?
+    let lengthCode = if Int.lt(length2, num(128), vm) {
+        cons(Word8.fromInt(length2, mut vm), nil, mut vm)
+    } else {
+        let encodedLength = keep(Asn1.encodeItem_encodeLength(length2, nil, mut vm)?, sf + 2, mut vm)
+        let t9 = Word.orb(word(128), Word8.fromInt(length(encodedLength, mut vm), mut vm))
+        cons(t9, encodedLength, mut vm)
+    }
+    let t10 = ap_1(vm.g(Word8Vector.fromList), List.at(tagCode, lengthCode, mut vm), mut vm)?
+    leave(cons(t10, value, mut vm), sf, mut vm)
+}
+
+pub fn Asn1.encodeInt_encode(n: V, t: V, mut vm: VM) -> V fails { Ex } {
+    let n = n
+    let t = t
+    loop {
+        poll2(n, t, mut vm)
+        let lo = Word8.fromInt(n, mut vm)
+        // Bottom byte
+        let hi = LargeInt.div(n, num(256), mut vm)?
+        if ((hi == num(0)) && Word.lt(lo, word(128))) || ((hi == num(-1)) && Word.ge(lo, word(128))) {
+            return cons(lo, t, mut vm)
+        } else {
+            n = hi
+            t = cons(lo, t, mut vm)
+            continue
+        }
+    }
+}
+
+/// Int.int -> Word8Vector.vector
+pub fn Asn1.encodeInt(n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(vm.g(Word8Vector.fromList), Asn1.encodeInt_encode(n, nil, mut vm)?, mut vm)?
+}
+
+// If the high byte is 0 or -1 and the sign bit is already
+// correct we've finished.
+/// bool -> Word8Vector.vector
+pub fn Asn1.encodeBool(b: bool, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = if b { num(1) } else { num(0) }
+    Asn1.encodeInt(t, mut vm)?
+}
+
+pub fn Init.ASN1_sml_375(mut vm: VM) {
+    vm.set_g(Asn1.asn1Boolean, con2(Asn1.Universal, num(1), Asn1.Primitive, mut vm))
+    vm.set_g(Asn1.asn1Integer, con2(Asn1.Universal, num(2), Asn1.Primitive, mut vm))
+    vm.set_g(Asn1.asn1BitString, con2(Asn1.Universal, num(3), Asn1.Primitive, mut vm))
+    vm.set_g(Asn1.asn1OctetString, con2(Asn1.Universal, num(4), Asn1.Primitive, mut vm))
+}
+

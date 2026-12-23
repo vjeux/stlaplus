@@ -1,0 +1,665 @@
+// Title:      Pure/Isar/subgoal.ML
+//     Author:     Makarius
+//     Author:     Daniel Matichuk, NICTA/UNSW
+//
+// Tactical operations with explicit subgoal focus, based on canonical
+// proof decomposition.  The "visible" part of the text within the
+// context is fixed, the remaining goal may be schematic.
+//
+// Isar subgoal command for proof structure within unstructured proof
+// scripts.
+namespace isabelle
+
+// signature SUBGOAL =
+// sig
+//   type focus =
+//    {context: Proof.context, params: (string * cterm) list, prems: thm list, asms: cterm list,
+//     concl: cterm, schematics: ctyp TVars.table * cterm Vars.table}
+//   val focus_params: Proof.context -> int -> binding list option -> thm -> focus * thm
+//   val focus_params_fixed: Proof.context -> int -> binding list option -> thm -> focus * thm
+//   val focus_prems: Proof.context -> int -> binding list option -> thm -> focus * thm
+//   val focus: Proof.context -> int -> binding list option -> thm -> focus * thm
+//   val retrofit: Proof.context -> Proof.context -> (string * cterm) list -> cterm list ->
+//     int -> thm -> thm -> thm Seq.seq
+//   val FOCUS_PARAMS: (focus -> tactic) -> Proof.context -> int -> tactic
+//   val FOCUS_PARAMS_FIXED: (focus -> tactic) -> Proof.context -> int -> tactic
+//   val FOCUS_PREMS: (focus -> tactic) -> Proof.context -> int -> tactic
+//   val FOCUS: (focus -> tactic) -> Proof.context -> int -> tactic
+//   val SUBPROOF: (focus -> tactic) -> Proof.context -> int -> tactic
+//   val subgoal: Attrib.binding -> Attrib.binding option ->
+//     bool * (string option * Position.T) list -> Proof.state -> focus * Proof.state
+//   val subgoal_cmd: Attrib.binding -> Attrib.binding option ->
+//     bool * (string option * Position.T) list -> Proof.state -> focus * Proof.state
+// end;
+
+// focus
+// type focus =
+//  {context: Proof.context, params: (string * cterm) list, prems: thm list, asms: cterm list,
+//   concl: cterm, schematics: ctyp TVars.table * cterm Vars.table};
+
+pub const Subgoal.gen_focus_K__c: u32 = 0x80101cc9
+pub fn Subgoal.gen_focus_K_(t: V, t2: V, mut vm: VM) -> V {
+    t
+}
+
+/// bool * bool -> Proof.context -> int -> binding list option -> Thm.thm -> {asms: Thm.cterm list, concl: Thm.cterm, prems: Basic_Thm.thm list, params: (string * Basic_Thm.cterm) list, context: Proof.context, schematics: Basic_Thm.ctyp TVars.table * Thm.cterm Vars.table} * Basic_Thm.thm
+pub fn Subgoal.gen_focus(do_prems: V, do_concl: V, ctxt: V, i: V, bindings: V, raw_st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(bindings, ctxt, i, raw_st, mut vm)
+    let t = Thm.solve_constraints(raw_st, mut vm)?
+    let t3 = if ctxt.ptr() {
+        // lift and retrofit
+        //    B [?'b, ?y]
+        // ----------------
+        // B ['b, y params]
+        //      [x, A x]
+        //         :
+        //      B x \<Longrightarrow> C
+        // ------------------
+        // [\<And>x. A x \<Longrightarrow> B x]
+        //         :
+        //         C
+        // tacticals
+        // Isar subgoal command
+        let t2 = ctxt.a(2, vm)
+        t2
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t4 = closure1(Thm.transfer_c1, t3, mut vm)
+    let t5 = ap_1(t4, t, mut vm)?
+    let t6 = closure1(Raw_Simplifier.norm_hhf_protect_c1, ctxt, mut vm)
+    let st = ap_1(t6, t5, mut vm)?
+    let t7 = Variable.importT(cons(st, nil, mut vm), ctxt, mut vm)?
+    if t7.a(0, vm).a(1, vm).ptr() && (t7.a(0, vm).a(1, vm).a(1, vm) == nil) {
+        let schematic_types = keep(t7.a(0, vm).a(0, vm), sf + 4, mut vm)
+        let st_ = t7.a(0, vm).a(1, vm).a(0, vm)
+        let ctxt1 = keep(t7.a(1, vm), sf + 5, mut vm)
+        let t8 = Variable.focus_cterm(bindings, Thm.cprem_of(st_, i, mut vm)?, ctxt1, mut vm)?
+        let t9 = t8.a(0, vm)
+        let params = keep(t9.a(0, vm), sf + 6, mut vm)
+        let goal = keep(t9.a(1, vm), sf + 7, mut vm)
+        let ctxt2 = keep(t8.a(1, vm), sf + 8, mut vm)
+        let t10 = if do_prems.b() {
+            tup2(
+                keep(Drule.strip_imp_prems(goal, mut vm)?, sf + 9, mut vm),
+                Drule.strip_imp_concl(goal, mut vm)?,
+                mut vm
+            )
+        } else {
+            tup2(nil, goal, mut vm)
+        }
+        let asms = keep(t10.a(0, vm), sf + 9, mut vm)
+        let concl = keep(t10.a(1, vm), sf + 10, mut vm)
+        let t11 = if do_concl.b() { cons(concl, nil, mut vm) } else { nil }
+        let text = List.at(asms, t11, mut vm)
+        let t12 = Variable.import_inst(true, List.map(Thm.term_of_f, text, mut vm)?, ctxt2, mut vm)?
+        let t13 = t12.a(0, vm)
+        let inst = t13.a(1, vm)
+        let ctxt3 = keep(t12.a(1, vm), sf + 11, mut vm)
+        let t15 = if ctxt3.ptr() {
+            let t14 = ctxt3.a(2, vm)
+            t14
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+        let t16 = closure1(Thm.global_cterm_of_c1, t15, mut vm)
+        let schematic_terms = Term_Items.map<Vars.Term_Items>(
+            closure1(Subgoal.gen_focus_K__c, t16, mut vm),
+            inst,
+            mut vm
+        )?
+        let schematics = keep(tup2(schematic_types, schematic_terms, mut vm), sf + 12, mut vm)
+        let asms_ = keep(
+            List.map(
+                closure2(Thm.instantiate_cterm_c1, schematics.a(0, vm), schematics.a(1, vm), mut vm),
+                asms,
+                mut vm
+            )?,
+            sf + 13,
+            mut vm
+        )
+        let concl_ = keep(
+            Thm.instantiate_cterm(schematics.a(0, vm), schematics.a(1, vm), concl, mut vm)?,
+            sf + 14,
+            mut vm
+        )
+        let t17 = Assumption.add_assms(Assumption.assume_export_f, asms_, ctxt3, mut vm)?
+        let prems = t17.a(0, vm)
+        let context = t17.a(1, vm)
+        leave(
+            tup2(
+                keep(tup6(asms_, concl_, prems, params, context, schematics, mut vm), sf + 15, mut vm),
+                Goal.init(concl_, mut vm)?,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        fail bind_failure(L_subgoal_50, mut vm)
+    }
+}
+
+pub const Subgoal.focus_params_fixed_c: u32 = 0x82100023
+pub const Subgoal.focus_params_fixed_f: V = V { r: 13328 }
+pub const Subgoal.focus_params_fixed_c1: u32 = 0x819000aa
+pub const Subgoal.focus_params_fixed_c2: u32 = 0x80a002f5
+pub const Subgoal.focus_params_fixed_c3: u32 = 0x80101cc8
+/// Proof.context -> int -> binding list option -> Thm.thm -> {asms: Thm.cterm list, concl: Thm.cterm, prems: Basic_Thm.thm list, params: (string * Basic_Thm.cterm) list, context: Proof.context, schematics: Basic_Thm.ctyp TVars.table * Thm.cterm Vars.table} * Basic_Thm.thm
+pub fn Subgoal.focus_params_fixed(ctxt: V, i: V, bindings: V, raw_st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Subgoal.gen_focus(vfalse, vtrue, ctxt, i, bindings, raw_st, mut vm)?
+}
+
+pub const Subgoal.focus_c: u32 = 0x82100022
+pub const Subgoal.focus_f: V = V { r: 13326 }
+pub const Subgoal.focus_c1: u32 = 0x819000a9
+pub const Subgoal.focus_c2: u32 = 0x80a002f4
+pub const Subgoal.focus_c3: u32 = 0x80101cc7
+/// Proof.context -> int -> binding list option -> Thm.thm -> {asms: Thm.cterm list, concl: Thm.cterm, prems: Basic_Thm.thm list, params: (string * Basic_Thm.cterm) list, context: Proof.context, schematics: Basic_Thm.ctyp TVars.table * Thm.cterm Vars.table} * Basic_Thm.thm
+pub fn Subgoal.focus(ctxt: V, i: V, bindings: V, raw_st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Subgoal.gen_focus(vtrue, vtrue, ctxt, i, bindings, raw_st, mut vm)?
+}
+
+pub const Subgoal.lift_import_o_c: u32 = 0x80101ccd
+pub const Subgoal.lift_import_o_f: V = V { r: 13332 }
+pub fn Subgoal.lift_import_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    Name.clean(t2.a(0, vm), mut vm)?
+}
+
+pub const Subgoal.lift_import_var_inst_c: u32 = 0x80a002f7
+pub const Subgoal.lift_import_var_inst_c1: u32 = 0x80101ccf
+pub fn Subgoal.lift_import_var_inst(concl_vars: V, Ts: V, ts: V, idx: V, v2: V, y: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = v2.a(0, vm)
+    let x = t.a(0, vm)
+    let i = t.a(1, vm)
+    let T = v2.a(1, vm)
+    let sf = enter9(T, Ts, concl_vars, i, idx, ts, v2, x, y, mut vm)
+    let t2 = if ap_1(Term_Items.defined<Vars.Term_Items>(concl_vars, mut vm), v2, mut vm)?.b() {
+        tup2(T, nil, mut vm)
+    } else {
+        tup2(Term.minus_minus_minus_gt(Ts, T, mut vm)?, ts, mut vm)
+    }
+    let U = keep(t2.a(0, vm), sf + 9, mut vm)
+    let args2 = t2.a(1, vm)
+    let u = keep(con2(Term.Free, y, U, mut vm), sf + 10, mut vm)
+    let t3 = v2.a(0, vm)
+    let t4 = v2.a(1, vm)
+    let t6 = tup2(
+        keep(con2(Term.Var, t3, t4, mut vm), sf + 11, mut vm),
+        ap_2(vm.g(Term.list_comb), u, args2, mut vm)?,
+        mut vm
+    )
+    let t5 = tup2(x, Int.add(i, idx, mut vm), mut vm)
+    leave(tup2(t6, tup2(u, con2(Term.Var, t5, U, mut vm), mut vm), mut vm), sf, mut vm)
+}
+
+pub fn Subgoal.lift_import_t(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(keep(ap_1(t, t2, mut vm)?, sf + 3, mut vm), ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const Subgoal.lift_import_apply2_c: u32 = 0x802005bb
+pub fn Subgoal.lift_import_apply2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(
+        tup2(
+            keep(Subgoal.lift_import_t(t, t2.a(0, vm), t2.a(1, vm), mut vm)?, sf + 3, mut vm),
+            Subgoal.lift_import_t(t, t3.a(0, vm), t3.a(1, vm), mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const Subgoal.lift_import_o_2_c: u32 = 0x80101cce
+pub const Subgoal.lift_import_o_2_f: V = V { r: 13334 }
+pub fn Subgoal.lift_import_o_2(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = t2.a(1, vm)
+    let t5 = tup2(Term.dest_Var(t4, mut vm)?, t3, mut vm)
+    closure2(Term_Items.code<Vars.Term_Items>(1), t5.a(0, vm), t5.a(1, vm), mut vm)
+}
+
+/// int -> Thm.cterm list -> Basic_Thm.thm -> Proof.context -> ((Thm.cterm * Thm.cterm) list * Thm.thm) * Proof.context
+pub fn Subgoal.lift_import(idx: V, params: V, th: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, idx, params, th, mut vm)
+    let t = Variable.importT(cons(th, nil, mut vm), ctxt, mut vm)?
+    if t.a(0, vm).a(1, vm).ptr() && (t.a(0, vm).a(1, vm).a(1, vm) == nil) {
+        let th_ = keep(t.a(0, vm).a(1, vm).a(0, vm), sf + 4, mut vm)
+        let ctxt_ = keep(t.a(1, vm), sf + 5, mut vm)
+        let Ts = keep(List.map(Thm.typ_of_cterm_f, params, mut vm)?, sf + 6, mut vm)
+        let ts = keep(List.map(Thm.term_of_f, params, mut vm)?, sf + 7, mut vm)
+        let prop_ = keep(Thm.full_prop_of(th_, mut vm)?, sf + 8, mut vm)
+        let t2 = Vars.add_vars(Logic.strip_imp_concl(prop_, mut vm), mut vm)?
+        let concl_vars = keep(ap_1(t2, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)?, sf + 9, mut vm)
+        let t3 = Vars.add_vars(prop_, mut vm)?
+        let t4 = ap_1(t3, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)?
+        let vars = keep(Term_Items.list_set_ord<Vars.Term_Items>(LargeInt.compare_f, t4, mut vm)?, sf + 10, mut vm)
+        let t5 = Variable.variant_fixes(List.map(Subgoal.lift_import_o_f, vars, mut vm)?, ctxt_, mut vm)?
+        let ys = t5.a(0, vm)
+        let ctxt__ = keep(t5.a(1, vm), sf + 11, mut vm)
+        let t7 = if ctxt.ptr() {
+            let t6 = ctxt.a(2, vm)
+            t6
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+        let t8 = closure1(Thm.global_cterm_of_c1, t7, mut vm)
+        let t9 = ListPair.unzip(
+            List.map(
+                keep(closure1(Subgoal.lift_import_apply2_c, t8, mut vm), sf + 12, mut vm),
+                Library.map2(
+                    closure4(Subgoal.lift_import_var_inst_c, concl_vars, Ts, ts, idx, mut vm),
+                    vars,
+                    ys,
+                    mut vm
+                )?,
+                mut vm
+            )?,
+            mut vm
+        )
+        let inst1 = t9.a(0, vm)
+        let inst2 = keep(t9.a(1, vm), sf + 12, mut vm)
+        let t10 = closure2(Basics.fold_c2, Subgoal.lift_import_o_2_f, inst1, mut vm)
+        let inst = ap_1(t10, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), mut vm)?
+        let th__ = Thm.instantiate(vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)), inst, th_, mut vm)?
+        leave(tup2(tup2(inst2, th__, mut vm), ctxt__, mut vm), sf, mut vm)
+    } else {
+        fail bind_failure(L_subgoal_85, mut vm)
+    }
+}
+
+pub const Subgoal.lift_subgoals_lift_c: u32 = 0x80101cd2
+pub fn Subgoal.lift_subgoals_lift(ctxt: V, params: V, asms: V, ct: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(asms, ct, ctxt, params, mut vm)
+    let t = keep(closure1(Thm.all_name_c1, ctxt, mut vm), sf + 4, mut vm)
+    let t2 = Drule.list_implies(asms, ct, mut vm)?
+    vm.sp = sf
+    Basics.fold_rev(t, params, t2, mut vm)?
+}
+
+pub const Subgoal.lift_subgoals_o_c: u32 = 0x80101cd3
+pub const Subgoal.lift_subgoals_o_f: V = V { r: 13336 }
+pub fn Subgoal.lift_subgoals_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Thm.assume(t, mut vm)?
+    closure1(Subgoal.lift_subgoals_elim_implies_c, t2, mut vm)
+}
+
+pub const Subgoal.lift_subgoals_elim_implies_c: u32 = 0x80101cd0
+pub fn Subgoal.lift_subgoals_elim_implies(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.implies_elim(t2, t, mut vm)?
+}
+
+pub const Subgoal.lift_subgoals_sel_c: u32 = 0x80101cd5
+pub const Subgoal.lift_subgoals_sel_f: V = V { r: 13338 }
+pub fn Subgoal.lift_subgoals_sel(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub fn Subgoal.lift_subgoals_unlift(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Thm.assume(t3, mut vm)?
+    let t5 = Basics.fold(Thm.forall_elim_f, t2, t4, mut vm)?
+    vm.sp = sf
+    ap_1(t, t5, mut vm)?
+}
+
+pub const Subgoal.lift_subgoals_o_2_c: u32 = 0x80101cd4
+pub fn Subgoal.lift_subgoals_o_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t4 = Subgoal.lift_subgoals_unlift(t, t2, t3, mut vm)?
+    closure1(Subgoal.lift_subgoals_elim_implies_2_c, t4, mut vm)
+}
+
+pub const Subgoal.lift_subgoals_elim_implies_2_c: u32 = 0x80101cd1
+pub fn Subgoal.lift_subgoals_elim_implies_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.implies_elim(t2, t, mut vm)?
+}
+
+/// Proof.context -> (string * Thm.cterm) list -> Basic_Thm.cterm list -> Thm.thm -> Thm.cterm list * Thm.thm
+pub fn Subgoal.lift_subgoals(ctxt: V, params: V, asms: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Basics.fold_c2, Subgoal.lift_subgoals_o_f, asms, mut vm)
+    let sf = enter5(asms, ctxt, params, t, th, mut vm)
+    let t2 = keep(List.map(Subgoal.lift_subgoals_sel_f, params, mut vm)?, sf + 5, mut vm)
+    let subgoals = keep(
+        List.map(
+            keep(closure3(Subgoal.lift_subgoals_lift_c, ctxt, params, asms, mut vm), sf + 6, mut vm),
+            Drule.strip_imp_prems(Thm.cprop_of(th, mut vm), mut vm)?,
+            mut vm
+        )?,
+        sf + 6,
+        mut vm
+    )
+    let th_ = Basics.fold(closure2(Subgoal.lift_subgoals_o_2_c, t, t2, mut vm), subgoals, th, mut vm)?
+    leave(tup2(subgoals, th_, mut vm), sf, mut vm)
+}
+
+pub const Subgoal.retrofit_sel_c: u32 = 0x80101cd9
+pub const Subgoal.retrofit_sel_f: V = V { r: 13348 }
+pub fn Subgoal.retrofit_sel(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const Subgoal.retrofit_o_c: u32 = 0x80a002f8
+pub const Subgoal.retrofit_o_f: V = V { r: 13344 }
+pub const Subgoal.retrofit_o_c1: u32 = 0x80101cd7
+pub fn Subgoal.retrofit_o(t: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.forall_intr(t.a(0, vm), th, mut vm)?
+}
+
+pub const Subgoal.retrofit_o_2_c: u32 = 0x80a002f9
+pub const Subgoal.retrofit_o_2_f: V = V { r: 13346 }
+pub const Subgoal.retrofit_o_2_c1: u32 = 0x80101cd8
+pub fn Subgoal.retrofit_o_2(t: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thm.forall_elim(t.a(1, vm), th, mut vm)?
+}
+
+/// Proof.context -> Proof.context -> (string * Thm.cterm) list -> Basic_Thm.cterm list -> int -> Basic_Thm.thm -> Thm.thm -> Thm.thm Seq.seq
+pub fn Subgoal.retrofit(ctxt1: V, ctxt0: V, params: V, asms: V, i: V, st1: V, st0: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = st0.a(1, vm)
+    let t2 = t.a(5, vm)
+    let idx = Int.add(t2, num(1), mut vm)
+    let sf = enter8(asms, ctxt0, ctxt1, i, idx, params, st0, st1, mut vm)
+    let ps = keep(List.map(Subgoal.retrofit_sel_f, params, mut vm)?, sf + 8, mut vm)
+    let t3 = Subgoal.lift_import(idx, ps, st1, ctxt1, mut vm)?
+    let t4 = t3.a(0, vm)
+    let subgoal_inst = keep(t4.a(0, vm), sf + 9, mut vm)
+    let st2 = t4.a(1, vm)
+    let ctxt2 = keep(t3.a(1, vm), sf + 10, mut vm)
+    let t5 = Subgoal.lift_subgoals(ctxt2, params, asms, st2, mut vm)?
+    let subgoals = keep(t5.a(0, vm), sf + 11, mut vm)
+    let st3 = t5.a(1, vm)
+    let t6 = Goal.conclude(st3, mut vm)?
+    let t7 = Basics.fold_rev(Thm.implies_intr_f, asms, t6, mut vm)?
+    let t8 = Basics.fold_rev(Thm.forall_intr_f, ps, t7, mut vm)?
+    let t9 = Basics.fold_rev(Thm.implies_intr_f, subgoals, t8, mut vm)?
+    let t10 = closure2(Basics.fold_rev_c2, Subgoal.retrofit_o_f, subgoal_inst, mut vm)
+    let t11 = ap_1(t10, t9, mut vm)?
+    let t12 = closure2(Basics.fold_c2, Subgoal.retrofit_o_2_f, subgoal_inst, mut vm)
+    let t13 = ap_1(t12, t11, mut vm)?
+    let t14 = closure1(Thm.adjust_maxidx_thm_c1, idx, mut vm)
+    let t15 = keep(ap_1(t14, t13, mut vm)?, sf + 12, mut vm)
+    let t16 = Variable.export(ctxt2, ctxt0, mut vm)?
+    let result = keep(Library.the_single(ap_1(t16, cons(t15, nil, mut vm), mut vm)?, mut vm)?, sf + 13, mut vm)
+    let t17 = keep(some(ctxt0, mut vm), sf + 14, mut vm)
+    let t18 = Thm.nprems_of(st1, mut vm)
+    vm.sp = sf
+    Thm.bicompose(t17, vfalse, vtrue, vfalse, vfalse, result, t18, i, st0, mut vm)?
+}
+
+pub const Subgoal.param_bindings_apfst_c: u32 = 0x802005bc
+pub const Subgoal.param_bindings_apfst_f: V = V { r: 13340 }
+pub fn Subgoal.param_bindings_apfst(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Name.clean(t, mut vm)?
+    leave(tup2(hat(t3, S_5F, mut vm)?, t2, mut vm), sf, mut vm)
+}
+
+pub const Subgoal.param_bindings_sel_c: u32 = 0x80101cd6
+pub const Subgoal.param_bindings_sel_f: V = V { r: 13342 }
+pub fn Subgoal.param_bindings_sel(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Subgoal.param_bindings_fn_c: u32 = 0x802005bd
+pub fn Subgoal.param_bindings_fn(ctxt: V, x1: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == NONE {
+        NONE
+    } else {
+        let x = x1.a(0, vm)
+        let r = Proof_Context.cert_var(Binding.make(x, pos, mut vm), NONE, NoSyn, ctxt, mut vm)?
+        let r2 = r.a(0, vm)
+        let b = r2.a(0, vm)
+        let sf = enter1(b, mut vm)
+        let _ = Variable.check_name(b, mut vm)?
+        leave(some(b, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Subgoal.param_bindings_bindings(x1: V, ys: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.ptr() && x1.a(0, vm).ptr() && ys.ptr() {
+        let x = x1.a(0, vm).a(0, vm)
+        let xs = x1.a(1, vm)
+        let ys2 = ys.a(1, vm)
+        let sf = enter3(x, xs, ys2, mut vm)
+        let t = Subgoal.param_bindings_bindings(xs, ys2, mut vm)?
+        leave(cons(x, t, mut vm), sf, mut vm)
+    } else if x1.ptr() && (x1.a(0, vm) == NONE) && ys.ptr() {
+        let xs2 = x1.a(1, vm)
+        let y = ys.a(0, vm)
+        let ys3 = ys.a(1, vm)
+        let t2 = Binding.make(y, vm.g(Position.none), mut vm)
+        let sf = enter3(t2, xs2, ys3, mut vm)
+        let t3 = Subgoal.param_bindings_bindings(xs2, ys3, mut vm)?
+        leave(cons(t2, t3, mut vm), sf, mut vm)
+    } else {
+        List.map(Binding.name_f, ys, mut vm)?
+    }
+}
+
+/// Proof.context -> bool * (bstring option * Position.T) list -> Thm.thm -> Binding.binding list
+pub fn Subgoal.param_bindings(ctxt: V, param_suffix: V, raw_param_specs: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Thm.no_prems(st, mut vm).b() {
+        let _ = Exn.error(S_No_subgoals, mut vm)?
+    } else {
+        ()
+    }
+    let t = st.a(1, vm)
+    let r = Logic.dest_implies(t.a(2, vm), mut vm)?
+    let subgoal = r.a(0, vm)
+    let sf = enter3(ctxt, raw_param_specs, subgoal, mut vm)
+    let t2 = keep(
+        List.map(Subgoal.param_bindings_apfst_f, Term.strip_all_vars(subgoal, mut vm), mut vm)?,
+        sf + 3,
+        mut vm
+    )
+    let t3 = ap_1(Syntax_Trans.variant_bounds(ctxt, mut vm)?, subgoal, mut vm)?
+    let t4 = ap_1(t3, t2, mut vm)?
+    let t5 = closure1(List.map_c1, Subgoal.param_bindings_sel_f, mut vm)
+    let subgoal_params = keep(ap_1(t5, t4, mut vm)?, sf + 4, mut vm)
+    let n = keep(length(subgoal_params, mut vm), sf + 5, mut vm)
+    let m = keep(length(raw_param_specs, mut vm), sf + 6, mut vm)
+    let t6 = closure1(List.map_c1, closure1(Subgoal.param_bindings_fn_c, ctxt, mut vm), mut vm)
+    let t7 = keep(ap_1(t6, raw_param_specs, mut vm)?, sf + 7, mut vm)
+    let t8 = Library.replicate(Int.sub(n, m, mut vm), NONE, mut vm)?
+    let param_specs = if param_suffix.b() { List.at(t8, t7, mut vm) } else { t7 }
+    vm.sp = sf
+    Subgoal.param_bindings_bindings(param_specs, subgoal_params, mut vm)?
+}
+
+pub const Subgoal.gen_subgoal_after_qed_c: u32 = 0x802005b9
+pub fn Subgoal.gen_subgoal_after_qed(subgoal_focus: V, st: V, result_binding: V, ctxt__: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    if x2.ptr() && x2.a(0, vm).ptr() && (x2.a(0, vm).a(1, vm) == nil) && (x2.a(1, vm) == nil) {
+        let result = x2.a(0, vm).a(0, vm)
+        closure5(Subgoal.gen_subgoal_hash_gt_c, ctxt__, result, subgoal_focus, st, result_binding, mut vm)
+    } else {
+        fail match_failure(L_subgoal_215, mut vm)
+    }
+}
+
+pub const Subgoal.gen_subgoal_hash_gt_c: u32 = 0x80101ccb
+pub fn Subgoal.gen_subgoal_hash_gt(ctxt__: V, result: V, subgoal_focus: V, st: V, result_binding: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(ctxt__, result, result_binding, st, subgoal_focus, t, mut vm)
+    let t2 = keep(Proof.end_block(t, mut vm)?, sf + 6, mut vm)
+    let ctxt_ = keep(Proof.context_of(t2, mut vm), sf + 7, mut vm)
+    let results_ = keep(
+        ap_1(
+            keep(Proof_Context.export_(vfalse, ctxt__, ctxt_, mut vm)?, sf + 8, mut vm),
+            Conjunction.elim_conjunctions(result, mut vm)?,
+            mut vm
+        )?,
+        sf + 8,
+        mut vm
+    )
+    let t3 = Proof.refine_singleton(
+        con1(
+            Method.Basic,
+            closure5(Subgoal.gen_subgoal_fn_c, ctxt__, ctxt_, subgoal_focus, result, st, mut vm),
+            mut vm
+        ),
+        mut vm
+    )
+    let t4 = ap_1(t3, t2, mut vm)?
+    let t5 = closure2(
+        Basics.fold_map_c2,
+        closure1(Proof_Context.note_thms_c1, S_empty, mut vm),
+        cons(tup2(result_binding, cons(tup2(results_, nil, mut vm), nil, mut vm), mut vm), nil, mut vm),
+        mut vm
+    )
+    let t6 = Proof.map_top(closure1(Subgoal.gen_subgoal_fn_2_c, t5, mut vm), t4, mut vm)?
+    let t7 = ap_1(vm.g(Proof.reset_facts), t6, mut vm)?
+    vm.sp = sf
+    Proof.put_mode(Proof.Backward, t7, mut vm)?
+}
+
+pub const Subgoal.gen_subgoal_fn_c: u32 = 0x81a00004
+pub const Subgoal.gen_subgoal_fn_c1: u32 = 0x80b0004e
+pub const Subgoal.gen_subgoal_fn_c2: u32 = 0x802005ba
+pub fn Subgoal.gen_subgoal_fn(ctxt__: V, ctxt_: V, subgoal_focus: V, result: V, st: V, t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(ctxt_, ctxt__, result, st, subgoal_focus, t3, t4, mut vm)
+    let t5 = Tactical.PRIMSEQ(
+        closure5(Subgoal.gen_subgoal_o_c, ctxt__, ctxt_, subgoal_focus, result, st, mut vm),
+        t4,
+        mut vm
+    )?
+    vm.sp = sf
+    Context_Tactic.TACTIC_CONTEXT(t3, t5, mut vm)
+}
+
+pub const Subgoal.gen_subgoal_o_c: u32 = 0x80101ccc
+pub fn Subgoal.gen_subgoal_o(ctxt__: V, ctxt_: V, subgoal_focus: V, result: V, st: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(ctxt_, ctxt__, result, st, subgoal_focus, mut vm)
+    let t2 = Subgoal.retrofit(
+        ctxt__,
+        ctxt_,
+        keep(subgoal_focus.a(3, vm), sf + 5, mut vm),
+        keep(subgoal_focus.a(0, vm), sf + 6, mut vm),
+        num(1),
+        Goal.protect(num(0), result, mut vm)?,
+        st,
+        mut vm
+    )?
+    let t3 = Seq.hd(t2, mut vm)?
+    let t4 = vm.g(Seq.empty)
+    vm.sp = sf
+    Seq.cons_(t3, t4, mut vm)
+}
+
+pub const Subgoal.gen_subgoal_fn_2_c: u32 = 0x8040004c
+pub fn Subgoal.gen_subgoal_fn_2(t: V, t2: V, t3: V, t4: V, t5: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t5, mut vm)
+    let r = ap_1(t, t2, mut vm)?
+    leave(tup4(r.a(1, vm), t3, t4, t5, mut vm), sf, mut vm)
+}
+
+pub const Subgoal.gen_subgoal_fn_3_c: u32 = 0x8040004d
+pub fn Subgoal.gen_subgoal_fn_3(subgoal_focus: V, prems_binding: V, t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(prems_binding, subgoal_focus, t2, t4, mut vm)
+    let t5 = subgoal_focus.a(4, vm)
+    let t6 = closure2(
+        Basics.fold_map_c2,
+        closure1(Proof_Context.note_thms_c1, S_empty, mut vm),
+        cons(tup2(prems_binding, cons(tup2(subgoal_focus.a(2, vm), nil, mut vm), nil, mut vm), mut vm), nil, mut vm),
+        mut vm
+    )
+    let t7 = ap_1(t6, t5, mut vm)?
+    leave(tup4(t7.a(1, vm), t2, t3, t4, mut vm), sf, mut vm)
+}
+
+pub const Subgoal.gen_subgoal_K__c: u32 = 0x80a002f6
+pub const Subgoal.gen_subgoal_K__f: V = V { r: 13330 }
+pub const Subgoal.gen_subgoal_K__c1: u32 = 0x80101cca
+pub fn Subgoal.gen_subgoal_K_(t: V, t2: V, mut vm: VM) -> V {
+    unit
+}
+
+/// (context -> 'a -> Context.generic * Thm.thm -> Context.generic option * Thm.thm option) -> binding * 'a list -> (Binding.binding * 'a list) option -> bool * (bstring option * Position.T) list -> Proof.state -> {asms: Thm.cterm list, concl: Thm.cterm, prems: Basic_Thm.thm list, params: (string * Basic_Thm.cterm) list, context: Proof.context, schematics: Basic_Thm.ctyp TVars.table * Thm.cterm Vars.table} * Proof.state
+pub fn Subgoal.gen_subgoal(prep_atts: V, raw_result_binding1: V, raw_result_binding2: V, raw_prems_binding: V, param_specs1: V, param_specs2: V, state: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(
+        param_specs1,
+        param_specs2,
+        prep_atts,
+        raw_prems_binding,
+        raw_result_binding1,
+        raw_result_binding2,
+        state,
+        mut vm
+    )
+    let _ = Proof.assert_backward(state, mut vm)?
+    let t = Proof.refine_insert(nil, mut vm)
+    let state1 = keep(ap_1(t, state, mut vm)?, sf + 7, mut vm)
+    let t2 = Proof.raw_goal(state1, mut vm)?
+    let st = keep(t2.a(0, vm), sf + 8, mut vm)
+    let facts2 = keep(t2.a(1, vm), sf + 9, mut vm)
+    let ctxt = keep(t2.a(2, vm), sf + 10, mut vm)
+    let t3 = closure1(List.map_c1, ap_1(prep_atts, ctxt, mut vm)?, mut vm)
+    let result_binding = keep(
+        tup2(raw_result_binding1, ap_1(t3, raw_result_binding2, mut vm)?, mut vm),
+        sf + 11,
+        mut vm
+    )
+    let t4 = if raw_prems_binding.ptr() {
+        let b = keep(raw_prems_binding.a(0, vm).a(0, vm), sf + 12, mut vm)
+        let raw_atts = keep(raw_prems_binding.a(0, vm).a(1, vm), sf + 13, mut vm)
+        tup2(tup2(b, List.map(ap_1(prep_atts, ctxt, mut vm)?, raw_atts, mut vm)?, mut vm), vtrue, mut vm)
+    } else {
+        tup2(vm.g(Binding.empty_atts), vfalse, mut vm)
+    }
+    let prems_binding = keep(t4.a(0, vm), sf + 12, mut vm)
+    let do_prems = t4.a(1, vm)
+    let t5 = if do_prems.b() { Subgoal.focus_f } else { Subgoal.focus_params_fixed_f }
+    let t7 = keep(ap_1_1(t5, ctxt, num(1), mut vm)?, sf + 13, mut vm)
+    let t6 = Subgoal.param_bindings(ctxt, param_specs1, param_specs2, st, mut vm)?
+    let t8 = ap_1_1(t7, some(t6, mut vm), st, mut vm)?
+    let subgoal_focus = keep(t8.a(0, vm), sf + 13, mut vm)
+    let t9 = Proof.put_mode(Proof.Forward, state1, mut vm)?
+    let t10 = closure1(Proof.using_facts_c1, nil, mut vm)
+    let t11 = ap_1(t10, t9, mut vm)?
+    let t12 = Proof.begin_block(t11, mut vm)?
+    let t13 = keep(
+        Proof.map_top(closure2(Subgoal.gen_subgoal_fn_3_c, subgoal_focus, prems_binding, mut vm), t12, mut vm)?,
+        sf + 14,
+        mut vm
+    )
+    let t17 = Proof_Context.get_mode(ctxt, mut vm)?
+    let t18 = closure3(Subgoal.gen_subgoal_after_qed_c, subgoal_focus, st, result_binding, mut vm)
+    let t16 = vm.g(Binding.empty_atts)
+    let t14 = subgoal_focus.a(1, vm)
+    let t15 = t14.a(1, vm)
+    let t19 = closure9(
+        Proof.internal_goal_c9,
+        Subgoal.gen_subgoal_K__f,
+        t17,
+        vtrue,
+        S_subgoal,
+        NONE,
+        t18,
+        nil,
+        nil,
+        cons(tup2(t16, cons(tup2(t15, nil, mut vm), nil, mut vm), mut vm), nil, mut vm),
+        mut vm
+    )
+    let t20 = ap_1(t19, t13, mut vm)?
+    let t21 = t20.a(1, vm)
+    let t22 = closure1(Proof.using_facts_c1, facts2, mut vm)
+    let t23 = ap_1(t22, t21, mut vm)?
+    leave(tup2(subgoal_focus, t23, mut vm), sf, mut vm)
+}
+
+pub const Subgoal.subgoal_cmd_c3: u32 = 0x80101cda
+/// binding * Token.T list list -> (Binding.binding * Token.T list list) option -> bool * (bstring option * Position.T) list -> Proof.state -> {asms: Thm.cterm list, concl: Thm.cterm, prems: Basic_Thm.thm list, params: (string * Basic_Thm.cterm) list, context: Proof.context, schematics: Basic_Thm.ctyp TVars.table * Thm.cterm Vars.table} * Proof.state
+pub fn Subgoal.subgoal_cmd(raw_result_binding1: V, raw_result_binding2: V, raw_prems_binding: V, param_specs1: V, param_specs2: V, state: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Subgoal.gen_subgoal(
+        Attrib.attribute_cmd_f,
+        raw_result_binding1,
+        raw_result_binding2,
+        raw_prems_binding,
+        param_specs1,
+        param_specs2,
+        state,
+        mut vm
+    )?
+}
+

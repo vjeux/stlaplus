@@ -1,0 +1,933 @@
+// Title:      Standard Basis Library: Real Signature and structure.
+// Author:     David Matthews
+// Copyright   David Matthews 2000, 2005, 2008, 2016-18
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+pub const Init.Real_sml_o_c: u32 = 0x80100b00
+pub const Init.Real_sml_o_f: V = V { r: 8168 }
+pub fn Init.Real_sml_o(t: V, mut vm: VM) -> V {
+    Rts.PolyFloatArbitraryPrecision(t, mut vm)
+}
+
+pub const Init.Real_sml_o_2_c: u32 = 0x80100b02
+pub const Init.Real_sml_o_2_f: V = V { r: 8172 }
+pub fn Init.Real_sml_o_2(t: V, mut vm: VM) -> V fails { Ex } {
+    Real.from_fixed(FixedInt.fromInt(t, mut vm)?, mut vm)
+}
+
+pub const Real.fromInt: u32 = 141
+
+pub const Real.zero: u32 = 142
+
+pub const Real.one: u32 = 143
+
+pub const Real.four: u32 = 144
+
+// We have to select the appropriate conversion.  This will be
+// reduced down to the appropriate function but has to be
+// type-correct whether int is arbitrary precision or fixed
+// precision.  Hence the "o Large/FixedInt.fromInt".
+// These are needed because we don't yet have conversion from string
+// to real.  They are filtered out by the signature.
+//     type real = real (* Pick up from globals. *)
+
+//         type real = real (* Pick up from globals. *)
+
+pub const Real.Math.e: u32 = 145
+
+pub const Real.Math.pi: u32 = 146
+
+// Derived values.
+//     infix 4 == != ?=;
+
+pub const Real.radix: u32 = 147
+
+pub const Real.precision: u32 = 148
+
+pub const Real.maxFinite: u32 = 149
+
+pub const Real.minNormalPos: u32 = 150
+
+pub const Real.minPos: u32 = 151
+
+pub const Real.posInf: u32 = 152
+
+pub const Real.negInf: u32 = 153
+
+// The General call is now only used to get constants.
+// Real is LargeReal.
+// LargeReal.
+// LargeReal.
+// isNan can be defined in terms of unordered.
+// NAN values do not match and infinities when multiplied by 0 produce NAN.
+// Get the sign bit by copying the sign onto a finite value and then
+// testing.  This works for non-finite values and zeros.
+// If we assume that all functions produce normalised results where
+// possible, the only subnormal values will be those smaller than
+// minNormalPos.
+/// real -> IEEEReal.float_class
+pub fn Real.class(x: V, mut vm: VM) -> V {
+    if Real.eq(Real.mul(x, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) {
+        if Real.eq(x, vm.g(Real.zero), vm) {
+            IEEEReal.ZERO
+        } else if Real.ge(Real.abs(x, mut vm), vm.g(Real.minNormalPos), vm) {
+            IEEEReal.NORMAL
+        } else {
+            IEEEReal.SUBNORMAL
+        }
+    } else if Real.unordered(x, x, vm) {
+        IEEEReal.NAN
+    } else {
+        IEEEReal.INF
+    }
+}
+
+// not finite and not Nan
+// Returns the minimum.  In the case where one is a NaN it returns the
+// other. In that case the comparison will be false.
+// Similarly for max.
+/// real -> {exp: int, man: real}
+pub fn Real.toManExp(r: V, mut vm: VM) -> V {
+    if !Real.eq(Real.mul(r, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) || Real.eq(r, vm.g(Real.zero), vm) {
+        tup2(num(0), r, mut vm)
+    } else {
+        // Nan, infinities and +/-0 all return r in the mantissa.
+        // We include 0 to preserve its sign.
+        let t = Rts.PolyRealFrexp(r, mut vm)
+        let exp = t.a(0, vm)
+        let man = t.a(1, vm)
+        tup2(exp, man, mut vm)
+    }
+}
+
+/// {exp: int, man: real} -> real
+pub fn Real.fromManExp(exp: V, man: V, mut vm: VM) -> V {
+    if !Real.eq(Real.mul(man, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) || Real.eq(man, vm.g(Real.zero), vm) {
+        man
+    } else if LibrarySupport.isShortInt(exp, mut vm) {
+        Rts.PolyRealLdexp(man, exp, mut vm)
+    } else {
+        let t = if Int.gt(exp, num(0), vm) { vm.g(Real.posInf) } else { vm.g(Real.zero) }
+        Rts.PolyRealCopySign(t, man, mut vm)
+    }
+}
+
+// Nan, infinities and +/-0 in the mantissa all return
+// their argument.
+// Long arbitrary precision
+// Convert to integer.
+// The RTS function converts to at most a 64-bit value (even on
+// 32-bits).  That will convert all the bits of the mantissa
+// but if the exponent is large we may have to multiply by
+// some power of two.
+// These are defined to raise Domain rather than Overflow on Nans.
+/// real -> real
+pub fn Real.checkNan(x: V, mut vm: VM) -> V fails { Ex } {
+    if Real.unordered(x, x, vm) { fail exn(vm.g(Domain), S_Domain, unit, L_Real_sml_174, mut vm) } else { x }
+}
+
+/// real -> LargeInt.int
+pub fn Real.toArbitrary(x: V, mut vm: VM) -> V fails { Ex } {
+    if Real.unordered(x, x, vm) {
+        fail exn(vm.g(Domain), S_Domain, unit, L_Real_sml_182, mut vm)
+    } else if !Real.eq(Real.mul(x, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) {
+        fail exn(num(6), S_Overflow, unit, L_Real_sml_183, mut vm)
+    } else {
+        let t = Real.toManExp(x, mut vm)
+        let exp = t.a(0, vm)
+        let man = t.a(1, vm)
+        if Int.le(exp, vm.g(Real.precision), vm) {
+            Rts.PolyRealBoxedToLongInt(x, mut vm)
+        } else {
+            IntInf.lt_lt(
+                Rts.PolyRealBoxedToLongInt(Real.fromManExp(vm.g(Real.precision), man, mut vm), mut vm),
+                wordFromInt(Int.sub(exp, vm.g(Real.precision), mut vm), mut vm),
+                mut vm
+            )
+        }
+    }
+}
+
+pub const Real.toLargeInt_o_c: u32 = 0x80101a0d
+pub const Real.toLargeInt_o_f: V = V { r: 12736 }
+pub fn Real.toLargeInt_o(t: V, mut vm: VM) -> V fails { Ex } {
+    Real.toArbitrary(Rts.PolyRealFloor(t, mut vm), mut vm)?
+}
+
+pub const Real.toLargeInt_o_2_c: u32 = 0x80101a0e
+pub const Real.toLargeInt_o_2_f: V = V { r: 12738 }
+pub fn Real.toLargeInt_o_2(t: V, mut vm: VM) -> V fails { Ex } {
+    Real.toArbitrary(Rts.PolyRealCeil(t, mut vm), mut vm)?
+}
+
+pub const Real.toLargeInt_o_3_c: u32 = 0x80101a0f
+pub const Real.toLargeInt_o_3_f: V = V { r: 12740 }
+pub fn Real.toLargeInt_o_3(t: V, mut vm: VM) -> V fails { Ex } {
+    Real.toArbitrary(Rts.PolyRealTrunc(t, mut vm), mut vm)?
+}
+
+pub const Real.toLargeInt_o_4_c: u32 = 0x80101a10
+pub const Real.toLargeInt_o_4_f: V = V { r: 12742 }
+pub fn Real.toLargeInt_o_4(t: V, mut vm: VM) -> V fails { Ex } {
+    Real.toArbitrary(Rts.PolyRealRound(t, mut vm), mut vm)?
+}
+
+/// IEEEReal.rounding_mode -> real -> LargeInt.int
+pub fn Real.toLargeInt(x1: V, mut vm: VM) -> V {
+    if x1 == IEEEReal.TO_NEGINF {
+        Real.toLargeInt_o_f
+    } else if x1 == IEEEReal.TO_POSINF {
+        Real.toLargeInt_o_2_f
+    } else if x1 == IEEEReal.TO_ZERO {
+        Real.toLargeInt_o_3_f
+    } else {
+        Real.toLargeInt_o_4_f
+    }
+}
+
+pub const Init.Real_sml_o_3_c: u32 = 0x80100b03
+pub const Init.Real_sml_o_3_f: V = V { r: 8174 }
+pub fn Init.Real_sml_o_3(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Rts.PolyRealFloor(t, mut vm)
+    LargeInt.toInt(Real.toArbitrary(t2, mut vm)?, mut vm)?
+}
+
+pub const Init.Real_sml_o_4_c: u32 = 0x80100b04
+pub const Init.Real_sml_o_4_f: V = V { r: 8176 }
+pub fn Init.Real_sml_o_4(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Real.checkNan(t, mut vm)?
+    Real.floor_fix(t2, mut vm)?
+}
+
+pub const Real.floor_: u32 = 154
+
+pub const Init.Real_sml_o_5_c: u32 = 0x80100b05
+pub const Init.Real_sml_o_5_f: V = V { r: 8178 }
+pub fn Init.Real_sml_o_5(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Rts.PolyRealCeil(t, mut vm)
+    LargeInt.toInt(Real.toArbitrary(t2, mut vm)?, mut vm)?
+}
+
+pub const Init.Real_sml_o_6_c: u32 = 0x80100b06
+pub const Init.Real_sml_o_6_f: V = V { r: 8180 }
+pub fn Init.Real_sml_o_6(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Real.checkNan(t, mut vm)?
+    Real.ceil_fix(t2, mut vm)?
+}
+
+pub const Real.ceil: u32 = 155
+
+pub const Init.Real_sml_o_7_c: u32 = 0x80100b07
+pub const Init.Real_sml_o_7_f: V = V { r: 8182 }
+pub fn Init.Real_sml_o_7(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Rts.PolyRealTrunc(t, mut vm)
+    LargeInt.toInt(Real.toArbitrary(t2, mut vm)?, mut vm)?
+}
+
+pub const Init.Real_sml_o_8_c: u32 = 0x80100b08
+pub const Init.Real_sml_o_8_f: V = V { r: 8184 }
+pub fn Init.Real_sml_o_8(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Real.checkNan(t, mut vm)?
+    Real.trunc_fix(t2, mut vm)?
+}
+
+pub const Real.trunc: u32 = 156
+
+pub const Init.Real_sml_o_9_c: u32 = 0x80100b09
+pub const Init.Real_sml_o_9_f: V = V { r: 8186 }
+pub fn Init.Real_sml_o_9(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Rts.PolyRealRound(t, mut vm)
+    LargeInt.toInt(Real.toArbitrary(t2, mut vm)?, mut vm)?
+}
+
+pub const Init.Real_sml_o_10_c: u32 = 0x80100b01
+pub const Init.Real_sml_o_10_f: V = V { r: 8170 }
+pub fn Init.Real_sml_o_10(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = Real.checkNan(t, mut vm)?
+    Real.round_fix(t2, mut vm)?
+}
+
+pub const Real.round: u32 = 157
+
+pub const Real.posNan: u32 = 158
+
+pub const Real.negNan: u32 = 159
+
+// Conversions to FixedInt are put in by the compiler.  If int is fixed we can
+// use them otherwise we use the long versions.
+// N.B.  FixedInt.toInt is a no-op but is needed so this is type-correct when
+// int is arbitrary.
+pub const Real.fromDecimal_toChar_c: u32 = 0x80101a09
+pub const Real.fromDecimal_toChar_f: V = V { r: 12732 }
+pub fn Real.fromDecimal_toChar(x: V, mut vm: VM) -> V fails { Ex } {
+    if Int.lt(x, num(0), vm) || Int.gt(x, num(9), vm) {
+        fail exn(vm.g(Domain), S_Domain, unit, L_Real_sml_240, mut vm)
+    } else {
+        let t = chr('0')
+        Char.chr_(Int.add(x, t, mut vm), mut vm)?
+    }
+}
+
+/// {exp: Int.int, sign: bool, class: IEEEReal.float_class, digits: int list} -> real option
+pub fn Real.fromDecimal(exp: V, sign: V, x3: V, digits: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if sign.b() && (x3 == IEEEReal.INF) {
+        some(vm.g(Real.negInf), mut vm)
+    } else if !sign.b() && (x3 == IEEEReal.INF) {
+        some(vm.g(Real.posInf), mut vm)
+    } else if sign.b() && (x3 == IEEEReal.ZERO) {
+        let t = Real.neg(vm.g(Real.zero), mut vm)
+        some(t, mut vm)
+    } else if !sign.b() && (x3 == IEEEReal.ZERO) {
+        some(vm.g(Real.zero), mut vm)
+    } else if sign.b() && (x3 == IEEEReal.NAN) {
+        some(vm.g(Real.negNan), mut vm)
+    } else if !sign.b() && (x3 == IEEEReal.NAN) {
+        some(vm.g(Real.posNan), mut vm)
+    } else {
+        let h1 = vm.sp
+        try {
+            let sf = enter2(digits, exp, mut vm)
+            // Generate signed Nans ignoring the digits and mantissa.  There
+            // was code here to set the mantissa but there's no reference to
+            // that in the current version of the Basis library.
+            // NORMAL or SUBNORMAL
+            // Turn the number into a string.
+            let str_ = hat(
+                keep(
+                    hat(
+                        hat(
+                            S_0_2,
+                            String_.implode(List.map(Real.fromDecimal_toChar_f, digits, mut vm)?, mut vm)?,
+                            mut vm
+                        )?,
+                        S_E,
+                        mut vm
+                    )?,
+                    sf + 2,
+                    mut vm
+                ),
+                LargeInt.fmt(StringCvt.DEC, exp, mut vm)?,
+                mut vm
+            )?
+            let h1_2 = vm.sp
+            // Convert it to a real using the RTS conversion function.
+            // Change any Conversion exceptions into Domain.
+            let result = try {
+                Rts.PolyRealBoxedFromString(str_, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(4) {
+                    fail exn(vm.g(Domain), S_Domain, unit, L_Real_sml_247, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } }
+            leave(
+                if sign.b() {
+                    let t2 = Real.neg(result, mut vm)
+                    some(t2, mut vm)
+                } else {
+                    some(result, mut vm)
+                },
+                sf,
+                mut vm
+            )
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn3 = closed(v)
+            if exn3.a(0, vm) == vm.g(Domain) { NONE } else { fail reraise(exn3) }
+        } }
+    }
+}
+
+/// int -> string
+pub fn Real.addZeros(n: V, mut vm: VM) -> V fails { Ex } {
+    poll1(n, mut vm)
+    if Int.le(n, num(0), vm) { S_empty } else { hat(S_0, Real.addZeros(Int.sub(n, num(1), mut vm), mut vm)?, mut vm)? }
+}
+
+pub const Real.fixFmt_c1: u32 = 0x80101a07
+/// int -> real -> string
+pub fn Real.fixFmt(ndigs: V, r: V, mut vm: VM) -> V fails { Ex } {
+    if Real.unordered(r, r, vm) {
+        S_nan
+    } else if !Real.eq(Real.mul(r, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) {
+        if Real.lt(r, vm.g(Real.zero), vm) { S_inf_2 } else { S_inf }
+    } else {
+        // Try to get ndigs past the decimal point.
+        let t = Rts.PolyRealBoxedToString(r, num(3), ndigs, mut vm)
+        let str_ = t.a(0, vm)
+        let exp = t.a(1, vm)
+        let sign = t.a(2, vm)
+        let strLen = load_untagged(str_, word(0), vm)
+        // If the exponents is negative or zero we need to put a zero
+        // before the decimal point.  If the exponent is positive and
+        // less than the number of digits we can take that
+        // many characters off, otherwise we have to pad with zeros.
+        let numb = if Int.le(exp, num(0), vm) {
+            if ndigs == num(0) {
+                S_0
+            } else {
+                let sf = enter5(exp, ndigs, sign, strLen, str_, mut vm)
+                let t3 = keep(
+                    hat(hat(S_0_2, Real.addZeros(Int.sub(num(0), exp, mut vm), mut vm)?, mut vm)?, str_, mut vm)?,
+                    sf + 5,
+                    mut vm
+                )
+                let t2 = Int.sub(ndigs, strLen, mut vm)
+                leave(hat(t3, Real.addZeros(Int.add(t2, exp, mut vm), mut vm)?, mut vm)?, sf, mut vm)
+            }
+        } else if Int.le(strLen, exp, vm) {
+            let sf = enter5(exp, ndigs, sign, strLen, str_, mut vm)
+            let t4 = keep(hat(str_, Real.addZeros(Int.sub(exp, strLen, mut vm), mut vm)?, mut vm)?, sf + 5, mut vm)
+            let t5 = if ndigs == num(0) { S_empty } else { hat(S_2E, Real.addZeros(ndigs, mut vm)?, mut vm)? }
+            leave(hat(t4, t5, mut vm)?, sf, mut vm)
+        } else {
+            let sf = enter5(exp, ndigs, sign, strLen, str_, mut vm)
+            let t7 = keep(
+                hat(
+                    hat(String_.substring(str_, num(0), exp, mut vm)?, S_2E, mut vm)?,
+                    String_.substring(str_, exp, Int.sub(strLen, exp, mut vm), mut vm)?,
+                    mut vm
+                )?,
+                sf + 5,
+                mut vm
+            )
+            let t6 = Int.sub(ndigs, strLen, mut vm)
+            leave(hat(t7, Real.addZeros(Int.add(t6, exp, mut vm), mut vm)?, mut vm)?, sf, mut vm)
+        }
+        if sign != num(0) { hat(S_7E, numb, mut vm)? } else { numb }
+    }
+}
+
+// Exponent is zero or negative - all significant digits are
+// after the decimal point.  Put in any zeros before
+// the significant digits, then the significant digits
+// and then any trailing zeros.
+// Exponent is not less than the length of the string -
+// all significant digits are before the decimal point. Add
+// any extra zeros before the decimal point then zeros after it.
+// Significant digits straddle the decimal point - insert the
+// decimal point and add any trailing zeros.
+pub fn Real.sciFmt_addZeros(n: V, mut vm: VM) -> V fails { Ex } {
+    poll1(n, mut vm)
+    if Int.le(n, num(0), vm) {
+        S_empty
+    } else {
+        hat(S_0, Real.sciFmt_addZeros(Int.sub(n, num(1), mut vm), mut vm)?, mut vm)?
+    }
+}
+
+pub const Real.sciFmt_c1: u32 = 0x80101a0c
+/// int -> real -> string
+pub fn Real.sciFmt(ndigs: V, r: V, mut vm: VM) -> V fails { Ex } {
+    if Real.unordered(r, r, vm) {
+        S_nan
+    } else if !Real.eq(Real.mul(r, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) {
+        if Real.lt(r, vm.g(Real.zero), vm) { S_inf_2 } else { S_inf }
+    } else {
+        // Try to get ndigs+1 digits.  1 before the decimal point and ndigs after.
+        let t = Rts.PolyRealBoxedToString(r, num(2), Int.add(ndigs, num(1), mut vm), mut vm)
+        let str_ = t.a(0, vm)
+        let exp = t.a(1, vm)
+        let sign = t.a(2, vm)
+        let strLen = load_untagged(str_, word(0), vm)
+        let numb = if strLen == num(0) {
+            let sf = enter2(ndigs, sign, mut vm)
+            let t2 = if ndigs == num(0) { S_empty } else { hat(S_2E, Real.sciFmt_addZeros(ndigs, mut vm)?, mut vm)? }
+            leave(hat(hat(S_0, t2, mut vm)?, S_E0, mut vm)?, sf, mut vm)
+        } else {
+            let sf = enter5(exp, ndigs, sign, strLen, str_, mut vm)
+            let t6 = if strLen == num(1) {
+                let t3 = if ndigs == num(0) {
+                    S_empty
+                } else {
+                    hat(S_2E, Real.sciFmt_addZeros(ndigs, mut vm)?, mut vm)?
+                }
+                hat(str_, t3, mut vm)?
+            } else {
+                let t5 = keep(
+                    hat(
+                        hat(String_.substring(str_, num(0), num(1), mut vm)?, S_2E, mut vm)?,
+                        String_.substring(str_, num(1), Int.sub(strLen, num(1), mut vm), mut vm)?,
+                        mut vm
+                    )?,
+                    sf + 5,
+                    mut vm
+                )
+                let t4 = Int.sub(ndigs, strLen, mut vm)
+                hat(t5, Real.sciFmt_addZeros(Int.add(t4, num(1), mut vm), mut vm)?, mut vm)?
+            }
+            let t8 = keep(hat(t6, S_E, mut vm)?, sf + 5, mut vm)
+            let t7 = Int.sub(exp, num(1), mut vm)
+            leave(hat(t8, LargeInt.fmt(StringCvt.DEC, t7, mut vm)?, mut vm)?, sf, mut vm)
+        }
+        if sign != num(0) { hat(S_7E, numb, mut vm)? } else { numb }
+    }
+}
+
+pub const Real.genFmt_c1: u32 = 0x80101a0a
+/// int -> real -> string
+pub fn Real.genFmt(ndigs: V, r: V, mut vm: VM) -> V fails { Ex } {
+    if Real.unordered(r, r, vm) {
+        S_nan
+    } else if !Real.eq(Real.mul(r, vm.g(Real.zero), mut vm), vm.g(Real.zero), vm) {
+        if Real.lt(r, vm.g(Real.zero), vm) { S_inf_2 } else { S_inf }
+    } else {
+        // Try to get ndigs digits.
+        let t = Rts.PolyRealBoxedToString(r, num(2), ndigs, mut vm)
+        let str_ = t.a(0, vm)
+        let exp = t.a(1, vm)
+        let sign = t.a(2, vm)
+        let strLen = load_untagged(str_, word(0), vm)
+        let numb = if Int.gt(exp, ndigs, vm) || Int.lt(exp, num(-5), vm) {
+            let sf = enter4(exp, sign, strLen, str_, mut vm)
+            let t2 = if strLen == num(1) {
+                str_
+            } else {
+                hat(
+                    hat(String_.substring(str_, num(0), num(1), mut vm)?, S_2E, mut vm)?,
+                    String_.substring(str_, num(1), Int.sub(strLen, num(1), mut vm), mut vm)?,
+                    mut vm
+                )?
+            }
+            let t4 = keep(hat(t2, S_E, mut vm)?, sf + 4, mut vm)
+            let t3 = Int.sub(exp, num(1), mut vm)
+            leave(hat(t4, LargeInt.fmt(StringCvt.DEC, t3, mut vm)?, mut vm)?, sf, mut vm)
+        } else if Int.le(exp, num(0), vm) {
+            let sf = enter3(exp, sign, str_, mut vm)
+            leave(
+                hat(hat(S_0_2, Real.addZeros(Int.sub(num(0), exp, mut vm), mut vm)?, mut vm)?, str_, mut vm)?,
+                sf,
+                mut vm
+            )
+        } else if Int.le(strLen, exp, vm) {
+            let sf = enter4(exp, sign, strLen, str_, mut vm)
+            leave(
+                hat(hat(str_, Real.addZeros(Int.sub(exp, strLen, mut vm), mut vm)?, mut vm)?, S_0_3, mut vm)?,
+                sf,
+                mut vm
+            )
+        } else {
+            hat(
+                hat(String_.substring(str_, num(0), exp, mut vm)?, S_2E, mut vm)?,
+                String_.substring(str_, exp, Int.sub(strLen, exp, mut vm), mut vm)?,
+                mut vm
+            )?
+        }
+        if sign != num(0) { hat(S_7E, numb, mut vm)? } else { numb }
+    }
+}
+
+// Have to use scientific notation if exp > ndigs.  Also use it
+// if the exponent is small (TODO: adjust this)
+// Scientific format
+// Fixed format (N.B. no trailing zeros are added after the
+// decimal point apart from one if necessary)
+// Exponent is zero or negative - all significant digits are
+// after the decimal point.  Put in any zeros before
+// the significant digits, then the significant digits
+// and then any trailing zeros.
+// Exponent is not less than the length of the string -
+// all significant digits are before the decimal point. Add
+// any extra zeros before the decimal point. Insert .0 at the
+// end to make it a valid real number.
+// Significant digits straddle the decimal point - insert the
+// decimal point.
+pub fn Real.strToDigitList_getDigs(str_: V, i: V, l: V, mut vm: VM) -> V fails { Ex } {
+    let i = i
+    let l = l
+    loop {
+        poll3(str_, i, l, mut vm)
+        if Int.lt(i, num(0), vm) {
+            return l
+        } else {
+            let t4 = Int.sub(i, num(1), mut vm)
+            let t = String_.sub(str_, i, mut vm)?
+            let t2 = chr('0')
+            let t3 = Int.sub(t, t2, mut vm)
+            let t5 = t4
+            l = cons(t3, l, mut vm)
+            i = t5
+            continue
+        }
+    }
+}
+
+/// String.string -> int list
+pub fn Real.strToDigitList(str_: V, mut vm: VM) -> V fails { Ex } {
+    let t = load_untagged(str_, word(0), vm)
+    Real.strToDigitList_getDigs(str_, Int.sub(t, num(1), mut vm), nil, mut vm)?
+}
+
+/// real -> {exp: int, sign: bool, class: IEEEReal.float_class, digits: int list}
+pub fn Real.toDecimal(r: V, mut vm: VM) -> V fails { Ex } {
+    let sign = Real.lt(Rts.PolyRealCopySign(vm.g(Real.one), r, mut vm), vm.g(Real.zero), vm)
+    let kind = Real.class(r, mut vm)
+    if kind == IEEEReal.ZERO {
+        tup4(num(0), vbool(sign), IEEEReal.ZERO, nil, mut vm)
+    } else if kind == IEEEReal.INF {
+        tup4(num(0), vbool(sign), IEEEReal.INF, nil, mut vm)
+    } else if kind == IEEEReal.NAN {
+        tup4(num(0), vbool(sign), IEEEReal.NAN, nil, mut vm)
+    } else {
+        // NORMAL/SUBNORMAL
+        let t = Rts.PolyRealBoxedToString(r, num(0), num(0), mut vm)
+        let str_ = t.a(0, vm)
+        let exp = t.a(1, vm)
+        let sign2 = t.a(2, vm)
+        let sf = enter3(exp, sign2, str_, mut vm)
+        let digits = Real.strToDigitList(str_, mut vm)?
+        let sign3 = vbool(sign2 != num(0))
+        leave(tup4(exp, sign3, kind, digits, mut vm), sf, mut vm)
+    }
+}
+
+// Note: The definition says, reasonably, that negative values
+// for the number of digits raises Size.  The tests also check
+// for a very large value for the number of digits and seem to
+// expect Size to be raised in that case.  Note that the exception
+// is raised when fmt spec is evaluated and before it is applied
+// to an actual real argument.
+// In all cases, even EXACT format, this should produce "nan" for a NaN
+// and ignore the sign bit.
+pub const Real.fmt_fn_c: u32 = 0x80101a08
+pub const Real.fmt_fn_f: V = V { r: 12730 }
+pub fn Real.fmt_fn(r: V, mut vm: VM) -> V fails { Ex } {
+    if Real.unordered(r, r, vm) {
+        S_nan
+    } else {
+        let t = Real.toDecimal(r, mut vm)?
+        IEEEReal.toString(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), mut vm)?
+    }
+}
+
+/// StringCvt.realfmt -> real -> string
+pub fn Real.fmt(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.is(StringCvt.SCI, vm) && (x1.a(0, vm) == NONE) {
+        closure1(Real.sciFmt_c1, num(6), mut vm)
+    } else if x1.is(StringCvt.SCI, vm) && x1.a(0, vm).ptr() {
+        let d = x1.a(0, vm).a(0, vm)
+        if Int.lt(d, num(0), vm) || Int.gt(d, num(200), vm) {
+            fail exn(num(7), S_Size, unit, L_Real_sml_401, mut vm)
+        } else {
+            closure1(Real.sciFmt_c1, d, mut vm)
+        }
+    } else if x1.is(StringCvt.FIX, vm) && (x1.a(0, vm) == NONE) {
+        closure1(Real.fixFmt_c1, num(6), mut vm)
+    } else if x1.is(StringCvt.FIX, vm) && x1.a(0, vm).ptr() {
+        let d2 = x1.a(0, vm).a(0, vm)
+        if Int.lt(d2, num(0), vm) || Int.gt(d2, num(200), vm) {
+            fail exn(num(7), S_Size, unit, L_Real_sml_405, mut vm)
+        } else {
+            closure1(Real.fixFmt_c1, d2, mut vm)
+        }
+    } else if x1.is(StringCvt.GEN, vm) && (x1.a(0, vm) == NONE) {
+        closure1(Real.genFmt_c1, num(12), mut vm)
+    } else if x1.is(StringCvt.GEN, vm) && x1.a(0, vm).ptr() {
+        let d3 = x1.a(0, vm).a(0, vm)
+        if Int.lt(d3, num(1), vm) || Int.gt(d3, num(200), vm) {
+            fail exn(num(7), S_Size, unit, L_Real_sml_409, mut vm)
+        } else {
+            closure1(Real.genFmt_c1, d3, mut vm)
+        }
+    } else {
+        Real.fmt_fn_f
+    }
+}
+
+pub const Real.toString: u32 = 160
+
+pub fn Real.scan_getdigits(getc: V, inp: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let inp = inp
+    let src = src
+    loop {
+        let sf = enter3(getc, inp, src, mut vm)
+        let t = ap_1(getc, src, mut vm)?
+        if t == NONE {
+            return leave(tup2(List.revAppend(inp, nil, mut vm), src, mut vm), sf, mut vm)
+        } else {
+            // Return a list of digits.
+            let ch = t.a(0, vm).a(0, vm)
+            let src_ = t.a(0, vm).a(1, vm)
+            if Char.ge(ch, chr('0')) && Char.le(ch, chr('9')) {
+                let t2 = ch
+                let t3 = chr('0')
+                let t4 = Int.sub(t2, t3, mut vm)
+                inp = cons(t4, inp, mut vm)
+                src = src_
+                vm.sp = sf
+                continue
+            } else {
+                return leave(tup2(List.revAppend(inp, nil, mut vm), src, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+pub fn Real.scan_getNumber(getc: V, sign: bool, digits: V, acc: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let digits = digits
+    let acc = acc
+    let src = src
+    loop {
+        let sf = enter4(acc, digits, getc, src, mut vm)
+        let t = ap_1(getc, src, mut vm)?
+        if t == NONE {
+            if equal(digits, num(0), vm) {
+                return leave(NONE, sf, mut vm)
+            } else {
+                let t2 = if sign { Int.sub(num(0), acc, mut vm) } else { acc }
+                let t3 = tup2(t2, src, mut vm)
+                return leave(some(t3, mut vm), sf, mut vm)
+            }
+        } else {
+            // Read an unsigned integer.  Returns NONE if no digits have been read.
+            let ch = t.a(0, vm).a(0, vm)
+            let src_ = t.a(0, vm).a(1, vm)
+            if Char.ge(ch, chr('0')) && Char.le(ch, chr('9')) {
+                let t8 = Int.add(digits, num(1), mut vm)
+                let t4 = Int.mul(acc, num(10), mut vm)
+                let t5 = ch
+                let t6 = Int.add(t4, t5, mut vm)
+                let t7 = chr('0')
+                digits = t8
+                acc = Int.sub(t6, t7, mut vm)
+                src = src_
+                vm.sp = sf
+                continue
+            } else if equal(digits, num(0), vm) {
+                return leave(NONE, sf, mut vm)
+            } else {
+                let t9 = if sign { Int.sub(num(0), acc, mut vm) } else { acc }
+                let t10 = tup2(t9, src_, mut vm)
+                return leave(some(t10, mut vm), sf, mut vm)
+            }
+        }
+    }
+}
+
+pub fn Real.scan_getExponent(getc: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(getc, src, mut vm)
+    let t = ap_1(getc, src, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        // Return the signed exponent.
+        let ch = t.a(0, vm).a(0, vm)
+        let src_ = t.a(0, vm).a(1, vm)
+        if ch == chr('+') {
+            vm.sp = sf
+            Real.scan_getNumber(getc, false, num(0), num(0), src_, mut vm)?
+        } else if (ch == chr('-')) || (ch == chr('~')) {
+            vm.sp = sf
+            Real.scan_getNumber(getc, true, num(0), num(0), src_, mut vm)?
+        } else {
+            vm.sp = sf
+            Real.scan_getNumber(getc, false, num(0), num(0), src, mut vm)?
+        }
+    }
+}
+
+pub fn Real.scan_read_number(getc: V, sign: bool, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(getc, src, mut vm)
+    let t = ap_1(getc, src, mut vm)?
+    if t == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let ch = t.a(0, vm).a(0, vm)
+        if !((Char.ge(ch, chr('0')) && Char.le(ch, chr('9'))) || (ch == chr('.'))) {
+            leave(NONE, sf, mut vm)
+        } else {
+            // Bad
+            // Digits or decimal.
+            // Get the digits before the decimal point (if any)
+            let t2 = Real.scan_getdigits(getc, nil, src, mut vm)?
+            let intPart = keep(t2.a(0, vm), sf + 2, mut vm)
+            let srcAfterDigs = keep(t2.a(1, vm), sf + 3, mut vm)
+            let t3 = ap_1(getc, srcAfterDigs, mut vm)?
+            // Get the digits after the decimal point (if any).
+            // If there is a decimal point we only accept it if
+            // there is at least one digit after it.
+            let t5 = if t3 == NONE {
+                tup2(nil, srcAfterDigs, mut vm)
+            } else if t3.ptr() && (t3.a(0, vm).a(0, vm) == chr('.')) {
+                let srcAfterDP = keep(t3.a(0, vm).a(1, vm), sf + 4, mut vm)
+                let t4 = ap_1(getc, srcAfterDP, mut vm)?
+                if t4 == NONE {
+                    tup2(nil, srcAfterDigs, mut vm)
+                } else {
+                    // Check that the next character is a digit.
+                    let ch2 = t4.a(0, vm).a(0, vm)
+                    if Char.ge(ch2, chr('0')) && Char.le(ch2, chr('9')) {
+                        Real.scan_getdigits(getc, nil, srcAfterDP, mut vm)?
+                    } else {
+                        tup2(nil, srcAfterDigs, mut vm)
+                    }
+                }
+            } else {
+                tup2(nil, srcAfterDigs, mut vm)
+            }
+            let decimals = keep(t5.a(0, vm), sf + 4, mut vm)
+            let srcAfterMant = keep(t5.a(1, vm), sf + 5, mut vm)
+            let t6 = ap_1(getc, srcAfterMant, mut vm)?
+            // The exponent is optional.  If it doesn't form a valid
+            // exponent we return zero as the value and the
+            // continuation is the beginning of the "exponent".
+            let t8 = if t6 == NONE {
+                tup2(num(0), srcAfterMant, mut vm)
+            } else {
+                let ch3 = t6.a(0, vm).a(0, vm)
+                let src____ = t6.a(0, vm).a(1, vm)
+                if (ch3 == chr('e')) || (ch3 == chr('E')) {
+                    let t7 = Real.scan_getExponent(getc, src____, mut vm)?
+                    if t7 == NONE {
+                        tup2(num(0), srcAfterMant, mut vm)
+                    } else {
+                        let x = t7.a(0, vm)
+                        x
+                    }
+                } else {
+                    tup2(num(0), srcAfterMant, mut vm)
+                }
+            }
+            let exponent = keep(t8.a(0, vm), sf + 6, mut vm)
+            let srcAfterExp = keep(t8.a(1, vm), sf + 7, mut vm)
+            let digits = keep(List.at(intPart, decimals, mut vm), sf + 8, mut vm)
+            let t9 = length(intPart, mut vm)
+            let exp = Int.add(exponent, t9, mut vm)
+            let t10 = Real.fromDecimal(exp, vbool(sign), IEEEReal.NORMAL, digits, mut vm)?
+            if t10.ptr() {
+                // Generate a decimal representation ready for conversion.
+                // We don't bother to strip off leading or trailing zeros.
+                let r = t10.a(0, vm)
+                let t11 = tup2(r, srcAfterExp, mut vm)
+                leave(some(t11, mut vm), sf, mut vm)
+            } else {
+                leave(NONE, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const Real.scan_c: u32 = 0x80a0026a
+pub const Real.scan_f: V = V { r: 12734 }
+pub const Real.scan_c1: u32 = 0x80101a0b
+/// ('a -> (char * 'a) option) -> 'a -> (real * 'a) option
+pub fn Real.scan(getc: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let src = src
+    loop {
+        let sf = enter2(getc, src, mut vm)
+        let t = ap_1(getc, src, mut vm)?
+        if t == NONE {
+            return leave(NONE, sf, mut vm)
+        } else {
+            let ch = t.a(0, vm).a(0, vm)
+            let src_ = t.a(0, vm).a(1, vm)
+            if Char.isSpace(ch, mut vm) {
+                src = src_
+                vm.sp = sf
+                continue
+            } else if ch == chr('+') {
+                vm.sp = sf
+                return Real.scan_read_number(getc, false, src_, mut vm)?
+            } else if (ch == chr('-')) || (ch == chr('~')) {
+                vm.sp = sf
+                return Real.scan_read_number(getc, true, src_, mut vm)?
+            } else {
+                vm.sp = sf
+                return Real.scan_read_number(getc, false, src, mut vm)?
+            }
+        }
+    }
+}
+
+pub fn Init.Real_sml_216_part1(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Real.fromInt, if true { Init.Real_sml_o_f } else { Init.Real_sml_o_2_f })
+    vm.set_g(Real.zero, ap_1(vm.g(Real.fromInt), num(0), mut vm)?)
+    vm.set_g(Real.one, ap_1(vm.g(Real.fromInt), num(1), mut vm)?)
+    vm.set_g(Real.four, ap_1(vm.g(Real.fromInt), num(4), mut vm)?)
+    vm.set_g(Real.Math.e, Rts.PolyRealExp(vm.g(Real.one), mut vm))
+    vm.set_g(Real.Math.pi, Real.mul(vm.g(Real.four), Rts.PolyRealArctan(vm.g(Real.one), mut vm), mut vm))
+    vm.set_g(Real.radix, Rts.PolyRealGeneral(num(11), unit, mut vm)?)
+    vm.set_g(Real.precision, Rts.PolyRealGeneral(num(12), unit, mut vm)?)
+    vm.set_g(Real.maxFinite, Rts.PolyRealGeneral(num(13), unit, mut vm)?)
+    vm.set_g(Real.minNormalPos, Rts.PolyRealGeneral(num(14), unit, mut vm)?)
+    vm.set_g(Real.minPos, Rts.PolyRealGeneral(num(15), unit, mut vm)?)
+    vm.set_g(Real.posInf, Real.div_(vm.g(Real.one), vm.g(Real.zero), mut vm))
+}
+
+pub fn Init.Real_sml_216_part2(mut vm: VM) fails { Ex } {
+    vm.set_g(Real.negInf, Real.div_(Real.neg(vm.g(Real.one), mut vm), vm.g(Real.zero), mut vm))
+    vm.set_g(Real.floor_, if true { Init.Real_sml_o_3_f } else { Init.Real_sml_o_4_f })
+    vm.set_g(Real.ceil, if true { Init.Real_sml_o_5_f } else { Init.Real_sml_o_6_f })
+    vm.set_g(Real.trunc, if true { Init.Real_sml_o_7_f } else { Init.Real_sml_o_8_f })
+    vm.set_g(Real.round, if true { Init.Real_sml_o_9_f } else { Init.Real_sml_o_10_f })
+    vm.set_g(Real.posNan, Real.abs(Real.div_(vm.g(Real.zero), vm.g(Real.zero), mut vm), mut vm))
+    vm.set_g(Real.negNan, Real.neg(vm.g(Real.posNan), mut vm))
+    vm.set_g(Real.toString, Real.fmt(con1(StringCvt.GEN, NONE, mut vm), mut vm)?)
+}
+
+pub fn Init.Real_sml_216(mut vm: VM) needs { Os } fails { Ex } {
+    Init.Real_sml_216_part1(mut vm)?
+    Init.Real_sml_216_part2(mut vm)?
+}
+
+// Skip white space.
+// Recurse
+// Remove the + sign
+// See if it's a valid digit.
+// Converter to real values. This replaces the basic conversion
+// function for reals installed in the bootstrap process.
+// For more information see convInt in Int.
+// Set the rounding mode to TO_NEAREST whatever the current
+// rounding mode.  Otherwise the result of compiling a piece of
+// code with a literal constant could depend on what the rounding
+// mode was set to.
+// We should always support TO_NEAREST.
+// Install this as a conversion function for real literals.
+// Get the other definitions.
+// This seems to be similar to == except that where == always returns false
+// if either argument is a NaN this returns true.  The implementation of ==
+// treats the unordered case specially so it would be possible to implement
+// this in the same way.
+// Although these may be built in in some architectures it's
+// probably not worth treating them specially at the moment.
+// Split a real into whole and fractional parts. The fractional part must have
+// the same sign as the number even if it is zero.
+// Infinity
+// Get the fractional part of a real.
+// nextAfter: This was previously implemented in ML but, at the very least,
+// needed to work with rounding to something other than TO_NEAREST.
+// Values available unqualified at the top-level.
+// Install print function.
+pub const print_real_c: u32 = 0x819000de
+pub const print_real_f: V = V { r: 16080 }
+pub const print_real_c1: u32 = 0x80a003e7
+pub const print_real_c2: u32 = 0x801025d2
+/// 'a -> 'b -> real -> pretty
+pub fn print_real(x1: V, x2: V, r: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = some(num(10), mut vm)
+    let t2 = ap_1(Real.fmt(con1(StringCvt.GEN, t, mut vm), mut vm)?, r, mut vm)?
+    con1(PolyML.PrettyString, t2, mut vm)
+}
+
+pub const Printer.real_: u32 = 161
+
+pub fn Init.Real_sml_220(mut vm: VM) {
+    vm.set_g(Printer.real_, print_real_f)
+}
+

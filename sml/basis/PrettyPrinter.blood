@@ -1,0 +1,349 @@
+// Title:      Pretty Printer.
+// Author:     David C. J. Matthews
+// Copyright (c) 2009, 2013, 2015-16
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// This is a complete rewrite of the original pretty printer.  The original
+// version was written in the Poly language in the early 80s and was based
+// on the paper by D.C Oppen in ACM ToPLAS Vol. 2 No. 4 Oct 1980.
+//
+// His version was imperative and provided "blockBegin", "blockEnd",
+// "break" and "string" functions to lay out the text.  This version uses
+// the "pretty" datatype that uses the same model of the text but
+// implements it completely differently.
+//
+// PrettyString s -
+//      Prints out the string s
+// PrettyStringWithWidth (s, w) -
+//      The same as PrettyString except that the width is given explicitly
+//      rather than being the length of the string.  This is intended for
+//      multibyte encodings where the number of columns is not the same as
+//      the number of characters in the string
+// PrettyBreak(blanks, offset) -
+//      Provides a place where the text may be broken.  If no break is needed it
+//      prints "blanks" spaces.  If a break is needed it add a temporary indent of
+//      "offset" to the indentation of the next block of text.
+// PrettyBlock(indent, consistent, context, entries) -
+//      Defines a block of text.  If all the entries will fit on the line they
+//      are simply printed out.  If they do not fit the block must be broken.
+//      If "consistent" is true then every "PrettyBreak" within "entries" (at
+//      this level only, not recursively) is a break point and the line will be
+//      broken at that point.  If "consistent" is false then a line break is
+//      inserted at a PrettyBreak only if the following entry will not fit.
+//      "indent" is the value that is added to the effective indentation
+//      each time the line is broken within this block.  It does not affect
+//      the indentation of the first string in the block.
+//  PrettyLineBreak
+//      Insert an explicit line break
+// N.B. The effect of compiling this file is to extend the PolyML structure.
+pub fn PolyML.prettyMarkup_printBlanks(stream_: V, n: V, mut vm: VM) needs { Os } fails { Ex } {
+    let n = n
+    loop {
+        if Fixed.gt(n, num(0)) {
+            let sf = enter1(stream_, mut vm)
+            let _ = ap_1(stream_, S_20, mut vm)?
+            n = Fixed.sub(n, num(1), mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            return ()
+        }
+    }
+}
+
+pub fn PolyML.prettyMarkup_getSize(x1: V, spaceLeft: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.is(PolyML.PrettyBlock, vm) {
+        // Find out whether the block fits and return the space left if it does.
+        // Terminates with NONE as soon as it finds the line doesn't fit.
+        let entries = x1.a(3, vm)
+        List.foldl(PolyML.prettyMarkup_fn_f, some(spaceLeft, mut vm), entries, mut vm)?
+    } else if x1.is(PolyML.PrettyBreak, vm) {
+        let blanks = x1.a(0, vm)
+        if Fixed.le(blanks, spaceLeft) {
+            let t = Fixed.sub(spaceLeft, blanks, mut vm)?
+            some(t, mut vm)
+        } else {
+            NONE
+        }
+    } else if x1.is(PolyML.PrettyString, vm) {
+        let st = x1.a(0, vm)
+        let size = FixedInt.fromInt(load_untagged(st, word(0), vm), mut vm)?
+        if Fixed.le(size, spaceLeft) {
+            let t2 = Fixed.sub(spaceLeft, size, mut vm)?
+            some(t2, mut vm)
+        } else {
+            NONE
+        }
+    } else if x1.is(PolyML.PrettyStringWithWidth, vm) {
+        let w = x1.a(1, vm)
+        if Fixed.le(w, spaceLeft) {
+            let t3 = Fixed.sub(spaceLeft, w, mut vm)?
+            some(t3, mut vm)
+        } else {
+            NONE
+        }
+    } else {
+        NONE
+    }
+}
+
+pub const PolyML.prettyMarkup_fn_c: u32 = 0x80200449
+pub const PolyML.prettyMarkup_fn_f: V = V { r: 11524 }
+pub fn PolyML.prettyMarkup_fn(p: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.ptr() {
+        let s = x2.a(0, vm)
+        PolyML.prettyMarkup_getSize(p, s, mut vm)?
+    } else {
+        NONE
+    }
+}
+
+pub fn PolyML.prettyMarkup_layOut(beginContext: V, endContext: V, stream_: V, lineWidth: V, p: V, indent: V, spaceLeft: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if p.is(PolyML.PrettyBlock, vm) {
+        // Lay out the block and return the space that is left after the line
+        // has been printed.
+        let blockOffset = p.a(0, vm)
+        let consistent = p.a(1, vm)
+        let context = p.a(2, vm)
+        let entries = p.a(3, vm)
+        let blockIndent = Fixed.add(indent, blockOffset, mut vm)?
+        let sf = enter6(beginContext, context, endContext, entries, p, stream_, mut vm)
+        let t = PolyML.prettyMarkup_getSize(p, spaceLeft, mut vm)?
+        if t.ptr() {
+            let s = t.a(0, vm)
+            // Fits
+            // Lay out the contents. This will not need to break.
+            let _ = ap_1(beginContext, context, mut vm)?
+            let _ = List.foldl(
+                closure5(PolyML.prettyMarkup_fn_2_c, beginContext, endContext, stream_, lineWidth, blockIndent, mut vm),
+                spaceLeft,
+                entries,
+                mut vm
+            )?
+            let _ = ap_1(endContext, context, mut vm)?
+            leave(s, sf, mut vm)
+        } else {
+            // Doesn't fit - break line somewhere.
+            // Lay out this block, breaking where necessary.
+            // Finished: return what's left.
+            // Ignore trailing breaks.
+            // Compute the space of the next item(s) up to the end or the
+            // next space.  Since we only break at spaces if there are
+            // Blocks or Strings without spaces between we need to know
+            // the total size.
+            // Either a consistent break or the next item won't fit.
+            // Carry the indent associated with this item forward so
+            // that it is included in the block indentation if the next
+            // item is a block.  If it is a string we have already
+            // included it.
+            // We don't need to break here.
+            let _ = ap_1(beginContext, context, mut vm)?
+            let onLine = PolyML.prettyMarkup_doPrint(
+                blockIndent,
+                consistent,
+                stream_,
+                lineWidth,
+                beginContext,
+                endContext,
+                entries,
+                num(0),
+                spaceLeft,
+                mut vm
+            )?
+            let _ = ap_1(endContext, context, mut vm)?
+            leave(onLine, sf, mut vm)
+        }
+    } else if p.is(PolyML.PrettyBreak, vm) {
+        let blanks = p.a(0, vm)
+        PolyML.prettyMarkup_printBlanks(stream_, blanks, mut vm)?
+        FixedInt.max(Fixed.sub(spaceLeft, blanks, mut vm)?, num(0), mut vm)
+    } else if p.is(PolyML.PrettyString, vm) {
+        let st = p.a(0, vm)
+        let sf = enter2(st, stream_, mut vm)
+        let _ = ap_1(stream_, st, mut vm)?
+        let t2 = Fixed.sub(spaceLeft, FixedInt.fromInt(load_untagged(st, word(0), vm), mut vm)?, mut vm)?
+        vm.sp = sf
+        FixedInt.max(t2, num(0), mut vm)
+    } else if p.is(PolyML.PrettyStringWithWidth, vm) {
+        let st2 = p.a(0, vm)
+        let w = p.a(1, vm)
+        let _ = ap_1(stream_, st2, mut vm)?
+        FixedInt.max(Fixed.sub(spaceLeft, w, mut vm)?, num(0), mut vm)
+    } else {
+        spaceLeft
+    }
+}
+
+pub const PolyML.prettyMarkup_fn_2_c: u32 = 0x8020044a
+pub fn PolyML.prettyMarkup_fn_2(beginContext: V, endContext: V, stream_: V, lineWidth: V, blockIndent: V, p: V, space: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    PolyML.prettyMarkup_layOut(beginContext, endContext, stream_, lineWidth, p, blockIndent, space, mut vm)?
+}
+
+pub fn PolyML.prettyMarkup_doPrint(blockIndent: V, consistent: V, stream_: V, lineWidth: V, beginContext: V, endContext: V, x1: V, breakIndent: V, left: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let breakIndent = breakIndent
+    let left = left
+    loop {
+        if x1 == nil {
+            return left
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PrettyBreak, vm) && (x1.a(1, vm) == nil) {
+            return left
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PrettyBreak, vm) {
+            let blanks = x1.a(0, vm).a(0, vm)
+            let breakIndent2 = x1.a(0, vm).a(1, vm)
+            let rest = x1.a(1, vm)
+            let currentIndent = Fixed.add(blockIndent, breakIndent2, mut vm)?
+            if if consistent.b() {
+                true
+            } else if Fixed.le(left, blanks) {
+                true
+            } else {
+                let sf = enter4(beginContext, endContext, rest, stream_, mut vm)
+                leave(
+                    !Option.isSome(PolyML.prettyMarkup_getsp(rest, Fixed.sub(left, blanks, mut vm)?, mut vm)?, mut vm),
+                    sf,
+                    mut vm
+                )
+            } {
+                let sf = enter4(beginContext, endContext, rest, stream_, mut vm)
+                let _ = ap_1(stream_, S_0A, mut vm)?
+                PolyML.prettyMarkup_printBlanks(stream_, currentIndent, mut vm)?
+                x1 = rest
+                breakIndent = breakIndent2
+                left = Fixed.sub(lineWidth, currentIndent, mut vm)?
+                vm.sp = sf
+                continue
+            } else {
+                let sf = enter4(beginContext, endContext, rest, stream_, mut vm)
+                PolyML.prettyMarkup_printBlanks(stream_, blanks, mut vm)?
+                x1 = rest
+                breakIndent = num(0)
+                left = Fixed.sub(left, blanks, mut vm)?
+                vm.sp = sf
+                continue
+            }
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PrettyString, vm) {
+            let s = x1.a(0, vm).a(0, vm)
+            let rest2 = x1.a(1, vm)
+            let sf = enter5(beginContext, endContext, rest2, s, stream_, mut vm)
+            let _ = ap_1(stream_, s, mut vm)?
+            x1 = rest2
+            breakIndent = num(0)
+            left = Fixed.sub(left, FixedInt.fromInt(load_untagged(s, word(0), vm), mut vm)?, mut vm)?
+            vm.sp = sf
+            continue
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PrettyStringWithWidth, vm) {
+            let s2 = x1.a(0, vm).a(0, vm)
+            let w = x1.a(0, vm).a(1, vm)
+            let rest3 = x1.a(1, vm)
+            let sf = enter5(beginContext, endContext, rest3, s2, stream_, mut vm)
+            let _ = ap_1(stream_, s2, mut vm)?
+            x1 = rest3
+            breakIndent = num(0)
+            left = Fixed.sub(left, w, mut vm)?
+            vm.sp = sf
+            continue
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PrettyBlock, vm) {
+            let b = x1.a(0, vm)
+            let rest4 = x1.a(1, vm)
+            let sf = enter5(b, beginContext, endContext, rest4, stream_, mut vm)
+            x1 = rest4
+            let t = num(0)
+            left = PolyML.prettyMarkup_layOut(
+                beginContext,
+                endContext,
+                stream_,
+                lineWidth,
+                b,
+                Fixed.add(blockIndent, breakIndent, mut vm)?,
+                left,
+                mut vm
+            )?
+            breakIndent = t
+            vm.sp = sf
+            continue
+        } else {
+            let rest5 = x1.a(1, vm)
+            let sf = enter4(beginContext, endContext, rest5, stream_, mut vm)
+            let _ = ap_1(stream_, S_0A, mut vm)?
+            PolyML.prettyMarkup_printBlanks(stream_, blockIndent, mut vm)?
+            x1 = rest5
+            breakIndent = num(0)
+            left = Fixed.sub(lineWidth, blockIndent, mut vm)?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub fn PolyML.prettyMarkup_getsp(x1: V, left: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let left = left
+    loop {
+        if x1 == nil {
+            return some(left, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PrettyBreak, vm) {
+            return some(left, mut vm)
+        } else {
+            let next = x1.a(0, vm)
+            let rest = x1.a(1, vm)
+            let sf = enter2(next, rest, mut vm)
+            let t = PolyML.prettyMarkup_getSize(next, left, mut vm)?
+            if t == NONE {
+                return leave(NONE, sf, mut vm)
+            } else {
+                let sp = t.a(0, vm)
+                x1 = rest
+                left = sp
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub const PolyML.prettyMarkup_c2: u32 = 0x8010160d
+/// (context list -> unit) * (context list -> unit) -> (string -> unit) * int -> pretty -> unit
+pub fn PolyML.prettyMarkup(beginContext: V, endContext: V, stream_: V, width: V, pretty2: V, mut vm: VM) needs { Os } fails { Ex } {
+    let lineWidth = FixedInt.fromInt(width, mut vm)?
+    let sf = enter4(beginContext, endContext, pretty2, stream_, mut vm)
+    if PolyML.prettyMarkup_layOut(beginContext, endContext, stream_, lineWidth, pretty2, num(0), lineWidth, mut vm)?
+        != lineWidth {
+        let _ = ap_1(stream_, S_0A, mut vm)?
+        vm.sp = sf
+    } else {
+        vm.sp = sf
+    }
+}
+
+// End the line unless we haven't written anything.
+// Basic pretty printer without mark-up of context.
+pub const PolyML.prettyPrint_fn_c: u32 = 0x8010160f
+pub const PolyML.prettyPrint_fn_f: V = V { r: 11526 }
+pub fn PolyML.prettyPrint_fn(x1: V, mut vm: VM) {
+}
+
+pub const PolyML.prettyPrint_fn_2_c: u32 = 0x80101610
+pub const PolyML.prettyPrint_fn_2_f: V = V { r: 11528 }
+pub fn PolyML.prettyPrint_fn_2(x1: V, mut vm: VM) {
+}
+
+pub const PolyML.prettyPrint_c1: u32 = 0x8010160e
+/// (string -> unit) * int -> pretty -> unit
+pub fn PolyML.prettyPrint(stream_: V, width: V, pretty2: V, mut vm: VM) needs { Os } fails { Ex } {
+    PolyML.prettyMarkup(PolyML.prettyPrint_fn_f, PolyML.prettyPrint_fn_2_f, stream_, width, pretty2, mut vm)?
+}
+

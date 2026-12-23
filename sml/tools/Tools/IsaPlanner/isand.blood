@@ -1,0 +1,170 @@
+// Title:      Tools/IsaPlanner/isand.ML
+//     Author:     Lucas Dixon, University of Edinburgh
+//
+// Natural Deduction tools (obsolete).
+//
+// For working with Isabelle theorems in a natural detuction style.
+// ie, not having to deal with meta level quantified varaibles,
+// instead, we work with newly introduced frees, and hide the
+// "all"'s, exporting results from theorems proved with the frees, to
+// solve the all cases of the previous goal. This allows resolution
+// to do proof search normally.
+//
+// Note: A nice idea: allow exporting to solve any subgoal, thus
+// allowing the interleaving of proof, or provide a structure for the
+// ordering of proof, thus allowing proof attempts in parrell, but
+// recording the order to apply things in.
+//
+// THINK: are we really ok with our varify name w.r.t the prop - do
+// we also need to avoid names in the hidden hyps? What about
+// unification contraints in flex-flex pairs - might they also have
+// extra free vars?
+namespace isabelle
+
+// signature ISA_ND =
+// sig
+//   val variant_names: Proof.context -> term list -> string list -> string list
+//
+//   (* meta level fixed params (i.e. !! vars) *)
+//   val fix_alls_term: Proof.context -> int -> term -> term * term list
+//
+//   (* assumptions/subgoals *)
+//   val fixed_subgoal_thms: Proof.context -> thm -> thm list * (thm list -> thm)
+// end
+
+// datatype to capture an exported result, ie a fix or assume.
+// datatype export =
+//   Export of
+//    {fixes : Thm.cterm list, (* fixed vars *)
+//     assumes : Thm.cterm list, (* hidden hyps/assumed prems *)
+//     sgid : int,
+//     gth :  Thm.thm}; (* subgoal/goalthm *)
+pub const IsaND.Export: u32 = 0
+
+// exporting function that takes a solution to the fixed/assumed goal,
+// and uses this to solve the subgoal in the main theorem
+pub const IsaND.variant_names_fn_c: u32 = 0x801010b7
+pub const IsaND.variant_names_fn_f: V = V { r: 10126 }
+pub fn IsaND.variant_names_fn(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(t, mut vm)
+    let t2 = keep(Term.declare_free_names(t, mut vm)?, sf + 1, mut vm)
+    let t3 = Term.fold_aterms(IsaND.variant_names_fn_2_f, t, mut vm)?
+    leave(closure2(IsaND.variant_names_hash_gt_c, t2, t3, mut vm), sf, mut vm)
+}
+
+pub const IsaND.variant_names_fn_2_c: u32 = 0x801010b8
+pub const IsaND.variant_names_fn_2_f: V = V { r: 10128 }
+pub fn IsaND.variant_names_fn_2(t: V, mut vm: VM) -> V {
+    if t.tag(vm) == Term.Var {
+        // fix parameters of a subgoal "i", as free variables, and create an
+        // exporting function that will use the result of this proved goal to
+        // show the goal in the original theorem.
+        //
+        // Note, an advantage of this over Isar is that it supports instantiation
+        // of unkowns in the earlier theorem, ie we can do instantiation of meta
+        // vars!
+        //
+        // avoids constant, free and vars names.
+        //
+        // loosely corresponds to:
+        // Given "[| SG0; ... !! x. As ==> SGi x; ... SGm |] ==> G" : thm
+        // Result:
+        //   ("(As ==> SGi x') ==> (As ==> SGi x')" : thm,
+        //    expf :
+        //      ("As ==> SGi x'" : thm) ->
+        //      ("[| SG0; ... SGi-1; SGi+1; ... SGm |] ==> G") : thm)
+        // hide other goals
+        // note the export goal is rotated by (i - 1) and will have to be
+        // unrotated to get backto the originial position(s)
+        // tl beacuse fst sg is the goal we are interested in
+        // a nicer version of the above that leaves only a single subgoal (the
+        // other subgoals are hidden hyps, that the exporter suffles about)
+        // namely the subgoal that we were trying to solve.
+        // loosely corresponds to:
+        // Given "[| SG0; ... !! x. As ==> SGi x; ... SGm |] ==> G" : thm
+        // Result:
+        //   ("(As ==> SGi x') ==> SGi x'" : thm,
+        //    expf :
+        //      ("SGi x'" : thm) ->
+        //      ("[| SG0; ... SGi-1; SGi+1; ... SGm |] ==> G") : thm)
+        // Fixme: allow different order of subgoals given to expf
+        // make each subgoal into a separate thm that needs to be proved
+        // loosely corresponds to:
+        // Given
+        //   "[| SG0; ... SGm |] ==> G" : thm
+        // Result:
+        // (["SG0 ==> SG0", ... ,"SGm ==> SGm"] : thm list, -- goals
+        //  ["SG0", ..., "SGm"] : thm list ->   -- export function
+        //    "G" : thm)
+        // Fixme: allow different order of subgoals in exportf
+        // as above, but also fix all parameters in all subgoals, and uses
+        // fix_alls, not fix_alls', ie doesn't leave extra asumptions as apparent
+        // subgoals.
+        // loosely corresponds to:
+        // Given
+        //   "[| !! x0s. A0s x0s ==> SG0 x0s;
+        //       ...; !! xms. Ams xms ==> SGm xms|] ==> G" : thm
+        // Result:
+        // (["(A0s x0s' ==> SG0 x0s') ==> SG0 x0s'",
+        //   ... ,"(Ams xms' ==> SGm xms') ==> SGm xms'"] : thm list, -- goals
+        //  ["SG0 x0s'", ..., "SGm xms'"] : thm list ->   -- export function
+        //    "G" : thm)
+        // requires being given solutions!
+        // fun export_sg (th, exp) = exp th;
+        // expf (map export_sg (ths ~~ expfs));
+        let t2 = t.a(0, vm).a(0, vm)
+        let t3 = closure1(Name.declare_c1, t2, mut vm)
+        closure1(IsaND.variant_names_quest_c, t3, mut vm)
+    } else {
+        Library.I_f
+    }
+}
+
+pub const IsaND.variant_names_quest_c: u32 = 0x801010ba
+pub fn IsaND.variant_names_quest(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, t2, mut vm)?
+}
+
+pub const IsaND.variant_names_hash_gt_c: u32 = 0x801010b9
+pub fn IsaND.variant_names_hash_gt(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t2, t4, mut vm)?
+}
+
+/// Proof.context -> Term.term list -> string list -> string list
+pub fn IsaND.variant_names(ctxt: V, ts: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, ts, xs, mut vm)
+    let t = Variable.names_of(ctxt, mut vm)?
+    let t2 = closure2(Basics.fold_c2, IsaND.variant_names_fn_f, ts, mut vm)
+    let names = ap_1(t2, t, mut vm)?
+    vm.sp = sf
+    Name.variants(names, xs, mut vm)?
+}
+
+/// Proof.context -> int -> Basic_Term.term -> Basic_Term.term * Basic_Term.term list
+pub fn IsaND.fix_alls_term(ctxt: V, i: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, i, t, mut vm)
+    let gt2 = Logic.get_goal(t, i, mut vm)?
+    let body = keep(Term.strip_all_body(gt2, mut vm), sf + 3, mut vm)
+    let t2 = Term.strip_all_vars(gt2, mut vm)
+    let alls = keep(List.revAppend(t2, nil, mut vm), sf + 4, mut vm)
+    let xs = keep(
+        IsaND.variant_names(
+            ctxt,
+            keep(cons(t, nil, mut vm), sf + 5, mut vm),
+            List.map(Library.fst_f, alls, mut vm)?,
+            mut vm
+        )?,
+        sf + 5,
+        mut vm
+    )
+    let fvs = keep(
+        List.map(Term.Free_con_f, Library.tilde_tilde(xs, List.map(Library.snd_f, alls, mut vm)?, mut vm)?, mut vm)?,
+        sf + 6,
+        mut vm
+    )
+    leave(tup2(Term.subst_bounds(fvs, body, mut vm)?, fvs, mut vm), sf, mut vm)
+}
+

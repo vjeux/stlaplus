@@ -1,0 +1,275 @@
+// Title:      Pure/General/exn.ML
+//     Author:     Makarius
+//
+// Support for exceptions.
+namespace isabelle
+
+// signature BASIC_EXN =
+// sig
+//   exception ERROR of string
+//   val error: string -> 'a
+//   val cat_error: string -> string -> 'a
+// end;
+
+// signature EXN0 =
+// sig
+//   include BASIC_EXN
+//   val polyml_location: exn -> PolyML.location option
+//   val reraise: exn -> 'a
+//   datatype 'a result = Res of 'a | Exn of exn
+//   val is_res: 'a result -> bool
+//   val is_exn: 'a result -> bool
+//   val get_res: 'a result -> 'a option
+//   val get_exn: 'a result -> exn option
+//   val capture0: ('a -> 'b) -> 'a -> 'b result  (*unmanaged interrupts*)
+//   val release: 'a result -> 'a
+//   val map_res: ('a -> 'b) -> 'a result -> 'b result
+//   val maps_res: ('a -> 'b result) -> 'a result -> 'b result
+//   val map_exn: (exn -> exn) -> 'a result -> 'a result
+//   val cause: exn -> exn
+//   exception Interrupt_Break
+//   exception Interrupt_Breakdown
+//   val is_interrupt_raw: exn -> bool
+//   val is_interrupt_break: exn -> bool
+//   val is_interrupt_breakdown: exn -> bool
+//   val is_interrupt_proper: exn -> bool
+//   val is_interrupt: exn -> bool
+//   val is_interrupt_proper_exn: 'a result -> bool
+//   val is_interrupt_exn: 'a result -> bool
+//   val result: ('a -> 'b) -> 'a -> 'b result
+//   val failure_rc: exn -> int
+//   exception EXCEPTIONS of exn list
+//   val trace: (exn -> string) -> (string -> unit) -> (unit -> 'a) -> 'a
+// end;
+
+// signature EXN =
+// sig
+//   include EXN0
+//   val capture: ('a -> 'b) -> 'a -> 'b result  (*managed interrupts*)
+//   val capture_body: (unit -> 'a) -> 'a result
+// end;
+
+pub const Init.exn_ML_ERROR_print_c: u32 = 0x802002b0
+pub const Init.exn_ML_ERROR_print_f: V = V { r: 8836 }
+pub fn Init.exn_ML_ERROR_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(1), x, depth, mut vm)?
+}
+
+pub const Exn.ERROR: u32 = 707
+
+// location
+// user errors
+pub const Exn.error_c: u32 = 0x8010062a
+pub const Exn.error_f: V = V { r: 7006 }
+/// string -> 'a
+pub fn Exn.error(msg: V, mut vm: VM) -> V fails { Ex } {
+    fail exn(vm.g(Exn.ERROR), S_ERROR, msg, L_exn_66, mut vm)
+}
+
+/// string -> string -> 'a
+pub fn Exn.cat_error(msg: V, msg2: V, mut vm: VM) -> V fails { Ex } {
+    if str_eq(msg, S_empty, vm) {
+        Exn.error(msg2, mut vm)?
+    } else if str_eq(msg2, S_empty, vm) {
+        Exn.error(msg, mut vm)?
+    } else {
+        Exn.error(hat(hat(msg, S_0A, mut vm)?, msg2, mut vm)?, mut vm)?
+    }
+}
+
+// exceptions as values
+// datatype 'a result =
+//   Res of 'a |
+//   Exn of exn;
+pub const Exn.Exn: u32 = 0
+pub const Exn.Res: u32 = 1
+
+pub const Exn.is_res_c: u32 = 0x8010062c
+pub const Exn.is_res_f: V = V { r: 7010 }
+/// 'a result -> bool
+pub fn Exn.is_res(x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == Exn.Res { true } else { false }
+}
+
+pub const Exn.get_exn_c: u32 = 0x8010062b
+pub const Exn.get_exn_f: V = V { r: 7008 }
+/// 'a result -> exn option
+pub fn Exn.get_exn(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Exn.Exn {
+        let exn_ = x1.a(0, vm)
+        some(exn_, mut vm)
+    } else {
+        NONE
+    }
+}
+
+/// ('a -> 'b) -> 'a -> 'b result
+pub fn Exn.capture0(f: V, x: V, mut vm: VM) -> V needs { Os } {
+    let h1 = vm.sp
+    try {
+        let t = ap_1(f, x, mut vm)?
+        con1(Exn.Res, t, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        con1(Exn.Exn, exn2, mut vm)
+    } }
+}
+
+pub const Exn.release_c: u32 = 0x80100630
+pub const Exn.release_f: V = V { r: 7012 }
+/// 'a result -> 'a
+pub fn Exn.release(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Exn.Res {
+        let y = x1.a(0, vm)
+        y
+    } else {
+        let e = x1.a(0, vm)
+        PolyML.Exception.reraise_(e, mut vm)?
+    }
+}
+
+pub const Exn.map_res_c1: u32 = 0x8010062e
+/// ('a -> 'b) -> 'a result -> 'b result
+pub fn Exn.map_res(f: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.tag(vm) == Exn.Res {
+        let x = x2.a(0, vm)
+        let t = ap_1(f, x, mut vm)?
+        con1(Exn.Res, t, mut vm)
+    } else {
+        let e = x2.a(0, vm)
+        con1(Exn.Exn, e, mut vm)
+    }
+}
+
+pub const Exn.maps_res_o_c: u32 = 0x8010062f
+pub fn Exn.maps_res_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = ap_1(t, t2, mut vm)?
+    if x1.tag(vm) == Exn.Res {
+        let x = x1.a(0, vm)
+        x
+    } else {
+        let e = x1.a(0, vm)
+        con1(Exn.Exn, e, mut vm)
+    }
+}
+
+/// ('a -> 'b result) -> 'a result -> 'b result
+pub fn Exn.maps_res(f: V, mut vm: VM) -> V {
+    let t = closure1(Exn.map_res_c1, f, mut vm)
+    closure1(Exn.maps_res_o_c, t, mut vm)
+}
+
+pub const Exn.map_exn_c1: u32 = 0x8010062d
+/// (exn -> exn) -> 'a result -> 'a result
+pub fn Exn.map_exn(f: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.tag(vm) == Exn.Res {
+        let x = x2.a(0, vm)
+        con1(Exn.Res, x, mut vm)
+    } else {
+        let e = x2.a(0, vm)
+        let t = ap_1(f, e, mut vm)?
+        con1(Exn.Exn, t, mut vm)
+    }
+}
+
+// interrupts
+/// exn -> exn
+pub fn Exn.cause(exn_: V, mut vm: VM) -> V {
+    let exn_ = exn_
+    loop {
+        if exn_.a(0, vm) == vm.g(IO.Io) {
+            let exn_2 = exn_.a(2, vm).a(1, vm)
+            exn_ = exn_2
+            continue
+        } else {
+            return exn_
+        }
+    }
+}
+
+pub const Exn.Interrupt_Break: u32 = 708
+
+pub const Exn.Interrupt_Breakdown: u32 = 709
+
+/// exn -> bool
+pub fn Exn.is_interrupt_raw(exn_: V, mut vm: VM) -> bool {
+    let t = Exn.cause(exn_, mut vm)
+    if t.a(0, vm) == num(1) { true } else { false }
+}
+
+/// exn -> bool
+pub fn Exn.is_interrupt_break(exn_: V, mut vm: VM) -> bool {
+    let t = Exn.cause(exn_, mut vm)
+    if t.a(0, vm) == vm.g(Exn.Interrupt_Break) { true } else { false }
+}
+
+/// exn -> bool
+pub fn Exn.is_interrupt_breakdown(exn_: V, mut vm: VM) -> bool {
+    let t = Exn.cause(exn_, mut vm)
+    if t.a(0, vm) == vm.g(Exn.Interrupt_Breakdown) { true } else { false }
+}
+
+/// exn -> bool
+pub fn Exn.is_interrupt_proper(exn_: V, mut vm: VM) -> bool {
+    Exn.is_interrupt_raw(exn_, mut vm) || Exn.is_interrupt_break(exn_, mut vm)
+}
+
+/// exn -> bool
+pub fn Exn.is_interrupt(exn_: V, mut vm: VM) -> bool {
+    Exn.is_interrupt_proper(exn_, mut vm) || Exn.is_interrupt_breakdown(exn_, mut vm)
+}
+
+/// 'a result -> bool
+pub fn Exn.is_interrupt_proper_exn(x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == Exn.Exn {
+        let exn_ = x1.a(0, vm)
+        Exn.is_interrupt_proper(exn_, mut vm)
+    } else {
+        false
+    }
+}
+
+/// 'a result -> bool
+pub fn Exn.is_interrupt_exn(x1: V, mut vm: VM) -> bool {
+    if x1.tag(vm) == Exn.Exn {
+        let exn_ = x1.a(0, vm)
+        Exn.is_interrupt(exn_, mut vm)
+    } else {
+        false
+    }
+}
+
+pub const Exn.result_c1: u32 = 0x80100631
+/// ('a -> 'b) -> 'a -> 'b result
+pub fn Exn.result(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        let t = ap_1(f, x, mut vm)?
+        con1(Exn.Res, t, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if Exn.is_interrupt(exn2, mut vm) {
+            PolyML.Exception.reraise_(exn2, mut vm)?
+        } else {
+            con1(Exn.Exn, exn2, mut vm)
+        }
+    } }
+}
+
+pub const Init.exn_ML_EXCEPTIONS_print_c: u32 = 0x802002b1
+pub const Init.exn_ML_EXCEPTIONS_print_f: V = V { r: 8838 }
+pub fn Init.exn_ML_EXCEPTIONS_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(15), x, depth, mut vm)?
+}
+
+pub const Exn.EXCEPTIONS: u32 = 710
+
+pub fn Init.exn_ML_411(mut vm: VM) {
+    vm.set_g(Exn.ERROR, ref_(some(Init.exn_ML_ERROR_print_f, mut vm), mut vm))
+    vm.set_g(Exn.Interrupt_Break, new_exn(mut vm))
+    vm.set_g(Exn.Interrupt_Breakdown, new_exn(mut vm))
+    vm.set_g(Exn.EXCEPTIONS, ref_(some(Init.exn_ML_EXCEPTIONS_print_f, mut vm), mut vm))
+}
+

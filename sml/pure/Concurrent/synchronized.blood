@@ -1,0 +1,361 @@
+// Title:      Pure/Concurrent/synchronized.ML
+//     Author:     Fabian Immler and Makarius
+//
+// Synchronized variables.
+namespace isabelle
+
+// signature SYNCHRONIZED =
+// sig
+//   type 'a var
+//   val var: string -> 'a -> 'a var
+//   val value: 'a var -> 'a
+//   val assign: 'a var -> 'a -> unit
+//   val timed_access: 'a var -> ('a -> Time.time option) -> ('a -> ('b * 'a) option) -> 'b option
+//   val guarded_access: 'a var -> ('a -> ('b * 'a) option) -> 'b
+//   val change_result: 'a var -> ('a -> 'b * 'a) -> 'b
+//   val change: 'a var -> ('a -> 'a) -> unit
+//   type 'a cache
+//   val cache: (unit -> 'a) -> 'a cache
+//   val cache_peek: 'a cache -> 'a option
+//   val cache_eval: {persistent: bool} -> 'a cache -> 'a
+// end;
+
+// state variable
+// datatype 'a state =
+//     Immutable of 'a
+//   | Mutable of {lock: Thread.Mutex.mutex, cond: Thread.ConditionVar.conditionVar, content: 'a};
+pub const Synchronized.Immutable: u32 = 0
+pub const Synchronized.Mutable: u32 = 1
+
+/// 'a -> 'a state
+pub fn Synchronized.init_state(x: V, mut vm: VM) -> V {
+    let lock = new_mutex(mut vm)
+    let cond = Thread.ConditionVar.conditionVar(mut vm)
+    con3(Synchronized.Mutable, cond, lock, x, mut vm)
+}
+
+/// string -> 'a
+pub fn Synchronized.immutable_fail(name: V, mut vm: VM) -> V fails { Ex } {
+    let t = hat(S_Illegal_access_to_immutable_valu, name, mut vm)?
+    fail raise_(exn_value(num(2), S_Fail, t, mut vm), L_synchronized_35, mut vm)
+}
+
+// abstype 'a var = Var of {name: string, state: 'a state Unsynchronized.ref}
+// with
+//
+// fun var name x =
+//   Var {name = name, state = Unsynchronized.ref (init_state x)};
+//
+// fun value (Var {name, state}) =
+//   (case ! state of
+//     Immutable x => x
+//   | Mutable {lock, ...} =>
+//       Multithreading.synchronized name lock (fn () =>
+//         (case ! state of
+//           Immutable x => x
+//         | Mutable {content, ...} => content)));
+//
+// fun assign (Var {name, state}) x =
+//   (case ! state of
+//     Immutable _ => immutable_fail name
+//   | Mutable {lock, cond, ...} =>
+//       Multithreading.synchronized name lock (fn () =>
+//         (case ! state of
+//           Immutable _ => immutable_fail name
+//         | Mutable _ =>
+//             Thread_Attributes.uninterruptible_body (fn _ =>
+//              (state := Immutable x; RunCall.clearMutableBit state;
+//                Thread.ConditionVar.broadcast cond)))));
+//
+//
+// (* synchronized access *)
+//
+// fun timed_access (Var {name, state}) time_limit f =
+//   (case ! state of
+//     Immutable _ => immutable_fail name
+//   | Mutable {lock, cond, ...} =>
+//       Multithreading.synchronized name lock (fn () =>
+//         let
+//           fun try_change () =
+//             (case ! state of
+//               Immutable _ => immutable_fail name
+//             | Mutable {content = x, ...} =>
+//                 (case f x of
+//                   NONE =>
+//                     (case Multithreading.sync_wait (time_limit x) cond lock of
+//                       Exn.Res true => try_change ()
+//                     | Exn.Res false => NONE
+//                     | Exn.Exn exn => Exn.reraise exn)
+//                 | SOME (y, x') =>
+//                     Thread_Attributes.uninterruptible_body (fn _ =>
+//                       (state := Mutable {lock = lock, cond = cond, content = x'};
+//                         Thread.ConditionVar.broadcast cond; SOME y))));
+//         in try_change () end));
+//
+// fun guarded_access var f = the (timed_access var (fn _ => NONE) f);
+//
+//
+// (* unconditional change *)
+//
+// fun change_result var f = guarded_access var (SOME o f);
+// fun change var f = change_result var (fn x => ((), f x));
+//
+// end;
+pub const Synchronized.Var: u32 = 0
+
+/// string -> 'a -> 'a var
+pub fn Synchronized.var(name: V, x: V, mut vm: VM) -> V {
+    let t = Synchronized.init_state(x, mut vm)
+    let t2 = ref_(t, mut vm)
+    con2(Synchronized.Var, name, t2, mut vm)
+}
+
+pub const Synchronized.value_fn_c: u32 = 0x80000189
+pub fn Synchronized.value_fn(state: V, mut vm: VM) -> V {
+    // cached evaluation via weak_ref
+    let t = get(state, vm)
+    let t2 = t
+    if t2.tag(vm) == Synchronized.Immutable {
+        let x = t2.a(0, vm)
+        x
+    } else {
+        let content = t2.a(2, vm)
+        content
+    }
+}
+
+/// 'a var -> 'a
+pub fn Synchronized.value(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let name = x1.a(0, vm)
+    let state = x1.a(1, vm)
+    let t = get(state, vm)
+    let t2 = t
+    if t2.tag(vm) == Synchronized.Immutable {
+        let x = t2.a(0, vm)
+        x
+    } else {
+        let lock = t2.a(1, vm)
+        Multithreading.synchronized(name, lock, closure1(Synchronized.value_fn_c, state, mut vm), mut vm)?
+    }
+}
+
+pub const Synchronized.assign_fn_c: u32 = 0x80000187
+pub fn Synchronized.assign_fn(state: V, name: V, x: V, cond: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = get(state, vm)
+    let t2 = t
+    if t2.tag(vm) == Synchronized.Immutable {
+        let _ = Synchronized.immutable_fail(name, mut vm)?
+    } else {
+        let _ = Thread_Attributes.with_attributes(
+            vm.g(Thread_Attributes.no_interrupts),
+            closure3(Synchronized.assign_fn_2_c, x, state, cond, mut vm),
+            mut vm
+        )?
+    }
+}
+
+pub const Synchronized.assign_fn_2_c: u32 = 0x80101d18
+pub fn Synchronized.assign_fn_2(x: V, state: V, cond: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = con1(Synchronized.Immutable, x, mut vm)
+    set(state, t2, mut vm)
+    freeze(state, vm)
+    Thread.ConditionVar.signalOrBroadcast(cond, Thread.ConditionVar.wakeAll_f, mut vm)?
+    unit
+}
+
+/// 'a var -> 'a -> unit
+pub fn Synchronized.assign(x1: V, x: V, mut vm: VM) needs { Os } fails { Ex } {
+    let name = x1.a(0, vm)
+    let state = x1.a(1, vm)
+    let t = get(state, vm)
+    let t2 = t
+    if t2.tag(vm) == Synchronized.Immutable {
+        let _ = Synchronized.immutable_fail(name, mut vm)?
+    } else {
+        let cond = t2.a(0, vm)
+        let lock = t2.a(1, vm)
+        let _ = Multithreading.synchronized(
+            name,
+            lock,
+            closure4(Synchronized.assign_fn_c, state, name, x, cond, mut vm),
+            mut vm
+        )?
+    }
+}
+
+pub const Synchronized.timed_access_fn_c: u32 = 0x80000188
+pub fn Synchronized.timed_access_fn(state: V, name: V, f: V, time_limit: V, cond: V, lock: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Synchronized.timed_access_try_change(state, name, f, time_limit, cond, lock, mut vm)?
+}
+
+pub fn Synchronized.timed_access_try_change(state: V, name: V, f: V, time_limit: V, cond: V, lock: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    loop {
+        let t = get(state, vm)
+        let t2 = t
+        if t2.tag(vm) == Synchronized.Immutable {
+            return Synchronized.immutable_fail(name, mut vm)?
+        } else {
+            let x = t2.a(2, vm)
+            let sf = enter7(cond, f, lock, name, state, time_limit, x, mut vm)
+            let t3 = ap_1(f, x, mut vm)?
+            if t3 == NONE {
+                let t4 = Multithreading.sync_wait(ap_1(time_limit, x, mut vm)?, cond, lock, mut vm)?
+                if (t4.tag(vm) == Exn.Res) && t4.a(0, vm).b() {
+                    vm.sp = sf
+                    continue
+                } else if (t4.tag(vm) == Exn.Res) && !t4.a(0, vm).b() {
+                    return leave(NONE, sf, mut vm)
+                } else {
+                    let exn_ = t4.a(0, vm)
+                    vm.sp = sf
+                    return PolyML.Exception.reraise_(exn_, mut vm)?
+                }
+            } else {
+                let y = t3.a(0, vm).a(0, vm)
+                let x_ = t3.a(0, vm).a(1, vm)
+                let t5 = vm.g(Thread_Attributes.no_interrupts)
+                let t6 = closure5(Synchronized.timed_access_fn_2_c, cond, lock, x_, state, y, mut vm)
+                vm.sp = sf
+                return Thread_Attributes.with_attributes(t5, t6, mut vm)?
+            }
+        }
+    }
+}
+
+pub const Synchronized.timed_access_fn_2_c: u32 = 0x80101d1b
+pub fn Synchronized.timed_access_fn_2(cond: V, lock: V, x_: V, state: V, y: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = con3(Synchronized.Mutable, cond, lock, x_, mut vm)
+    set(state, t2, mut vm)
+    let sf = enter2(cond, y, mut vm)
+    Thread.ConditionVar.signalOrBroadcast(cond, Thread.ConditionVar.wakeAll_f, mut vm)?
+    leave(some(y, mut vm), sf, mut vm)
+}
+
+/// 'a var -> ('a -> Time.time option) -> ('a -> ('b * 'a) option) -> 'b option
+pub fn Synchronized.timed_access(x1: V, time_limit: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let name = x1.a(0, vm)
+    let state = x1.a(1, vm)
+    let t = get(state, vm)
+    let t2 = t
+    if t2.tag(vm) == Synchronized.Immutable {
+        Synchronized.immutable_fail(name, mut vm)?
+    } else {
+        let cond = t2.a(0, vm)
+        let lock = t2.a(1, vm)
+        Multithreading.synchronized(
+            name,
+            lock,
+            closure6(Synchronized.timed_access_fn_c, state, name, f, time_limit, cond, lock, mut vm),
+            mut vm
+        )?
+    }
+}
+
+pub const Synchronized.guarded_access_fn_c: u32 = 0x80101d1a
+pub const Synchronized.guarded_access_fn_f: V = V { r: 13434 }
+pub fn Synchronized.guarded_access_fn(x1: V, mut vm: VM) -> V {
+    NONE
+}
+
+/// 'a var -> ('a -> ('b * 'a) option) -> 'b
+pub fn Synchronized.guarded_access(var: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.the(Synchronized.timed_access(var, Synchronized.guarded_access_fn_f, f, mut vm)?, mut vm)?
+}
+
+// datatype 'a cache_state =
+//     Undef
+//   | Value of 'a
+//   | Weak_Ref of 'a Unsynchronized.weak_ref;
+pub const Synchronized.Undef: V = V { r: 0x80000000 }
+pub const Synchronized.Value: u32 = 0
+pub const Synchronized.Weak_Ref: u32 = 1
+
+/// 'a cache_state -> 'a option
+pub fn Synchronized.peek(x1: V, mut vm: VM) -> V {
+    if x1 == Synchronized.Undef {
+        NONE
+    } else if x1.is(Synchronized.Value, vm) {
+        let x = x1.a(0, vm)
+        some(x, mut vm)
+    } else {
+        let r = x1.a(0, vm)
+        Unsynchronized.weak_peek(r, mut vm)
+    }
+}
+
+/// 'a cache_state -> bool
+pub fn Synchronized.weak_active(x1: V, mut vm: VM) -> bool {
+    if x1.is(Synchronized.Weak_Ref, vm) {
+        let r = x1.a(0, vm)
+        Unsynchronized.weak_active(r, mut vm)
+    } else {
+        false
+    }
+}
+
+// abstype 'a cache =
+//   Cache of {expr: unit -> 'a, var: 'a cache_state var}
+// with
+//
+// fun cache expr =
+//   Cache {expr = expr, var = var "Synchronized.cache" Undef};
+//
+// fun cache_peek (Cache {var, ...}) = peek (value var);
+//
+// fun cache_eval {persistent} (Cache {expr, var}) =
+//   change_result var (fn state =>
+//     let
+//       val result =
+//         (case peek state of
+//           SOME result => result
+//         | NONE => expr ());
+//       val state' =
+//         if persistent then Value result
+//         else if weak_active state then state
+//         else Weak_Ref (Unsynchronized.weak_ref result);
+//     in (result, state') end);
+//
+// end;
+pub const Synchronized.Cache: u32 = 0
+
+/// (unit -> 'a) -> 'a cache
+pub fn Synchronized.cache(expr: V, mut vm: VM) -> V {
+    let var = Synchronized.var(S_Synchronized_cache, Synchronized.Undef, mut vm)
+    con2(Synchronized.Cache, var, expr, mut vm)
+}
+
+/// 'a cache -> 'a option
+pub fn Synchronized.cache_peek(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let var = x1.a(0, vm)
+    Synchronized.peek(Synchronized.value(var, mut vm)?, mut vm)
+}
+
+pub const Synchronized.cache_eval_o_c: u32 = 0x80101d19
+pub fn Synchronized.cache_eval_o(expr: V, persistent: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Synchronized.peek(t, mut vm)
+    let result2 = if t2.ptr() {
+        let result = t2.a(0, vm)
+        result
+    } else {
+        let sf = enter3(expr, persistent, t, mut vm)
+        leave(ap_0(expr, mut vm)?, sf, mut vm)
+    }
+    let state_ = if persistent.b() {
+        con1(Synchronized.Value, result2, mut vm)
+    } else if Synchronized.weak_active(t, mut vm) {
+        t
+    } else {
+        let t3 = Unsynchronized.weak_ref(result2, mut vm)
+        con1(Synchronized.Weak_Ref, t3, mut vm)
+    }
+    let t4 = tup2(result2, state_, mut vm)
+    some(t4, mut vm)
+}
+
+/// {persistent: bool} -> 'a cache -> 'a
+pub fn Synchronized.cache_eval(persistent: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let var = x2.a(0, vm)
+    let expr = x2.a(1, vm)
+    Synchronized.guarded_access(var, closure2(Synchronized.cache_eval_o_c, expr, persistent, mut vm), mut vm)?
+}
+

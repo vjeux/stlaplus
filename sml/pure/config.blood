@@ -1,0 +1,537 @@
+// Title:      Pure/config.ML
+//     Author:     Makarius
+//
+// Configuration options as values within the local context.
+namespace isabelle
+
+// signature CONFIG =
+// sig
+//   datatype value = Bool of bool | Int of int | Real of real | String of string
+//   val eq_value: value * value -> bool
+//   val print_value: value -> string
+//   val print_type: value -> string
+//   type 'a T
+//   val name_of: 'a T -> string
+//   val pos_of: 'a T -> Position.T
+//   val apply: 'a T -> Proof.context -> 'a
+//   val get: Proof.context -> 'a T -> 'a
+//   val map: 'a T -> ('a -> 'a) -> Proof.context -> Proof.context
+//   val put: 'a T -> 'a -> Proof.context -> Proof.context
+//   val restore: 'a T -> Proof.context -> Proof.context -> Proof.context
+//   val apply_global: 'a T -> theory -> 'a
+//   val get_global: theory -> 'a T -> 'a
+//   val map_global: 'a T -> ('a -> 'a) -> theory -> theory
+//   val put_global: 'a T -> 'a -> theory -> theory
+//   val restore_global: 'a T -> theory -> theory -> theory
+//   val apply_generic: 'a T -> Context.generic -> 'a
+//   val get_generic: Context.generic -> 'a T -> 'a
+//   val map_generic: 'a T -> ('a -> 'a) -> Context.generic -> Context.generic
+//   val put_generic: 'a T -> 'a -> Context.generic -> Context.generic
+//   val restore_generic: 'a T -> Context.generic -> Context.generic -> Context.generic
+//   val bool: value T -> bool T
+//   val bool_value: bool T -> value T
+//   val int: value T -> int T
+//   val int_value: int T -> value T
+//   val real: value T -> real T
+//   val real_value: real T -> value T
+//   val string: value T -> string T
+//   val string_value: string T -> value T
+//   val declare: string * Position.T -> (Context.generic -> value) -> value T
+//   val declare_bool: string * Position.T -> (Context.generic -> bool) -> bool T
+//   val declare_int: string * Position.T -> (Context.generic -> int) -> int T
+//   val declare_real: string * Position.T -> (Context.generic -> real) -> real T
+//   val declare_string: string * Position.T -> (Context.generic -> string) -> string T
+//   val declare_option: string * Position.T -> value T
+//   val declare_option_bool: string * Position.T -> bool T
+//   val declare_option_int: string * Position.T -> int T
+//   val declare_option_real: string * Position.T -> real T
+//   val declare_option_string: string * Position.T -> string T
+// end;
+
+// simple values
+// datatype value =
+//   Bool of bool |
+//   Int of int |
+//   Real of real |
+//   String of string;
+pub const Config.Bool: u32 = 0
+pub const Config.Int: u32 = 1
+pub const Config.Real: u32 = 2
+pub const Config.String_: u32 = 3
+
+pub const Config.eq_value_c: u32 = 0x802000fe
+pub const Config.eq_value_f: V = V { r: 6494 }
+/// value * value -> bool
+pub fn Config.eq_value(x1: V, x2: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Config.Bool) && (x2.tag(vm) == Config.Bool) {
+        let a = x1.a(0, vm)
+        let b = x2.a(0, vm)
+        a.b() == b.b()
+    } else if (x1.tag(vm) == Config.Int) && (x2.tag(vm) == Config.Int) {
+        let a2 = x1.a(0, vm)
+        let b2 = x2.a(0, vm)
+        Int.eq(a2, b2, vm)
+    } else if (x1.tag(vm) == Config.Real) && (x2.tag(vm) == Config.Real) {
+        let a3 = x1.a(0, vm)
+        let b3 = x2.a(0, vm)
+        Library.eq_real(a3, b3, mut vm)
+    } else if (x1.tag(vm) == Config.String_) && (x2.tag(vm) == Config.String_) {
+        let a4 = x1.a(0, vm)
+        let b4 = x2.a(0, vm)
+        str_eq(a4, b4, vm)
+    } else {
+        false
+    }
+}
+
+/// value -> string
+pub fn Config.print_value(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (x1.tag(vm) == Config.Bool) && x1.a(0, vm).b() {
+        S_true
+    } else if (x1.tag(vm) == Config.Bool) && !x1.a(0, vm).b() {
+        S_false
+    } else if x1.tag(vm) == Config.Int {
+        let i = x1.a(0, vm)
+        Library.signed_string_of_int(i, mut vm)?
+    } else if x1.tag(vm) == Config.Real {
+        let x = x1.a(0, vm)
+        Value.print_real(x, mut vm)?
+    } else {
+        let s = x1.a(0, vm)
+        Library.enclose(S_22, S_22, s, mut vm)?
+    }
+}
+
+/// value -> string
+pub fn Config.print_type(x1: V, mut vm: VM) -> V {
+    if x1.tag(vm) == Config.Bool {
+        S_bool
+    } else if x1.tag(vm) == Config.Int {
+        S_int
+    } else if x1.tag(vm) == Config.Real {
+        S_real
+    } else {
+        S_string
+    }
+}
+
+/// value -> value -> bool
+pub fn Config.same_type(x1: V, x2: V, mut vm: VM) -> bool {
+    if (x1.tag(vm) == Config.Bool) && (x2.tag(vm) == Config.Bool) {
+        true
+    } else if (x1.tag(vm) == Config.Int) && (x2.tag(vm) == Config.Int) {
+        true
+    } else if (x1.tag(vm) == Config.Real) && (x2.tag(vm) == Config.Real) {
+        true
+    } else if (x1.tag(vm) == Config.String_) && (x2.tag(vm) == Config.String_) {
+        true
+    } else {
+        false
+    }
+}
+
+/// string * Position.T -> (value -> value) -> value -> value
+pub fn Config.type_check(name: V, pos: V, f: V, value: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(f, name, pos, value, mut vm)
+    let value_ = keep(ap_1(f, value, mut vm)?, sf + 4, mut vm)
+    leave(value_, sf, mut vm)
+}
+
+// abstract configuration options
+// datatype 'a T = Config of
+//  {name: string,
+//   pos: Position.T,
+//   get_value: Context.generic -> 'a,
+//   map_value: ('a -> 'a) -> Context.generic -> Context.generic};
+pub const Config.Config: u32 = 0
+
+/// Context.generic -> 'a T -> 'a
+pub fn Config.get_generic(context: V, config: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = config.a(2, vm)
+    ap_1(t, context, mut vm)?
+}
+
+pub const Config.map_generic_c2: u32 = 0x80100425
+/// 'a T -> ('a -> 'a) -> Context.generic -> Context.generic
+pub fn Config.map_generic(x1: V, f: V, context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let map_value = x1.a(3, vm)
+    ap_1_1(map_value, f, context, mut vm)?
+}
+
+pub const Config.put_generic_K__c: u32 = 0x80100428
+pub fn Config.put_generic_K_(value: V, t: V, mut vm: VM) -> V {
+    value
+}
+
+pub const Config.put_generic_c1: u32 = 0x80a00078
+pub const Config.put_generic_c2: u32 = 0x80100427
+/// 'a T -> 'a -> Context.generic -> Context.generic
+pub fn Config.put_generic(config: V, value: V, context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Config.map_generic(config, closure1(Config.put_generic_K__c, value, mut vm), context, mut vm)?
+}
+
+pub const Config.restore_generic_o_c: u32 = 0x80100429
+pub fn Config.restore_generic_o(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+/// 'a T -> Context.generic -> Context.generic -> Context.generic
+pub fn Config.restore_generic(config: V, mut vm: VM) -> V {
+    let t = closure1(Config.put_generic_c1, config, mut vm)
+    let t2 = config.a(2, vm)
+    closure2(Config.restore_generic_o_c, t, t2, mut vm)
+}
+
+pub const Config.apply_ctxt_o_c: u32 = 0x80100418
+pub fn Config.apply_ctxt_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, con1(Context.Proof, t2, mut vm), mut vm)?
+}
+
+/// 'a T -> Context.Proof.context -> 'a
+pub fn Config.apply_ctxt(config: V, mut vm: VM) -> V {
+    let t = config.a(2, vm)
+    closure1(Config.apply_ctxt_o_c, t, mut vm)
+}
+
+pub const Config.map_ctxt_proof_map_c: u32 = 0x80100424
+pub fn Config.map_ctxt_proof_map(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = con1(Context.Proof, t2, mut vm)
+    Context.the_proof(ap_1(t, t3, mut vm)?, mut vm)?
+}
+
+/// 'a T -> ('a -> 'a) -> Context.Proof.context -> Context.Proof.context
+pub fn Config.map_ctxt(config: V, f: V, mut vm: VM) -> V {
+    let t = closure2(Config.map_generic_c2, config, f, mut vm)
+    closure1(Config.map_ctxt_proof_map_c, t, mut vm)
+}
+
+pub const Config.apply_global_o_c: u32 = 0x80100419
+pub fn Config.apply_global_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, con1(Context.Theory, t2, mut vm), mut vm)?
+}
+
+/// 'a T -> Context.theory -> 'a
+pub fn Config.apply_global(config: V, mut vm: VM) -> V {
+    let t = config.a(2, vm)
+    closure1(Config.apply_global_o_c, t, mut vm)
+}
+
+pub const Config.map_global_theory_map_c: u32 = 0x80100426
+pub fn Config.map_global_theory_map(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = con1(Context.Theory, t2, mut vm)
+    Context.the_theory(ap_1(t, t3, mut vm)?, mut vm)?
+}
+
+/// 'a T -> ('a -> 'a) -> Context.theory -> Context.theory
+pub fn Config.map_global(config: V, f: V, mut vm: VM) -> V {
+    let t = closure2(Config.map_generic_c2, config, f, mut vm)
+    closure1(Config.map_global_theory_map_c, t, mut vm)
+}
+
+// coerce type
+pub const Config.coerce_get_value_c: u32 = 0x8010041b
+pub fn Config.coerce_get_value(dest: V, get_value: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(dest, get_value, t, mut vm)
+    let t2 = ap_1(get_value, t, mut vm)?
+    vm.sp = sf
+    ap_1(dest, t2, mut vm)?
+}
+
+pub const Config.coerce_map_value_c: u32 = 0x8010041c
+pub fn Config.coerce_map_value(map_value: V, dest: V, make2: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(map_value, closure3(Config.coerce_o_c, dest, make2, f, mut vm), mut vm)?
+}
+
+pub const Config.coerce_o_c: u32 = 0x8010041d
+pub fn Config.coerce_o(dest: V, make2: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(dest, f, make2, t, mut vm)
+    let t2 = ap_1(dest, t, mut vm)?
+    let t3 = ap_1(f, t2, mut vm)?
+    vm.sp = sf
+    ap_1(make2, t3, mut vm)?
+}
+
+pub const Config.coerce_c2: u32 = 0x8010041a
+/// ('a -> 'b) -> ('b -> 'a) -> 'b T -> 'a T
+pub fn Config.coerce(make2: V, dest: V, x3: V, mut vm: VM) -> V {
+    let pos = x3.a(0, vm)
+    let name = x3.a(1, vm)
+    let get_value = x3.a(2, vm)
+    let map_value = x3.a(3, vm)
+    con4(
+        Config.Config,
+        pos,
+        name,
+        closure2(Config.coerce_get_value_c, dest, get_value, mut vm),
+        closure3(Config.coerce_map_value_c, map_value, dest, make2, mut vm),
+        mut vm
+    )
+}
+
+/// ('a -> 'b) -> ('b -> 'a) -> ('b T -> 'a T) * ('a T -> 'b T)
+pub fn Config.coerce_pair(make2: V, dest: V, mut vm: VM) -> V {
+    tup2(closure2(Config.coerce_c2, make2, dest, mut vm), closure2(Config.coerce_c2, dest, make2, mut vm), mut vm)
+}
+
+pub const Init.config_ML_fn_c: u32 = 0x80100c07
+pub const Init.config_ML_fn_f: V = V { r: 8616 }
+pub fn Init.config_ML_fn(x1: V, mut vm: VM) -> bool fails { Ex } {
+    if x1.tag(vm) == Config.Bool {
+        let b = x1.a(0, vm)
+        b.b()
+    } else {
+        fail match_failure(L_config_134, mut vm)
+    }
+}
+
+pub const Config.bool_: u32 = 1440
+pub const Config.bool_value: u32 = 1441
+
+pub const Init.config_ML_fn_2_c: u32 = 0x80100c08
+pub const Init.config_ML_fn_2_f: V = V { r: 8618 }
+pub fn Init.config_ML_fn_2(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.tag(vm) == Config.Int {
+        let i = x1.a(0, vm)
+        i
+    } else {
+        fail match_failure(L_config_135, mut vm)
+    }
+}
+
+pub const Config.int: u32 = 1442
+pub const Config.int_value: u32 = 1443
+
+pub const Init.config_ML_fn_3_c: u32 = 0x80100c09
+pub const Init.config_ML_fn_3_f: V = V { r: 8620 }
+pub fn Init.config_ML_fn_3(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.tag(vm) == Config.Real {
+        let x = x1.a(0, vm)
+        x
+    } else {
+        fail match_failure(L_config_136, mut vm)
+    }
+}
+
+pub const Config.real_: u32 = 1444
+pub const Config.real_value: u32 = 1445
+
+pub const Init.config_ML_fn_4_c: u32 = 0x80100c0a
+pub const Init.config_ML_fn_4_f: V = V { r: 8622 }
+pub fn Init.config_ML_fn_4(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1.tag(vm) == Config.String_ {
+        let s = x1.a(0, vm)
+        s
+    } else {
+        fail match_failure(L_config_137, mut vm)
+    }
+}
+
+pub const Config.string: u32 = 1446
+pub const Config.string_value: u32 = 1447
+
+// context data
+//   type T = value Inttab.table;
+
+pub const Config.Data.merge_K__c: u32 = 0x80100414
+pub const Config.Data.merge_K__f: V = V { r: 6486 }
+pub fn Config.Data.merge_K_(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Config.Data.merge_c: u32 = 0x802000fd
+pub const Config.Data.merge_f: V = V { r: 6484 }
+/// 'a Inttab.table * 'a Inttab.table -> 'a Inttab.table
+pub fn Config.Data.merge(data1: V, data2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.merge<Inttab>(Config.Data.merge_K__f, data1, data2, mut vm)?
+}
+
+pub struct Config.Data {}
+impl Generic_Data.ARG for Config.Data {
+    fn base() -> u32 { 4302 }
+    fn code(i: u32) -> u32 { match i { 3 => 0x802006a0, 4 => 0x801020ff, 5 => 0x80102184, 6 => 0x80102121, 7 => 0x802006d7, 8 => 0x80200710, 9 => 0x8010214d, 10 => 0x80101825, 11 => 0x80101882, 14 => 0x802004b8, 15 => 0x8010184f, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 3 => 14706, 4 => 14600, 6 => 14774, 7 => 14862, 8 => 14976, 10 => 12064, 11 => 12318, 14 => 12148, 15 => 12234, _ => 0 } } }
+    fn merge(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn merge_direct() -> bool { false }
+    fn empty(mut vm: VM) -> V {
+        vm.g(Table.at<Inttab>(Table.empty))
+    }
+    fn merge_v(mut vm: VM) -> V {
+        Config.Data.merge_f
+    }
+}
+
+pub fn Config.declare_lookup_value(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Table.code<Inttab>(41), Generic_Data.get_<Config.Data>(t, mut vm)?, mut vm)
+}
+
+pub fn Config.declare_the_default_value(default_: V, context: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.ptr() {
+        let value = x2.a(0, vm)
+        value
+    } else {
+        ap_1(default_, context, mut vm)?
+    }
+}
+
+pub const Config.declare_get_value_c: u32 = 0x8010041e
+pub fn Config.declare_get_value(default_: V, id: V, context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(context, default_, id, mut vm)
+    let t = ap_1(Config.declare_lookup_value(context, mut vm)?, id, mut vm)?
+    vm.sp = sf
+    Config.declare_the_default_value(default_, context, t, mut vm)?
+}
+
+pub const Config.declare_map_value_c: u32 = 0x80a00077
+pub const Config.declare_map_value_c1: u32 = 0x8010041f
+pub fn Config.declare_map_value(id: V, default_: V, name: V, pos: V, f: V, context: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(context, default_, f, id, name, pos, mut vm)
+    let old = keep(ap_1(Config.declare_lookup_value(context, mut vm)?, id, mut vm)?, sf + 6, mut vm)
+    let old_value = Config.declare_the_default_value(default_, context, old, mut vm)?
+    let new_value = keep(Config.type_check(name, pos, f, old_value, mut vm)?, sf + 7, mut vm)
+    if Basics.eq_option(Config.eq_value_f, old, some(new_value, mut vm), mut vm)? {
+        leave(context, sf, mut vm)
+    } else {
+        let t = keep(closure2(Table.code<Inttab>(43), id, new_value, mut vm), sf + 8, mut vm)
+        let t2 = ap_1(t, Generic_Data.get_<Config.Data>(context, mut vm)?, mut vm)?
+        vm.sp = sf
+        Generic_Data.put<Config.Data>(t2, context, mut vm)?
+    }
+}
+
+/// string * Position.T -> (Context.generic -> value) -> value T
+pub fn Config.declare(name: V, pos: V, default_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(default_, name, pos, mut vm)
+    let id = ap_0(vm.g(Library.serial), mut vm)?
+    leave(
+        con4(
+            Config.Config,
+            pos,
+            name,
+            closure2(Config.declare_get_value_c, default_, id, mut vm),
+            closure4(Config.declare_map_value_c, id, default_, name, pos, mut vm),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+// system options
+pub const Config.declare_option_fn_c: u32 = 0x80100420
+pub fn Config.declare_option_fn(name: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = vbool(Options.default_bool(name, mut vm)?)
+    con1(Config.Bool, t, mut vm)
+}
+
+pub const Config.declare_option_fn_2_c: u32 = 0x80100421
+pub fn Config.declare_option_fn_2(name: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Options.default_int(name, mut vm)?
+    con1(Config.Int, t, mut vm)
+}
+
+pub const Config.declare_option_fn_3_c: u32 = 0x80100422
+pub fn Config.declare_option_fn_3(name: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Options.default_real(name, mut vm)?
+    con1(Config.Real, t, mut vm)
+}
+
+pub const Config.declare_option_fn_4_c: u32 = 0x80100423
+pub fn Config.declare_option_fn_4(name: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Options.default_string(name, mut vm)?
+    con1(Config.String_, t, mut vm)
+}
+
+/// string * Position.T -> value T
+pub fn Config.declare_option(name: V, pos: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(name, pos, mut vm)
+    let h1 = vm.sp
+    let typ = keep(
+        try {
+            Options.default_typ(name, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Exn.ERROR) {
+                let msg = keep(exn2.a(2, vm), sf + 2, mut vm)
+                Exn.error(hat(msg, Position.here(pos, mut vm)?, mut vm)?, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf + 2,
+        mut vm
+    )
+    let default_ = if str_eq(typ, vm.g(Options.boolT), vm) {
+        closure1(Config.declare_option_fn_c, name, mut vm)
+    } else if str_eq(typ, vm.g(Options.intT), vm) {
+        closure1(Config.declare_option_fn_2_c, name, mut vm)
+    } else if str_eq(typ, vm.g(Options.realT), vm) {
+        closure1(Config.declare_option_fn_3_c, name, mut vm)
+    } else if str_eq(typ, vm.g(Options.stringT), vm) {
+        closure1(Config.declare_option_fn_4_c, name, mut vm)
+    } else {
+        Exn.error(
+            hat(
+                hat(
+                    hat(
+                        keep(
+                            hat(S_Unknown_type_for_option, Library.enclose(S_22, S_22, name, mut vm)?, mut vm)?,
+                            sf + 3,
+                            mut vm
+                        ),
+                        Position.here(pos, mut vm)?,
+                        mut vm
+                    )?,
+                    S_203A20,
+                    mut vm
+                )?,
+                Library.enclose(S_22, S_22, typ, mut vm)?,
+                mut vm
+            )?,
+            mut vm
+        )?
+    }
+    vm.sp = sf
+    Config.declare(name, pos, default_, mut vm)?
+}
+
+/// string * Position.T -> bool T
+pub fn Config.declare_option_bool(t1: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(vm.g(Config.bool_), Config.declare_option(t1, t2, mut vm)?, mut vm)?
+}
+
+/// string * Position.T -> int T
+pub fn Config.declare_option_int(t1: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(vm.g(Config.int), Config.declare_option(t1, t2, mut vm)?, mut vm)?
+}
+
+pub fn Init.config_ML_755(mut vm: VM) needs { Os } fails { Ex } {
+    let t = Config.coerce_pair(Config.Bool_con_f, Init.config_ML_fn_f, mut vm)
+    let bool_ = t.a(0, vm)
+    let bool_value = t.a(1, vm)
+    vm.set_g(Config.bool_, bool_)
+    vm.set_g(Config.bool_value, bool_value)
+    let t2 = Config.coerce_pair(Config.Int_con_f, Init.config_ML_fn_2_f, mut vm)
+    let int = t2.a(0, vm)
+    let int_value = t2.a(1, vm)
+    vm.set_g(Config.int, int)
+    vm.set_g(Config.int_value, int_value)
+    let t3 = Config.coerce_pair(Config.Real_con_f, Init.config_ML_fn_3_f, mut vm)
+    let real_ = t3.a(0, vm)
+    let real_value = t3.a(1, vm)
+    vm.set_g(Config.real_, real_)
+    vm.set_g(Config.real_value, real_value)
+    let t4 = Config.coerce_pair(Config.String__con_f, Init.config_ML_fn_4_f, mut vm)
+    let string = t4.a(0, vm)
+    let string_value = t4.a(1, vm)
+    vm.set_g(Config.string, string)
+    vm.set_g(Config.string_value, string_value)
+    Generic_Data.init<Config.Data>(mut vm)?
+}
+

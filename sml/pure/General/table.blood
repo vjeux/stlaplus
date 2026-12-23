@@ -1,0 +1,2146 @@
+// Title:      Pure/General/table.ML
+//     Author:     Markus Wenzel and Stefan Berghofer, TU Muenchen
+//
+// Generic tables.  Efficient purely functional implementation using
+// balanced 2-3 trees.
+namespace isabelle
+
+// signature KEY =
+// sig
+//   type key
+//   val ord: key ord
+// end;
+
+// signature TABLE =
+// sig
+//   structure Key: KEY
+//   type key
+//   type 'a table
+//   exception DUP of key
+//   exception SAME
+//   exception UNDEF of key
+//   val size: 'a table -> int
+//   val empty: 'a table
+//   val build: ('a table -> 'a table) -> 'a table
+//   val is_empty: 'a table -> bool
+//   val map: (key -> 'a -> 'b) -> 'a table -> 'b table
+//   val fold: (key * 'b -> 'a -> 'a) -> 'b table -> 'a -> 'a
+//   val fold_rev: (key * 'b -> 'a -> 'a) -> 'b table -> 'a -> 'a
+//   val dest: 'a table -> (key * 'a) list
+//   val keys: 'a table -> key list
+//   val min: 'a table -> (key * 'a) option
+//   val max: 'a table -> (key * 'a) option
+//   val exists: (key * 'a -> bool) -> 'a table -> bool
+//   val forall: (key * 'a -> bool) -> 'a table -> bool
+//   val get_first: (key * 'a -> 'b option) -> 'a table -> 'b option
+//   val lookup_key: 'a table -> key -> (key * 'a) option
+//   val lookup: 'a table -> key -> 'a option
+//   val defined: 'a table -> key -> bool
+//   val update: key * 'a -> 'a table -> 'a table
+//   val update_new: key * 'a -> 'a table -> 'a table                     (*exception DUP*)
+//   val default: key * 'a -> 'a table -> 'a table
+//   val map_entry: key -> ('a -> 'a) (*exception SAME*) -> 'a table -> 'a table
+//   val map_default: key * 'a -> ('a -> 'a) -> 'a table -> 'a table
+//   val make_distinct: (key * 'a) list -> 'a table
+//   val make: (key * 'a) list -> 'a table                                (*exception DUP*)
+//   val join: (key -> 'a * 'a -> 'a) (*exception SAME*) ->
+//     'a table * 'a table -> 'a table                                    (*exception DUP*)
+//   val merge: ('a * 'a -> bool) -> 'a table * 'a table -> 'a table      (*exception DUP*)
+//   val joins: (key -> 'a * 'a -> 'a) (*exception SAME*) ->
+//     'a table list -> 'a table                                          (*exception DUP*)
+//   val merges: ('a * 'a -> bool) -> 'a table list -> 'a table           (*exception DUP*)
+//   val delete: key -> 'a table -> 'a table                              (*exception UNDEF*)
+//   val delete_safe: key -> 'a table -> 'a table
+//   val member: ('b * 'a -> bool) -> 'a table -> key * 'b -> bool
+//   val insert: ('a * 'a -> bool) -> key * 'a -> 'a table -> 'a table    (*exception DUP*)
+//   val remove: ('b * 'a -> bool) -> key * 'b -> 'a table -> 'a table
+//   val lookup_list: 'a list table -> key -> 'a list
+//   val cons_list: key * 'a -> 'a list table -> 'a list table
+//   val insert_list: ('a * 'a -> bool) -> key * 'a -> 'a list table -> 'a list table
+//   val update_list: ('a * 'a -> bool) -> key * 'a -> 'a list table -> 'a list table
+//   val remove_list: ('b * 'a -> bool) -> key * 'b -> 'a list table -> 'a list table
+//   val make_list: (key * 'a) list -> 'a list table
+//   val dest_list: 'a list table -> (key * 'a) list
+//   val merge_list: ('a * 'a -> bool) -> 'a list table * 'a list table -> 'a list table
+//   type set = unit table
+//   val insert_set: key -> set -> set
+//   val remove_set: key -> set -> set
+//   val make_set: key list -> set
+//   type 'a cache_ops = {apply: key -> 'a, reset: unit -> unit, size: unit -> int}
+//   val unsynchronized_cache: (key -> 'a) -> 'a cache_ops
+//   val apply_unsynchronized_cache: (key -> 'a) -> key -> 'a
+// end;
+
+pub trait Table.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex };
+    fn ord_direct() -> bool;
+    fn ord_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Table.at<K: Table.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Table.code<K: Table.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Table.fun_<K: Table.ARG>(i: u32) -> V { K.fun_(i) }
+@inline(always) pub fn Table.arg_ord<K: Table.ARG>(a: V, b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.ord_direct() { K.ord(a, b, mut vm)? } else { ap_2(K.ord_v(mut vm), a, b, mut vm)? }
+}
+
+// keys
+// type key = Key.key;
+
+pub fn Table.init_DUP_print<K: Table.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(16), x, depth, mut vm)?
+}
+
+pub const Table.DUP: u32 = 1
+
+// datatype
+// datatype 'a table =
+//   Empty |
+//   Leaf1 of key * 'a |
+//   Leaf2 of (key * 'a) * (key * 'a) |
+//   Leaf3 of (key * 'a) * (key * 'a) * (key * 'a) |
+//   Branch2 of 'a table * (key * 'a) * 'a table |
+//   Branch3 of 'a table * (key * 'a) * 'a table * (key * 'a) * 'a table |
+//   Size of int * 'a table;
+pub const Table.Branch2: u32 = 0
+pub const Table.Branch3: u32 = 1
+pub const Table.Empty: V = V { r: 0x80000000 }
+pub const Table.Leaf1: u32 = 2
+pub const Table.Leaf2: u32 = 3
+pub const Table.Leaf3: u32 = 4
+pub const Table.Size: u32 = 5
+
+/// 'a table * (key * 'a) * 'a table -> 'a table
+pub fn Table.make2<K: Table.ARG>(arg: V, mut vm: VM) -> V {
+    let arg = arg
+    loop {
+        poll1(arg, mut vm)
+        if (arg.a(0, vm) == Table.Empty) && (arg.a(2, vm) == Table.Empty) {
+            let e = arg.a(1, vm)
+            let t = e.a(0, vm)
+            let t2 = e.a(1, vm)
+            return con2(Table.Leaf1, t, t2, mut vm)
+        } else if arg.a(0, vm).is(Table.Branch2, vm)
+            && (arg.a(0, vm).a(0, vm) == Table.Empty)
+            && (arg.a(0, vm).a(2, vm) == Table.Empty) {
+            let e1 = arg.a(0, vm).a(1, vm)
+            let e2 = arg.a(1, vm)
+            let right = arg.a(2, vm)
+            let t3 = e1.a(0, vm)
+            let t4 = e1.a(1, vm)
+            arg = tup3(con2(Table.Leaf1, t3, t4, mut vm), e2, right, mut vm)
+            continue
+        } else if arg.a(2, vm).is(Table.Branch2, vm)
+            && (arg.a(2, vm).a(0, vm) == Table.Empty)
+            && (arg.a(2, vm).a(2, vm) == Table.Empty) {
+            let left = arg.a(0, vm)
+            let e1_2 = arg.a(1, vm)
+            let e2_2 = arg.a(2, vm).a(1, vm)
+            let t5 = e2_2.a(0, vm)
+            let t6 = e2_2.a(1, vm)
+            arg = tup3(left, e1_2, con2(Table.Leaf1, t5, t6, mut vm), mut vm)
+            continue
+        } else if arg.a(0, vm).is(Table.Branch3, vm)
+            && (arg.a(0, vm).a(0, vm) == Table.Empty)
+            && (arg.a(0, vm).a(2, vm) == Table.Empty)
+            && (arg.a(0, vm).a(4, vm) == Table.Empty) {
+            let e1_3 = arg.a(0, vm).a(1, vm)
+            let e2_3 = arg.a(0, vm).a(3, vm)
+            let e3 = arg.a(1, vm)
+            let right2 = arg.a(2, vm)
+            arg = tup3(con2(Table.Leaf2, e1_3, e2_3, mut vm), e3, right2, mut vm)
+            continue
+        } else if arg.a(2, vm).is(Table.Branch3, vm)
+            && (arg.a(2, vm).a(0, vm) == Table.Empty)
+            && (arg.a(2, vm).a(2, vm) == Table.Empty)
+            && (arg.a(2, vm).a(4, vm) == Table.Empty) {
+            let left2 = arg.a(0, vm)
+            let e1_4 = arg.a(1, vm)
+            let e2_4 = arg.a(2, vm).a(1, vm)
+            let e3_2 = arg.a(2, vm).a(3, vm)
+            arg = tup3(left2, e1_4, con2(Table.Leaf2, e2_4, e3_2, mut vm), mut vm)
+            continue
+        } else if arg.a(0, vm).is(Table.Leaf1, vm) && (arg.a(2, vm) == Table.Empty) {
+            let e11 = arg.a(0, vm).a(0, vm)
+            let e12 = arg.a(0, vm).a(1, vm)
+            let e2_5 = arg.a(1, vm)
+            let e1_5 = tup2(e11, e12, mut vm)
+            return con2(Table.Leaf2, e1_5, e2_5, mut vm)
+        } else if (arg.a(0, vm) == Table.Empty) && arg.a(2, vm).is(Table.Leaf1, vm) {
+            let e1_6 = arg.a(1, vm)
+            let e21 = arg.a(2, vm).a(0, vm)
+            let e22 = arg.a(2, vm).a(1, vm)
+            let e2_6 = tup2(e21, e22, mut vm)
+            return con2(Table.Leaf2, e1_6, e2_6, mut vm)
+        } else if arg.a(0, vm).is(Table.Leaf1, vm) && arg.a(2, vm).is(Table.Leaf1, vm) {
+            let e11_2 = arg.a(0, vm).a(0, vm)
+            let e12_2 = arg.a(0, vm).a(1, vm)
+            let e2_7 = arg.a(1, vm)
+            let e31 = arg.a(2, vm).a(0, vm)
+            let e32 = arg.a(2, vm).a(1, vm)
+            let e1_7 = tup2(e11_2, e12_2, mut vm)
+            let e3_3 = tup2(e31, e32, mut vm)
+            return con3(Table.Leaf3, e1_7, e2_7, e3_3, mut vm)
+        } else if arg.a(0, vm).is(Table.Leaf2, vm) && (arg.a(2, vm) == Table.Empty) {
+            let e1_8 = arg.a(0, vm).a(0, vm)
+            let e2_8 = arg.a(0, vm).a(1, vm)
+            let e3_4 = arg.a(1, vm)
+            return con3(Table.Leaf3, e1_8, e2_8, e3_4, mut vm)
+        } else if (arg.a(0, vm) == Table.Empty) && arg.a(2, vm).is(Table.Leaf2, vm) {
+            let e1_9 = arg.a(1, vm)
+            let e2_9 = arg.a(2, vm).a(0, vm)
+            let e3_5 = arg.a(2, vm).a(1, vm)
+            return con3(Table.Leaf3, e1_9, e2_9, e3_5, mut vm)
+        } else {
+            let t7 = arg.a(0, vm)
+            let t8 = arg.a(1, vm)
+            let t9 = arg.a(2, vm)
+            return con3(Table.Branch2, t7, t8, t9, mut vm)
+        }
+    }
+}
+
+/// 'a table * (key * 'a) * 'a table * (key * 'a) * 'a table -> 'a table
+pub fn Table.make3<K: Table.ARG>(arg: V, mut vm: VM) -> V {
+    let arg = arg
+    loop {
+        poll1(arg, mut vm)
+        if (arg.a(0, vm) == Table.Empty) && (arg.a(2, vm) == Table.Empty) && (arg.a(4, vm) == Table.Empty) {
+            let e1 = arg.a(1, vm)
+            let e2 = arg.a(3, vm)
+            return con2(Table.Leaf2, e1, e2, mut vm)
+        } else if arg.a(0, vm).is(Table.Branch2, vm)
+            && (arg.a(0, vm).a(0, vm) == Table.Empty)
+            && (arg.a(0, vm).a(2, vm) == Table.Empty) {
+            let e1_2 = arg.a(0, vm).a(1, vm)
+            let e2_2 = arg.a(1, vm)
+            let mid = arg.a(2, vm)
+            let e3 = arg.a(3, vm)
+            let right = arg.a(4, vm)
+            let t = e1_2.a(0, vm)
+            let t2 = e1_2.a(1, vm)
+            arg = tup5(con2(Table.Leaf1, t, t2, mut vm), e2_2, mid, e3, right, mut vm)
+            continue
+        } else if arg.a(2, vm).is(Table.Branch2, vm)
+            && (arg.a(2, vm).a(0, vm) == Table.Empty)
+            && (arg.a(2, vm).a(2, vm) == Table.Empty) {
+            let left = arg.a(0, vm)
+            let e1_3 = arg.a(1, vm)
+            let e2_3 = arg.a(2, vm).a(1, vm)
+            let e3_2 = arg.a(3, vm)
+            let right2 = arg.a(4, vm)
+            let t3 = e2_3.a(0, vm)
+            let t4 = e2_3.a(1, vm)
+            arg = tup5(left, e1_3, con2(Table.Leaf1, t3, t4, mut vm), e3_2, right2, mut vm)
+            continue
+        } else if arg.a(4, vm).is(Table.Branch2, vm)
+            && (arg.a(4, vm).a(0, vm) == Table.Empty)
+            && (arg.a(4, vm).a(2, vm) == Table.Empty) {
+            let left2 = arg.a(0, vm)
+            let e1_4 = arg.a(1, vm)
+            let mid2 = arg.a(2, vm)
+            let e2_4 = arg.a(3, vm)
+            let e3_3 = arg.a(4, vm).a(1, vm)
+            let t5 = e3_3.a(0, vm)
+            let t6 = e3_3.a(1, vm)
+            arg = tup5(left2, e1_4, mid2, e2_4, con2(Table.Leaf1, t5, t6, mut vm), mut vm)
+            continue
+        } else if arg.a(0, vm).is(Table.Leaf1, vm) && (arg.a(2, vm) == Table.Empty) && (arg.a(4, vm) == Table.Empty) {
+            let e11 = arg.a(0, vm).a(0, vm)
+            let e12 = arg.a(0, vm).a(1, vm)
+            let e2_5 = arg.a(1, vm)
+            let e3_4 = arg.a(3, vm)
+            let e1_5 = tup2(e11, e12, mut vm)
+            return con3(Table.Leaf3, e1_5, e2_5, e3_4, mut vm)
+        } else if (arg.a(0, vm) == Table.Empty) && arg.a(2, vm).is(Table.Leaf1, vm) && (arg.a(4, vm) == Table.Empty) {
+            let e1_6 = arg.a(1, vm)
+            let e21 = arg.a(2, vm).a(0, vm)
+            let e22 = arg.a(2, vm).a(1, vm)
+            let e3_5 = arg.a(3, vm)
+            let e2_6 = tup2(e21, e22, mut vm)
+            return con3(Table.Leaf3, e1_6, e2_6, e3_5, mut vm)
+        } else if (arg.a(0, vm) == Table.Empty) && (arg.a(2, vm) == Table.Empty) && arg.a(4, vm).is(Table.Leaf1, vm) {
+            let e1_7 = arg.a(1, vm)
+            let e2_7 = arg.a(3, vm)
+            let e31 = arg.a(4, vm).a(0, vm)
+            let e32 = arg.a(4, vm).a(1, vm)
+            let e3_6 = tup2(e31, e32, mut vm)
+            return con3(Table.Leaf3, e1_7, e2_7, e3_6, mut vm)
+        } else {
+            let t7 = arg.a(0, vm)
+            let t8 = arg.a(1, vm)
+            let t9 = arg.a(2, vm)
+            let t10 = arg.a(3, vm)
+            let t11 = arg.a(4, vm)
+            return con5(Table.Branch3, t7, t8, t9, t10, t11, mut vm)
+        }
+    }
+}
+
+/// 'a table -> 'a table
+pub fn Table.unmake<K: Table.ARG>(arg: V, mut vm: VM) -> V {
+    if arg.is(Table.Leaf1, vm) {
+        let e1 = arg.a(0, vm)
+        let e2 = arg.a(1, vm)
+        let e = tup2(e1, e2, mut vm)
+        con3(Table.Branch2, Table.Empty, e, Table.Empty, mut vm)
+    } else if arg.is(Table.Leaf2, vm) {
+        let e1_2 = arg.a(0, vm)
+        let e2_2 = arg.a(1, vm)
+        con5(Table.Branch3, Table.Empty, e1_2, Table.Empty, e2_2, Table.Empty, mut vm)
+    } else if arg.is(Table.Leaf3, vm) {
+        let e1_3 = arg.a(0, vm)
+        let e2_3 = arg.a(1, vm)
+        let e3 = arg.a(2, vm)
+        let t = con3(Table.Branch2, Table.Empty, e1_3, Table.Empty, mut vm)
+        let t2 = con3(Table.Branch2, Table.Empty, e3, Table.Empty, mut vm)
+        con3(Table.Branch2, t, e2_3, t2, mut vm)
+    } else if arg.is(Table.Size, vm) {
+        let arg2 = arg.a(1, vm)
+        arg2
+    } else {
+        arg
+    }
+}
+
+// size
+// literal copy from set.ML
+/// 'a table -> int -> int
+pub fn Table.count<K: Table.ARG>(x1: V, n: V, mut vm: VM) -> V {
+    let x1 = x1
+    let n = n
+    loop {
+        if x1 == Table.Empty {
+            return n
+        } else if x1.is(Table.Leaf1, vm) {
+            return Int.add(n, num(1), mut vm)
+        } else if x1.is(Table.Leaf2, vm) {
+            return Int.add(n, num(2), mut vm)
+        } else if x1.is(Table.Leaf3, vm) {
+            return Int.add(n, num(3), mut vm)
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            let right = x1.a(2, vm)
+            let sf = enter3(left, n, right, mut vm)
+            x1 = right
+            n = Table.count<K>(left, Int.add(n, num(1), mut vm), mut vm)
+            vm.sp = sf
+            continue
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            let mid = x1.a(2, vm)
+            let right2 = x1.a(4, vm)
+            let sf = enter4(left2, mid, n, right2, mut vm)
+            x1 = right2
+            n = Table.count<K>(mid, Table.count<K>(left2, Int.add(n, num(2), mut vm), mut vm), mut vm)
+            vm.sp = sf
+            continue
+        } else {
+            let m = x1.a(0, vm)
+            return Int.add(m, n, mut vm)
+        }
+    }
+}
+
+/// 'a table -> int
+pub fn Table.box<K: Table.ARG>(x1: V, mut vm: VM) -> V {
+    if x1.is(Table.Branch2, vm) {
+        num(1)
+    } else if x1.is(Table.Branch3, vm) {
+        num(1)
+    } else {
+        num(0)
+    }
+}
+
+/// 'a table -> int -> int
+pub fn Table.bound<K: Table.ARG>(arg: V, b: V, mut vm: VM) -> V {
+    let arg = arg
+    let b = b
+    loop {
+        if Int.gt(b, num(0), vm) {
+            if arg.is(Table.Branch2, vm) {
+                let left = arg.a(0, vm)
+                let right = arg.a(2, vm)
+                let sf = enter3(b, left, right, mut vm)
+                let t = Table.box<K>(left, mut vm)
+                let t2 = Int.sub(b, t, mut vm)
+                let t3 = Table.box<K>(right, mut vm)
+                arg = right
+                b = Table.bound<K>(left, Int.sub(t2, t3, mut vm), mut vm)
+                vm.sp = sf
+                continue
+            } else if arg.is(Table.Branch3, vm) {
+                let left2 = arg.a(0, vm)
+                let mid = arg.a(2, vm)
+                let right2 = arg.a(4, vm)
+                let sf = enter4(b, left2, mid, right2, mut vm)
+                let t4 = Table.box<K>(left2, mut vm)
+                let t5 = Int.sub(b, t4, mut vm)
+                let t6 = Table.box<K>(mid, mut vm)
+                let t7 = Int.sub(t5, t6, mut vm)
+                let t8 = Table.box<K>(right2, mut vm)
+                arg = right2
+                b = Table.bound<K>(mid, Table.bound<K>(left2, Int.sub(t7, t8, mut vm), mut vm), mut vm)
+                vm.sp = sf
+                continue
+            } else {
+                return b
+            }
+        } else {
+            return b
+        }
+    }
+}
+
+/// int -> 'a table -> 'a table
+pub fn Table.make_size<K: Table.ARG>(m: V, arg: V, mut vm: VM) -> V {
+    let sf = enter2(arg, m, mut vm)
+    let t = Table.bound<K>(arg, num(3), mut vm)
+    if Int.le(t, num(0), vm) { leave(con2(Table.Size, m, arg, mut vm), sf, mut vm) } else { leave(arg, sf, mut vm) }
+}
+
+pub const Table.empty: u32 = 2
+
+// empty
+// literal copy from set.ML
+/// 'a table -> bool
+pub fn Table.is_empty<K: Table.ARG>(x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        if x1 == Table.Empty {
+            return true
+        } else if x1.is(Table.Size, vm) {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        } else {
+            return false
+        }
+    }
+}
+
+// map and fold combinators
+pub fn Table.map_table_apply_<K: Table.ARG>(f: V, k: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, k, x, mut vm)
+    leave(tup2(k, ap_1_1(f, k, x, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub fn Table.map_table_map<K: Table.ARG>(f: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == Table.Empty {
+        Table.Empty
+    } else if x1.is(Table.Leaf1, vm) {
+        let e1 = x1.a(0, vm)
+        let e2 = x1.a(1, vm)
+        let e = tup2(e1, e2, mut vm)
+        let t = Table.map_table_apply_<K>(f, e.a(0, vm), e.a(1, vm), mut vm)?
+        let t2 = t.a(0, vm)
+        let t3 = t.a(1, vm)
+        con2(Table.Leaf1, t2, t3, mut vm)
+    } else if x1.is(Table.Leaf2, vm) {
+        let e1_2 = x1.a(0, vm)
+        let e2_2 = x1.a(1, vm)
+        let sf = enter3(e1_2, e2_2, f, mut vm)
+        let t4 = keep(Table.map_table_apply_<K>(f, e1_2.a(0, vm), e1_2.a(1, vm), mut vm)?, sf + 3, mut vm)
+        let t5 = Table.map_table_apply_<K>(f, e2_2.a(0, vm), e2_2.a(1, vm), mut vm)?
+        leave(con2(Table.Leaf2, t4, t5, mut vm), sf, mut vm)
+    } else if x1.is(Table.Leaf3, vm) {
+        let e1_3 = x1.a(0, vm)
+        let e2_3 = x1.a(1, vm)
+        let e3 = x1.a(2, vm)
+        let sf = enter4(e1_3, e2_3, e3, f, mut vm)
+        let t6 = keep(Table.map_table_apply_<K>(f, e1_3.a(0, vm), e1_3.a(1, vm), mut vm)?, sf + 4, mut vm)
+        let t7 = keep(Table.map_table_apply_<K>(f, e2_3.a(0, vm), e2_3.a(1, vm), mut vm)?, sf + 5, mut vm)
+        let t8 = Table.map_table_apply_<K>(f, e3.a(0, vm), e3.a(1, vm), mut vm)?
+        leave(con3(Table.Leaf3, t6, t7, t8, mut vm), sf, mut vm)
+    } else if x1.is(Table.Branch2, vm) {
+        let left = x1.a(0, vm)
+        let e4 = x1.a(1, vm)
+        let right = x1.a(2, vm)
+        let sf = enter4(e4, f, left, right, mut vm)
+        let t9 = keep(Table.map_table_map<K>(f, left, mut vm)?, sf + 4, mut vm)
+        let t10 = keep(Table.map_table_apply_<K>(f, e4.a(0, vm), e4.a(1, vm), mut vm)?, sf + 5, mut vm)
+        let t11 = Table.map_table_map<K>(f, right, mut vm)?
+        leave(con3(Table.Branch2, t9, t10, t11, mut vm), sf, mut vm)
+    } else if x1.is(Table.Branch3, vm) {
+        let left2 = x1.a(0, vm)
+        let e1_4 = x1.a(1, vm)
+        let mid = x1.a(2, vm)
+        let e2_4 = x1.a(3, vm)
+        let right2 = x1.a(4, vm)
+        let sf = enter6(e1_4, e2_4, f, left2, mid, right2, mut vm)
+        let t12 = keep(Table.map_table_map<K>(f, left2, mut vm)?, sf + 6, mut vm)
+        let t13 = keep(Table.map_table_apply_<K>(f, e1_4.a(0, vm), e1_4.a(1, vm), mut vm)?, sf + 7, mut vm)
+        let t14 = keep(Table.map_table_map<K>(f, mid, mut vm)?, sf + 8, mut vm)
+        let t15 = keep(Table.map_table_apply_<K>(f, e2_4.a(0, vm), e2_4.a(1, vm), mut vm)?, sf + 9, mut vm)
+        let t16 = Table.map_table_map<K>(f, right2, mut vm)?
+        leave(con5(Table.Branch3, t12, t13, t14, t15, t16, mut vm), sf, mut vm)
+    } else {
+        let m = x1.a(0, vm)
+        let arg = x1.a(1, vm)
+        let sf = enter3(arg, f, m, mut vm)
+        let t17 = Table.map_table_map<K>(f, arg, mut vm)?
+        leave(con2(Table.Size, m, t17, mut vm), sf, mut vm)
+    }
+}
+
+/// (key -> 'a -> 'b) -> 'a table -> 'b table
+pub fn Table.map_table<K: Table.ARG>(f: V, mut vm: VM) -> V {
+    closure1(Table.code<K>(0), f, mut vm)
+}
+
+pub fn Table.fold_table_fold<K: Table.ARG>(f: V, x1: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let a = a
+    loop {
+        poll3(f, x1, a, mut vm)
+        if x1 == Table.Empty {
+            return a
+        } else if x1.is(Table.Leaf1, vm) {
+            let e1 = x1.a(0, vm)
+            let e2 = x1.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return ap_1_1(f, e, a, mut vm)?
+        } else if x1.is(Table.Leaf2, vm) {
+            let e1_2 = x1.a(0, vm)
+            let e2_2 = x1.a(1, vm)
+            let sf = enter4(a, e1_2, e2_2, f, mut vm)
+            let t = keep(ap_1(f, e2_2, mut vm)?, sf + 4, mut vm)
+            let t2 = ap_1_1(f, e1_2, a, mut vm)?
+            vm.sp = sf
+            return ap_1(t, t2, mut vm)?
+        } else if x1.is(Table.Leaf3, vm) {
+            let e1_3 = x1.a(0, vm)
+            let e2_3 = x1.a(1, vm)
+            let e3 = x1.a(2, vm)
+            let sf = enter5(a, e1_3, e2_3, e3, f, mut vm)
+            let t3 = keep(ap_1(f, e3, mut vm)?, sf + 5, mut vm)
+            let t4 = ap_1(keep(ap_1(f, e2_3, mut vm)?, sf + 6, mut vm), ap_1_1(f, e1_3, a, mut vm)?, mut vm)?
+            vm.sp = sf
+            return ap_1(t3, t4, mut vm)?
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            let e4 = x1.a(1, vm)
+            let right = x1.a(2, vm)
+            let sf = enter5(a, e4, f, left, right, mut vm)
+            x1 = right
+            a = ap_1(keep(ap_1(f, e4, mut vm)?, sf + 5, mut vm), Table.fold_table_fold<K>(f, left, a, mut vm)?, mut vm)?
+            vm.sp = sf
+            continue
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            let e1_4 = x1.a(1, vm)
+            let mid = x1.a(2, vm)
+            let e2_4 = x1.a(3, vm)
+            let right2 = x1.a(4, vm)
+            let sf = enter7(a, e1_4, e2_4, f, left2, mid, right2, mut vm)
+            x1 = right2
+            a = ap_1(
+                keep(ap_1(f, e2_4, mut vm)?, sf + 7, mut vm),
+                Table.fold_table_fold<K>(
+                    f,
+                    mid,
+                    ap_1(
+                        keep(ap_1(f, e1_4, mut vm)?, sf + 8, mut vm),
+                        Table.fold_table_fold<K>(f, left2, a, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        }
+    }
+}
+
+/// (key * 'a -> 'b -> 'b) -> 'a table -> 'b -> 'b
+pub fn Table.fold_table<K: Table.ARG>(f: V, mut vm: VM) -> V {
+    closure1(Table.code<K>(1), f, mut vm)
+}
+
+pub fn Table.fold_rev_table_fold_rev<K: Table.ARG>(f: V, x1: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let a = a
+    loop {
+        poll3(f, x1, a, mut vm)
+        if x1 == Table.Empty {
+            return a
+        } else if x1.is(Table.Leaf1, vm) {
+            let e1 = x1.a(0, vm)
+            let e2 = x1.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return ap_1_1(f, e, a, mut vm)?
+        } else if x1.is(Table.Leaf2, vm) {
+            let e1_2 = x1.a(0, vm)
+            let e2_2 = x1.a(1, vm)
+            let sf = enter4(a, e1_2, e2_2, f, mut vm)
+            let t = keep(ap_1(f, e1_2, mut vm)?, sf + 4, mut vm)
+            let t2 = ap_1_1(f, e2_2, a, mut vm)?
+            vm.sp = sf
+            return ap_1(t, t2, mut vm)?
+        } else if x1.is(Table.Leaf3, vm) {
+            let e1_3 = x1.a(0, vm)
+            let e2_3 = x1.a(1, vm)
+            let e3 = x1.a(2, vm)
+            let sf = enter5(a, e1_3, e2_3, e3, f, mut vm)
+            let t3 = keep(ap_1(f, e1_3, mut vm)?, sf + 5, mut vm)
+            let t4 = ap_1(keep(ap_1(f, e2_3, mut vm)?, sf + 6, mut vm), ap_1_1(f, e3, a, mut vm)?, mut vm)?
+            vm.sp = sf
+            return ap_1(t3, t4, mut vm)?
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            let e4 = x1.a(1, vm)
+            let right = x1.a(2, vm)
+            let sf = enter5(a, e4, f, left, right, mut vm)
+            x1 = left
+            a = ap_1(
+                keep(ap_1(f, e4, mut vm)?, sf + 5, mut vm),
+                Table.fold_rev_table_fold_rev<K>(f, right, a, mut vm)?,
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            let e1_4 = x1.a(1, vm)
+            let mid = x1.a(2, vm)
+            let e2_4 = x1.a(3, vm)
+            let right2 = x1.a(4, vm)
+            let sf = enter7(a, e1_4, e2_4, f, left2, mid, right2, mut vm)
+            x1 = left2
+            a = ap_1(
+                keep(ap_1(f, e1_4, mut vm)?, sf + 7, mut vm),
+                Table.fold_rev_table_fold_rev<K>(
+                    f,
+                    mid,
+                    ap_1(
+                        keep(ap_1(f, e2_4, mut vm)?, sf + 8, mut vm),
+                        Table.fold_rev_table_fold_rev<K>(f, right2, a, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        }
+    }
+}
+
+/// (key * 'a -> 'b -> 'b) -> 'a table -> 'b -> 'b
+pub fn Table.fold_rev_table<K: Table.ARG>(f: V, mut vm: VM) -> V {
+    closure1(Table.code<K>(3), f, mut vm)
+}
+
+/// 'a table -> (key * 'a) list
+pub fn Table.dest<K: Table.ARG>(tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Basics.cons__f
+    let t2 = closure2(Table.code<K>(4), t, tab, mut vm)
+    ap_1(t2, nil, mut vm)?
+}
+
+pub fn Table.keys_o<K: Table.ARG>(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    closure1(Table.code<K>(6), t2, mut vm)
+}
+
+pub fn Table.keys_cons_<K: Table.ARG>(t: V, t2: V, mut vm: VM) -> V {
+    cons(t, t2, mut vm)
+}
+
+/// 'a table -> key list
+pub fn Table.keys<K: Table.ARG>(tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Table.fun_<K>(5)
+    let t2 = closure2(Table.code<K>(4), t, tab, mut vm)
+    ap_1(t2, nil, mut vm)?
+}
+
+// min/max entries
+/// 'a table -> (key * 'a) option
+pub fn Table.min<K: Table.ARG>(x1: V, mut vm: VM) -> V {
+    let x1 = x1
+    loop {
+        poll1(x1, mut vm)
+        if x1 == Table.Empty {
+            return NONE
+        } else if x1.is(Table.Leaf1, vm) {
+            let e1 = x1.a(0, vm)
+            let e2 = x1.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return some(e, mut vm)
+        } else if x1.is(Table.Leaf2, vm) {
+            let e3 = x1.a(0, vm)
+            return some(e3, mut vm)
+        } else if x1.is(Table.Leaf3, vm) {
+            let e4 = x1.a(0, vm)
+            return some(e4, mut vm)
+        } else if x1.is(Table.Branch2, vm) && (x1.a(0, vm) == Table.Empty) {
+            let e5 = x1.a(1, vm)
+            return some(e5, mut vm)
+        } else if x1.is(Table.Branch3, vm) && (x1.a(0, vm) == Table.Empty) {
+            let e6 = x1.a(1, vm)
+            return some(e6, mut vm)
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            x1 = left
+            continue
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            x1 = left2
+            continue
+        } else {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        }
+    }
+}
+
+// exists and forall
+pub fn Table.exists_ex<K: Table.ARG>(pred: V, x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll2(pred, x1, mut vm)
+        if x1 == Table.Empty {
+            return false
+        } else if x1.is(Table.Leaf1, vm) {
+            let e1 = x1.a(0, vm)
+            let e2 = x1.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return ap_1(pred, e, mut vm)?.b()
+        } else if x1.is(Table.Leaf2, vm) {
+            let e1_2 = x1.a(0, vm)
+            let e2_2 = x1.a(1, vm)
+            let sf = enter3(e1_2, e2_2, pred, mut vm)
+            return leave(ap_1(pred, e1_2, mut vm)?.b() || ap_1(pred, e2_2, mut vm)?.b(), sf, mut vm)
+        } else if x1.is(Table.Leaf3, vm) {
+            let e1_3 = x1.a(0, vm)
+            let e2_3 = x1.a(1, vm)
+            let e3 = x1.a(2, vm)
+            let sf = enter4(e1_3, e2_3, e3, pred, mut vm)
+            return leave(
+                ap_1(pred, e1_3, mut vm)?.b() || ap_1(pred, e2_3, mut vm)?.b() || ap_1(pred, e3, mut vm)?.b(),
+                sf,
+                mut vm
+            )
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            let e4 = x1.a(1, vm)
+            let right = x1.a(2, vm)
+            let sf = enter4(e4, left, pred, right, mut vm)
+            if Table.exists_ex<K>(pred, left, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else if ap_1(pred, e4, mut vm)?.b() {
+                return leave(true, sf, mut vm)
+            } else {
+                x1 = right
+                vm.sp = sf
+                continue
+            }
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            let e1_4 = x1.a(1, vm)
+            let mid = x1.a(2, vm)
+            let e2_4 = x1.a(3, vm)
+            let right2 = x1.a(4, vm)
+            let sf = enter6(e1_4, e2_4, left2, mid, pred, right2, mut vm)
+            if Table.exists_ex<K>(pred, left2, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else if ap_1(pred, e1_4, mut vm)?.b() {
+                return leave(true, sf, mut vm)
+            } else if Table.exists_ex<K>(pred, mid, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else if ap_1(pred, e2_4, mut vm)?.b() {
+                return leave(true, sf, mut vm)
+            } else {
+                x1 = right2
+                vm.sp = sf
+                continue
+            }
+        } else {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        }
+    }
+}
+
+/// (key * 'a -> bool) -> 'a table -> bool
+pub fn Table.exists<K: Table.ARG>(pred: V, mut vm: VM) -> V {
+    closure1(Table.code<K>(7), pred, mut vm)
+}
+
+// get_first
+pub fn Table.get_first_get_<K: Table.ARG>(f: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll2(f, x1, mut vm)
+        if x1 == Table.Empty {
+            return NONE
+        } else if x1.is(Table.Leaf1, vm) {
+            let e1 = x1.a(0, vm)
+            let e2 = x1.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return ap_1(f, e, mut vm)?
+        } else if x1.is(Table.Leaf2, vm) {
+            let e1_2 = x1.a(0, vm)
+            let e2_2 = x1.a(1, vm)
+            let sf = enter3(e1_2, e2_2, f, mut vm)
+            let t = ap_1(f, e1_2, mut vm)?
+            if t == NONE {
+                vm.sp = sf
+                return ap_1(f, e2_2, mut vm)?
+            } else {
+                return leave(t, sf, mut vm)
+            }
+        } else if x1.is(Table.Leaf3, vm) {
+            let e1_3 = x1.a(0, vm)
+            let e2_3 = x1.a(1, vm)
+            let e3 = x1.a(2, vm)
+            let sf = enter4(e1_3, e2_3, e3, f, mut vm)
+            let t2 = ap_1(f, e1_3, mut vm)?
+            if t2 == NONE {
+                let t3 = ap_1(f, e2_3, mut vm)?
+                if t3 == NONE {
+                    vm.sp = sf
+                    return ap_1(f, e3, mut vm)?
+                } else {
+                    return leave(t3, sf, mut vm)
+                }
+            } else {
+                return leave(t2, sf, mut vm)
+            }
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            let e4 = x1.a(1, vm)
+            let right = x1.a(2, vm)
+            let sf = enter4(e4, f, left, right, mut vm)
+            let t4 = Table.get_first_get_<K>(f, left, mut vm)?
+            if t4 == NONE {
+                let t5 = ap_1(f, e4, mut vm)?
+                if t5 == NONE {
+                    x1 = right
+                    vm.sp = sf
+                    continue
+                } else {
+                    return leave(t5, sf, mut vm)
+                }
+            } else {
+                return leave(t4, sf, mut vm)
+            }
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            let e1_4 = x1.a(1, vm)
+            let mid = x1.a(2, vm)
+            let e2_4 = x1.a(3, vm)
+            let right2 = x1.a(4, vm)
+            let sf = enter6(e1_4, e2_4, f, left2, mid, right2, mut vm)
+            let t6 = Table.get_first_get_<K>(f, left2, mut vm)?
+            if t6 == NONE {
+                let t7 = ap_1(f, e1_4, mut vm)?
+                if t7 == NONE {
+                    let t8 = Table.get_first_get_<K>(f, mid, mut vm)?
+                    if t8 == NONE {
+                        let t9 = ap_1(f, e2_4, mut vm)?
+                        if t9 == NONE {
+                            x1 = right2
+                            vm.sp = sf
+                            continue
+                        } else {
+                            return leave(t9, sf, mut vm)
+                        }
+                    } else {
+                        return leave(t8, sf, mut vm)
+                    }
+                } else {
+                    return leave(t7, sf, mut vm)
+                }
+            } else {
+                return leave(t6, sf, mut vm)
+            }
+        } else {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        }
+    }
+}
+
+/// (key * 'a -> 'b option) -> 'a table -> 'b option
+pub fn Table.get_first<K: Table.ARG>(f: V, mut vm: VM) -> V {
+    closure1(Table.code<K>(8), f, mut vm)
+}
+
+// retrieve
+pub fn Table.retrieve_compare<K: Table.ARG>(key: V, k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.arg_ord<K>(key, k, mut vm)?
+}
+
+pub fn Table.retrieve_result_equal<K: Table.ARG>(key: V, result: V, no_result: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(e, key, no_result, result, mut vm)
+    let t = Table.retrieve_compare<K>(key, e.a(0, vm), e.a(1, vm), mut vm)?
+    if t == EQUAL {
+        vm.sp = sf
+        ap_1(result, e, mut vm)?
+    } else {
+        leave(no_result, sf, mut vm)
+    }
+}
+
+pub fn Table.retrieve_find<K: Table.ARG>(no_result: V, key: V, result: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll4(no_result, key, result, x1, mut vm)
+        if x1 == Table.Empty {
+            return no_result
+        } else if x1.is(Table.Leaf1, vm) {
+            let e1 = x1.a(0, vm)
+            let e2 = x1.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return Table.retrieve_result_equal<K>(key, result, no_result, e, mut vm)?
+        } else if x1.is(Table.Leaf2, vm) {
+            let e1_2 = x1.a(0, vm)
+            let e2_2 = x1.a(1, vm)
+            let sf = enter5(e1_2, e2_2, key, no_result, result, mut vm)
+            let t = Table.retrieve_compare<K>(key, e1_2.a(0, vm), e1_2.a(1, vm), mut vm)?
+            if t == LESS {
+                return leave(no_result, sf, mut vm)
+            } else if t == EQUAL {
+                vm.sp = sf
+                return ap_1(result, e1_2, mut vm)?
+            } else {
+                vm.sp = sf
+                return Table.retrieve_result_equal<K>(key, result, no_result, e2_2, mut vm)?
+            }
+        } else if x1.is(Table.Leaf3, vm) {
+            let e1_3 = x1.a(0, vm)
+            let e2_3 = x1.a(1, vm)
+            let e3 = x1.a(2, vm)
+            let sf = enter6(e1_3, e2_3, e3, key, no_result, result, mut vm)
+            let t2 = Table.retrieve_compare<K>(key, e2_3.a(0, vm), e2_3.a(1, vm), mut vm)?
+            if t2 == LESS {
+                vm.sp = sf
+                return Table.retrieve_result_equal<K>(key, result, no_result, e1_3, mut vm)?
+            } else if t2 == EQUAL {
+                vm.sp = sf
+                return ap_1(result, e2_3, mut vm)?
+            } else {
+                vm.sp = sf
+                return Table.retrieve_result_equal<K>(key, result, no_result, e3, mut vm)?
+            }
+        } else if x1.is(Table.Branch2, vm) {
+            let left = x1.a(0, vm)
+            let e4 = x1.a(1, vm)
+            let right = x1.a(2, vm)
+            let sf = enter6(e4, key, left, no_result, result, right, mut vm)
+            let t3 = Table.retrieve_compare<K>(key, e4.a(0, vm), e4.a(1, vm), mut vm)?
+            if t3 == LESS {
+                x1 = left
+                vm.sp = sf
+                continue
+            } else if t3 == EQUAL {
+                vm.sp = sf
+                return ap_1(result, e4, mut vm)?
+            } else {
+                x1 = right
+                vm.sp = sf
+                continue
+            }
+        } else if x1.is(Table.Branch3, vm) {
+            let left2 = x1.a(0, vm)
+            let e1_4 = x1.a(1, vm)
+            let mid = x1.a(2, vm)
+            let e2_4 = x1.a(3, vm)
+            let right2 = x1.a(4, vm)
+            let sf = enter8(e1_4, e2_4, key, left2, mid, no_result, result, right2, mut vm)
+            let t4 = Table.retrieve_compare<K>(key, e1_4.a(0, vm), e1_4.a(1, vm), mut vm)?
+            if t4 == LESS {
+                x1 = left2
+                vm.sp = sf
+                continue
+            } else if t4 == EQUAL {
+                vm.sp = sf
+                return ap_1(result, e1_4, mut vm)?
+            } else {
+                let t5 = Table.retrieve_compare<K>(key, e2_4.a(0, vm), e2_4.a(1, vm), mut vm)?
+                if t5 == LESS {
+                    x1 = mid
+                    vm.sp = sf
+                    continue
+                } else if t5 == EQUAL {
+                    vm.sp = sf
+                    return ap_1(result, e2_4, mut vm)?
+                } else {
+                    x1 = right2
+                    vm.sp = sf
+                    continue
+                }
+            }
+        } else {
+            let arg = x1.a(1, vm)
+            x1 = arg
+            continue
+        }
+    }
+}
+
+/// {result: Key.key * 'a -> 'b, no_result: 'b} -> 'a table -> key -> 'b
+pub fn Table.retrieve<K: Table.ARG>(result: V, no_result: V, tab: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.retrieve_find<K>(no_result, key, result, tab, mut vm)?
+}
+
+pub fn Table.lookup_o<K: Table.ARG>(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    some(t2, mut vm)
+}
+
+/// 'a table -> key -> 'a option
+pub fn Table.lookup<K: Table.ARG>(tab: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.retrieve<K>(Table.fun_<K>(9), NONE, tab, key, mut vm)?
+}
+
+/// 'a table -> key -> (Key.key * 'a) option
+pub fn Table.lookup_key<K: Table.ARG>(tab: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.retrieve<K>(SOME_con_f, NONE, tab, key, mut vm)?
+}
+
+pub fn Table.defined_K_<K: Table.ARG>(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+/// 'a table -> key -> bool
+pub fn Table.defined<K: Table.ARG>(tab: V, key: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Table.retrieve<K>(Table.fun_<K>(10), vfalse, tab, key, mut vm)?.b()
+}
+
+// modify
+// datatype 'a growth =
+//   Stay of 'a table |
+//   Sprout of 'a table * (key * 'a) * 'a table;
+pub const Table.Sprout: u32 = 0
+pub const Table.Stay: u32 = 1
+
+pub const Table.SAME: u32 = 3
+
+pub fn Table.modify_compare<K: Table.ARG>(key: V, k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.arg_ord<K>(key, k, mut vm)?
+}
+
+pub fn Table.modify_insert<K: Table.ARG>(f: V, inc: V, k: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, inc, k, mut vm)
+    let t = tup2(k, ap_1(f, NONE, mut vm)?, mut vm)
+    let _ = Unsynchronized.inc(inc, mut vm)
+    leave(t, sf, mut vm)
+}
+
+pub fn Table.modify_update<K: Table.ARG>(f: V, k: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, k, x, mut vm)
+    leave(tup2(k, ap_1(f, some(x, mut vm), mut vm)?, mut vm), sf, mut vm)
+}
+
+pub fn Table.modify_modfy<K: Table.ARG>(f: V, inc: V, key: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = t
+    loop {
+        poll4(f, inc, key, t, mut vm)
+        if t == Table.Empty {
+            let t2 = Table.modify_insert<K>(f, inc, key, mut vm)?
+            return con3(Table.Sprout, Table.Empty, t2, Table.Empty, mut vm)
+        } else if t.is(Table.Leaf1, vm) {
+            t = Table.unmake<K>(t, mut vm)
+            continue
+        } else if t.is(Table.Leaf2, vm) {
+            t = Table.unmake<K>(t, mut vm)
+            continue
+        } else if t.is(Table.Leaf3, vm) {
+            t = Table.unmake<K>(t, mut vm)
+            continue
+        } else if t.is(Table.Branch2, vm) {
+            let left = t.a(0, vm)
+            let e = t.a(1, vm)
+            let right = t.a(2, vm)
+            let sf = enter6(e, f, inc, key, left, right, mut vm)
+            let t3 = Table.modify_compare<K>(key, e.a(0, vm), e.a(1, vm), mut vm)?
+            if t3 == LESS {
+                let t4 = Table.modify_modfy<K>(f, inc, key, left, mut vm)?
+                if t4.tag(vm) == Table.Stay {
+                    let left_ = t4.a(0, vm)
+                    let t5 = Table.make2<K>(tup3(left_, e, right, mut vm), mut vm)
+                    return leave(con1(Table.Stay, t5, mut vm), sf, mut vm)
+                } else {
+                    let left1 = t4.a(0, vm)
+                    let e_ = t4.a(1, vm)
+                    let left2 = t4.a(2, vm)
+                    let t6 = Table.make3<K>(tup5(left1, e_, left2, e, right, mut vm), mut vm)
+                    return leave(con1(Table.Stay, t6, mut vm), sf, mut vm)
+                }
+            } else if t3 == EQUAL {
+                let t7 = Table.make2<K>(
+                    tup3(left, Table.modify_update<K>(f, e.a(0, vm), e.a(1, vm), mut vm)?, right, mut vm),
+                    mut vm
+                )
+                return leave(con1(Table.Stay, t7, mut vm), sf, mut vm)
+            } else {
+                let t8 = Table.modify_modfy<K>(f, inc, key, right, mut vm)?
+                if t8.tag(vm) == Table.Stay {
+                    let right_ = t8.a(0, vm)
+                    let t9 = Table.make2<K>(tup3(left, e, right_, mut vm), mut vm)
+                    return leave(con1(Table.Stay, t9, mut vm), sf, mut vm)
+                } else {
+                    let right1 = t8.a(0, vm)
+                    let e_2 = t8.a(1, vm)
+                    let right2 = t8.a(2, vm)
+                    let t10 = Table.make3<K>(tup5(left, e, right1, e_2, right2, mut vm), mut vm)
+                    return leave(con1(Table.Stay, t10, mut vm), sf, mut vm)
+                }
+            }
+        } else if t.is(Table.Branch3, vm) {
+            let left3 = t.a(0, vm)
+            let e1 = t.a(1, vm)
+            let mid = t.a(2, vm)
+            let e2 = t.a(3, vm)
+            let right3 = t.a(4, vm)
+            let sf = enter8(e1, e2, f, inc, key, left3, mid, right3, mut vm)
+            let t11 = Table.modify_compare<K>(key, e1.a(0, vm), e1.a(1, vm), mut vm)?
+            if t11 == LESS {
+                let t12 = Table.modify_modfy<K>(f, inc, key, left3, mut vm)?
+                if t12.tag(vm) == Table.Stay {
+                    let left_2 = t12.a(0, vm)
+                    let t13 = Table.make3<K>(tup5(left_2, e1, mid, e2, right3, mut vm), mut vm)
+                    return leave(con1(Table.Stay, t13, mut vm), sf, mut vm)
+                } else {
+                    let left1_2 = t12.a(0, vm)
+                    let e_3 = t12.a(1, vm)
+                    let left2_2 = t12.a(2, vm)
+                    let t14 = keep(Table.make2<K>(tup3(left1_2, e_3, left2_2, mut vm), mut vm), sf + 8, mut vm)
+                    let t15 = Table.make2<K>(tup3(mid, e2, right3, mut vm), mut vm)
+                    return leave(con3(Table.Sprout, t14, e1, t15, mut vm), sf, mut vm)
+                }
+            } else if t11 == EQUAL {
+                let t16 = Table.make3<K>(
+                    tup5(left3, Table.modify_update<K>(f, e1.a(0, vm), e1.a(1, vm), mut vm)?, mid, e2, right3, mut vm),
+                    mut vm
+                )
+                return leave(con1(Table.Stay, t16, mut vm), sf, mut vm)
+            } else {
+                let t17 = Table.modify_compare<K>(key, e2.a(0, vm), e2.a(1, vm), mut vm)?
+                if t17 == LESS {
+                    let t18 = Table.modify_modfy<K>(f, inc, key, mid, mut vm)?
+                    if t18.tag(vm) == Table.Stay {
+                        let mid_ = t18.a(0, vm)
+                        let t19 = Table.make3<K>(tup5(left3, e1, mid_, e2, right3, mut vm), mut vm)
+                        return leave(con1(Table.Stay, t19, mut vm), sf, mut vm)
+                    } else {
+                        let mid1 = t18.a(0, vm)
+                        let e_4 = keep(t18.a(1, vm), sf + 8, mut vm)
+                        let mid2 = keep(t18.a(2, vm), sf + 9, mut vm)
+                        let t20 = keep(Table.make2<K>(tup3(left3, e1, mid1, mut vm), mut vm), sf + 10, mut vm)
+                        let t21 = Table.make2<K>(tup3(mid2, e2, right3, mut vm), mut vm)
+                        return leave(con3(Table.Sprout, t20, e_4, t21, mut vm), sf, mut vm)
+                    }
+                } else if t17 == EQUAL {
+                    let t22 = Table.make3<K>(
+                        tup5(
+                            left3,
+                            e1,
+                            mid,
+                            Table.modify_update<K>(f, e2.a(0, vm), e2.a(1, vm), mut vm)?,
+                            right3,
+                            mut vm
+                        ),
+                        mut vm
+                    )
+                    return leave(con1(Table.Stay, t22, mut vm), sf, mut vm)
+                } else {
+                    let t23 = Table.modify_modfy<K>(f, inc, key, right3, mut vm)?
+                    if t23.tag(vm) == Table.Stay {
+                        let right_2 = t23.a(0, vm)
+                        let t24 = Table.make3<K>(tup5(left3, e1, mid, e2, right_2, mut vm), mut vm)
+                        return leave(con1(Table.Stay, t24, mut vm), sf, mut vm)
+                    } else {
+                        let right1_2 = keep(t23.a(0, vm), sf + 8, mut vm)
+                        let q = keep(t23.a(1, vm), sf + 9, mut vm)
+                        let right2_2 = keep(t23.a(2, vm), sf + 10, mut vm)
+                        let t25 = keep(Table.make2<K>(tup3(left3, e1, mid, mut vm), mut vm), sf + 11, mut vm)
+                        let t26 = Table.make2<K>(tup3(right1_2, q, right2_2, mut vm), mut vm)
+                        return leave(con3(Table.Sprout, t25, e2, t26, mut vm), sf, mut vm)
+                    }
+                }
+            }
+        } else {
+            let arg = t.a(1, vm)
+            t = arg
+            continue
+        }
+    }
+}
+
+/// Key.key -> ('a option -> 'a) -> 'a table -> 'a table
+pub fn Table.modify<K: Table.ARG>(key: V, f: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(f, key, tab, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let inc = keep(ref_(num(0), mut vm), sf + 3, mut vm)
+            let tab_2 = keep(
+                if tab == Table.Empty {
+                    let t = Table.modify_insert<K>(f, inc, key, mut vm)?
+                    let t2 = t.a(0, vm)
+                    let t3 = t.a(1, vm)
+                    con2(Table.Leaf1, t2, t3, mut vm)
+                } else if tab.is(Table.Leaf1, vm) {
+                    let e1 = tab.a(0, vm)
+                    let e2 = tab.a(1, vm)
+                    let e = keep(tup2(e1, e2, mut vm), sf + 4, mut vm)
+                    let t4 = Table.modify_compare<K>(key, e.a(0, vm), e.a(1, vm), mut vm)?
+                    if t4 == LESS {
+                        let t5 = Table.modify_insert<K>(f, inc, key, mut vm)?
+                        con2(Table.Leaf2, t5, e, mut vm)
+                    } else if t4 == EQUAL {
+                        let t6 = Table.modify_update<K>(f, e.a(0, vm), e.a(1, vm), mut vm)?
+                        let t7 = t6.a(0, vm)
+                        let t8 = t6.a(1, vm)
+                        con2(Table.Leaf1, t7, t8, mut vm)
+                    } else {
+                        let t9 = Table.modify_insert<K>(f, inc, key, mut vm)?
+                        con2(Table.Leaf2, e, t9, mut vm)
+                    }
+                } else if tab.is(Table.Leaf2, vm) {
+                    let e1_2 = keep(tab.a(0, vm), sf + 4, mut vm)
+                    let e2_2 = keep(tab.a(1, vm), sf + 5, mut vm)
+                    let t10 = Table.modify_compare<K>(key, e1_2.a(0, vm), e1_2.a(1, vm), mut vm)?
+                    if t10 == LESS {
+                        let t11 = Table.modify_insert<K>(f, inc, key, mut vm)?
+                        con3(Table.Leaf3, t11, e1_2, e2_2, mut vm)
+                    } else if t10 == EQUAL {
+                        let t12 = Table.modify_update<K>(f, e1_2.a(0, vm), e1_2.a(1, vm), mut vm)?
+                        con2(Table.Leaf2, t12, e2_2, mut vm)
+                    } else {
+                        let t13 = Table.modify_compare<K>(key, e2_2.a(0, vm), e2_2.a(1, vm), mut vm)?
+                        if t13 == LESS {
+                            let t14 = Table.modify_insert<K>(f, inc, key, mut vm)?
+                            con3(Table.Leaf3, e1_2, t14, e2_2, mut vm)
+                        } else if t13 == EQUAL {
+                            let t15 = Table.modify_update<K>(f, e2_2.a(0, vm), e2_2.a(1, vm), mut vm)?
+                            con2(Table.Leaf2, e1_2, t15, mut vm)
+                        } else {
+                            let t16 = Table.modify_insert<K>(f, inc, key, mut vm)?
+                            con3(Table.Leaf3, e1_2, e2_2, t16, mut vm)
+                        }
+                    }
+                } else {
+                    let t17 = Table.modify_modfy<K>(f, inc, key, tab, mut vm)?
+                    if t17.tag(vm) == Table.Stay {
+                        let tab_ = t17.a(0, vm)
+                        tab_
+                    } else {
+                        let br1 = t17.a(0, vm)
+                        let br2 = t17.a(1, vm)
+                        let br3 = t17.a(2, vm)
+                        let br = tup3(br1, br2, br3, mut vm)
+                        Table.make2<K>(br, mut vm)
+                    }
+                },
+                sf + 4,
+                mut vm
+            )
+            let t18 = Table.count<K>(tab, num(0), mut vm)
+            let t19 = get(inc, vm)
+            Table.make_size<K>(Int.add(t18, t19, mut vm), tab_2, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Table.at<K>(Table.SAME)) { tab } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Table.update_fn<K: Table.ARG>(x: V, x1: V, mut vm: VM) -> V {
+    x
+}
+
+/// Key.key * 'a -> 'a table -> 'a table
+pub fn Table.update<K: Table.ARG>(key: V, x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure1(Table.code<K>(11), x, mut vm), tab, mut vm)?
+}
+
+pub fn Table.update_new_fn<K: Table.ARG>(x: V, key: V, x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1 == NONE { x } else { fail exn(vm.g(Table.at<K>(Table.DUP)), S_DUP, key, L_table_418, mut vm) }
+}
+
+/// Key.key * 'a -> 'a table -> 'a table
+pub fn Table.update_new<K: Table.ARG>(key: V, x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure2(Table.code<K>(12), x, key, mut vm), tab, mut vm)?
+}
+
+pub fn Table.default__fn<K: Table.ARG>(x: V, x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1 == NONE { x } else { fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_419, mut vm) }
+}
+
+/// Key.key * 'a -> 'a table -> 'a table
+pub fn Table.default_<K: Table.ARG>(key: V, x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure1(Table.code<K>(13), x, mut vm), tab, mut vm)?
+}
+
+pub fn Table.map_entry_fn<K: Table.ARG>(f: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == NONE {
+        fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_420, mut vm)
+    } else {
+        let x = x1.a(0, vm)
+        ap_1(f, x, mut vm)?
+    }
+}
+
+/// Key.key -> ('a -> 'a) -> 'a table -> 'a table
+pub fn Table.map_entry<K: Table.ARG>(key: V, f: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure1(Table.code<K>(14), f, mut vm), tab, mut vm)?
+}
+
+pub fn Table.init_UNDEF_print<K: Table.ARG>(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    pretty_type(num(16), x, depth, mut vm)?
+}
+
+pub const Table.UNDEF: u32 = 4
+
+// delete
+/// Key.key option -> Key.key * 'a -> order
+pub fn Table.compare<K: Table.ARG>(x1: V, k2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == NONE {
+        LESS
+    } else {
+        let k1 = x1.a(0, vm)
+        Table.arg_ord<K>(k1, k2, mut vm)?
+    }
+}
+
+/// order -> 'a -> 'a -> 'a
+pub fn Table.if_equal<K: Table.ARG>(ord: V, x: V, y: V, mut vm: VM) -> V {
+    if ord == EQUAL { x } else { y }
+}
+
+/// key option -> 'a table -> (key * 'a) * (bool * 'a table)
+pub fn Table.del<K: Table.ARG>(k: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        poll2(k, x2, mut vm)
+        if k.ptr() && (x2 == Table.Empty) {
+            let k2 = k.a(0, vm)
+            fail exn(vm.g(Table.at<K>(Table.UNDEF)), S_UNDEF, k2, L_table_435, mut vm)
+        } else if (k == NONE) && (x2 == Table.Empty) {
+            fail exn(num(11), S_Match, unit, L_table_436, mut vm)
+        } else if (k == NONE) && x2.is(Table.Leaf1, vm) {
+            let e1 = x2.a(0, vm)
+            let e2 = x2.a(1, vm)
+            let e = tup2(e1, e2, mut vm)
+            return tup2(e, tup2(vtrue, Table.Empty, mut vm), mut vm)
+        } else if (k == NONE) && x2.is(Table.Leaf2, vm) {
+            let e1_2 = x2.a(0, vm)
+            let e2_2 = x2.a(1, vm)
+            let t = e2_2.a(0, vm)
+            let t2 = e2_2.a(1, vm)
+            return tup2(e1_2, tup2(vfalse, con2(Table.Leaf1, t, t2, mut vm), mut vm), mut vm)
+        } else if x2.is(Table.Leaf1, vm) {
+            let e1_3 = x2.a(0, vm)
+            let e2_3 = x2.a(1, vm)
+            let e3 = tup2(e1_3, e2_3, mut vm)
+            let sf = enter2(e3, k, mut vm)
+            let t3 = Table.compare<K>(k, e3.a(0, vm), e3.a(1, vm), mut vm)?
+            if t3 == EQUAL {
+                return leave(tup2(e3, tup2(vtrue, Table.Empty, mut vm), mut vm), sf, mut vm)
+            } else {
+                let t4 = Basics.the(k, mut vm)?
+                fail raise_(exn_value(vm.g(Table.at<K>(Table.UNDEF)), S_UNDEF, t4, mut vm), L_table_442, mut vm)
+            }
+        } else if x2.is(Table.Leaf2, vm) {
+            let e1_4 = x2.a(0, vm)
+            let e2_4 = x2.a(1, vm)
+            let sf = enter3(e1_4, e2_4, k, mut vm)
+            let t5 = Table.compare<K>(k, e1_4.a(0, vm), e1_4.a(1, vm), mut vm)?
+            if t5 == EQUAL {
+                let t6 = e2_4.a(0, vm)
+                let t7 = e2_4.a(1, vm)
+                return leave(tup2(e1_4, tup2(vfalse, con2(Table.Leaf1, t6, t7, mut vm), mut vm), mut vm), sf, mut vm)
+            } else {
+                let t8 = Table.compare<K>(k, e2_4.a(0, vm), e2_4.a(1, vm), mut vm)?
+                if t8 == EQUAL {
+                    let t9 = e1_4.a(0, vm)
+                    let t10 = e1_4.a(1, vm)
+                    return leave(
+                        tup2(e2_4, tup2(vfalse, con2(Table.Leaf1, t9, t10, mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
+                } else {
+                    let t11 = Basics.the(k, mut vm)?
+                    fail raise_(exn_value(vm.g(Table.at<K>(Table.UNDEF)), S_UNDEF, t11, mut vm), L_table_449, mut vm)
+                }
+            }
+        } else if x2.is(Table.Leaf3, vm) {
+            let e1_5 = x2.a(0, vm)
+            let e2_5 = x2.a(1, vm)
+            let e3_2 = x2.a(2, vm)
+            let t12 = e1_5.a(0, vm)
+            let t13 = e1_5.a(1, vm)
+            let t14 = con2(Table.Leaf1, t12, t13, mut vm)
+            let t15 = e3_2.a(0, vm)
+            let t16 = e3_2.a(1, vm)
+            let t17 = con2(Table.Leaf1, t15, t16, mut vm)
+            x2 = con3(Table.Branch2, t14, e2_5, t17, mut vm)
+            continue
+        } else if x2.is(Table.Branch2, vm) {
+            let l = x2.a(0, vm)
+            let p = x2.a(1, vm)
+            let r = x2.a(2, vm)
+            let sf = enter4(k, l, p, r, mut vm)
+            let t18 = keep(Table.compare<K>(k, p.a(0, vm), p.a(1, vm), mut vm)?, sf + 4, mut vm)
+            if t18 == LESS {
+                let t19 = Table.del<K>(k, l, mut vm)?
+                if !t19.a(1, vm).a(0, vm).b() {
+                    let p_ = keep(t19.a(0, vm), sf + 5, mut vm)
+                    let l_ = t19.a(1, vm).a(1, vm)
+                    return leave(
+                        tup2(p_, tup2(vfalse, Table.make2<K>(tup3(l_, p, r, mut vm), mut vm), mut vm), mut vm),
+                        sf,
+                        mut vm
+                    )
+                } else {
+                    let p_2 = keep(t19.a(0, vm), sf + 5, mut vm)
+                    let l_2 = t19.a(1, vm).a(1, vm)
+                    let t20 = Table.unmake<K>(r, mut vm)
+                    let t21 = if t20.is(Table.Branch2, vm) {
+                        let rl = t20.a(0, vm)
+                        let rp = t20.a(1, vm)
+                        let rr = t20.a(2, vm)
+                        tup2(vtrue, Table.make3<K>(tup5(l_2, p, rl, rp, rr, mut vm), mut vm), mut vm)
+                    } else if t20.is(Table.Branch3, vm) {
+                        let rl2 = t20.a(0, vm)
+                        let rp2 = keep(t20.a(1, vm), sf + 6, mut vm)
+                        let rm = keep(t20.a(2, vm), sf + 7, mut vm)
+                        let rq = keep(t20.a(3, vm), sf + 8, mut vm)
+                        let rr2 = keep(t20.a(4, vm), sf + 9, mut vm)
+                        tup2(
+                            vfalse,
+                            Table.make2<K>(
+                                tup3(
+                                    keep(Table.make2<K>(tup3(l_2, p, rl2, mut vm), mut vm), sf + 10, mut vm),
+                                    rp2,
+                                    Table.make2<K>(tup3(rm, rq, rr2, mut vm), mut vm),
+                                    mut vm
+                                ),
+                                mut vm
+                            ),
+                            mut vm
+                        )
+                    } else {
+                        fail match_failure(L_table_456, mut vm)
+                    }
+                    return leave(tup2(p_2, t21, mut vm), sf, mut vm)
+                }
+            } else {
+                let t22 = Table.del<K>(Table.if_equal<K>(t18, NONE, k, mut vm), r, mut vm)?
+                if !t22.a(1, vm).a(0, vm).b() {
+                    let p_3 = keep(t22.a(0, vm), sf + 5, mut vm)
+                    let r_ = t22.a(1, vm).a(1, vm)
+                    return leave(
+                        tup2(
+                            p_3,
+                            tup2(
+                                vfalse,
+                                Table.make2<K>(tup3(l, Table.if_equal<K>(t18, p_3, p, mut vm), r_, mut vm), mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        ),
+                        sf,
+                        mut vm
+                    )
+                } else {
+                    let p_4 = keep(t22.a(0, vm), sf + 5, mut vm)
+                    let r_2 = keep(t22.a(1, vm).a(1, vm), sf + 6, mut vm)
+                    let t23 = Table.unmake<K>(l, mut vm)
+                    let t24 = if t23.is(Table.Branch2, vm) {
+                        let ll = t23.a(0, vm)
+                        let lp = t23.a(1, vm)
+                        let lr = t23.a(2, vm)
+                        tup2(
+                            vtrue,
+                            Table.make3<K>(
+                                tup5(ll, lp, lr, Table.if_equal<K>(t18, p_4, p, mut vm), r_2, mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        )
+                    } else if t23.is(Table.Branch3, vm) {
+                        let ll2 = t23.a(0, vm)
+                        let lp2 = t23.a(1, vm)
+                        let lm = t23.a(2, vm)
+                        let lq = keep(t23.a(3, vm), sf + 7, mut vm)
+                        let lr2 = keep(t23.a(4, vm), sf + 8, mut vm)
+                        tup2(
+                            vfalse,
+                            Table.make2<K>(
+                                tup3(
+                                    keep(Table.make2<K>(tup3(ll2, lp2, lm, mut vm), mut vm), sf + 9, mut vm),
+                                    lq,
+                                    Table.make2<K>(
+                                        tup3(lr2, Table.if_equal<K>(t18, p_4, p, mut vm), r_2, mut vm),
+                                        mut vm
+                                    ),
+                                    mut vm
+                                ),
+                                mut vm
+                            ),
+                            mut vm
+                        )
+                    } else {
+                        fail match_failure(L_table_464, mut vm)
+                    }
+                    return leave(tup2(p_4, t24, mut vm), sf, mut vm)
+                }
+            }
+        } else if x2.is(Table.Branch3, vm) {
+            let l2 = x2.a(0, vm)
+            let p2 = x2.a(1, vm)
+            let m = x2.a(2, vm)
+            let q = x2.a(3, vm)
+            let r2 = x2.a(4, vm)
+            let sf = enter6(k, l2, m, p2, q, r2, mut vm)
+            let t25 = keep(Table.compare<K>(k, q.a(0, vm), q.a(1, vm), mut vm)?, sf + 6, mut vm)
+            if t25 == LESS {
+                let t26 = keep(Table.compare<K>(k, p2.a(0, vm), p2.a(1, vm), mut vm)?, sf + 7, mut vm)
+                if t26 == LESS {
+                    let t27 = Table.del<K>(k, l2, mut vm)?
+                    if !t27.a(1, vm).a(0, vm).b() {
+                        let p_5 = keep(t27.a(0, vm), sf + 8, mut vm)
+                        let l_3 = t27.a(1, vm).a(1, vm)
+                        return leave(
+                            tup2(
+                                p_5,
+                                tup2(vfalse, Table.make3<K>(tup5(l_3, p2, m, q, r2, mut vm), mut vm), mut vm),
+                                mut vm
+                            ),
+                            sf,
+                            mut vm
+                        )
+                    } else {
+                        let p_6 = keep(t27.a(0, vm), sf + 8, mut vm)
+                        let l_4 = t27.a(1, vm).a(1, vm)
+                        let t28 = Table.unmake<K>(m, mut vm)
+                        let t29 = Table.unmake<K>(r2, mut vm)
+                        let t30 = if t28.is(Table.Branch2, vm) && t29.is(Table.Branch2, vm) {
+                            let ml = t28.a(0, vm)
+                            let mp = t28.a(1, vm)
+                            let mr = t28.a(2, vm)
+                            Table.make2<K>(
+                                tup3(Table.make3<K>(tup5(l_4, p2, ml, mp, mr, mut vm), mut vm), q, r2, mut vm),
+                                mut vm
+                            )
+                        } else if t28.is(Table.Branch3, vm) {
+                            let ml2 = t28.a(0, vm)
+                            let mp2 = keep(t28.a(1, vm), sf + 9, mut vm)
+                            let mm = keep(t28.a(2, vm), sf + 10, mut vm)
+                            let mq = keep(t28.a(3, vm), sf + 11, mut vm)
+                            let mr2 = keep(t28.a(4, vm), sf + 12, mut vm)
+                            Table.make3<K>(
+                                tup5(
+                                    keep(Table.make2<K>(tup3(l_4, p2, ml2, mut vm), mut vm), sf + 13, mut vm),
+                                    mp2,
+                                    Table.make2<K>(tup3(mm, mq, mr2, mut vm), mut vm),
+                                    q,
+                                    r2,
+                                    mut vm
+                                ),
+                                mut vm
+                            )
+                        } else if t28.is(Table.Branch2, vm) && t29.is(Table.Branch3, vm) {
+                            let ml3 = t28.a(0, vm)
+                            let mp3 = keep(t28.a(1, vm), sf + 9, mut vm)
+                            let mr3 = keep(t28.a(2, vm), sf + 10, mut vm)
+                            let rl3 = keep(t29.a(0, vm), sf + 11, mut vm)
+                            let rp3 = keep(t29.a(1, vm), sf + 12, mut vm)
+                            let rm2 = keep(t29.a(2, vm), sf + 13, mut vm)
+                            let rq2 = keep(t29.a(3, vm), sf + 14, mut vm)
+                            let rr3 = keep(t29.a(4, vm), sf + 15, mut vm)
+                            Table.make3<K>(
+                                tup5(
+                                    keep(Table.make2<K>(tup3(l_4, p2, ml3, mut vm), mut vm), sf + 16, mut vm),
+                                    mp3,
+                                    keep(Table.make2<K>(tup3(mr3, q, rl3, mut vm), mut vm), sf + 17, mut vm),
+                                    rp3,
+                                    Table.make2<K>(tup3(rm2, rq2, rr3, mut vm), mut vm),
+                                    mut vm
+                                ),
+                                mut vm
+                            )
+                        } else {
+                            fail match_failure(L_table_476, mut vm)
+                        }
+                        return leave(tup2(p_6, tup2(vfalse, t30, mut vm), mut vm), sf, mut vm)
+                    }
+                } else {
+                    let t31 = Table.del<K>(Table.if_equal<K>(t26, NONE, k, mut vm), m, mut vm)?
+                    if !t31.a(1, vm).a(0, vm).b() {
+                        let p_7 = keep(t31.a(0, vm), sf + 8, mut vm)
+                        let m_ = t31.a(1, vm).a(1, vm)
+                        return leave(
+                            tup2(
+                                p_7,
+                                tup2(
+                                    vfalse,
+                                    Table.make3<K>(
+                                        tup5(l2, Table.if_equal<K>(t26, p_7, p2, mut vm), m_, q, r2, mut vm),
+                                        mut vm
+                                    ),
+                                    mut vm
+                                ),
+                                mut vm
+                            ),
+                            sf,
+                            mut vm
+                        )
+                    } else {
+                        let p_8 = keep(t31.a(0, vm), sf + 8, mut vm)
+                        let m_2 = keep(t31.a(1, vm).a(1, vm), sf + 9, mut vm)
+                        let t32 = Table.unmake<K>(l2, mut vm)
+                        let t33 = Table.unmake<K>(r2, mut vm)
+                        let t34 = if t32.is(Table.Branch2, vm) && t33.is(Table.Branch2, vm) {
+                            let ll3 = t32.a(0, vm)
+                            let lp3 = t32.a(1, vm)
+                            let lr3 = t32.a(2, vm)
+                            Table.make2<K>(
+                                tup3(
+                                    Table.make3<K>(
+                                        tup5(ll3, lp3, lr3, Table.if_equal<K>(t26, p_8, p2, mut vm), m_2, mut vm),
+                                        mut vm
+                                    ),
+                                    q,
+                                    r2,
+                                    mut vm
+                                ),
+                                mut vm
+                            )
+                        } else if t32.is(Table.Branch3, vm) {
+                            let ll4 = t32.a(0, vm)
+                            let lp4 = t32.a(1, vm)
+                            let lm2 = t32.a(2, vm)
+                            let lq2 = keep(t32.a(3, vm), sf + 10, mut vm)
+                            let lr4 = keep(t32.a(4, vm), sf + 11, mut vm)
+                            Table.make3<K>(
+                                tup5(
+                                    keep(Table.make2<K>(tup3(ll4, lp4, lm2, mut vm), mut vm), sf + 12, mut vm),
+                                    lq2,
+                                    Table.make2<K>(
+                                        tup3(lr4, Table.if_equal<K>(t26, p_8, p2, mut vm), m_2, mut vm),
+                                        mut vm
+                                    ),
+                                    q,
+                                    r2,
+                                    mut vm
+                                ),
+                                mut vm
+                            )
+                        } else if t33.is(Table.Branch3, vm) {
+                            let rl4 = t33.a(0, vm)
+                            let rp4 = keep(t33.a(1, vm), sf + 10, mut vm)
+                            let rm3 = keep(t33.a(2, vm), sf + 11, mut vm)
+                            let rq3 = keep(t33.a(3, vm), sf + 12, mut vm)
+                            let rr4 = keep(t33.a(4, vm), sf + 13, mut vm)
+                            Table.make3<K>(
+                                tup5(
+                                    l2,
+                                    keep(Table.if_equal<K>(t26, p_8, p2, mut vm), sf + 14, mut vm),
+                                    keep(Table.make2<K>(tup3(m_2, q, rl4, mut vm), mut vm), sf + 15, mut vm),
+                                    rp4,
+                                    Table.make2<K>(tup3(rm3, rq3, rr4, mut vm), mut vm),
+                                    mut vm
+                                ),
+                                mut vm
+                            )
+                        } else {
+                            fail match_failure(L_table_488, mut vm)
+                        }
+                        return leave(tup2(p_8, tup2(vfalse, t34, mut vm), mut vm), sf, mut vm)
+                    }
+                }
+            } else {
+                let t35 = Table.del<K>(Table.if_equal<K>(t25, NONE, k, mut vm), r2, mut vm)?
+                if !t35.a(1, vm).a(0, vm).b() {
+                    let q_ = keep(t35.a(0, vm), sf + 7, mut vm)
+                    let r_3 = t35.a(1, vm).a(1, vm)
+                    return leave(
+                        tup2(
+                            q_,
+                            tup2(
+                                vfalse,
+                                Table.make3<K>(
+                                    tup5(l2, p2, m, Table.if_equal<K>(t25, q_, q, mut vm), r_3, mut vm),
+                                    mut vm
+                                ),
+                                mut vm
+                            ),
+                            mut vm
+                        ),
+                        sf,
+                        mut vm
+                    )
+                } else {
+                    let q_2 = keep(t35.a(0, vm), sf + 7, mut vm)
+                    let r_4 = keep(t35.a(1, vm).a(1, vm), sf + 8, mut vm)
+                    let t36 = Table.unmake<K>(l2, mut vm)
+                    let t37 = Table.unmake<K>(m, mut vm)
+                    let t38 = if t36.is(Table.Branch2, vm) && t37.is(Table.Branch2, vm) {
+                        let ml4 = t37.a(0, vm)
+                        let mp4 = t37.a(1, vm)
+                        let mr4 = t37.a(2, vm)
+                        Table.make2<K>(
+                            tup3(
+                                l2,
+                                p2,
+                                Table.make3<K>(
+                                    tup5(ml4, mp4, mr4, Table.if_equal<K>(t25, q_2, q, mut vm), r_4, mut vm),
+                                    mut vm
+                                ),
+                                mut vm
+                            ),
+                            mut vm
+                        )
+                    } else if t37.is(Table.Branch3, vm) {
+                        let ml5 = t37.a(0, vm)
+                        let mp5 = t37.a(1, vm)
+                        let mm2 = t37.a(2, vm)
+                        let mq2 = keep(t37.a(3, vm), sf + 9, mut vm)
+                        let mr5 = keep(t37.a(4, vm), sf + 10, mut vm)
+                        Table.make3<K>(
+                            tup5(
+                                l2,
+                                p2,
+                                keep(Table.make2<K>(tup3(ml5, mp5, mm2, mut vm), mut vm), sf + 11, mut vm),
+                                mq2,
+                                Table.make2<K>(tup3(mr5, Table.if_equal<K>(t25, q_2, q, mut vm), r_4, mut vm), mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        )
+                    } else if t36.is(Table.Branch3, vm) && t37.is(Table.Branch2, vm) {
+                        let ll5 = t36.a(0, vm)
+                        let lp5 = t36.a(1, vm)
+                        let lm3 = t36.a(2, vm)
+                        let lq3 = keep(t36.a(3, vm), sf + 9, mut vm)
+                        let lr5 = keep(t36.a(4, vm), sf + 10, mut vm)
+                        let ml6 = keep(t37.a(0, vm), sf + 11, mut vm)
+                        let mp6 = keep(t37.a(1, vm), sf + 12, mut vm)
+                        let mr6 = keep(t37.a(2, vm), sf + 13, mut vm)
+                        Table.make3<K>(
+                            tup5(
+                                keep(Table.make2<K>(tup3(ll5, lp5, lm3, mut vm), mut vm), sf + 14, mut vm),
+                                lq3,
+                                keep(Table.make2<K>(tup3(lr5, p2, ml6, mut vm), mut vm), sf + 15, mut vm),
+                                mp6,
+                                Table.make2<K>(tup3(mr6, Table.if_equal<K>(t25, q_2, q, mut vm), r_4, mut vm), mut vm),
+                                mut vm
+                            ),
+                            mut vm
+                        )
+                    } else {
+                        fail match_failure(L_table_501, mut vm)
+                    }
+                    return leave(tup2(q_2, tup2(vfalse, t38, mut vm), mut vm), sf, mut vm)
+                }
+            }
+        } else {
+            let arg = x2.a(1, vm)
+            x2 = arg
+            continue
+        }
+    }
+}
+
+/// key -> 'a table -> 'a table
+pub fn Table.delete<K: Table.ARG>(key: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(key, tab, mut vm)
+    let t = Table.count<K>(tab, num(0), mut vm)
+    let t5 = keep(Int.sub(t, num(1), mut vm), sf + 2, mut vm)
+    let t2 = Table.del<K>(some(key, mut vm), tab, mut vm)?
+    let t3 = t2.a(1, vm)
+    let t4 = t3.a(1, vm)
+    vm.sp = sf
+    Table.make_size<K>(t5, t4, mut vm)
+}
+
+/// key -> 'a table -> 'a table
+pub fn Table.delete_safe<K: Table.ARG>(key: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(key, tab, mut vm)
+    if Table.defined<K>(tab, key, mut vm)? {
+        vm.sp = sf
+        Table.delete<K>(key, tab, mut vm)?
+    } else {
+        leave(tab, sf, mut vm)
+    }
+}
+
+// membership operations
+pub fn Table.insert_fn<K: Table.ARG>(x: V, eq: V, key: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == NONE {
+        x
+    } else {
+        let y = x1.a(0, vm)
+        let sf = enter4(eq, key, x, y, mut vm)
+        if ap_2(eq, x, y, mut vm)?.b() {
+            fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_525, mut vm)
+        } else {
+            fail exn(vm.g(Table.at<K>(Table.DUP)), S_DUP, key, L_table_525_2, mut vm)
+        }
+    }
+}
+
+/// ('a * 'a -> bool) -> Key.key * 'a -> 'a table -> 'a table
+pub fn Table.insert<K: Table.ARG>(eq: V, key: V, x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure3(Table.code<K>(15), x, eq, key, mut vm), tab, mut vm)?
+}
+
+// simultaneous modifications
+/// (Key.key * 'a) list -> 'a table
+pub fn Table.make_distinct<K: Table.ARG>(entries: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Basics.fold_c2, Table.fun_<K>(16), entries, mut vm)
+    ap_1(t, vm.g(Table.at<K>(Table.empty)), mut vm)?
+}
+
+/// (Key.key * 'a) list -> 'a table
+pub fn Table.make<K: Table.ARG>(entries: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Basics.fold_c2, Table.fun_<K>(18), entries, mut vm)
+    ap_1(t, vm.g(Table.at<K>(Table.empty)), mut vm)?
+}
+
+pub fn Table.join_add<K: Table.ARG>(f: V, key: V, y: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure3(Table.code<K>(22), y, f, key, mut vm), tab, mut vm)?
+}
+
+pub fn Table.join_fn<K: Table.ARG>(y: V, f: V, key: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == NONE {
+        y
+    } else {
+        let x = x1.a(0, vm)
+        ap_1_2(f, key, x, y, mut vm)?
+    }
+}
+
+/// (Key.key -> 'a * 'a -> 'a) -> 'a table * 'a table -> 'a table
+pub fn Table.join<K: Table.ARG>(f: V, tab1: V, tab2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if tab1 == tab2 {
+        tab1
+    } else if Table.is_empty<K>(tab1, mut vm) {
+        tab2
+    } else {
+        let t = closure1(Table.code<K>(20), f, mut vm)
+        Table.fold_table_fold<K>(t, tab2, tab1, mut vm)?
+    }
+}
+
+pub fn Table.merge_fn<K: Table.ARG>(eq: V, key: V, xy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(eq, key, xy, mut vm)
+    if ap_1(eq, xy, mut vm)?.b() {
+        fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_548, mut vm)
+    } else {
+        fail exn(vm.g(Table.at<K>(Table.DUP)), S_DUP, key, L_table_548_2, mut vm)
+    }
+}
+
+/// ('a * 'a -> bool) -> 'a table * 'a table -> 'a table
+pub fn Table.merge<K: Table.ARG>(eq: V, tab1: V, tab2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.join<K>(closure1(Table.code<K>(23), eq, mut vm), tab1, tab2, mut vm)?
+}
+
+// list tables
+pub fn Table.lookup_list_sel<K: Table.ARG>(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+/// 'a list table -> key -> 'a list
+pub fn Table.lookup_list<K: Table.ARG>(tab: V, key: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.retrieve<K>(Table.fun_<K>(25), nil, tab, key, mut vm)?
+}
+
+pub fn Table.cons_list_fn<K: Table.ARG>(x: V, x1: V, mut vm: VM) -> V {
+    if x1 == NONE {
+        cons(x, nil, mut vm)
+    } else {
+        let xs = x1.a(0, vm)
+        cons(x, xs, mut vm)
+    }
+}
+
+/// Key.key * 'a -> 'a list table -> 'a list table
+pub fn Table.cons_list<K: Table.ARG>(key: V, x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure1(Table.code<K>(26), x, mut vm), tab, mut vm)?
+}
+
+pub fn Table.modify_list_fn<K: Table.ARG>(f: V, arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let xs = Basics.the_default(nil, arg, mut vm)
+    let sf = enter2(f, xs, mut vm)
+    let ys = ap_1(f, xs, mut vm)?
+    if xs == ys {
+        fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_565, mut vm)
+    } else {
+        leave(ys, sf, mut vm)
+    }
+}
+
+/// Key.key -> ('a list -> 'a list) -> 'a list table -> 'a list table
+pub fn Table.modify_list<K: Table.ARG>(key: V, f: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.modify<K>(key, closure1(Table.code<K>(27), f, mut vm), tab, mut vm)?
+}
+
+/// ('a * 'a -> bool) -> Key.key * 'a -> 'a list table -> 'a list table
+pub fn Table.insert_list<K: Table.ARG>(eq: V, key: V, x: V, mut vm: VM) -> V {
+    closure2(Table.code<K>(28), key, closure2(Library.insert_c2, eq, x, mut vm), mut vm)
+}
+
+/// ('a * 'a -> bool) -> Key.key * 'a -> 'a list table -> 'a list table
+pub fn Table.update_list<K: Table.ARG>(eq: V, key: V, x: V, mut vm: VM) -> V {
+    closure2(Table.code<K>(28), key, closure2(Library.update_c2, eq, x, mut vm), mut vm)
+}
+
+pub fn Table.remove_list_fn<K: Table.ARG>(eq: V, x: V, key: V, xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(eq, key, x, xs, mut vm)
+    let t = if Library.member(eq, xs, x, mut vm)? {
+        List.filter(closure2(Table.code<K>(30), eq, x, mut vm), xs, mut vm)?
+    } else {
+        xs
+    }
+    if t == nil {
+        fail exn(vm.g(Table.at<K>(Table.UNDEF)), S_UNDEF, key, L_table_573, mut vm)
+    } else if xs == t {
+        fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_574, mut vm)
+    } else {
+        leave(t, sf, mut vm)
+    }
+}
+
+pub fn Table.remove_list_o<K: Table.ARG>(eq: V, x: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(!ap_2(eq, x, t, mut vm)?.b())
+}
+
+/// ('a * 'b -> bool) -> Key.key * 'a -> 'b list table -> 'b list table
+pub fn Table.remove_list<K: Table.ARG>(eq: V, key: V, x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(eq, key, tab, x, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            Table.map_entry<K>(key, closure3(Table.code<K>(29), eq, x, key, mut vm), tab, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Table.at<K>(Table.UNDEF)) {
+                Table.delete<K>(key, tab, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+/// (Key.key * 'a) list -> 'a list table
+pub fn Table.make_list<K: Table.ARG>(args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Basics.fold_rev_c2, Table.fun_<K>(31), args2, mut vm)
+    ap_1(t, vm.g(Table.at<K>(Table.empty)), mut vm)?
+}
+
+pub fn Table.merge_list_fn<K: Table.ARG>(eq: V, x1: V, xy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(eq, xy, mut vm)
+    if Library.eq_list(eq, xy, mut vm)? {
+        fail exn(vm.g(Table.at<K>(Table.SAME)), S_SAME, unit, L_table_580, mut vm)
+    } else {
+        let t = xy.a(0, vm)
+        let t2 = xy.a(1, vm)
+        vm.sp = sf
+        Library.merge(eq, t, t2, mut vm)?
+    }
+}
+
+/// ('a * 'a -> bool) -> 'a list table * 'a list table -> 'a list table
+pub fn Table.merge_list<K: Table.ARG>(eq: V, tab1: V, tab2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.join<K>(closure1(Table.code<K>(33), eq, mut vm), tab1, tab2, mut vm)?
+}
+
+// set operations
+// type set = unit table;
+
+/// Key.key -> unit table -> unit table
+pub fn Table.insert_set<K: Table.ARG>(x: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Table.default_<K>(x, unit, tab, mut vm)?
+}
+
+/// Key.key list -> unit table
+pub fn Table.make_set<K: Table.ARG>(xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = closure2(Basics.fold_c2, Table.fun_<K>(35), xs, mut vm)
+    ap_1(t, vm.g(Table.at<K>(Table.empty)), mut vm)?
+}
+
+// cache
+// type 'a cache_ops = {apply: key -> 'a, reset: unit -> unit, size: unit -> int};
+
+pub fn Table.unsynchronized_cache_apply_<K: Table.ARG>(cache1: V, cache2: V, f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(cache1, cache2, f, x, mut vm)
+    let t = get(cache1, vm)
+    let t2 = Table.lookup<K>(t, x, mut vm)?
+    if t2.ptr() {
+        let y = t2.a(0, vm)
+        leave(y, sf, mut vm)
+    } else {
+        let t3 = get(cache2, vm)
+        let t4 = Table.lookup<K>(t3, x, mut vm)?
+        if t4.ptr() {
+            let exn_ = t4.a(0, vm)
+            vm.sp = sf
+            PolyML.Exception.reraise_(exn_, mut vm)?
+        } else {
+            let t5 = Exn.result(f, x, mut vm)?
+            if t5.tag(vm) == Exn.Res {
+                let y2 = keep(t5.a(0, vm), sf + 4, mut vm)
+                let t6 = closure2(Table.code<K>(17), x, y2, mut vm)
+                let t7 = get(cache1, vm)
+                let t8 = ap_1(t6, t7, mut vm)?
+                set(cache1, t8, mut vm)
+                leave(y2, sf, mut vm)
+            } else {
+                let exn_2 = keep(t5.a(0, vm), sf + 4, mut vm)
+                let t9 = closure2(Table.code<K>(17), x, exn_2, mut vm)
+                let t10 = get(cache2, vm)
+                let t11 = ap_1(t9, t10, mut vm)?
+                set(cache2, t11, mut vm)
+                vm.sp = sf
+                PolyML.Exception.reraise_(exn_2, mut vm)?
+            }
+        }
+    }
+}
+
+pub fn Table.unsynchronized_cache_reset<K: Table.ARG>(cache2: V, cache1: V, mut vm: VM) {
+    set(cache2, vm.g(Table.at<K>(Table.empty)), mut vm)
+    set(cache1, vm.g(Table.at<K>(Table.empty)), mut vm)
+}
+
+pub fn Table.unsynchronized_cache_total_size<K: Table.ARG>(cache1: V, cache2: V, mut vm: VM) -> V {
+    let t = get(cache1, vm)
+    let sf = enter2(cache2, t, mut vm)
+    let t2 = keep(Table.count<K>(t, num(0), mut vm), sf + 2, mut vm)
+    let t3 = get(cache2, vm)
+    let t4 = Table.count<K>(t3, num(0), mut vm)
+    leave(Int.add(t2, t4, mut vm), sf, mut vm)
+}
+
+/// (Key.key -> 'a) -> {size: unit -> int, apply: Key.key -> 'a, reset: unit -> unit}
+pub fn Table.unsynchronized_cache<K: Table.ARG>(f: V, mut vm: VM) -> V {
+    let cache1 = ref_(vm.g(Table.at<K>(Table.empty)), mut vm)
+    let cache2 = ref_(vm.g(Table.at<K>(Table.empty)), mut vm)
+    tup3(
+        closure2(Table.code<K>(37), cache1, cache2, mut vm),
+        closure3(Table.code<K>(38), cache1, cache2, f, mut vm),
+        closure2(Table.code<K>(39), cache2, cache1, mut vm),
+        mut vm
+    )
+}
+
+/// (Key.key -> 'a) -> Key.key -> 'a
+pub fn Table.apply_unsynchronized_cache<K: Table.ARG>(f: V, mut vm: VM) -> V {
+    let r = Table.unsynchronized_cache<K>(f, mut vm)
+    r.a(1, vm)
+}
+
+pub fn Table.init<K: Table.ARG>(mut vm: VM) {
+    vm.set_g(Table.at<K>(Table.DUP), ref_(some(Table.fun_<K>(59), mut vm), mut vm))
+    vm.set_g(Table.at<K>(Table.empty), Table.Empty)
+    vm.set_g(Table.at<K>(Table.SAME), new_exn(mut vm))
+    vm.set_g(Table.at<K>(Table.UNDEF), ref_(some(Table.fun_<K>(60), mut vm), mut vm))
+}
+
+// ML pretty-printing
+// final declarations of this structure!
+// structure Inttab = Table(type key = int val ord = int_ord);
+
+pub struct Inttab {}
+impl Table.ARG for Inttab {
+    fn base() -> u32 { 4203 }
+    fn code(i: u32) -> u32 { match i { 1 => 0x80a00325, 2 => 0x80101e89, 3 => 0x80a00324, 4 => 0x80101e7a, 7 => 0x80101e76, 9 => 0x80101ede, 10 => 0x80101e59, 11 => 0x80101f30, 12 => 0x80101f4e, 15 => 0x80101ea1, 18 => 0x81000085, 19 => 0x80101f49, 20 => 0x81000075, 21 => 0x80101ea8, 22 => 0x80101eb5, 23 => 0x80a0032c, 24 => 0x80101f09, 25 => 0x80101ed8, 26 => 0x80101e36, 31 => 0x81000072, 32 => 0x80101e33, 33 => 0x80a00333, 34 => 0x80101f10, 41 => 0x80101ec7, 43 => 0x80101f25, 45 => 0x80101e72, 46 => 0x80101ed5, 56 => 0x80a00323, 57 => 0x80101e9e, 59 => 0x802005f1, 60 => 0x8020061c, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 9 => 14040, 10 => 13800, 18 => 14106, 25 => 14028, 31 => 13796, 56 => 13844, 59 => 13850, 60 => 13936, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        LargeInt.compare(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        LargeInt.compare_f
+    }
+}
+
+pub fn Init.table_ML_524(mut vm: VM) {
+    Table.init<Inttab>(mut vm)
+}
+
+// structure Symtab = Table(type key = string val ord = fast_string_ord);
+
+pub struct Symtab {}
+impl Table.ARG for Symtab {
+    fn base() -> u32 { 4208 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80101f06, 1 => 0x80a00326, 2 => 0x80101e8a, 4 => 0x80101e7b, 5 => 0x80101ec4, 6 => 0x80101ec1, 7 => 0x80101e77, 9 => 0x80101edf, 10 => 0x80101e5a, 11 => 0x80101f31, 12 => 0x80101f4f, 13 => 0x80101e3f, 14 => 0x80101efe, 16 => 0x81000073, 17 => 0x80101e3a, 18 => 0x81000086, 19 => 0x80101f4a, 20 => 0x81000076, 21 => 0x80101ea9, 22 => 0x80101eb6, 23 => 0x80a0032d, 24 => 0x80101f0a, 25 => 0x80101ed9, 26 => 0x80101e37, 27 => 0x80101f16, 28 => 0x80101f13, 29 => 0x80101f1b, 30 => 0x80101f1e, 32 => 0x80101e34, 33 => 0x80a00334, 34 => 0x80101f11, 35 => 0x80a0032a, 36 => 0x80101ea4, 37 => 0x80000196, 38 => 0x80101f21, 39 => 0x80000192, 41 => 0x80101ec8, 42 => 0x80101e4d, 43 => 0x80101f26, 44 => 0x80101efb, 45 => 0x80101e73, 46 => 0x80101ed6, 47 => 0x80101f19, 49 => 0x80200648, 50 => 0x81000081, 51 => 0x80200646, 52 => 0x81000082, 53 => 0x80b00050, 54 => 0x80200645, 55 => 0x81b0000a, 58 => 0x80200647, 59 => 0x802005f2, 60 => 0x8020061d, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 5 => 14022, 9 => 14042, 10 => 13802, 16 => 13798, 18 => 14108, 25 => 14030, 35 => 14020, 52 => 14100, 53 => 14018, 55 => 14098, 59 => 13852, 60 => 13938, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        Library.fast_string_ord(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        Library.fast_string_ord_f
+    }
+}
+
+pub fn Init.table_ML_525(mut vm: VM) {
+    Table.init<Symtab>(mut vm)
+}
+
+// structure Symreltab = Table(type key = string * string
+
+pub const Symreltab.ord_c: u32 = 0x802005c6
+pub const Symreltab.ord_f: V = V { r: 13432 }
+/// (string * string) * (string * string) -> order
+pub fn Symreltab.ord(t: V, t2: V, mut vm: VM) -> V {
+    let t3 = t.a(0, vm)
+    let t4 = t.a(1, vm)
+    let t5 = t2.a(0, vm)
+    let t6 = t2.a(1, vm)
+    let t7 = Library.fast_string_ord(t3, t5, mut vm)
+    if t7 == EQUAL { Library.fast_string_ord(t4, t6, mut vm) } else { t7 }
+}
+
+pub struct Symreltab {}
+impl Table.ARG for Symreltab {
+    fn base() -> u32 { 4213 }
+    fn code(i: u32) -> u32 { match i { 9 => 0x80101ee0, 10 => 0x80101e5b, 11 => 0x80101f32, 20 => 0x81000077, 21 => 0x80101eaa, 22 => 0x80101eb7, 23 => 0x80a0032e, 24 => 0x80101f0b, 42 => 0x80101e4e, 43 => 0x80101f27, 59 => 0x802005f3, 60 => 0x8020061e, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 9 => 14044, 10 => 13804, 59 => 13854, 60 => 13940, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        Symreltab.ord(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        Symreltab.ord_f
+    }
+}
+
+pub fn Init.table_ML_526(mut vm: VM) {
+    Table.init<Symreltab>(mut vm)
+}
+

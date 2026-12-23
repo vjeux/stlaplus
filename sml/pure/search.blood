@@ -1,0 +1,348 @@
+// Title:      Pure/search.ML
+//     Author:     Lawrence C Paulson
+//     Author:     Norbert Voelker, FernUniversitaet Hagen
+//
+// Search tacticals.
+namespace isabelle
+
+// infix 1 THEN_MAYBE THEN_MAYBE';
+
+// signature SEARCH =
+// sig
+//   val DEPTH_FIRST: (thm -> bool) -> tactic -> tactic
+//   val has_fewer_prems: int -> thm -> bool
+//   val IF_UNSOLVED: tactic -> tactic
+//   val SOLVE: tactic -> tactic
+//   val THEN_MAYBE: tactic * tactic -> tactic
+//   val THEN_MAYBE': ('a -> tactic) * ('a -> tactic) -> 'a -> tactic
+//   val DEPTH_SOLVE: tactic -> tactic
+//   val DEPTH_SOLVE_1: tactic -> tactic
+//   val THEN_ITER_DEEPEN: int -> tactic -> (thm -> bool) -> (int -> tactic) -> tactic
+//   val ITER_DEEPEN: int -> (thm -> bool) -> (int -> tactic) -> tactic
+//   val DEEPEN: int * int -> (int -> int -> tactic) -> int -> int -> tactic
+//   val THEN_BEST_FIRST: tactic -> (thm -> bool) * (thm -> int) -> tactic -> tactic
+//   val BEST_FIRST: (thm -> bool) * (thm -> int) -> tactic -> tactic
+//   val BREADTH_FIRST: (thm -> bool) -> tactic -> tactic
+//   val QUIET_BREADTH_FIRST: (thm -> bool) -> tactic -> tactic
+//   val THEN_ASTAR: tactic -> (thm -> bool) * (int -> thm -> int) -> tactic -> tactic
+//   val ASTAR: (thm -> bool) * (int -> thm -> int) -> tactic -> tactic
+// end;
+
+// *** Depth-first search ***
+// Searches until "satp" reports proof tree as satisfied.
+// Suppresses duplicate solutions to minimize search space.
+pub fn Search.DEPTH_FIRST_depth(satp: V, tac: V, used_: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        if x2 == nil {
+            return NONE
+        } else {
+            let q = x2.a(0, vm)
+            let qs = x2.a(1, vm)
+            let sf = enter5(q, qs, satp, tac, used_, mut vm)
+            let t = Seq.pull(q, mut vm)?
+            if t == NONE {
+                x2 = qs
+                vm.sp = sf
+                continue
+            } else {
+                let st = keep(t.a(0, vm).a(0, vm), sf + 5, mut vm)
+                let stq = keep(t.a(0, vm).a(1, vm), sf + 6, mut vm)
+                if ap_1(satp, st, mut vm)?.b() && !Library.member(Thm.eq_thm_f, used_, st, mut vm)? {
+                    let t2 = tup2(
+                        st,
+                        con1(Seq.Seq, closure6(Search.DEPTH_FIRST_fn_c, satp, tac, st, used_, stq, qs, mut vm), mut vm),
+                        mut vm
+                    )
+                    return leave(some(t2, mut vm), sf, mut vm)
+                } else {
+                    let t3 = ap_1(tac, st, mut vm)?
+                    let t4 = cons(stq, qs, mut vm)
+                    x2 = cons(t3, t4, mut vm)
+                    vm.sp = sf
+                    continue
+                }
+            }
+        }
+    }
+}
+
+pub const Search.DEPTH_FIRST_fn_c: u32 = 0x80000159
+pub fn Search.DEPTH_FIRST_fn(satp: V, tac: V, st: V, used_: V, stq: V, qs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Search.DEPTH_FIRST_depth(satp, tac, cons(st, used_, mut vm), cons(stq, qs, mut vm), mut vm)?
+}
+
+pub const Search.DEPTH_FIRST_fn_2_c: u32 = 0x80101ae3
+pub fn Search.DEPTH_FIRST_fn_2(satp: V, tac: V, st: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure3(Search.DEPTH_FIRST_fn_3_c, satp, tac, st, mut vm), mut vm)
+}
+
+pub const Search.DEPTH_FIRST_fn_3_c: u32 = 0x8000015a
+pub fn Search.DEPTH_FIRST_fn_3(satp: V, tac: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Search.DEPTH_FIRST_depth(satp, tac, nil, cons(Seq.cons_(st, vm.g(Seq.empty), mut vm), nil, mut vm), mut vm)?
+}
+
+/// (Thm.thm -> bool) -> (Thm.thm -> Thm.thm Seq.seq) -> Thm.thm -> Thm.thm Seq.seq
+pub fn Search.DEPTH_FIRST(satp: V, tac: V, mut vm: VM) -> V {
+    closure2(Search.DEPTH_FIRST_fn_2_c, satp, tac, mut vm)
+}
+
+// Predicate: Does the rule have fewer than n premises?
+pub const Search.has_fewer_prems_c1: u32 = 0x80101ae6
+/// int -> Thm.thm -> bool
+pub fn Search.has_fewer_prems(n: V, rule: V, mut vm: VM) -> bool {
+    let sf = enter2(n, rule, mut vm)
+    let t = Thm.nprems_of(rule, mut vm)
+    leave(Int.lt(t, n, vm), sf, mut vm)
+}
+
+pub const Init.search_ML_COND_c: u32 = 0x80a00178
+pub const Init.search_ML_COND_c1: u32 = 0x80100f71
+pub fn Init.search_ML_COND(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    if ap_1(t, t3, mut vm)?.b() {
+        let t4 = vm.g(Seq.empty)
+        vm.sp = sf
+        Seq.cons_(t3, t4, mut vm)
+    } else {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    }
+}
+
+pub const Search.IF_UNSOLVED: u32 = 1866
+
+// Apply a tactic if subgoals remain, else do nothing.
+// Force a tactic to solve its goal completely, otherwise fail
+// Execute tac1, but only execute tac2 if there are at least as many subgoals
+// as before.  This ensures that tac2 is only applied to an outcome of tac1.
+// Tactical to reduce the number of premises by 1.
+// If no subgoals then it must fail!
+// Uses depth-first search to solve ALL subgoals
+/// (Thm.thm -> Thm.thm Seq.seq) -> Thm.thm -> Thm.thm Seq.seq
+pub fn Search.DEPTH_SOLVE(tac: V, mut vm: VM) -> V {
+    Search.DEPTH_FIRST(closure1(Search.has_fewer_prems_c1, num(1), mut vm), tac, mut vm)
+}
+
+// *** Iterative deepening with pruning ***
+// Counting of primitive inferences is APPROXIMATE, as the step tactic
+// may perform >1 inference
+// Pruning of rigid ancestor to prevent backtracking
+// Use OLD k: zero-cost solution; see Stickel, p 365
+// Depth-first iterative deepening search for a state that satisfies satp
+// tactic tac0 sets up the initial goal queue, while tac1 searches it.
+// The solution sequence is redundant: the cutoff heuristic makes it impossible
+// to suppress solutions arising from earlier searches, as the accumulated cost
+// (k) can be wrong.
+// bnd = depth bound; inc = estimate of increment required next
+// larger increments make it run slower for the hard problems
+// solution!
+// rgd' calculation assumes tactic operates on subgoal 1
+// difference in # of subgoals, +1
+// solved a subgoal; prune rigid ancestors
+// Simple iterative deepening tactical.  It merely "deepens" any search tactic
+// using increment "inc" up to limit "lim".
+pub const Search.DEEPEN_dpn_c1: u32 = 0x80101ae2
+pub fn Search.DEEPEN_dpn(i: V, lim: V, tacf: V, inc: V, m: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(i, inc, lim, m, st, tacf, mut vm)
+    let t3 = if Search.has_fewer_prems(i, st, mut vm) {
+        Tactical.no_tac_f
+    } else if Int.gt(m, lim, vm) {
+        Tactical.no_tac_f
+    } else {
+        let t = ap_1_1(tacf, m, i, mut vm)?
+        let t2 = closure5(Search.DEEPEN_dpn_c1, i, lim, tacf, inc, Int.add(m, inc, mut vm), mut vm)
+        closure2(Search.DEEPEN_ORELSE_c, t, t2, mut vm)
+    }
+    vm.sp = sf
+    ap_1(t3, st, mut vm)?
+}
+
+pub const Search.DEEPEN_ORELSE_c: u32 = 0x80101ae1
+pub fn Search.DEEPEN_ORELSE(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Search.DEEPEN_fn_c, t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const Search.DEEPEN_fn_c: u32 = 0x80000158
+pub fn Search.DEEPEN_fn(t: V, mut vm: VM) -> V {
+    t
+}
+
+pub const Search.DEEPEN_c2: u32 = 0x80a0027a
+pub const Search.DEEPEN_c3: u32 = 0x80101ae0
+/// int * int -> (int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Search.DEEPEN(inc: V, lim: V, tacf: V, m: V, i: V, mut vm: VM) -> V {
+    closure5(Search.DEEPEN_dpn_c1, i, lim, tacf, inc, m, mut vm)
+}
+
+// ** Best-first search **
+// total ordering on theorems, allowing duplicates to be found
+//   type elem = int * thm;
+
+pub const Search.Thm_Heap.ord_c: u32 = 0x80200561
+pub const Search.Thm_Heap.ord_f: V = V { r: 12906 }
+/// (int * Thm.thm) * (int * Thm.thm) -> order
+pub fn Search.Thm_Heap.ord(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // For creating output sequence
+    // Check for and delete duplicate proof states
+    // Best-first search for a state that satisfies satp (incl initial state)
+    // Function sizef estimates size of problem remaining (smaller means better).
+    // tactic tac0 sets up the initial priority queue, while tac1 searches it.
+    // Ordinary best-first search, with no initial tactic
+    // Breadth-first search to satisfy satpred (including initial state)
+    // SLOW -- SHOULD NOT USE APPEND!
+    // Implementation of A*-like proof procedure by modification
+    // of the existing code for BEST_FIRST and best_tac so that the
+    // current level of search is taken into account.
+    // Insertion into priority queue of states, marked with level
+    // For creating output sequence
+    // Ordinary ASTAR, with no initial tactic
+    let t3 = t.a(0, vm)
+    let t4 = t.a(1, vm)
+    let t5 = t2.a(0, vm)
+    let t6 = t2.a(1, vm)
+    let t7 = LargeInt.compare(t3, t5, mut vm)
+    if t7 == EQUAL {
+        let t8 = t4.a(1, vm)
+        let t10 = t8.a(2, vm)
+        let t9 = t6.a(1, vm)
+        Term_Ord.term_ord(t10, t9.a(2, vm), mut vm)?
+    } else {
+        t7
+    }
+}
+
+pub struct Search.Thm_Heap {}
+impl Heap.ARG for Search.Thm_Heap {
+    fn base() -> u32 { 4650 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x80a000eb, 1 => 0x8010087b, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 7602, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Search.Thm_Heap.ord_f
+    }
+}
+
+pub const Search.some_of_list_fn_c: u32 = 0x8000015c
+pub fn Search.some_of_list_fn(l: V, mut vm: VM) -> V {
+    Search.some_of_list(l, mut vm)
+}
+
+/// 'a list -> ('a * 'a Seq.seq) option
+pub fn Search.some_of_list(x1: V, mut vm: VM) -> V {
+    if x1 == nil {
+        NONE
+    } else {
+        let x = x1.a(0, vm)
+        let l = x1.a(1, vm)
+        let t = tup2(x, con1(Seq.Seq, closure1(Search.some_of_list_fn_c, l, mut vm), mut vm), mut vm)
+        some(t, mut vm)
+    }
+}
+
+/// Thm.thm -> Thm_Heap.T -> Thm_Heap.T
+pub fn Search.delete_all_min(prf: V, heap: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let heap = heap
+    loop {
+        if Heap.is_empty<Search.Thm_Heap>(heap, mut vm) {
+            return heap
+        } else {
+            let sf = enter2(heap, prf, mut vm)
+            let r = Heap.min<Search.Thm_Heap>(heap, mut vm)?
+            if Thm.eq_thm(tup2(prf, r.a(1, vm), mut vm), mut vm)?.b() {
+                heap = Heap.delete_min<Search.Thm_Heap>(heap, mut vm)?
+                vm.sp = sf
+                continue
+            } else {
+                return leave(heap, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const Search.THEN_BEST_FIRST_pairsize_c: u32 = 0x80101ae5
+pub fn Search.THEN_BEST_FIRST_pairsize(sizef: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(sizef, th, mut vm)
+    leave(tup2(ap_1(sizef, th, mut vm)?, th, mut vm), sf, mut vm)
+}
+
+pub fn Search.THEN_BEST_FIRST_bfs(satp: V, sizef: V, tac: V, news: V, nprf_heap: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(news, nprf_heap, satp, sizef, tac, mut vm)
+    let t = List.partition(satp, news, mut vm)?
+    if t.a(0, vm) == nil {
+        let nonsats = t.a(1, vm)
+        let t2 = Basics.fold_rev(
+            Heap.fun_<Search.Thm_Heap>(0),
+            List.map(closure1(Search.THEN_BEST_FIRST_pairsize_c, sizef, mut vm), nonsats, mut vm)?,
+            nprf_heap,
+            mut vm
+        )?
+        vm.sp = sf
+        Search.THEN_BEST_FIRST_next(tac, satp, sizef, t2, mut vm)?
+    } else {
+        let sats = t.a(0, vm)
+        vm.sp = sf
+        Search.some_of_list(sats, mut vm)
+    }
+}
+
+pub fn Search.THEN_BEST_FIRST_next(tac: V, satp: V, sizef: V, nprf_heap: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll4(tac, satp, sizef, nprf_heap, mut vm)
+    if Heap.is_empty<Search.Thm_Heap>(nprf_heap, mut vm) {
+        NONE
+    } else {
+        let t = Heap.min<Search.Thm_Heap>(nprf_heap, mut vm)?
+        let prf = t.a(1, vm)
+        let sf = enter5(nprf_heap, prf, satp, sizef, tac, mut vm)
+        let t2 = keep(Seq.list_of(ap_1(tac, prf, mut vm)?, mut vm)?, sf + 5, mut vm)
+        let t3 = Search.delete_all_min(prf, Heap.delete_min<Search.Thm_Heap>(nprf_heap, mut vm)?, mut vm)?
+        vm.sp = sf
+        Search.THEN_BEST_FIRST_bfs(satp, sizef, tac, t2, t3, mut vm)?
+    }
+}
+
+pub fn Search.THEN_BEST_FIRST_btac(satp: V, sizef: V, tac: V, tac0: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(satp, sizef, st, tac, tac0, mut vm)
+    let t = Seq.list_of(ap_1(tac0, st, mut vm)?, mut vm)?
+    let t2 = vm.g(Heap.at<Search.Thm_Heap>(Heap.empty))
+    vm.sp = sf
+    Search.THEN_BEST_FIRST_bfs(satp, sizef, tac, t, t2, mut vm)?
+}
+
+pub const Search.THEN_BEST_FIRST_fn_c: u32 = 0x80101ae4
+pub fn Search.THEN_BEST_FIRST_fn(satp: V, sizef: V, tac: V, tac0: V, st: V, mut vm: VM) -> V {
+    con1(Seq.Seq, closure5(Search.THEN_BEST_FIRST_fn_2_c, satp, sizef, tac, tac0, st, mut vm), mut vm)
+}
+
+pub const Search.THEN_BEST_FIRST_fn_2_c: u32 = 0x8000015b
+pub fn Search.THEN_BEST_FIRST_fn_2(satp: V, sizef: V, tac: V, tac0: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Search.THEN_BEST_FIRST_btac(satp, sizef, tac, tac0, st, mut vm)?
+}
+
+/// ('a -> Basic_Thm.thm Seq.seq) -> (Basic_Thm.thm -> bool) * (Basic_Thm.thm -> int) -> (Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> 'a -> Basic_Thm.thm Seq.seq
+pub fn Search.THEN_BEST_FIRST(tac0: V, satp: V, sizef: V, tac: V, mut vm: VM) -> V {
+    closure4(Search.THEN_BEST_FIRST_fn_c, satp, sizef, tac, tac0, mut vm)
+}
+
+/// (Basic_Thm.thm -> bool) * (Basic_Thm.thm -> int) -> (Basic_Thm.thm -> Basic_Thm.thm Seq.seq) -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Search.BEST_FIRST(satp: V, sizef: V, tac: V, mut vm: VM) -> V {
+    Search.THEN_BEST_FIRST(Tactical.all_tac_f, satp, sizef, tac, mut vm)
+}
+
+pub fn Init.search_ML_1014(mut vm: VM) {
+    let t = closure1(Search.has_fewer_prems_c1, num(1), mut vm)
+    vm.set_g(Search.IF_UNSOLVED, closure1(Init.search_ML_COND_c, t, mut vm))
+    Heap.init<Search.Thm_Heap>(mut vm)
+}
+

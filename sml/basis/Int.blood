@@ -1,0 +1,738 @@
+// Title:      Standard Basis Library: LargeInt and FixedInt structures
+// Copyright   David C.J. Matthews 1999, 2016, 2021
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// LargeInt is defined in INITIALISE.
+// signature INTEGER =
+// sig
+//     eqtype  int
+//     val toLarge : int -> LargeInt.int
+//     val fromLarge : LargeInt.int -> int
+//     val toInt : int -> Int.int
+//     val fromInt : Int.int -> int
+//     val precision : Int.int option
+//
+//     val minInt : int option
+//     val maxInt : int option
+//
+//     val ~ : int -> int
+//     val * : (int * int) -> int
+//     val div : (int * int) -> int
+//     val mod : (int * int) -> int
+//     val quot : (int * int) -> int
+//     val rem : (int * int) -> int
+//     val + : (int * int) -> int
+//     val - : (int * int) -> int
+//     val compare : (int * int) -> General.order
+//
+//     val > : (int * int) -> bool
+//     val >= : (int * int) -> bool
+//     val < : (int * int) -> bool
+//     val <= : (int * int) -> bool
+//
+//     val abs : int -> int
+//     val min : (int * int) -> int
+//     val max : (int * int) -> int
+//     val sign : int -> Int.int
+//     val sameSign : (int * int) -> bool
+//     val fmt : StringCvt.radix -> int -> string
+//     val toString : int -> string
+//     val fromString : string -> int option
+//     val scan : StringCvt.radix -> (char, 'a) StringCvt.reader -> (int, 'a) StringCvt.reader
+// end;
+
+// Arbitrary precision int.
+//     type int = LargeInt.int
+
+// Whether int is short or long we can just cast it here.
+// Just a cast.
+// If int is fixed precision we have to check that the value will fit.
+/// int -> int
+pub fn LargeInt.toInt(i: V, mut vm: VM) -> V fails { Ex } {
+    if true || !i.ptr() { i } else { fail exn(num(6), S_Overflow, unit, L_Int_sml_74, mut vm) }
+}
+
+pub const LargeInt.precision: u32 = 57
+
+pub const LargeInt.minInt: u32 = 58
+
+pub const LargeInt.maxInt: u32 = 59
+
+pub const LargeInt.zero_2: u32 = 60
+
+// Arbitrary precision.
+// Avoids repeated use of fromInt.
+/// int -> int
+pub fn LargeInt.abs(i: V, mut vm: VM) -> V {
+    if Int.ge(i, vm.g(LargeInt.zero_2), vm) { i } else { Int.sub(num(0), i, mut vm) }
+}
+
+pub const LargeInt.compare_c: u32 = 0x80200349
+pub const LargeInt.compare_f: V = V { r: 10218 }
+/// int * int -> General.order
+pub fn LargeInt.compare(i: V, j: V, mut vm: VM) -> V {
+    if Int.lt(i, j, vm) {
+        LESS
+    } else if Int.gt(i, j, vm) {
+        GREATER
+    } else {
+        EQUAL
+    }
+}
+
+pub const LargeInt.min_c: u32 = 0x8020034a
+pub const LargeInt.min_f: V = V { r: 10220 }
+/// int * int -> int
+pub fn LargeInt.min(i: V, j: V, mut vm: VM) -> V {
+    if Int.lt(i, j, vm) { i } else { j }
+}
+
+/// int * int -> int
+pub fn LargeInt.max(i: V, j: V, mut vm: VM) -> V {
+    if Int.gt(i, j, vm) { i } else { j }
+}
+
+// i > 0
+// To reduce the need for arbitrary precision arithmetic we can try to
+// process values in groups.
+// Return the largest short value and the number of digits.
+/// int * int * int -> int * word
+pub fn LargeInt.maxShort(n: V, radix: V, acc: V, mut vm: VM) -> V fails { Ex } {
+    let n = n
+    let acc = acc
+    loop {
+        poll2(radix, acc, mut vm)
+        if !Int.mul(acc, radix, mut vm).ptr() {
+            n = Fixed.add(n, num(1), mut vm)?
+            acc = Int.mul(acc, radix, mut vm)
+            continue
+        } else {
+            return tup2(acc, n, mut vm)
+        }
+    }
+}
+
+pub const LargeInt.maxB: u32 = 61
+pub const LargeInt.lenB: u32 = 62
+
+pub const LargeInt.maxO: u32 = 63
+pub const LargeInt.lenO: u32 = 64
+
+pub const LargeInt.maxD: u32 = 65
+pub const LargeInt.lenD: u32 = 66
+
+pub const LargeInt.maxH: u32 = 67
+pub const LargeInt.lenH: u32 = 68
+
+// Local function
+/// StringCvt.radix -> int * int * word
+pub fn LargeInt.baseOf(x1: V, mut vm: VM) -> V {
+    if x1 == StringCvt.BIN {
+        tup3(num(2), vm.g(LargeInt.maxB), vm.g(LargeInt.lenB), mut vm)
+    } else if x1 == StringCvt.OCT {
+        tup3(num(8), vm.g(LargeInt.maxO), vm.g(LargeInt.lenO), mut vm)
+    } else if x1 == StringCvt.DEC {
+        tup3(num(10), vm.g(LargeInt.maxD), vm.g(LargeInt.lenD), mut vm)
+    } else {
+        tup3(num(16), vm.g(LargeInt.maxH), vm.g(LargeInt.lenH), mut vm)
+    }
+}
+
+// Int.toChars turned out to be a major allocation hot-spot in some Isabelle
+// examples.  The old code created a list of the characters and then concatenated
+// them.  This cost 3 words for each character before the actual string was
+// created.  This version avoids that problem.  This has also now been
+// modified to reduce the arbitrary precision arithmetic required when the
+// value is long.  Instead of reducing it by the radix each time we take off
+// chunks of up to the maximum value that can be represented as a short precision
+// value.
+/// int -> char
+pub fn LargeInt.toChar(digit_: V, mut vm: VM) -> V fails { Ex } {
+    if Int.lt(digit_, num(10), vm) {
+        let t = chr('0')
+        Char.chr_(Int.add(t, digit_, mut vm), mut vm)?
+    } else {
+        let t2 = chr('A')
+        let t3 = Int.add(t2, digit_, mut vm)
+        Char.chr_(Int.sub(t3, num(10), mut vm), mut vm)?
+    }
+}
+
+// Hex
+pub fn LargeInt.fmt_toChars(negative: bool, base: V, maxShort: V, shortChars: V, i: V, chars: V, continuation: V, pad: V, mut vm: VM) -> V fails { Ex } {
+    poll4(base, maxShort, i, continuation, mut vm)
+    if i == num(0) {
+        if Int.eq(continuation, vm.g(LargeInt.zero_2), vm) {
+            if negative {
+                // Finished the group.
+                // Really finished.  Allocate the string.
+                let res = LibrarySupport.allocString(Word.add(chars, word(1)), mut vm)?
+                store_byte(res, word(4), chr('~'), vm)
+                tup2(res, Word.add(word(4), word(1)), mut vm)
+            } else {
+                tup2(LibrarySupport.allocString(chars, mut vm)?, word(4), mut vm)
+            }
+        } else {
+            // Positive
+            // Finished this group but have at least one more group.
+            let t = LargeInt.fmt_toCharGroup(
+                maxShort,
+                shortChars,
+                negative,
+                base,
+                continuation,
+                Word.add(chars, pad),
+                mut vm
+            )?
+            let result = t.a(0, vm)
+            let pos = t.a(1, vm)
+            LargeInt.fmt_addZeros(pad, result, pos, word(0), mut vm)
+            tup2(result, Word.add(pos, pad), mut vm)
+        }
+    } else {
+        // More to do in this group.
+        // TODO: We haven't defined Int.quot and Int.rem yet although they
+        // would be faster since we know this is short.
+        let ch = LargeInt.toChar(LargeInt.mod(i, base, mut vm)?, mut vm)?
+        // Get the string.
+        let t2 = LargeInt.fmt_toChars(
+            negative,
+            base,
+            maxShort,
+            shortChars,
+            LargeInt.div(i, base, mut vm)?,
+            Word.add(chars, word(1)),
+            continuation,
+            Word.sub(pad, word(1)),
+            mut vm
+        )?
+        let result2 = t2.a(0, vm)
+        let pos2 = t2.a(1, vm)
+        store_byte(result2, pos2, ch, vm)
+        tup2(result2, Word.add(pos2, word(1)), mut vm)
+    }
+}
+
+pub fn LargeInt.fmt_toCharGroup(maxShort: V, shortChars: V, negative: bool, base: V, i: V, chars: V, mut vm: VM) -> V fails { Ex } {
+    poll3(maxShort, base, i, mut vm)
+    if !i.ptr() {
+        LargeInt.fmt_toChars(
+            negative,
+            base,
+            maxShort,
+            shortChars,
+            LargeInt.toInt(i, mut vm)?,
+            chars,
+            vm.g(LargeInt.zero_2),
+            word(0),
+            mut vm
+        )?
+    } else {
+        // Process a group of characters that will fit in a short
+        // precision number.
+        let t = LargeInt.quotRem(i, maxShort, mut vm)?
+        let q = t.a(0, vm)
+        let r = t.a(1, vm)
+        LargeInt.fmt_toChars(
+            negative,
+            base,
+            maxShort,
+            shortChars,
+            LargeInt.toInt(r, mut vm)?,
+            chars,
+            q,
+            shortChars,
+            mut vm
+        )?
+    }
+}
+
+pub fn LargeInt.fmt_addZeros(pad: V, result: V, pos: V, n: V, mut vm: VM) {
+    let n = n
+    loop {
+        if n == pad {
+            return ()
+        } else {
+            store_byte(result, Word.add(pos, n), chr('0'), vm)
+            n = Word.add(n, word(1))
+            continue
+        }
+    }
+}
+
+/// StringCvt.radix -> int -> string
+pub fn LargeInt.fmt(radix: V, i: V, mut vm: VM) -> V fails { Ex } {
+    let t = LargeInt.baseOf(radix, mut vm)
+    let base = t.a(0, vm)
+    let maxShort = t.a(1, vm)
+    let shortChars = t.a(2, vm)
+    let negative = Int.lt(i, vm.g(LargeInt.zero_2), vm)
+    if Int.eq(i, vm.g(LargeInt.zero_2), vm) {
+        S_0
+    } else {
+        // This is the only case where we print a leading zero.
+        let t2 = LargeInt.fmt_toCharGroup(
+            maxShort,
+            shortChars,
+            negative,
+            base,
+            LargeInt.abs(i, mut vm),
+            word(0),
+            mut vm
+        )?
+        let result = t2.a(0, vm)
+        freeze(result, vm)
+        result
+    }
+}
+
+pub const LargeInt.toString_c: u32 = 0x8010111e
+pub const LargeInt.toString_f: V = V { r: 10222 }
+/// int -> string
+pub fn LargeInt.toString(i: V, mut vm: VM) -> V fails { Ex } {
+    LargeInt.fmt(StringCvt.DEC, i, mut vm)?
+}
+
+pub fn LargeInt.scan_read_digits(getc: V, base: V, baseAsLarge: V, src: V, acc: V, isOk: bool, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let src = src
+    let acc = acc
+    let isOk = isOk
+    loop {
+        let sf = enter5(acc, base, baseAsLarge, getc, src, mut vm)
+        let t = ap_1(getc, src, mut vm)?
+        if t == NONE {
+            if isOk {
+                let t2 = tup2(acc, src, mut vm)
+                return leave(some(t2, mut vm), sf, mut vm)
+            } else {
+                return leave(NONE, sf, mut vm)
+            }
+        } else {
+            // Read the digits, accumulating the result in acc.  isOk is true
+            // once we have read a valid digit.
+            let ch = t.a(0, vm).a(0, vm)
+            let src_ = t.a(0, vm).a(1, vm)
+            let t3 = ch
+            let t4 = chr('0')
+            if if Int.ge(t3, t4, vm) {
+                let t5 = ch
+                let t6 = chr('0')
+                let t7 = Int.add(t6, base, mut vm)
+                Int.lt(t5, t7, vm)
+            } else {
+                false
+            } {
+                let t8 = Int.mul(acc, baseAsLarge, mut vm)
+                let t9 = ch
+                let t10 = chr('0')
+                let t11 = Int.sub(t9, t10, mut vm)
+                src = src_
+                acc = Int.add(t8, t11, mut vm)
+                isOk = true
+                vm.sp = sf
+                continue
+            } else if isOk {
+                let t12 = tup2(acc, src, mut vm)
+                return leave(some(t12, mut vm), sf, mut vm)
+            } else {
+                return leave(NONE, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub fn LargeInt.scan_read_hex_digits(getc: V, sixteen: V, src: V, acc: V, isOk: bool, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let src = src
+    let acc = acc
+    let isOk = isOk
+    loop {
+        let sf = enter4(acc, getc, sixteen, src, mut vm)
+        let t = ap_1(getc, src, mut vm)?
+        if t == NONE {
+            if isOk {
+                let t2 = tup2(acc, src, mut vm)
+                return leave(some(t2, mut vm), sf, mut vm)
+            } else {
+                return leave(NONE, sf, mut vm)
+            }
+        } else {
+            // Invalid character - either end of number or bad no.
+            let ch = t.a(0, vm).a(0, vm)
+            let src_ = t.a(0, vm).a(1, vm)
+            let t3 = ch
+            let t4 = chr('0')
+            if if Int.ge(t3, t4, vm) {
+                let t5 = ch
+                let t6 = chr('9')
+                Int.le(t5, t6, vm)
+            } else {
+                false
+            } {
+                let t7 = Int.mul(acc, sixteen, mut vm)
+                let t8 = ch
+                let t9 = chr('0')
+                let t10 = Int.sub(t8, t9, mut vm)
+                src = src_
+                acc = Int.add(t7, t10, mut vm)
+                isOk = true
+                vm.sp = sf
+                continue
+            } else {
+                let t11 = ch
+                let t12 = chr('A')
+                if if Int.ge(t11, t12, vm) {
+                    let t13 = ch
+                    let t14 = chr('F')
+                    Int.le(t13, t14, vm)
+                } else {
+                    false
+                } {
+                    let t15 = Int.mul(acc, sixteen, mut vm)
+                    let t16 = ch
+                    let t17 = chr('A')
+                    let t18 = Int.sub(t16, t17, mut vm)
+                    let t19 = Int.add(t18, num(10), mut vm)
+                    src = src_
+                    acc = Int.add(t15, t19, mut vm)
+                    isOk = true
+                    vm.sp = sf
+                    continue
+                } else {
+                    let t20 = ch
+                    let t21 = chr('a')
+                    if if Int.ge(t20, t21, vm) {
+                        let t22 = ch
+                        let t23 = chr('f')
+                        Int.le(t22, t23, vm)
+                    } else {
+                        false
+                    } {
+                        let t24 = Int.mul(acc, sixteen, mut vm)
+                        let t25 = ch
+                        let t26 = chr('a')
+                        let t27 = Int.sub(t25, t26, mut vm)
+                        let t28 = Int.add(t27, num(10), mut vm)
+                        src = src_
+                        acc = Int.add(t24, t28, mut vm)
+                        isOk = true
+                        vm.sp = sf
+                        continue
+                    } else if isOk {
+                        let t29 = tup2(acc, src, mut vm)
+                        return leave(some(t29, mut vm), sf, mut vm)
+                    } else {
+                        return leave(NONE, sf, mut vm)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn LargeInt.scan_read_number(base: V, getc: V, sixteen: V, baseAsLarge: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if base == num(16) {
+        let sf = enter3(getc, sixteen, src, mut vm)
+        let t = ap_1(getc, src, mut vm)?
+        if t == NONE {
+            leave(NONE, sf, mut vm)
+        } else {
+            // Invalid character - either end of number or bad no.
+            // There is a special case with hex numbers.  A hex number MAY begin
+            // with 0x or 0X e.g. 0x1f0 but need not.  So "0x " and "0xg" are
+            // both valid and represent the value 0 with "x " and "xg" as the
+            // continuations of the input.
+            // Hex.
+            let ch = t.a(0, vm).a(0, vm)
+            let src_ = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+            if ch != chr('0') {
+                let t2 = vm.g(LargeInt.zero_2)
+                vm.sp = sf
+                LargeInt.scan_read_hex_digits(getc, sixteen, src, t2, false, mut vm)?
+            } else {
+                let t3 = ap_1(getc, src_, mut vm)?
+                if t3 == NONE {
+                    let t4 = tup2(vm.g(LargeInt.zero_2), src_, mut vm)
+                    leave(some(t4, mut vm), sf, mut vm)
+                } else {
+                    // Accept the 0
+                    let ch2 = t3.a(0, vm).a(0, vm)
+                    let src__ = t3.a(0, vm).a(1, vm)
+                    if (ch2 == chr('x')) || (ch2 == chr('X')) {
+                        let t5 = LargeInt.scan_read_hex_digits(
+                            getc,
+                            sixteen,
+                            src__,
+                            vm.g(LargeInt.zero_2),
+                            false,
+                            mut vm
+                        )?
+                        if t5 == NONE {
+                            let t6 = tup2(vm.g(LargeInt.zero_2), src_, mut vm)
+                            leave(some(t6, mut vm), sf, mut vm)
+                        } else {
+                            leave(t5, sf, mut vm)
+                        }
+                    } else {
+                        let t7 = vm.g(LargeInt.zero_2)
+                        vm.sp = sf
+                        LargeInt.scan_read_hex_digits(getc, sixteen, src, t7, false, mut vm)?
+                    }
+                }
+            }
+        }
+    } else {
+        LargeInt.scan_read_digits(getc, base, baseAsLarge, src, vm.g(LargeInt.zero_2), false, mut vm)?
+    }
+}
+
+pub const LargeInt.scan_c1: u32 = 0x80a001a3
+pub const LargeInt.scan_c2: u32 = 0x8010111d
+/// StringCvt.radix -> ('a -> (Char.char * 'a) option) -> 'a -> (int * 'a) option
+pub fn LargeInt.scan(radix: V, getc: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let src = src
+    loop {
+        let t = LargeInt.baseOf(radix, mut vm)
+        let base = t.a(0, vm)
+        let baseAsLarge = base
+        let sixteen = num(16)
+        let sf = enter5(base, baseAsLarge, getc, sixteen, src, mut vm)
+        let t2 = ap_1(getc, src, mut vm)?
+        if t2 == NONE {
+            return leave(NONE, sf, mut vm)
+        } else {
+            // See if the characters after the 0x
+            // form a valid hex number.  If so return
+            // that, if not return the 0 and treat
+            // the rest of the string as starting
+            // with the x.
+            // Accept the 0
+            // Start from the 0.
+            // Binary, octal and decimal
+            let ch = t2.a(0, vm).a(0, vm)
+            let src_ = t2.a(0, vm).a(1, vm)
+            if Char.isSpace(ch, mut vm) {
+                src = src_
+                vm.sp = sf
+                continue
+            } else if ch == chr('+') {
+                vm.sp = sf
+                return LargeInt.scan_read_number(base, getc, sixteen, baseAsLarge, src_, mut vm)?
+            } else if (ch == chr('-')) || (ch == chr('~')) {
+                let t3 = LargeInt.scan_read_number(base, getc, sixteen, baseAsLarge, src_, mut vm)?
+                if t3 == NONE {
+                    return leave(NONE, sf, mut vm)
+                } else {
+                    // Skip white space.
+                    // Recurse
+                    // Remove the + sign
+                    let i = t3.a(0, vm).a(0, vm)
+                    let r = t3.a(0, vm).a(1, vm)
+                    let t4 = tup2(Int.sub(num(0), i, mut vm), r, mut vm)
+                    return leave(some(t4, mut vm), sf, mut vm)
+                }
+            } else {
+                vm.sp = sf
+                return LargeInt.scan_read_number(base, getc, sixteen, baseAsLarge, src, mut vm)?
+            }
+        }
+    }
+}
+
+// See if it's a valid digit.
+// TODO: Implement this directly?
+/// string -> int option
+pub fn LargeInt.fromString(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    StringCvt.scanString(closure1(LargeInt.scan_c1, StringCvt.DEC, mut vm), s, mut vm)?
+}
+
+pub fn Init.Int_sml_77(mut vm: VM) fails { Ex } {
+    vm.set_g(LargeInt.precision, NONE)
+    vm.set_g(LargeInt.minInt, NONE)
+    vm.set_g(LargeInt.maxInt, NONE)
+    vm.set_g(LargeInt.zero_2, num(0))
+    let t = LargeInt.maxShort(num(0), num(2), num(1), mut vm)?
+    let maxB = t.a(0, vm)
+    let lenB = t.a(1, vm)
+    vm.set_g(LargeInt.maxB, maxB)
+    vm.set_g(LargeInt.lenB, lenB)
+    let t2 = LargeInt.maxShort(num(0), num(8), num(1), mut vm)?
+    let maxO = t2.a(0, vm)
+    let lenO = t2.a(1, vm)
+    vm.set_g(LargeInt.maxO, maxO)
+    vm.set_g(LargeInt.lenO, lenO)
+    let t3 = LargeInt.maxShort(num(0), num(10), num(1), mut vm)?
+    let maxD = t3.a(0, vm)
+    let lenD = t3.a(1, vm)
+    vm.set_g(LargeInt.maxD, maxD)
+    vm.set_g(LargeInt.lenD, lenD)
+    let t4 = LargeInt.maxShort(num(0), num(16), num(1), mut vm)?
+    let maxH = t4.a(0, vm)
+    let lenH = t4.a(1, vm)
+    vm.set_g(LargeInt.maxH, maxH)
+    vm.set_g(LargeInt.lenH, lenH)
+}
+
+// Converter to LargeInt values.
+// The string may be either decimal or hex.
+// Add a conversion function.
+// Everything else.
+// This is now a fixed precision int.  Currently it is the same as the short
+// form of an arbitrary precision int i.e. 31 bits on 32-bit machines and
+// 63 bits on 63-bits.
+//     type int = FixedInt.int (* Defined in the basis *)
+
+// Whether int is fixed or arbitrary precision we can just cast it here.
+// Just a cast.
+// If int is arbitrary precision we have to check that the value will fit.
+/// int -> int
+pub fn FixedInt.fromInt(i: V, mut vm: VM) -> V fails { Ex } {
+    if LibrarySupport.isShortInt(i, mut vm) { i } else { fail exn(num(6), S_Overflow, unit, L_Int_sml_343, mut vm) }
+}
+
+// Conversion from fixed int to large is just a cast.  It will always fit.
+// When converting from arbitrary precision we have to check.
+/// LargeInt.int -> int
+pub fn FixedInt.fromLarge(i: V, mut vm: VM) -> V fails { Ex } {
+    if !i.ptr() { i } else { fail exn(num(6), S_Overflow, unit, L_Int_sml_352, mut vm) }
+}
+
+/// LargeInt.int -> int -> LargeInt.int
+pub fn FixedInt.power2_(n: V, i: V, mut vm: VM) -> V fails { Ex } {
+    let n = n
+    let i = i
+    loop {
+        poll1(n, mut vm)
+        if i == num(0) {
+            return n
+        } else {
+            n = Int.mul(num(2), n, mut vm)
+            i = Fixed.sub(i, num(1), mut vm)?
+            continue
+        }
+    }
+}
+
+pub const FixedInt.bitsInWord: u32 = 69
+
+pub const FixedInt.wordSize: u32 = 70
+
+pub const FixedInt.maxIntP1: u32 = 71
+
+pub const FixedInt.precision: u32 = 72
+
+pub const FixedInt.maxInt: u32 = 73
+
+pub const FixedInt.smallestInt_2: u32 = 74
+
+pub const FixedInt.minInt: u32 = 75
+
+// 31 or 63 bits
+pub const FixedInt.scan_c1: u32 = 0x80a000c9
+pub const FixedInt.scan_c2: u32 = 0x80100734
+/// StringCvt.radix -> ('a -> (char * 'a) option) -> 'a -> (int * 'a) option
+pub fn FixedInt.scan(radix: V, rdr: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = LargeInt.scan(radix, rdr, src, mut vm)?
+    if t == NONE {
+        NONE
+    } else {
+        let i = t.a(0, vm).a(0, vm)
+        let c = t.a(0, vm).a(1, vm)
+        let t2 = tup2(FixedInt.fromLarge(i, mut vm)?, c, mut vm)
+        some(t2, mut vm)
+    }
+}
+
+// Converter to int values. This replaces the basic conversion
+// function for ints installed in the bootstrap process. In
+// particular this converter can handle hexadecimal.
+// Can now open FixedInt.
+// TODO: We should implement div and mod as built-ins because then they
+// can access the remainder and quotient directly.
+// Also, division by a power of two can be implemented as an
+// arithmetic shift because this rounds towards negative infinity
+// which is what we want.
+// fun abs i = if i >= 0 then i else ~ i
+/// int * int -> int
+pub fn FixedInt.max(i: V, j: V, mut vm: VM) -> V {
+    if Fixed.gt(i, j) { i } else { j }
+}
+
+// It might be possible to do something clever by xor-ing the
+// words together when both values are short.
+// i > 0
+/// string -> int option
+pub fn FixedInt.fromString(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    StringCvt.scanString(closure1(FixedInt.scan_c1, StringCvt.DEC, mut vm), s, mut vm)?
+}
+
+/// int -> string
+pub fn FixedInt.toString(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t
+    LargeInt.fmt(StringCvt.DEC, t2, mut vm)?
+}
+
+pub fn Init.Int_sml_78(mut vm: VM) fails { Ex } {
+    vm.set_g(FixedInt.bitsInWord, Fixed.mul(word(4), num(8), mut vm)?)
+    vm.set_g(FixedInt.wordSize, Fixed.sub(vm.g(FixedInt.bitsInWord), num(1), mut vm)?)
+    vm.set_g(FixedInt.maxIntP1, FixedInt.power2_(num(1), Fixed.sub(vm.g(FixedInt.wordSize), num(1), mut vm)?, mut vm)?)
+    vm.set_g(FixedInt.precision, some(vm.g(FixedInt.wordSize), mut vm))
+    vm.set_g(
+        FixedInt.maxInt,
+        some(FixedInt.fromLarge(Int.sub(vm.g(FixedInt.maxIntP1), num(1), mut vm), mut vm)?, mut vm)
+    )
+    vm.set_g(FixedInt.smallestInt_2, FixedInt.fromLarge(Int.sub(num(0), vm.g(FixedInt.maxIntP1), mut vm), mut vm)?)
+    vm.set_g(FixedInt.minInt, some(vm.g(FixedInt.smallestInt_2), mut vm))
+}
+
+// These are overloaded functions and are treated specially.
+// val ~ : int->int = ~
+// and op * : int*int->int = op *
+// and op + : int*int->int = op +
+// and op - : int*int->int = op -
+//
+// val op < : int*int->bool = op <
+// and op > : int*int->bool = op >
+// and op <= : int*int->bool = op <=
+// and op >= : int*int->bool = op >=
+// Add extra overloadings for arbitrary precision.
+// Install the pretty printer for int
+pub const prettyFixed_c: u32 = 0x819000c3
+pub const prettyFixed_f: V = V { r: 16020 }
+pub const prettyFixed_c1: u32 = 0x80a003cc
+pub const prettyFixed_c2: u32 = 0x801025b1
+/// 'a -> 'b -> FixedInt.int -> pretty
+pub fn prettyFixed(x1: V, x2: V, x: V, mut vm: VM) -> V fails { Ex } {
+    let t = FixedInt.toString(x, mut vm)?
+    con1(PolyML.PrettyString, t, mut vm)
+}
+
+pub const prettyLarge_c: u32 = 0x819000c4
+pub const prettyLarge_f: V = V { r: 16022 }
+pub const prettyLarge_c1: u32 = 0x80a003cd
+pub const prettyLarge_c2: u32 = 0x801025b2
+/// 'a -> 'b -> LargeInt.int -> pretty
+pub fn prettyLarge(x1: V, x2: V, x: V, mut vm: VM) -> V fails { Ex } {
+    let t = LargeInt.fmt(StringCvt.DEC, x, mut vm)?
+    con1(PolyML.PrettyString, t, mut vm)
+}
+
+pub const Printer.FixedInt.int: u32 = 76
+
+pub fn Init.Int_sml_81(mut vm: VM) {
+    vm.set_g(Printer.FixedInt.int, prettyFixed_f)
+    vm.set_g(Printer.int, prettyLarge_f)
+}
+

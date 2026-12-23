@@ -1,0 +1,239 @@
+// Title:      Install a pretty printer for the exn type
+// Author:     David Matthews
+// Copyright   David Matthews 2009, 2016, 2019
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+// Print exception packet. Run-time system exceptions have
+// to be processed specially because the IDs don't have printer functions.
+pub fn exnPrint_parenthesise_(s: V, mut vm: VM) -> V {
+    if s.is(PolyML.PrettyBlock, vm) && s.a(3, vm).ptr() && (s.a(3, vm).a(1, vm) == nil) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm)
+        && s.a(3, vm).ptr()
+        && s.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(s.a(3, vm).a(0, vm).a(0, vm), S_28, vm) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm)
+        && s.a(3, vm).ptr()
+        && s.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(s.a(3, vm).a(0, vm).a(0, vm), S_7B, vm) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm)
+        && s.a(3, vm).ptr()
+        && s.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(s.a(3, vm).a(0, vm).a(0, vm), S_5B, vm) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm) {
+        let t = list([con1(PolyML.PrettyString, S_28, mut vm), s, con1(PolyML.PrettyString, S_29, mut vm)], mut vm)
+        con4(PolyML.PrettyBlock, num(3), vtrue, nil, t, mut vm)
+    } else {
+        s
+    }
+}
+
+pub fn exnPrint_nullaryException(s: V, mut vm: VM) -> V {
+    con1(PolyML.PrettyString, s, mut vm)
+}
+
+pub fn exnPrint_parameterException(s: V, param: V, mut vm: VM) -> V {
+    let t = list(
+        [
+            con1(PolyML.PrettyString, s, mut vm),
+            con2(PolyML.PrettyBreak, num(1), num(1), mut vm),
+            exnPrint_parenthesise_(param, mut vm)
+        ],
+        mut vm
+    )
+    con4(PolyML.PrettyBlock, num(1), vfalse, nil, t, mut vm)
+}
+
+pub fn exnPrint_stringException(depth: V, s: V, arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(arg, s, mut vm)
+    let depth2 = Fixed.sub(depth, num(1), mut vm)?
+    let t = pretty_type(num(1), arg, depth2, mut vm)?
+    vm.sp = sf
+    exnPrint_parameterException(s, t, mut vm)
+}
+
+pub const exnPrint_c: u32 = 0x819000bd
+pub const exnPrint_f: V = V { r: 15996 }
+pub const exnPrint_c1: u32 = 0x80a003c6
+pub const exnPrint_c2: u32 = 0x801025a0
+/// int -> 'a -> exn -> pretty
+pub fn exnPrint(depth: V, x2: V, exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = exn_
+    let exnId = t.a(0, vm)
+    let exnName2 = t.a(1, vm)
+    let exnArg = t.a(2, vm)
+    if !exnId.ptr() {
+        if exn_.a(0, vm) == num(4) {
+            // This parenthesis code is used in various places and probably should be centralised.
+            // String or Break
+            // Use prettyRepresentation because this correctly quotes the string.
+            let s = exn_.a(2, vm)
+            exnPrint_stringException(depth, exnName2, s, mut vm)?
+        } else if exn_.a(0, vm) == num(2) {
+            let s2 = exn_.a(2, vm)
+            exnPrint_stringException(depth, exnName2, s2, mut vm)?
+        } else if exn_.a(0, vm) == num(10) {
+            let s3 = exn_.a(2, vm)
+            exnPrint_stringException(depth, exnName2, s3, mut vm)?
+        } else if exn_.a(0, vm) == num(3) {
+            let s4 = exn_.a(2, vm)
+            exnPrint_stringException(depth, exnName2, s4, mut vm)?
+        } else if exn_.a(0, vm) == num(13) {
+            let s5 = exn_.a(2, vm)
+            exnPrint_stringException(depth, exnName2, s5, mut vm)?
+        } else if exn_.a(0, vm) == num(9) {
+            let param = exn_.a(2, vm)
+            let t2 = if Fixed.le(depth, num(1)) {
+                con1(PolyML.PrettyString, S_2E2E2E, mut vm)
+            } else {
+                let depth2 = Fixed.sub(depth, num(1), mut vm)?
+                pretty_type(num(2), param, depth2, mut vm)?
+            }
+            exnPrint_parameterException(S_SysErr, t2, mut vm)
+        } else {
+            exnPrint_nullaryException(exnName2, mut vm)
+        }
+    } else {
+        // Anything else is nullary.
+        // Exceptions generated within ML contain a printer function.
+        // Print a ref.  Because refs can form circular structures we include a check for a loop here.
+        // If we have an expression as the argument we parenthesise it unless it is
+        // a simple string, a tuple, a record or a list.
+        // String or Break
+        // We keep a list in thread-local storage of refs we're currently printing.
+        // This is thread-local to avoid interference between different threads.
+        // We've already seen this ref.
+        // Add this to the list.
+        // Print it and reset the list
+        // Reset the list if there's been an exception.
+        let t3 = get(exnId, vm)
+        let t4 = t3
+        if t4 == NONE {
+            exnPrint_nullaryException(exnName2, mut vm)
+        } else {
+            let printFn = t4.a(0, vm)
+            let sf = enter3(exnArg, exnName2, printFn, mut vm)
+            let t5 = ap_2(printFn, exnArg, Fixed.sub(depth, num(1), mut vm)?, mut vm)?
+            vm.sp = sf
+            exnPrint_parameterException(exnName2, t5, mut vm)
+        }
+    }
+}
+
+pub const Printer.exn_: u32 = 233
+
+pub fn Init.ExnPrinter_sml_246(mut vm: VM) {
+    vm.set_g(Printer.exn_, exnPrint_f)
+}
+
+/// pretty -> pretty
+pub fn parenthesise_(s: V, mut vm: VM) -> V {
+    if s.is(PolyML.PrettyBlock, vm) && s.a(3, vm).ptr() && (s.a(3, vm).a(1, vm) == nil) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm)
+        && s.a(3, vm).ptr()
+        && s.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(s.a(3, vm).a(0, vm).a(0, vm), S_28, vm) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm)
+        && s.a(3, vm).ptr()
+        && s.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(s.a(3, vm).a(0, vm).a(0, vm), S_7B, vm) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm)
+        && s.a(3, vm).ptr()
+        && s.a(3, vm).a(0, vm).is(PolyML.PrettyString, vm)
+        && str_eq(s.a(3, vm).a(0, vm).a(0, vm), S_5B, vm) {
+        s
+    } else if s.is(PolyML.PrettyBlock, vm) {
+        let t = list([con1(PolyML.PrettyString, S_28, mut vm), s, con1(PolyML.PrettyString, S_29, mut vm)], mut vm)
+        con4(PolyML.PrettyBlock, num(3), vtrue, nil, t, mut vm)
+    } else {
+        s
+    }
+}
+
+pub const printLimit: u32 = 234
+
+pub const print_ref_fn_c: u32 = 0x801025d4
+pub fn print_ref_fn(thisRef: V, x: V, mut vm: VM) -> bool {
+    x == thisRef
+}
+
+pub const print_ref_c: u32 = 0x819000df
+pub const print_ref_f: V = V { r: 16082 }
+pub const print_ref_c1: u32 = 0x80a003e8
+pub const print_ref_c2: u32 = 0x801025d3
+/// int -> ('a * int -> pretty) -> 'a ref -> pretty
+pub fn print_ref(depth: V, doArg: V, r: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x = get(r, vm)
+    if Fixed.le(depth, num(0)) {
+        con1(PolyML.PrettyString, S_2E2E2E, mut vm)
+    } else {
+        let sf = enter3(doArg, r, x, mut vm)
+        let t = Thread.Thread.getLocal(vm.g(printLimit), mut vm)?
+        let currentRefs = keep(
+            if t == NONE {
+                nil
+            } else {
+                let limit = t.a(0, vm)
+                limit
+            },
+            sf + 3,
+            mut vm
+        )
+        let thisRef = keep(r, sf + 4, mut vm)
+        if List.exists(closure1(print_ref_fn_c, thisRef, mut vm), currentRefs, mut vm)? {
+            leave(con1(PolyML.PrettyString, S_2E2E2E, mut vm), sf, mut vm)
+        } else {
+            let h1 = vm.sp
+            leave(
+                try {
+                    Thread.Thread.setLocal(vm.g(printLimit), cons(thisRef, currentRefs, mut vm), mut vm)?
+                    let t2 = list(
+                        [
+                            keep(con1(PolyML.PrettyString, S_ref, mut vm), sf + 5, mut vm),
+                            keep(con2(PolyML.PrettyBreak, num(1), num(0), mut vm), sf + 6, mut vm),
+                            parenthesise_(ap_2(doArg, x, Fixed.sub(depth, num(1), mut vm)?, mut vm)?, mut vm)
+                        ],
+                        mut vm
+                    )
+                    let t3 = keep(con4(PolyML.PrettyBlock, num(3), vfalse, nil, t2, mut vm), sf + 5, mut vm)
+                    Thread.Thread.setLocal(vm.g(printLimit), currentRefs, mut vm)?
+                    t3
+                } catch { Ex { v } => {
+                    vm.sp = h1
+                    let exn2 = keep(closed(v), sf + 5, mut vm)
+                    Thread.Thread.setLocal(vm.g(printLimit), currentRefs, mut vm)?
+                    fail raise_(exn2, L_ExnPrinter_sml_115, mut vm)
+                } },
+                sf,
+                mut vm
+            )
+        }
+    }
+}
+
+pub const Printer.ref: u32 = 235
+
+pub fn Init.ExnPrinter_sml_247(mut vm: VM) {
+    vm.set_g(printLimit, Universal.tag(mut vm))
+    vm.set_g(Printer.ref, print_ref_f)
+}
+

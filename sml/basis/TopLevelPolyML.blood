@@ -1,0 +1,3422 @@
+// Title:      Root function for the PolyML structure
+// Author:     David Matthews
+// Copyright   David Matthews 2009, 2015-17
+//
+// This library is free software; you can redistribute it and/or
+// modify it under the terms of the GNU Lesser General Public
+// License version 2.1 as published by the Free Software Foundation.
+//
+// This library is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+// Lesser General Public License for more details.
+//
+// You should have received a copy of the GNU Lesser General Public
+// License along with this library; if not, write to the Free Software
+// Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+namespace isabelle
+
+pub const UnknownRequest: u32 = 7
+pub const TypeRequest: u32 = 6
+pub const RefRequest: u32 = 5
+pub const PropertyRequest: u32 = 4
+pub const MoveRequest: u32 = 3
+pub const KillRequest: u32 = 2
+pub const DecRequest: u32 = 1
+pub const CompileRequest: u32 = 0
+pub const DirUp: V = V { r: 0x80000003 }
+pub const DirRight: V = V { r: 0x80000002 }
+pub const DirLeft: V = V { r: 0x80000001 }
+pub const DirDown: V = V { r: 0x80000000 }
+pub const DecParent: V = V { r: 0x80000002 }
+pub const DecOpen: V = V { r: 0x80000001 }
+pub const DecLocal: V = V { r: 0x80000000 }
+pub const UnknownResponse: u32 = 6
+pub const TypeResponse: u32 = 5
+pub const RefResponse: u32 = 4
+pub const PropertyResponse: u32 = 3
+pub const MoveResponse: u32 = 2
+pub const DecResponse: u32 = 1
+pub const CompilerResponse: u32 = 0
+pub const Succeeded: u32 = 4
+pub const RuntimeException: u32 = 3
+pub const PreludeFail: u32 = 2
+pub const CompileFail: u32 = 1
+pub const CompileCancelled: u32 = 0
+pub const Up: V = V { r: 0x80000003 }
+pub const Right: V = V { r: 0x80000002 }
+pub const Left: V = V { r: 0x80000001 }
+pub const Down: V = V { r: 0x80000000 }
+pub const Success: V = V { r: 0x80000002 }
+pub const Interrupted: V = V { r: 0x80000001 }
+pub const Exception: u32 = 0
+pub const Errors: V = V { r: 0x80000000 }
+
+pub const parseTree: u32 = 688
+
+// This contains the code for the IDE protocol as well as the normal
+// Poly/ML top-level loop.
+// Parsetree ID and parsetrees as a list.
+pub fn runIDEProtocol_withLock(parseLock: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Save the last parsetree here.
+    // Access the parse tree and other information with the lock held.
+    let originalState = Thread.Thread.getAttributes(mut vm)
+    let sf = enter3(f, originalState, parseLock, mut vm)
+    Thread.Thread.setAttributes(
+        cons(con1(Thread.Thread.InterruptState, Thread.Thread.InterruptDefer, mut vm), nil, mut vm),
+        mut vm
+    )?
+    Thread.Mutex.lock(parseLock, mut vm)
+    let result = keep(ap_0(f, mut vm)?, sf + 3, mut vm)
+    Thread.Mutex.unlock(parseLock, mut vm)
+    Thread.Thread.setAttributes(originalState, mut vm)?
+    leave(result, sf, mut vm)
+}
+
+pub const runIDEProtocol_fn_c: u32 = 0x801025dc
+pub fn runIDEProtocol_fn(outputLock: V, writeVec: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(outputLock, writeVec, a, mut vm)?
+}
+
+pub const runIDEProtocol_fn_2_c: u32 = 0x801025e4
+pub fn runIDEProtocol_fn_2(outputLock: V, writeArr: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ThreadLib.protect(outputLock, writeArr, a, mut vm)?
+}
+
+pub const runIDEProtocol_fn_3_c: u32 = 0x800001f2
+pub const runIDEProtocol_fn_3_f: V = V { r: 16126 }
+pub fn runIDEProtocol_fn_3(mut vm: VM) fails { Ex } {
+    fail exn(num(2), S_Fail, S_stdOut_must_not_be_closed, L_TopLevelPolyML_sml_130, mut vm)
+}
+
+pub const runIDEProtocol_fn_4_c: u32 = 0x800001f3
+pub const runIDEProtocol_fn_4_f: V = V { r: 16128 }
+pub fn runIDEProtocol_fn_4(mut vm: VM) fails { Ex } {
+    fail exn(num(2), S_Fail, S_stdOut_must_not_be_closed, L_TopLevelPolyML_sml_142, mut vm)
+}
+
+pub fn runIDEProtocol_protocolError(error: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    // Locations in request packets.
+    // Requests sent by the IDE to Poly/ML.
+    // O
+    // M
+    // T
+    // I
+    // V
+    // R
+    // K
+    // Provided for upwards compatibility.
+    // Replies sent from Poly/ML to the IDE.
+    // O
+    // M
+    // T
+    // I
+    // V
+    // R
+    // Provided for upwards compatibility.
+    // Version 1 protocol - backwards compatibility - use stdIn/stdOut
+    // Separate out the output stream.  We need to interlock access to stdOut
+    // to avoid user code outputing within a packet.
+    // Create a version of the stream that locks before actually sending output.
+    // Use this locked version for normal stdOut.
+    // Create an unlocked version for use within the IDE code.  When writing to this
+    // stream the IDE code will first get a lock, then output the whole packet before
+    // releasing the lock.  Because mutexes are not recursive we can't use the locking
+    // version.
+    try {
+        TextIO.print(hat(S_Protocol_error, error, mut vm)?, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        ()
+    } }
+    let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+    fail exn(num(2), S_Fail, S_bad, L_TopLevelPolyML_sml_154, mut vm)
+}
+
+pub const runIDEProtocol_readRequest_c: u32 = 0x800001fa
+pub const runIDEProtocol_readRequest_f: V = V { r: 16136 }
+pub fn runIDEProtocol_readRequest(mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+    // Never called but sets return type as 'a
+    // Reads a request.  Calls OS.Process.exit at end-of-file or on a protocol error.
+    // Returns the string as far as the next ESC and the terminator.
+    // Escaped ESC.
+    // Parse an integer.  Returns zero if it isn't a valid int.
+    if t == NONE {
+        let _ = OS.Process.exit(vm.g(OS.Process.success), mut vm)?
+    } else if t.ptr() && (t.a(0, vm) == chr(27)) {
+        ()
+    } else {
+        // Close down.
+        // Escape- start of packet.
+        let ch = t.a(0, vm)
+        let _ = runIDEProtocol_protocolError(
+            hat(load_word(vm.g(charMap), ch, vm), S_not_ESCAPE_at_start_of_packet, mut vm)?,
+            mut vm
+        )?
+    }
+    let t2 = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+    let startCh = if t2 == NONE {
+        runIDEProtocol_protocolError(S_End_of_file, mut vm)?
+    } else {
+        // Request code
+        let ch2 = t2.a(0, vm)
+        ch2
+    }
+    if startCh == chr('R') {
+        // Compile request.
+        // Begin a new compilation.
+        let requestId = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        let sf = enter1(requestId, mut vm)
+        let fileName2 = keep(runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?, sf + 1, mut vm)
+        let startPosition = runIDEProtocol_getInt(chr(','), mut vm)?
+        // The next two are the lengths
+        let preludeLength = runIDEProtocol_getInt(chr(','), mut vm)?
+        let sourceLength = runIDEProtocol_getInt(chr(','), mut vm)?
+        let preludeCode = keep(
+            BasicImperativeIO.inputN<TextIO.ImpIO>(vm.g(TextIO.stdIn), preludeLength, mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        let _ = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        // Should be empty - check?
+        let sourceText = keep(
+            BasicImperativeIO.inputN<TextIO.ImpIO>(vm.g(TextIO.stdIn), sourceLength, mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        let _ = runIDEProtocol_readToEscape(S_empty, chr('r'), mut vm)?
+        leave(con5(CompileRequest, fileName2, requestId, sourceText, preludeCode, startPosition, mut vm), sf, mut vm)
+    } else if startCh == chr('M') {
+        // Should be empty - check?
+        // Navigation functions.
+        let requestId2 = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        let sf = enter1(requestId2, mut vm)
+        let parseTreeId = keep(runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?, sf + 1, mut vm)
+        let startOffset = runIDEProtocol_getInt(chr(','), mut vm)?
+        let endOffset = runIDEProtocol_getInt(chr(','), mut vm)?
+        let t3 = runIDEProtocol_readToEscape(S_empty, chr('m'), mut vm)?
+        let requestType = if str_eq(t3, S_N, vm) {
+            DirRight
+        } else if str_eq(t3, S_P, vm) {
+            DirLeft
+        } else if str_eq(t3, S_U, vm) {
+            DirUp
+        } else {
+            DirDown
+        }
+        let t4 = tup2(endOffset, startOffset, mut vm)
+        leave(con4(MoveRequest, t4, requestType, requestId2, parseTreeId, mut vm), sf, mut vm)
+    } else if startCh == chr('T') {
+        // "C"
+        // Print the type of the selected node.
+        let requestId3 = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        let sf = enter1(requestId3, mut vm)
+        let parseTreeId2 = keep(runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?, sf + 1, mut vm)
+        let startOffset2 = runIDEProtocol_getInt(chr(','), mut vm)?
+        let endOffset2 = runIDEProtocol_getInt(chr('t'), mut vm)?
+        let t5 = tup2(endOffset2, startOffset2, mut vm)
+        leave(con3(TypeRequest, t5, requestId3, parseTreeId2, mut vm), sf, mut vm)
+    } else if startCh == chr('I') {
+        // Print the declaration location of the selected node.
+        let requestId4 = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        let sf = enter1(requestId4, mut vm)
+        let parseTreeId3 = keep(runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?, sf + 1, mut vm)
+        let startOffset3 = runIDEProtocol_getInt(chr(','), mut vm)?
+        let endOffset3 = runIDEProtocol_getInt(chr(','), mut vm)?
+        let t6 = runIDEProtocol_readToEscape(S_empty, chr('i'), mut vm)?
+        let decType = if str_eq(t6, S_J, vm) {
+            DecOpen
+        } else if str_eq(t6, S_S, vm) {
+            DecParent
+        } else {
+            DecLocal
+        }
+        let t7 = tup2(endOffset3, startOffset3, mut vm)
+        leave(con4(DecRequest, decType, t7, requestId4, parseTreeId3, mut vm), sf, mut vm)
+    } else if startCh == chr('V') {
+        // "I"
+        // Return the local references to the given identifier.
+        let requestId5 = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        let sf = enter1(requestId5, mut vm)
+        let parseTreeId4 = keep(runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?, sf + 1, mut vm)
+        let startOffset4 = runIDEProtocol_getInt(chr(','), mut vm)?
+        let endOffset4 = runIDEProtocol_getInt(chr('v'), mut vm)?
+        let t8 = tup2(endOffset4, startOffset4, mut vm)
+        leave(con3(RefRequest, t8, requestId5, parseTreeId4, mut vm), sf, mut vm)
+    } else if startCh == chr('O') {
+        // Print list of valid commands.
+        let requestId6 = runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?
+        let sf = enter1(requestId6, mut vm)
+        let parseTreeId5 = keep(runIDEProtocol_readToEscape(S_empty, chr(','), mut vm)?, sf + 1, mut vm)
+        let startOffset5 = runIDEProtocol_getInt(chr(','), mut vm)?
+        let endOffset5 = runIDEProtocol_getInt(chr('o'), mut vm)?
+        let t9 = tup2(endOffset5, startOffset5, mut vm)
+        leave(con3(PropertyRequest, t9, requestId6, parseTreeId5, mut vm), sf, mut vm)
+    } else if startCh == chr('K') {
+        let t10 = runIDEProtocol_readToEscape(S_empty, chr('k'), mut vm)?
+        con1(KillRequest, t10, mut vm)
+    } else {
+        // Cancel request.
+        // Something else.  Reply with empty response.
+        // Unlike the other cases we don't know what may follow ESCAPE.
+        let terminator = Char.toLower(startCh, mut vm)?
+        // Found the end.
+        // Some internal escape code.
+        runIDEProtocol_skipToTerminator(terminator, mut vm)?
+        let t11 = startCh
+        con2(UnknownRequest, t11, S_empty, mut vm)
+    }
+}
+
+pub fn runIDEProtocol_readToEscape(soFar: V, terminator: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let soFar = soFar
+    loop {
+        let sf = enter1(soFar, mut vm)
+        let t = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+        if t.ptr() && (t.a(0, vm) == chr(27)) {
+            let t2 = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+            if t2 == NONE {
+                vm.sp = sf
+                return runIDEProtocol_protocolError(S_End_of_file, mut vm)?
+            } else {
+                let ch = t2.a(0, vm)
+                if ch == terminator {
+                    return leave(soFar, sf, mut vm)
+                } else if ch == chr(27) {
+                    soFar = hat(soFar, load_word(vm.g(charMap), chr(27), vm), mut vm)?
+                    vm.sp = sf
+                    continue
+                } else {
+                    let t3 = hat(
+                        hat(load_word(vm.g(charMap), ch, vm), S_not, mut vm)?,
+                        load_word(vm.g(charMap), terminator, vm),
+                        mut vm
+                    )?
+                    vm.sp = sf
+                    return runIDEProtocol_protocolError(t3, mut vm)?
+                }
+            }
+        } else if t.ptr() {
+            let ch2 = t.a(0, vm)
+            soFar = hat(soFar, load_word(vm.g(charMap), ch2, vm), mut vm)?
+            vm.sp = sf
+            continue
+        } else {
+            vm.sp = sf
+            return runIDEProtocol_protocolError(S_End_of_file, mut vm)?
+        }
+    }
+}
+
+pub fn runIDEProtocol_getInt(termCh: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = FixedInt.fromString(runIDEProtocol_readToEscape(S_empty, termCh, mut vm)?, mut vm)?
+    if t == NONE {
+        num(0)
+    } else {
+        let i = t.a(0, vm)
+        i
+    }
+}
+
+pub fn runIDEProtocol_skipToTerminator(terminator: V, mut vm: VM) needs { Os } fails { Ex } {
+    loop {
+        poll0(mut vm)
+        let t = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+        if t.ptr() && (t.a(0, vm) == chr(27)) {
+            let t2 = BasicImperativeIO.input1<TextIO.ImpIO>(vm.g(TextIO.stdIn), mut vm)?
+            if t2 == NONE {
+                let _ = runIDEProtocol_protocolError(S_End_of_file, mut vm)?
+                return ()
+            } else {
+                let ch = t2.a(0, vm)
+                if ch == terminator {
+                    return ()
+                } else {
+                    continue
+                }
+            }
+        } else if t.ptr() {
+            continue
+        } else {
+            let _ = runIDEProtocol_protocolError(S_End_of_file, mut vm)?
+            return ()
+        }
+    }
+}
+
+pub const runIDEProtocol_sendStartedMessage_c: u32 = 0x80000201
+pub fn runIDEProtocol_sendStartedMessage(outStream: V, outputLock: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = ThreadLib.protect(outputLock, closure1(runIDEProtocol_sendResponse_c, outStream, mut vm), unit, mut vm)?
+}
+
+pub fn runIDEProtocol_print(outStream: V, s: V, mut vm: VM) needs { Os } fails { Ex } {
+    TextIO.TextStreamIO.output(outStream, s, mut vm)?
+}
+
+pub fn runIDEProtocol_printEsc(outStream: V, ch: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(outStream, mut vm)
+    let t = String_.concat(list([S_1B, load_word(vm.g(charMap), ch, vm)], mut vm), mut vm)?
+    vm.sp = sf
+    runIDEProtocol_print(outStream, t, mut vm)?
+}
+
+pub const runIDEProtocol_sendResponse_c: u32 = 0x800001fd
+pub fn runIDEProtocol_sendResponse(outStream: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(outStream, mut vm)
+    // readRequest
+    // send the version number of the protocol
+    runIDEProtocol_printEsc(outStream, chr('H'), mut vm)?
+    runIDEProtocol_print(outStream, S_1_0_0, mut vm)?
+    runIDEProtocol_printEsc(outStream, chr('h'), mut vm)?
+    let _ = BasicStreamIO.protectOut<TextIO.TextStreamIO.BasicTextStreamIO>(
+        BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(7),
+        outStream,
+        mut vm
+    )?
+    vm.sp = sf
+}
+
+pub const runIDEProtocol_sendResponse_2_c: u32 = 0x801025eb
+pub fn runIDEProtocol_sendResponse_2(outStream: V, outputLock: V, response: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = ThreadLib.protect(
+        outputLock,
+        closure2(runIDEProtocol_sendResponse_3_c, outStream, response, mut vm),
+        unit,
+        mut vm
+    )?
+}
+
+pub fn runIDEProtocol_print_2(outStream: V, s: V, mut vm: VM) needs { Os } fails { Ex } {
+    TextIO.TextStreamIO.output(outStream, s, mut vm)?
+}
+
+pub fn runIDEProtocol_printEsc_2(outStream: V, ch: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(outStream, mut vm)
+    let t = String_.concat(list([S_1B, load_word(vm.g(charMap), ch, vm)], mut vm), mut vm)?
+    vm.sp = sf
+    runIDEProtocol_print_2(outStream, t, mut vm)?
+}
+
+pub fn runIDEProtocol_printLocation(outStream: V, endOffset: V, startOffset: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(outStream, mut vm)
+    let t = String_.concat(
+        list(
+            [
+                keep(FixedInt.toString(startOffset, mut vm)?, sf + 1, mut vm),
+                S_1B2C,
+                FixedInt.toString(endOffset, mut vm)?
+            ],
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.sp = sf
+    runIDEProtocol_print_2(outStream, t, mut vm)?
+}
+
+pub fn runIDEProtocol_printFullLocation(outStream: V, file: V, x2: V, startLine: V, endPosition: V, startPosition: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(file, outStream, mut vm)
+    // Send a reply packet.
+    runIDEProtocol_print_2(outStream, file, mut vm)?
+    // TODO double any escapes.
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    runIDEProtocol_print_2(outStream, FixedInt.toString(startLine, mut vm)?, mut vm)?
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    runIDEProtocol_print_2(outStream, FixedInt.toString(startPosition, mut vm)?, mut vm)?
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    let t = FixedInt.toString(endPosition, mut vm)?
+    vm.sp = sf
+    runIDEProtocol_print_2(outStream, t, mut vm)?
+}
+
+pub fn runIDEProtocol_makeResponse(outStream: V, x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    if x1.tag(vm) == PropertyResponse {
+        let commands = x1.a(0, vm)
+        let location = x1.a(1, vm)
+        let requestId = x1.a(2, vm)
+        let parseTreeId = x1.a(3, vm)
+        let sf = enter5(commands, location, outStream, parseTreeId, requestId, mut vm)
+        runIDEProtocol_printEsc_2(outStream, chr('O'), mut vm)?
+        runIDEProtocol_print_2(outStream, requestId, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_print_2(outStream, parseTreeId, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_printLocation(outStream, location.a(0, vm), location.a(1, vm), mut vm)?
+        List.app(closure1(runIDEProtocol_printCommand_c, outStream, mut vm), commands, mut vm)?
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, chr('o'), mut vm)?
+    } else if x1.tag(vm) == MoveResponse {
+        let location2 = x1.a(0, vm)
+        let requestId2 = x1.a(1, vm)
+        let parseTreeId2 = x1.a(2, vm)
+        let sf = enter4(location2, outStream, parseTreeId2, requestId2, mut vm)
+        runIDEProtocol_printEsc_2(outStream, chr('M'), mut vm)?
+        runIDEProtocol_print_2(outStream, requestId2, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_print_2(outStream, parseTreeId2, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_printLocation(outStream, location2.a(0, vm), location2.a(1, vm), mut vm)?
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, chr('m'), mut vm)?
+    } else if x1.tag(vm) == TypeResponse {
+        let typeRes = x1.a(0, vm)
+        let location3 = x1.a(1, vm)
+        let requestId3 = x1.a(2, vm)
+        let parseTreeId3 = x1.a(3, vm)
+        let sf = enter5(location3, outStream, parseTreeId3, requestId3, typeRes, mut vm)
+        runIDEProtocol_printEsc_2(outStream, chr('T'), mut vm)?
+        runIDEProtocol_print_2(outStream, requestId3, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_print_2(outStream, parseTreeId3, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_printLocation(outStream, location3.a(0, vm), location3.a(1, vm), mut vm)?
+        if typeRes == NONE {
+            ()
+        } else {
+            let typeRes2 = keep(typeRes.a(0, vm), sf + 5, mut vm)
+            runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+            runIDEProtocol_print_2(outStream, runIDEProtocol_prettyAsString(typeRes2, mut vm)?, mut vm)?
+        }
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, chr('t'), mut vm)?
+    } else if x1.tag(vm) == DecResponse {
+        let location4 = x1.a(0, vm)
+        let requestId4 = x1.a(1, vm)
+        let decLocation = x1.a(2, vm)
+        let parseTreeId4 = x1.a(3, vm)
+        let sf = enter5(decLocation, location4, outStream, parseTreeId4, requestId4, mut vm)
+        runIDEProtocol_printEsc_2(outStream, chr('I'), mut vm)?
+        runIDEProtocol_print_2(outStream, requestId4, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_print_2(outStream, parseTreeId4, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_printLocation(outStream, location4.a(0, vm), location4.a(1, vm), mut vm)?
+        if decLocation.ptr() {
+            let location5 = keep(decLocation.a(0, vm), sf + 5, mut vm)
+            runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+            runIDEProtocol_printFullLocation(
+                outStream,
+                location5.a(0, vm),
+                location5.a(1, vm),
+                location5.a(2, vm),
+                location5.a(3, vm),
+                location5.a(4, vm),
+                mut vm
+            )?
+        } else {
+            ()
+        }
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, chr('i'), mut vm)?
+    } else if x1.tag(vm) == RefResponse {
+        let location6 = x1.a(0, vm)
+        let requestId5 = x1.a(1, vm)
+        let references = x1.a(2, vm)
+        let parseTreeId5 = x1.a(3, vm)
+        let sf = enter5(location6, outStream, parseTreeId5, references, requestId5, mut vm)
+        runIDEProtocol_printEsc_2(outStream, chr('V'), mut vm)?
+        runIDEProtocol_print_2(outStream, requestId5, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_print_2(outStream, parseTreeId5, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_printLocation(outStream, location6.a(0, vm), location6.a(1, vm), mut vm)?
+        List.app(closure1(runIDEProtocol_fn_5_c, outStream, mut vm), references, mut vm)?
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, chr('v'), mut vm)?
+    } else if x1.tag(vm) == CompilerResponse {
+        let result = x1.a(0, vm)
+        let requestId6 = x1.a(1, vm)
+        let finalOffset = x1.a(2, vm)
+        let parseTreeId6 = x1.a(3, vm)
+        let sf = enter4(outStream, parseTreeId6, requestId6, result, mut vm)
+        // Pretty print a message and return the output string.
+        // N.B. Semicolon here, not comma.
+        // May include markup
+        runIDEProtocol_printEsc_2(outStream, chr('R'), mut vm)?
+        runIDEProtocol_print_2(outStream, requestId6, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        runIDEProtocol_print_2(outStream, parseTreeId6, mut vm)?
+        runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+        // May include markup
+        // May include markup
+        if result.tag(vm) == Succeeded {
+            let errors = keep(result.a(0, vm), sf + 4, mut vm)
+            runIDEProtocol_print_2(outStream, S_S, mut vm)?
+            runIDEProtocol_printOffset(outStream, finalOffset, mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr(';'), mut vm)?
+            runIDEProtocol_printErrors(outStream, errors, mut vm)?
+        } else if result.tag(vm) == RuntimeException {
+            let s = keep(result.a(0, vm), sf + 4, mut vm)
+            let errors2 = keep(result.a(1, vm), sf + 5, mut vm)
+            runIDEProtocol_print_2(outStream, S_X, mut vm)?
+            runIDEProtocol_printOffset(outStream, finalOffset, mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr(';'), mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr('X'), mut vm)?
+            runIDEProtocol_print_2(outStream, runIDEProtocol_prettyMarkupAsString(s, mut vm)?, mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr('x'), mut vm)?
+            runIDEProtocol_printErrors(outStream, errors2, mut vm)?
+        } else if result.tag(vm) == PreludeFail {
+            let s2 = keep(result.a(0, vm), sf + 4, mut vm)
+            runIDEProtocol_print_2(outStream, S_L, mut vm)?
+            runIDEProtocol_printOffset(outStream, finalOffset, mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr(';'), mut vm)?
+            runIDEProtocol_print_2(outStream, s2, mut vm)?
+        } else if result.tag(vm) == CompileFail {
+            let errors3 = keep(result.a(0, vm), sf + 4, mut vm)
+            runIDEProtocol_print_2(outStream, S_F, mut vm)?
+            runIDEProtocol_printOffset(outStream, finalOffset, mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr(';'), mut vm)?
+            runIDEProtocol_printErrors(outStream, errors3, mut vm)?
+        } else {
+            let errors4 = keep(result.a(0, vm), sf + 4, mut vm)
+            runIDEProtocol_print_2(outStream, S_C, mut vm)?
+            runIDEProtocol_printOffset(outStream, finalOffset, mut vm)?
+            runIDEProtocol_printEsc_2(outStream, chr(';'), mut vm)?
+            runIDEProtocol_printErrors(outStream, errors4, mut vm)?
+        }
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, chr('r'), mut vm)?
+    } else {
+        let request = x1.a(0, vm)
+        let startCh = Char.chr_(request, mut vm)?
+        let sf = enter1(outStream, mut vm)
+        // Response to unknown command - return empty result.
+        runIDEProtocol_printEsc_2(outStream, startCh, mut vm)?
+        let t = Char.toLower(startCh, mut vm)?
+        vm.sp = sf
+        runIDEProtocol_printEsc_2(outStream, t, mut vm)?
+    }
+}
+
+pub const runIDEProtocol_printCommand_c: u32 = 0x801025e8
+pub fn runIDEProtocol_printCommand(outStream: V, comm: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(comm, outStream, mut vm)
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    vm.sp = sf
+    runIDEProtocol_print_2(outStream, comm, mut vm)?
+}
+
+pub fn runIDEProtocol_prettyAsString(message: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let result = ref_(nil, mut vm)
+    let sf = enter2(message, result, mut vm)
+    let t2 = closure1(runIDEProtocol_doPrint_c, result, mut vm)
+    let t = get(vm.g(lineLength), vm)
+    PolyML.prettyPrint(t2, t, message, mut vm)?
+    let t3 = get(result, vm)
+    let t4 = List.revAppend(t3, nil, mut vm)
+    vm.sp = sf
+    String_.concat(t4, mut vm)?
+}
+
+pub const runIDEProtocol_doPrint_c: u32 = 0x801025d7
+pub fn runIDEProtocol_doPrint(result: V, s: V, mut vm: VM) {
+    let t = get(result, vm)
+    let t2 = cons(s, t, mut vm)
+    set(result, t2, mut vm)
+}
+
+pub const runIDEProtocol_fn_5_c: u32 = 0x801025e6
+pub fn runIDEProtocol_fn_5(outStream: V, loc: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(loc, outStream, mut vm)
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    let t = loc.a(0, vm)
+    let t2 = loc.a(1, vm)
+    vm.sp = sf
+    runIDEProtocol_printLocation(outStream, t, t2, mut vm)?
+}
+
+pub fn runIDEProtocol_prettyMarkupAsString(message: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let result = ref_(nil, mut vm)
+    let sf = enter2(message, result, mut vm)
+    let t2 = closure1(runIDEProtocol_doPrint_2_c, result, mut vm)
+    let t = get(vm.g(lineLength), vm)
+    let _ = ap_1(prettyPrintWithIDEMarkup(t2, t, mut vm), message, mut vm)?
+    let t3 = get(result, vm)
+    let t4 = List.revAppend(t3, nil, mut vm)
+    vm.sp = sf
+    String_.concat(t4, mut vm)?
+}
+
+pub const runIDEProtocol_doPrint_2_c: u32 = 0x801025d8
+pub fn runIDEProtocol_doPrint_2(result: V, s: V, mut vm: VM) {
+    let t = get(result, vm)
+    let t2 = cons(s, t, mut vm)
+    set(result, t2, mut vm)
+}
+
+pub const runIDEProtocol_printError_c: u32 = 0x803000da
+pub fn runIDEProtocol_printError(outStream: V, message: V, location: V, hardError: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter3(location, message, outStream, mut vm)
+    runIDEProtocol_printEsc_2(outStream, chr('E'), mut vm)?
+    if hardError.b() {
+        runIDEProtocol_print_2(outStream, S_E, mut vm)?
+    } else {
+        runIDEProtocol_print_2(outStream, S_W, mut vm)?
+    }
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    runIDEProtocol_printFullLocation(
+        outStream,
+        location.a(0, vm),
+        location.a(1, vm),
+        location.a(2, vm),
+        location.a(3, vm),
+        location.a(4, vm),
+        mut vm
+    )?
+    runIDEProtocol_printEsc_2(outStream, chr(';'), mut vm)?
+    runIDEProtocol_print_2(outStream, runIDEProtocol_prettyMarkupAsString(message, mut vm)?, mut vm)?
+    vm.sp = sf
+    runIDEProtocol_printEsc_2(outStream, chr('e'), mut vm)?
+}
+
+pub fn runIDEProtocol_printOffset(outStream: V, finalOffset: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(outStream, mut vm)
+    runIDEProtocol_printEsc_2(outStream, chr(','), mut vm)?
+    let t = FixedInt.toString(finalOffset, mut vm)?
+    vm.sp = sf
+    runIDEProtocol_print_2(outStream, t, mut vm)?
+}
+
+pub fn runIDEProtocol_printErrors(outStream: V, errors: V, mut vm: VM) needs { Os } fails { Ex } {
+    List.app(closure1(runIDEProtocol_printError_c, outStream, mut vm), errors, mut vm)?
+}
+
+pub const runIDEProtocol_sendResponse_3_c: u32 = 0x800001fe
+pub fn runIDEProtocol_sendResponse_3(outStream: V, response: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(outStream, response, mut vm)
+    let h1 = vm.sp
+    try {
+        runIDEProtocol_makeResponse(outStream, response, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        let _ = runIDEProtocol_protocolError(S_Exception_4, mut vm)?
+    } }
+    let _ = BasicStreamIO.protectOut<TextIO.TextStreamIO.BasicTextStreamIO>(
+        BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(7),
+        outStream,
+        mut vm
+    )?
+    vm.sp = sf
+}
+
+pub fn runIDEProtocol_sendASN1(socket: V, v2: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(socket, v2, mut vm)
+    let t = VectorSliceOperations.full<Word8VectorSlice.VectorSliceOps>(
+        ap_1(vm.g(Word8Vector.concat), v2, mut vm)?,
+        mut vm
+    )
+    vm.sp = sf
+    runIDEProtocol_sendSlice(socket, t, mut vm)?
+}
+
+pub fn runIDEProtocol_sendSlice(socket: V, slice: V, mut vm: VM) needs { Os } fails { Ex } {
+    let slice = slice
+    loop {
+        let t = slice.a(1, vm)
+        if t == num(0) {
+            return ()
+        } else {
+            let sf = enter2(slice, socket, mut vm)
+            slice = VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(
+                slice,
+                Socket.sendVec(socket, slice, mut vm)?,
+                NONE,
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub const runIDEProtocol_readVecFromSocket_c: u32 = 0x801025e9
+pub fn runIDEProtocol_readVecFromSocket(socket: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Socket.recvVec(socket, n, mut vm)?
+}
+
+pub const runIDEProtocol_writeVecToSocket_c: u32 = 0x801025ed
+pub fn runIDEProtocol_writeVecToSocket(socket: V, v2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(socket, v2, mut vm)
+    let t2 = con2(Asn1.Application, num(1), Asn1.Primitive, mut vm)
+    let t = Substring_.vector(v2, mut vm)?
+    // Sending the response packet must be atomic with respect to any other
+    // output to stdOut.
+    // sendResponse
+    // Version 2 protocol - uses ASN1 binary over a socket.
+    // Get this from somewhere?
+    // We don't have a stream to produce error messages so simply fail if
+    // we get an exception here.
+    // Construct the readers and writers.
+    // Write the whole data, in chunks if necessary.
+    // Interlocked writer for TextIO.stdOut
+    // Whenever we write plain text we package it as an ASN1 packet.
+    runIDEProtocol_sendASN1(socket, Asn1.encodeItem(t2, cons(t, nil, mut vm), mut vm)?, mut vm)?
+    let t3 = v2.a(1, vm)
+    leave(t3, sf, mut vm)
+}
+
+pub const runIDEProtocol_close_c: u32 = 0x800001e5
+pub const runIDEProtocol_close_f: V = V { r: 16092 }
+pub fn runIDEProtocol_close(mut vm: VM) fails { Ex } {
+    fail exn(num(2), S_Fail, S_stdOut_must_not_be_closed, L_TopLevelPolyML_sml_532, mut vm)
+}
+
+pub const runIDEProtocol_avail_c: u32 = 0x800001e4
+pub const runIDEProtocol_avail_f: V = V { r: 16090 }
+pub fn runIDEProtocol_avail(mut vm: VM) -> V {
+    NONE
+}
+
+pub const runIDEProtocol_close_2_c: u32 = 0x800001e6
+pub const runIDEProtocol_close_2_f: V = V { r: 16094 }
+pub fn runIDEProtocol_close_2(mut vm: VM) {
+}
+
+pub fn runIDEProtocol_protocolError_2(error: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    // It's written it all.
+    // Use this locked version for normal stdOut.
+    // Create a functional binary stream
+    try {
+        TextIO.print(hat(S_Protocol_error, error, mut vm)?, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        ()
+    } }
+    OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+}
+
+pub const runIDEProtocol_readRequest_2_c: u32 = 0x800001fb
+pub fn runIDEProtocol_readRequest_2(inStream: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(inStream, mut vm)
+    let t = get(inStream, vm)
+    let t2 = Asn1.readHeader(BasicStreamIO.fun_<BinIO.StreamIO>(13), t, mut vm)?
+    // Reads a request.  Calls OS.Process.exit at end-of-file or on a protocol error.
+    // Read the ASN1 header to get the tag and then read the data.
+    // Position the stream ready to read the next request.
+    let t4 = if t2 == NONE {
+        OS.Process.exit(vm.g(OS.Process.success), mut vm)?
+    } else {
+        // If we had EOF here it's probably because we've closed.
+        // Close down.
+        let tag = keep(t2.a(0, vm).a(0, vm).a(0, vm), sf + 1, mut vm)
+        let length2 = keep(t2.a(0, vm).a(0, vm).a(1, vm), sf + 2, mut vm)
+        let afterHdr = t2.a(0, vm).a(1, vm)
+        let t3 = BasicStreamIO.inputN<BinIO.StreamIO>(afterHdr, length2, mut vm)?
+        let vector = keep(t3.a(0, vm), sf + 3, mut vm)
+        let afterBlock = keep(t3.a(1, vm), sf + 4, mut vm)
+        if Int.eq(ap_1(vm.g(Word.toInt), load_untagged(vector, word(0), vm), mut vm)?, length2, vm) {
+            ()
+        } else {
+            let _ = runIDEProtocol_protocolError_2(S_Stream_closed, mut vm)?
+        }
+        set(inStream, afterBlock, mut vm)
+        tup2(tag, vector, mut vm)
+    }
+    let requestTag = t4.a(0, vm)
+    let data = t4.a(1, vm)
+    if (requestTag.tag(vm) == Asn1.Application) && (requestTag.a(0, vm) == num(3)) {
+        // See if an item is present and return it if it is.
+        // Compilation request.
+        let tdList = keep(
+            runIDEProtocol_splitSequence(
+                VectorSliceOperations.full<Word8VectorSlice.VectorSliceOps>(data, mut vm),
+                mut vm
+            )?,
+            sf + 1,
+            mut vm
+        )
+        // Request id
+        let reqId = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(1), Asn1.Primitive, mut vm), tdList, mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        // File name - optional, default ""
+        let fileName2 = keep(
+            Option.getOpt(
+                runIDEProtocol_findString(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), tdList, mut vm)?,
+                S_empty,
+                mut vm
+            ),
+            sf + 3,
+            mut vm
+        )
+        // Start position - optional, default 0
+        let startPosition = Option.getOpt(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), tdList, mut vm)?,
+            num(0),
+            mut vm
+        )
+        // Prelude code - optional, default ""
+        let preludeCode = keep(
+            Option.getOpt(
+                runIDEProtocol_findString(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), tdList, mut vm)?,
+                S_empty,
+                mut vm
+            ),
+            sf + 4,
+            mut vm
+        )
+        // Source code
+        let source = runIDEProtocol_findString(con2(Asn1.Context, num(4), Asn1.Primitive, mut vm), tdList, mut vm)?
+        if reqId.ptr() && source.ptr() {
+            let requestId = reqId.a(0, vm)
+            let sourceText = source.a(0, vm)
+            leave(
+                con5(CompileRequest, fileName2, requestId, sourceText, preludeCode, startPosition, mut vm),
+                sf,
+                mut vm
+            )
+        } else if reqId.ptr() {
+            let requestId2 = reqId.a(0, vm)
+            leave(con2(UnknownRequest, num(3), requestId2, mut vm), sf, mut vm)
+        } else {
+            leave(con2(UnknownRequest, num(3), S_empty, mut vm), sf, mut vm)
+        }
+    } else if (requestTag.tag(vm) == Asn1.Application) && (requestTag.a(0, vm) == num(4)) {
+        // Malformed
+        // Return the type of the selected node.
+        let tdList2 = keep(
+            runIDEProtocol_splitSequence(
+                VectorSliceOperations.full<Word8VectorSlice.VectorSliceOps>(data, mut vm),
+                mut vm
+            )?,
+            sf + 1,
+            mut vm
+        )
+        // Request id
+        let reqId2 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(1), Asn1.Primitive, mut vm), tdList2, mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        // Parse id
+        let parseId = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(2), Asn1.Primitive, mut vm), tdList2, mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        // Start offset
+        let startOff = keep(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), tdList2, mut vm)?,
+            sf + 4,
+            mut vm
+        )
+        // End offset
+        let endOff = runIDEProtocol_findInt(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), tdList2, mut vm)?
+        if reqId2.ptr() && parseId.ptr() && startOff.ptr() && endOff.ptr() {
+            let requestId3 = reqId2.a(0, vm)
+            let parseTreeId = parseId.a(0, vm)
+            let startOffset = startOff.a(0, vm)
+            let endOffset = endOff.a(0, vm)
+            let t5 = tup2(endOffset, startOffset, mut vm)
+            leave(con3(TypeRequest, t5, requestId3, parseTreeId, mut vm), sf, mut vm)
+        } else if reqId2.ptr() {
+            let requestId4 = reqId2.a(0, vm)
+            leave(con2(UnknownRequest, num(4), requestId4, mut vm), sf, mut vm)
+        } else {
+            leave(con2(UnknownRequest, num(4), S_empty, mut vm), sf, mut vm)
+        }
+    } else if (requestTag.tag(vm) == Asn1.Application) && (requestTag.a(0, vm) == num(5)) {
+        // Malformed
+        // Move request.
+        let tdList3 = keep(
+            runIDEProtocol_splitSequence(
+                VectorSliceOperations.full<Word8VectorSlice.VectorSliceOps>(data, mut vm),
+                mut vm
+            )?,
+            sf + 1,
+            mut vm
+        )
+        // Request id
+        let reqId3 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(1), Asn1.Primitive, mut vm), tdList3, mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        // Parse id
+        let parseId2 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(2), Asn1.Primitive, mut vm), tdList3, mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        // Start offset
+        let startOff2 = keep(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), tdList3, mut vm)?,
+            sf + 4,
+            mut vm
+        )
+        // End offset
+        let endOff2 = keep(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), tdList3, mut vm)?,
+            sf + 5,
+            mut vm
+        )
+        // Move direction
+        let dir = runIDEProtocol_findInt(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), tdList3, mut vm)?
+        if reqId3.ptr() && parseId2.ptr() && startOff2.ptr() && endOff2.ptr() && dir.ptr() {
+            let requestId5 = reqId3.a(0, vm)
+            let parseTreeId2 = parseId2.a(0, vm)
+            let startOffset2 = startOff2.a(0, vm)
+            let endOffset2 = endOff2.a(0, vm)
+            let dir2 = dir.a(0, vm)
+            let dirn = if dir2 == num(1) {
+                DirUp
+            } else if dir2 == num(2) {
+                DirLeft
+            } else if dir2 == num(3) {
+                DirRight
+            } else {
+                DirDown
+            }
+            let t6 = tup2(endOffset2, startOffset2, mut vm)
+            leave(con4(MoveRequest, t6, dirn, requestId5, parseTreeId2, mut vm), sf, mut vm)
+        } else if reqId3.ptr() {
+            // 4
+            let requestId6 = reqId3.a(0, vm)
+            leave(con2(UnknownRequest, num(5), requestId6, mut vm), sf, mut vm)
+        } else {
+            leave(con2(UnknownRequest, num(5), S_empty, mut vm), sf, mut vm)
+        }
+    } else if (requestTag.tag(vm) == Asn1.Application) && (requestTag.a(0, vm) == num(6)) {
+        // Malformed
+        // Declaration location for variables.
+        let tdList4 = keep(
+            runIDEProtocol_splitSequence(
+                VectorSliceOperations.full<Word8VectorSlice.VectorSliceOps>(data, mut vm),
+                mut vm
+            )?,
+            sf + 1,
+            mut vm
+        )
+        // Request id
+        let reqId4 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(1), Asn1.Primitive, mut vm), tdList4, mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        // Parse id
+        let parseId3 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(2), Asn1.Primitive, mut vm), tdList4, mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        // Start offset
+        let startOff3 = keep(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), tdList4, mut vm)?,
+            sf + 4,
+            mut vm
+        )
+        // End offset
+        let endOff3 = keep(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), tdList4, mut vm)?,
+            sf + 5,
+            mut vm
+        )
+        // Dec type
+        let dt = runIDEProtocol_findInt(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), tdList4, mut vm)?
+        if reqId4.ptr() && parseId3.ptr() && startOff3.ptr() && endOff3.ptr() && dt.ptr() {
+            let requestId7 = reqId4.a(0, vm)
+            let parseTreeId3 = parseId3.a(0, vm)
+            let startOffset3 = startOff3.a(0, vm)
+            let endOffset3 = endOff3.a(0, vm)
+            let dect = dt.a(0, vm)
+            let decType = if dect == num(2) {
+                DecOpen
+            } else if dect == num(3) {
+                DecParent
+            } else {
+                DecLocal
+            }
+            let t7 = tup2(endOffset3, startOffset3, mut vm)
+            leave(con4(DecRequest, decType, t7, requestId7, parseTreeId3, mut vm), sf, mut vm)
+        } else if reqId4.ptr() {
+            // 1
+            let requestId8 = reqId4.a(0, vm)
+            leave(con2(UnknownRequest, num(6), requestId8, mut vm), sf, mut vm)
+        } else {
+            leave(con2(UnknownRequest, num(6), S_empty, mut vm), sf, mut vm)
+        }
+    } else if (requestTag.tag(vm) == Asn1.Application) && (requestTag.a(0, vm) == num(7)) {
+        // Malformed
+        // List the references to a variable.
+        let tdList5 = keep(
+            runIDEProtocol_splitSequence(
+                VectorSliceOperations.full<Word8VectorSlice.VectorSliceOps>(data, mut vm),
+                mut vm
+            )?,
+            sf + 1,
+            mut vm
+        )
+        // Request id
+        let reqId5 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(1), Asn1.Primitive, mut vm), tdList5, mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        // Parse id
+        let parseId4 = keep(
+            runIDEProtocol_findString(con2(Asn1.Application, num(2), Asn1.Primitive, mut vm), tdList5, mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        // Start offset
+        let startOff4 = keep(
+            runIDEProtocol_findInt(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), tdList5, mut vm)?,
+            sf + 4,
+            mut vm
+        )
+        // End offset
+        let endOff4 = runIDEProtocol_findInt(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), tdList5, mut vm)?
+        if reqId5.ptr() && parseId4.ptr() && startOff4.ptr() && endOff4.ptr() {
+            let requestId9 = reqId5.a(0, vm)
+            let parseTreeId4 = parseId4.a(0, vm)
+            let startOffset4 = startOff4.a(0, vm)
+            let endOffset4 = endOff4.a(0, vm)
+            let t8 = tup2(endOffset4, startOffset4, mut vm)
+            leave(con3(RefRequest, t8, requestId9, parseTreeId4, mut vm), sf, mut vm)
+        } else if reqId5.ptr() {
+            let requestId10 = reqId5.a(0, vm)
+            leave(con2(UnknownRequest, num(7), requestId10, mut vm), sf, mut vm)
+        } else {
+            leave(con2(UnknownRequest, num(7), S_empty, mut vm), sf, mut vm)
+        }
+    } else if requestTag.tag(vm) == Asn1.Universal {
+        // Malformed
+        let tagNo = requestTag.a(0, vm)
+        leave(con2(UnknownRequest, tagNo, S_empty, mut vm), sf, mut vm)
+    } else if requestTag.tag(vm) == Asn1.Application {
+        let tagNo2 = requestTag.a(0, vm)
+        leave(con2(UnknownRequest, tagNo2, S_empty, mut vm), sf, mut vm)
+    } else if requestTag.tag(vm) == Asn1.Context {
+        let tagNo3 = requestTag.a(0, vm)
+        leave(con2(UnknownRequest, tagNo3, S_empty, mut vm), sf, mut vm)
+    } else {
+        let tagNo4 = requestTag.a(0, vm)
+        leave(con2(UnknownRequest, tagNo4, S_empty, mut vm), sf, mut vm)
+    }
+}
+
+pub fn runIDEProtocol_splitSequence(v2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Asn1.decodeItem(v2, mut vm)?
+    if t.ptr() {
+        let tag = t.a(0, vm).a(0, vm)
+        let data = t.a(0, vm).a(1, vm)
+        let remainder = t.a(0, vm).a(2, vm)
+        let t2 = tup2(tag, data, mut vm)
+        let sf = enter2(remainder, t2, mut vm)
+        let t3 = runIDEProtocol_splitSequence(remainder, mut vm)?
+        leave(cons(t2, t3, mut vm), sf, mut vm)
+    } else {
+        nil
+    }
+}
+
+pub fn runIDEProtocol_findData(tag: V, list_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(list_, tag, mut vm)
+    let t = List.find(closure1(runIDEProtocol_fn_6_c, tag, mut vm), list_, mut vm)?
+    vm.sp = sf
+    Option.map(runIDEProtocol_sel_f, t, mut vm)?
+}
+
+pub const runIDEProtocol_sel_c: u32 = 0x801025ea
+pub const runIDEProtocol_sel_f: V = V { r: 16138 }
+pub fn runIDEProtocol_sel(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub const runIDEProtocol_fn_6_c: u32 = 0x802007d3
+pub fn runIDEProtocol_fn_6(tag: V, t: V, x2: V, mut vm: VM) -> bool {
+    equal(t, tag, vm)
+}
+
+pub fn runIDEProtocol_findString(tag: V, list_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(list_, tag, mut vm)
+    let t = runIDEProtocol_findData(tag, list_, mut vm)?
+    vm.sp = sf
+    Option.map(Asn1.decodeString_f, t, mut vm)?
+}
+
+pub fn runIDEProtocol_findInt(tag: V, list_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(list_, tag, mut vm)
+    let t = runIDEProtocol_findData(tag, list_, mut vm)?
+    vm.sp = sf
+    Option.map(runIDEProtocol_o_f, t, mut vm)?
+}
+
+pub const runIDEProtocol_o_c: u32 = 0x801025e7
+pub const runIDEProtocol_o_f: V = V { r: 16132 }
+pub fn runIDEProtocol_o(t: V, mut vm: VM) -> V fails { Ex } {
+    FixedInt.fromInt(LargeInt.toInt(Asn1.decodeLargeInt(t, mut vm)?, mut vm)?, mut vm)?
+}
+
+pub const runIDEProtocol_sendStartedMessage_2_c: u32 = 0x80000202
+pub fn runIDEProtocol_sendStartedMessage_2(socket: V, outputLock: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = ThreadLib.protect(outputLock, closure1(runIDEProtocol_sendResponse_4_c, socket, mut vm), unit, mut vm)?
+}
+
+pub const runIDEProtocol_sendResponse_4_c: u32 = 0x800001ff
+pub fn runIDEProtocol_sendResponse_4(socket: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(socket, mut vm)
+    let t = Asn1.encodeItem(con2(Asn1.Application, num(2), Asn1.Primitive, mut vm), cons(S_1_0_0, nil, mut vm), mut vm)?
+    vm.sp = sf
+    runIDEProtocol_sendASN1(socket, t, mut vm)?
+}
+
+pub const runIDEProtocol_sendResponse_5_c: u32 = 0x801025ec
+pub fn runIDEProtocol_sendResponse_5(socket: V, outputLock: V, response: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = ThreadLib.protect(
+        outputLock,
+        closure2(runIDEProtocol_sendResponse_6_c, socket, response, mut vm),
+        unit,
+        mut vm
+    )?
+}
+
+pub fn runIDEProtocol_encodeFullLocation(file: V, x2: V, startLine: V, endPosition: V, startPosition: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // case startCh of
+    // |   #"O" => (* Print list of valid commands. *)
+    //     let
+    //         val requestId = readToEscape("", #",")
+    //         val parseTreeId = readToEscape("", #",")
+    //         val startOffset = getInt #","
+    //         val endOffset = getInt #"o"
+    //     in
+    //         PropertyRequest{
+    //             requestId = requestId, parseTreeId = parseTreeId,
+    //             location = { startOffset = startOffset, endOffset = endOffset }
+    //             }
+    //     end
+    //
+    // |   #"K" => (* Cancel request. *)
+    //         KillRequest { requestId = readToEscape ("", #"k") }
+    // readRequest
+    // Send a reply packet.
+    let encFile = if str_eq(file, S_empty, vm) {
+        nil
+    } else {
+        Asn1.encodeItem(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), cons(file, nil, mut vm), mut vm)?
+    }
+    let encLine = if startLine == num(0) {
+        nil
+    } else {
+        let sf = enter1(encFile, mut vm)
+        leave(
+            Asn1.encodeItem(
+                keep(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), sf + 1, mut vm),
+                cons(Asn1.encodeInt(startLine, mut vm)?, nil, mut vm),
+                mut vm
+            )?,
+            sf,
+            mut vm
+        )
+    }
+    let encStart = if startPosition == num(0) {
+        nil
+    } else {
+        let sf = enter2(encFile, encLine, mut vm)
+        leave(
+            Asn1.encodeItem(
+                keep(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), sf + 2, mut vm),
+                cons(Asn1.encodeInt(startPosition, mut vm)?, nil, mut vm),
+                mut vm
+            )?,
+            sf,
+            mut vm
+        )
+    }
+    let encEnd = if endPosition == num(0) {
+        nil
+    } else {
+        let sf = enter3(encFile, encLine, encStart, mut vm)
+        leave(
+            Asn1.encodeItem(
+                keep(con2(Asn1.Context, num(4), Asn1.Primitive, mut vm), sf + 3, mut vm),
+                cons(Asn1.encodeInt(endPosition, mut vm)?, nil, mut vm),
+                mut vm
+            )?,
+            sf,
+            mut vm
+        )
+    }
+    let sf = enter4(encEnd, encFile, encLine, encStart, mut vm)
+    let t = List.at(encLine, List.at(encStart, encEnd, mut vm), mut vm)
+    vm.sp = sf
+    List.at(encFile, t, mut vm)
+}
+
+pub fn runIDEProtocol_encodeLocation(endOffset: V, startOffset: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter0(mut vm)
+    let t = keep(
+        Asn1.encodeItem(
+            keep(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), sf + 0, mut vm),
+            cons(Asn1.encodeInt(startOffset, mut vm)?, nil, mut vm),
+            mut vm
+        )?,
+        sf + 0,
+        mut vm
+    )
+    let t2 = Asn1.encodeItem(
+        keep(con2(Asn1.Context, num(4), Asn1.Primitive, mut vm), sf + 1, mut vm),
+        cons(Asn1.encodeInt(endOffset, mut vm)?, nil, mut vm),
+        mut vm
+    )?
+    vm.sp = sf
+    List.at(t, t2, mut vm)
+}
+
+pub fn runIDEProtocol_encodeRequestId(requestId: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Asn1.encodeItem(con2(Asn1.Application, num(20), Asn1.Primitive, mut vm), cons(requestId, nil, mut vm), mut vm)?
+}
+
+pub fn runIDEProtocol_encodeParseId(parseId: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Asn1.encodeItem(con2(Asn1.Application, num(21), Asn1.Primitive, mut vm), cons(parseId, nil, mut vm), mut vm)?
+}
+
+pub fn runIDEProtocol_mapEnc(f: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        nil
+    } else {
+        let hd = x2.a(0, vm)
+        let tl = x2.a(1, vm)
+        let sf = enter3(f, hd, tl, mut vm)
+        let t = keep(ap_1(f, hd, mut vm)?, sf + 3, mut vm)
+        let t2 = runIDEProtocol_mapEnc(f, tl, mut vm)?
+        vm.sp = sf
+        List.at(t, t2, mut vm)
+    }
+}
+
+pub fn runIDEProtocol_prettyAsString_2(message: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // Turn a pretty-print structure into text, stripping out mark-up.
+    // TODO: We could return the "pretty" structure and have the IDE format it.
+    let result = ref_(nil, mut vm)
+    let sf = enter2(message, result, mut vm)
+    PolyML.prettyPrint(closure1(runIDEProtocol_doPrint_3_c, result, mut vm), num(120), message, mut vm)?
+    let t = get(result, vm)
+    let t2 = List.revAppend(t, nil, mut vm)
+    vm.sp = sf
+    String_.concat(t2, mut vm)?
+}
+
+pub const runIDEProtocol_doPrint_3_c: u32 = 0x801025d9
+pub fn runIDEProtocol_doPrint_3(result: V, s: V, mut vm: VM) {
+    let t = get(result, vm)
+    let t2 = cons(s, t, mut vm)
+    set(result, t2, mut vm)
+}
+
+pub fn runIDEProtocol_makeResponse_2(socket: V, x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    if x1.tag(vm) == CompilerResponse {
+        // !PolyML.Compiler.lineLength
+        let result = x1.a(0, vm)
+        let requestId = x1.a(1, vm)
+        let finalOffset = x1.a(2, vm)
+        let parseTreeId = x1.a(3, vm)
+        let t3 = if result.tag(vm) == Succeeded {
+            let errors = result.a(0, vm)
+            let sf = enter4(errors, parseTreeId, requestId, socket, mut vm)
+            leave(
+                tup2(num(0), runIDEProtocol_mapEnc(runIDEProtocol_encodeError_f, errors, mut vm)?, mut vm),
+                sf,
+                mut vm
+            )
+        } else if result.tag(vm) == RuntimeException {
+            let s = result.a(0, vm)
+            let errors2 = result.a(1, vm)
+            let sf = enter5(errors2, parseTreeId, requestId, s, socket, mut vm)
+            let t2 = keep(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), sf + 5, mut vm)
+            let t = runIDEProtocol_prettyAsString_2(s, mut vm)?
+            leave(
+                tup2(
+                    num(1),
+                    List.at(
+                        keep(Asn1.encodeItem(t2, cons(t, nil, mut vm), mut vm)?, sf + 5, mut vm),
+                        runIDEProtocol_mapEnc(runIDEProtocol_encodeError_f, errors2, mut vm)?,
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        } else if result.tag(vm) == PreludeFail {
+            let s2 = result.a(0, vm)
+            let sf = enter4(parseTreeId, requestId, s2, socket, mut vm)
+            leave(
+                tup2(
+                    num(2),
+                    Asn1.encodeItem(con2(Asn1.Context, num(3), Asn1.Primitive, mut vm), cons(s2, nil, mut vm), mut vm)?,
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        } else if result.tag(vm) == CompileFail {
+            let errors3 = result.a(0, vm)
+            let sf = enter4(errors3, parseTreeId, requestId, socket, mut vm)
+            leave(
+                tup2(num(3), runIDEProtocol_mapEnc(runIDEProtocol_encodeError_f, errors3, mut vm)?, mut vm),
+                sf,
+                mut vm
+            )
+        } else {
+            let errors4 = result.a(0, vm)
+            let sf = enter4(errors4, parseTreeId, requestId, socket, mut vm)
+            leave(
+                tup2(num(4), runIDEProtocol_mapEnc(runIDEProtocol_encodeError_f, errors4, mut vm)?, mut vm),
+                sf,
+                mut vm
+            )
+        }
+        let resultCode = t3.a(0, vm)
+        let resultData = t3.a(1, vm)
+        let sf = enter4(parseTreeId, requestId, resultData, socket, mut vm)
+        let t4 = Asn1.encodeItem(
+            keep(con2(Asn1.Application, num(3), Asn1.Constructed, mut vm), sf + 4, mut vm),
+            List.at(
+                keep(runIDEProtocol_encodeRequestId(requestId, mut vm)?, sf + 5, mut vm),
+                List.at(
+                    keep(runIDEProtocol_encodeParseId(parseTreeId, mut vm)?, sf + 6, mut vm),
+                    List.at(
+                        keep(
+                            Asn1.encodeItem(
+                                keep(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), sf + 7, mut vm),
+                                cons(Asn1.encodeInt(finalOffset, mut vm)?, nil, mut vm),
+                                mut vm
+                            )?,
+                            sf + 7,
+                            mut vm
+                        ),
+                        List.at(
+                            Asn1.encodeItem(
+                                keep(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), sf + 8, mut vm),
+                                cons(Asn1.encodeInt(resultCode, mut vm)?, nil, mut vm),
+                                mut vm
+                            )?,
+                            resultData,
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t4, mut vm)?
+    } else if x1.tag(vm) == PropertyResponse {
+        let commands = x1.a(0, vm)
+        let location = x1.a(1, vm)
+        let requestId2 = x1.a(2, vm)
+        let parseTreeId2 = x1.a(3, vm)
+        let sf = enter5(commands, location, parseTreeId2, requestId2, socket, mut vm)
+        let t5 = Asn1.encodeItem(
+            keep(con2(Asn1.Application, num(4), Asn1.Constructed, mut vm), sf + 5, mut vm),
+            List.at(
+                keep(runIDEProtocol_encodeRequestId(requestId2, mut vm)?, sf + 6, mut vm),
+                List.at(
+                    keep(runIDEProtocol_encodeParseId(parseTreeId2, mut vm)?, sf + 7, mut vm),
+                    List.at(
+                        keep(
+                            Asn1.encodeItem(
+                                keep(con2(Asn1.Context, num(1), Asn1.Constructed, mut vm), sf + 8, mut vm),
+                                runIDEProtocol_encodeLocation(location.a(0, vm), location.a(1, vm), mut vm)?,
+                                mut vm
+                            )?,
+                            sf + 8,
+                            mut vm
+                        ),
+                        runIDEProtocol_mapEnc(runIDEProtocol_encCommand_f, commands, mut vm)?,
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t5, mut vm)?
+    } else if x1.tag(vm) == MoveResponse {
+        let location2 = x1.a(0, vm)
+        let requestId3 = x1.a(1, vm)
+        let parseTreeId3 = x1.a(2, vm)
+        let sf = enter4(location2, parseTreeId3, requestId3, socket, mut vm)
+        let t6 = Asn1.encodeItem(
+            keep(con2(Asn1.Application, num(7), Asn1.Constructed, mut vm), sf + 4, mut vm),
+            List.at(
+                keep(runIDEProtocol_encodeRequestId(requestId3, mut vm)?, sf + 5, mut vm),
+                List.at(
+                    keep(runIDEProtocol_encodeParseId(parseTreeId3, mut vm)?, sf + 6, mut vm),
+                    Asn1.encodeItem(
+                        keep(con2(Asn1.Context, num(1), Asn1.Constructed, mut vm), sf + 7, mut vm),
+                        runIDEProtocol_encodeLocation(location2.a(0, vm), location2.a(1, vm), mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t6, mut vm)?
+    } else if x1.tag(vm) == TypeResponse {
+        let typeRes = x1.a(0, vm)
+        let location3 = x1.a(1, vm)
+        let requestId4 = x1.a(2, vm)
+        let parseTreeId4 = x1.a(3, vm)
+        let typeData = if typeRes == NONE {
+            nil
+        } else {
+            let t7 = typeRes.a(0, vm)
+            let sf = enter5(location3, parseTreeId4, requestId4, socket, t7, mut vm)
+            let t9 = keep(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), sf + 5, mut vm)
+            let t8 = runIDEProtocol_prettyAsString_2(t7, mut vm)?
+            leave(Asn1.encodeItem(t9, cons(t8, nil, mut vm), mut vm)?, sf, mut vm)
+        }
+        let sf = enter5(location3, parseTreeId4, requestId4, socket, typeData, mut vm)
+        let t10 = Asn1.encodeItem(
+            keep(con2(Asn1.Application, num(8), Asn1.Constructed, mut vm), sf + 5, mut vm),
+            List.at(
+                keep(runIDEProtocol_encodeRequestId(requestId4, mut vm)?, sf + 6, mut vm),
+                List.at(
+                    keep(runIDEProtocol_encodeParseId(parseTreeId4, mut vm)?, sf + 7, mut vm),
+                    List.at(
+                        Asn1.encodeItem(
+                            keep(con2(Asn1.Context, num(1), Asn1.Constructed, mut vm), sf + 8, mut vm),
+                            runIDEProtocol_encodeLocation(location3.a(0, vm), location3.a(1, vm), mut vm)?,
+                            mut vm
+                        )?,
+                        typeData,
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t10, mut vm)?
+    } else if x1.tag(vm) == DecResponse {
+        let location4 = x1.a(0, vm)
+        let requestId5 = x1.a(1, vm)
+        let decLocation = x1.a(2, vm)
+        let parseTreeId5 = x1.a(3, vm)
+        let decData = if decLocation == NONE {
+            nil
+        } else {
+            let l = decLocation.a(0, vm)
+            let sf = enter5(l, location4, parseTreeId5, requestId5, socket, mut vm)
+            leave(
+                Asn1.encodeItem(
+                    keep(con2(Asn1.Context, num(2), Asn1.Constructed, mut vm), sf + 5, mut vm),
+                    runIDEProtocol_encodeFullLocation(
+                        l.a(0, vm),
+                        l.a(1, vm),
+                        l.a(2, vm),
+                        l.a(3, vm),
+                        l.a(4, vm),
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                sf,
+                mut vm
+            )
+        }
+        let sf = enter5(decData, location4, parseTreeId5, requestId5, socket, mut vm)
+        let t11 = Asn1.encodeItem(
+            keep(con2(Asn1.Application, num(9), Asn1.Constructed, mut vm), sf + 5, mut vm),
+            List.at(
+                keep(runIDEProtocol_encodeRequestId(requestId5, mut vm)?, sf + 6, mut vm),
+                List.at(
+                    keep(runIDEProtocol_encodeParseId(parseTreeId5, mut vm)?, sf + 7, mut vm),
+                    List.at(
+                        Asn1.encodeItem(
+                            keep(con2(Asn1.Context, num(1), Asn1.Constructed, mut vm), sf + 8, mut vm),
+                            runIDEProtocol_encodeLocation(location4.a(0, vm), location4.a(1, vm), mut vm)?,
+                            mut vm
+                        )?,
+                        decData,
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t11, mut vm)?
+    } else if x1.tag(vm) == RefResponse {
+        let location5 = x1.a(0, vm)
+        let requestId6 = x1.a(1, vm)
+        let references = x1.a(2, vm)
+        let parseTreeId6 = x1.a(3, vm)
+        let sf = enter5(location5, parseTreeId6, references, requestId6, socket, mut vm)
+        let t12 = Asn1.encodeItem(
+            keep(con2(Asn1.Application, num(10), Asn1.Constructed, mut vm), sf + 5, mut vm),
+            List.at(
+                keep(runIDEProtocol_encodeRequestId(requestId6, mut vm)?, sf + 6, mut vm),
+                List.at(
+                    keep(runIDEProtocol_encodeParseId(parseTreeId6, mut vm)?, sf + 7, mut vm),
+                    List.at(
+                        keep(
+                            Asn1.encodeItem(
+                                keep(con2(Asn1.Context, num(1), Asn1.Constructed, mut vm), sf + 8, mut vm),
+                                runIDEProtocol_encodeLocation(location5.a(0, vm), location5.a(1, vm), mut vm)?,
+                                mut vm
+                            )?,
+                            sf + 8,
+                            mut vm
+                        ),
+                        runIDEProtocol_mapEnc(runIDEProtocol_encLoc_f, references, mut vm)?,
+                        mut vm
+                    ),
+                    mut vm
+                ),
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t12, mut vm)?
+    } else {
+        let requestId7 = x1.a(1, vm)
+        let sf = enter2(requestId7, socket, mut vm)
+        let t13 = keep(con2(Asn1.Application, num(0), Asn1.Constructed, mut vm), sf + 2, mut vm)
+        let t14 = if str_eq(requestId7, S_empty, vm) {
+            nil
+        } else {
+            runIDEProtocol_encodeRequestId(requestId7, mut vm)?
+        }
+        let t15 = Asn1.encodeItem(t13, t14, mut vm)?
+        vm.sp = sf
+        runIDEProtocol_sendASN1(socket, t15, mut vm)?
+    }
+}
+
+pub const runIDEProtocol_encodeError_c: u32 = 0x803000d9
+pub const runIDEProtocol_encodeError_f: V = V { r: 16102 }
+pub fn runIDEProtocol_encodeError(message: V, location: V, hardError: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(location, message, mut vm)
+    let t5 = keep(con2(Asn1.Context, num(4), Asn1.Constructed, mut vm), sf + 2, mut vm)
+    let t4 = keep(
+        Asn1.encodeItem(
+            keep(con2(Asn1.Context, num(1), Asn1.Primitive, mut vm), sf + 3, mut vm),
+            cons(Asn1.encodeBool(hardError.b(), mut vm)?, nil, mut vm),
+            mut vm
+        )?,
+        sf + 3,
+        mut vm
+    )
+    let t3 = keep(
+        Asn1.encodeItem(
+            keep(con2(Asn1.Context, num(3), Asn1.Constructed, mut vm), sf + 4, mut vm),
+            runIDEProtocol_encodeFullLocation(
+                location.a(0, vm),
+                location.a(1, vm),
+                location.a(2, vm),
+                location.a(3, vm),
+                location.a(4, vm),
+                mut vm
+            )?,
+            mut vm
+        )?,
+        sf + 4,
+        mut vm
+    )
+    let t2 = keep(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), sf + 5, mut vm)
+    let t = runIDEProtocol_prettyAsString_2(message, mut vm)?
+    let t6 = List.at(t4, List.at(t3, Asn1.encodeItem(t2, cons(t, nil, mut vm), mut vm)?, mut vm), mut vm)
+    vm.sp = sf
+    Asn1.encodeItem(t5, t6, mut vm)?
+}
+
+pub const runIDEProtocol_encCommand_c: u32 = 0x801025da
+pub const runIDEProtocol_encCommand_f: V = V { r: 16098 }
+pub fn runIDEProtocol_encCommand(c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Asn1.encodeItem(con2(Asn1.Context, num(2), Asn1.Primitive, mut vm), cons(c, nil, mut vm), mut vm)?
+}
+
+pub const runIDEProtocol_encLoc_c: u32 = 0x801025db
+pub const runIDEProtocol_encLoc_f: V = V { r: 16100 }
+pub fn runIDEProtocol_encLoc(l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(l, mut vm)
+    let t = keep(con2(Asn1.Context, num(2), Asn1.Constructed, mut vm), sf + 1, mut vm)
+    let t2 = runIDEProtocol_encodeLocation(l.a(0, vm), l.a(1, vm), mut vm)?
+    vm.sp = sf
+    Asn1.encodeItem(t, t2, mut vm)?
+}
+
+pub const runIDEProtocol_sendResponse_6_c: u32 = 0x80000200
+pub fn runIDEProtocol_sendResponse_6(socket: V, response: V, mut vm: VM) needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        runIDEProtocol_makeResponse_2(socket, response, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        let _ = runIDEProtocol_protocolError_2(S_Exception_4, mut vm)?
+    } }
+}
+
+pub fn runIDEProtocol_getCurrentParse(parseLock: V, lastParsetree: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    runIDEProtocol_withLock(parseLock, closure1(runIDEProtocol_fn_7_c, lastParsetree, mut vm), mut vm)?
+}
+
+pub const runIDEProtocol_fn_7_c: u32 = 0x800001f4
+pub fn runIDEProtocol_fn_7(lastParsetree: V, mut vm: VM) -> V {
+    let t = get(vm.g(parseTree), vm)
+    // Send an Error packet.
+    // Sending the response packet must be atomic with respect to any other
+    // output to stdOut.
+    // sendResponse
+    // Get the current parse tree and identifier.
+    let id = t.a(0, vm)
+    let trees = t.a(1, vm)
+    let t2 = get(lastParsetree, vm)
+    tup3(trees, t2, id, mut vm)
+}
+
+pub fn runIDEProtocol_updateLastParse(lastParsetree: V, parseLock: V, id: V, pt: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = runIDEProtocol_withLock(parseLock, closure3(runIDEProtocol_f_c, id, lastParsetree, pt, mut vm), mut vm)?
+}
+
+pub const runIDEProtocol_f_c: u32 = 0x800001e8
+pub fn runIDEProtocol_f(id: V, lastParsetree: V, pt: V, mut vm: VM) {
+    let t = get(vm.g(parseTree), vm)
+    if str_eq(id, t.a(0, vm), vm) {
+        set(lastParsetree, pt, mut vm)
+    }
+}
+
+pub fn runIDEProtocol_setParseTree(lastParsetree: V, parseLock: V, pt: V, id: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = runIDEProtocol_withLock(parseLock, closure3(runIDEProtocol_f_2_c, id, pt, lastParsetree, mut vm), mut vm)?
+}
+
+pub const runIDEProtocol_f_2_c: u32 = 0x800001e9
+pub fn runIDEProtocol_f_2(id: V, pt: V, lastParsetree: V, mut vm: VM) {
+    let t = tup2(id, pt, mut vm)
+    // Update lastParsetree if the id is still valid.
+    // Set parse tree and ID as a result of a compilation.  Sets lastParsetree to the
+    // head of the updated parse tree.
+    set(vm.g(parseTree), t, mut vm)
+    if pt == nil {
+        set(lastParsetree, NONE, mut vm)
+    } else {
+        let hd = pt.a(0, vm)
+        let t2 = some(hd, mut vm)
+        set(lastParsetree, t2, mut vm)
+    }
+}
+
+pub fn runIDEProtocol_toplevelParseTree(parseRootRef: V, mut vm: VM) -> V {
+    // The source text may consist of several "programs".  When we compile a "program" we
+    // have to provide a way for the parsetree for this "program" to navigate to others
+    // even though they won't have been compiled yet.  This enables it to work.
+    // We have to return functions for the parent, for the next sibling even if there
+    // isn't one and for the previous sibling.
+    let currentList = get(parseRootRef, vm)
+    let sf = enter2(currentList, parseRootRef, mut vm)
+    // This is called when we have processed the previous "programs" but
+    // not yet processed this one.
+    // Shouldn't happen
+    // If there is another item in the list we need a
+    // property that moves there whose "previous" property
+    // comes here.
+    // Navigation for one or more topdecs.
+    let itemCount = length(currentList, mut vm)
+    // We have to put a dummy item in at the end since when we
+    // created the parent properties for the last "program" we will
+    // have passed in a "next" entry even though there wasn't
+    // actually a "next".
+    // Shouldn't happen
+    let previous = if currentList == nil {
+        NONE
+    } else {
+        some(closure2(runIDEProtocol_fn_12_c, parseRootRef, itemCount, mut vm), mut vm)
+    }
+    let parent = some(closure1(runIDEProtocol_parent_c, parseRootRef, mut vm), mut vm)
+    let next = some(closure2(runIDEProtocol_next_c, parseRootRef, itemCount, mut vm), mut vm)
+    leave(tup3(next, parent, previous, mut vm), sf, mut vm)
+}
+
+pub fn runIDEProtocol_makelist(l: V, previous: V, mut vm: VM) -> V fails { Ex } {
+    if l == nil {
+        fail exn(num(2), S_Fail, S_Null_list, L_TopLevelPolyML_sml_944, mut vm)
+    } else {
+        let locn = l.a(0, vm).a(0, vm)
+        let props = l.a(0, vm).a(1, vm)
+        let tl = l.a(1, vm)
+        let next = if tl == nil {
+            nil
+        } else {
+            cons(
+                con1(PolyML.PTnextSibling, closure3(runIDEProtocol_fn_8_c, tl, l, previous, mut vm), mut vm),
+                nil,
+                mut vm
+            )
+        }
+        let sf = enter4(locn, next, previous, props, mut vm)
+        leave(tup2(locn, List.at(previous, List.at(next, props, mut vm), mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub const runIDEProtocol_this_c: u32 = 0x80000203
+pub fn runIDEProtocol_this(l: V, previous: V, mut vm: VM) -> V fails { Ex } {
+    runIDEProtocol_makelist(l, previous, mut vm)?
+}
+
+pub const runIDEProtocol_fn_8_c: u32 = 0x800001f5
+pub fn runIDEProtocol_fn_8(tl: V, l: V, previous: V, mut vm: VM) -> V fails { Ex } {
+    runIDEProtocol_makelist(
+        tl,
+        cons(con1(PolyML.PTpreviousSibling, closure2(runIDEProtocol_this_c, l, previous, mut vm), mut vm), nil, mut vm),
+        mut vm
+    )?
+}
+
+pub const runIDEProtocol_parent_c: u32 = 0x800001f8
+pub fn runIDEProtocol_parent(parseRootRef: V, mut vm: VM) -> V fails { Ex } {
+    let t = get(parseRootRef, vm)
+    let t2 = t
+    if t2 == nil {
+        fail exn(num(2), S_Fail, S_Empty_Tree, L_TopLevelPolyML_sml_961, mut vm)
+    } else {
+        let hd = t2.a(0, vm)
+        let sf = enter2(hd, t2, mut vm)
+        let t3 = List.last(t2, mut vm)?
+        let t4 = hd.a(0, vm)
+        let file = t4.a(0, vm)
+        let startLine = t4.a(2, vm)
+        let startPosition = t4.a(4, vm)
+        let t5 = t3.a(0, vm)
+        let endLine = t5.a(1, vm)
+        let endPosition = t5.a(3, vm)
+        let fullLoc = tup5(file, endLine, startLine, endPosition, startPosition, mut vm)
+        leave(
+            tup2(
+                fullLoc,
+                cons(con1(PolyML.PTfirstChild, closure1(runIDEProtocol_fn_9_c, t2, mut vm), mut vm), nil, mut vm),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+}
+
+pub const runIDEProtocol_fn_9_c: u32 = 0x800001f6
+pub fn runIDEProtocol_fn_9(trees: V, mut vm: VM) -> V fails { Ex } {
+    runIDEProtocol_makelist(trees, nil, mut vm)?
+}
+
+pub fn runIDEProtocol_moveToNth(parseRootRef: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = get(parseRootRef, vm)
+    let t2 = t
+    if t2 == nil {
+        fail exn(num(2), S_Fail, S_Empty_Tree, L_TopLevelPolyML_sml_1004, mut vm)
+    } else {
+        let sf = enter2(n, t2, mut vm)
+        let t3 = runIDEProtocol_makelist(t2, nil, mut vm)?
+        vm.sp = sf
+        runIDEProtocol_move_(t3, n, mut vm)?
+    }
+}
+
+pub fn runIDEProtocol_move_(tree: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tree = tree
+    let n = n
+    loop {
+        if n == num(0) {
+            return tree
+        } else {
+            let loc = tree.a(0, vm)
+            let opts = tree.a(1, vm)
+            let sf = enter3(loc, n, opts, mut vm)
+            let t = List.find(runIDEProtocol_fn_10_f, opts, mut vm)?
+            if t == NONE {
+                let file = loc.a(0, vm)
+                let startLine = loc.a(2, vm)
+                let startPosition = loc.a(4, vm)
+                let lastPos = keep(
+                    tup5(file, startLine, startLine, startPosition, startPosition, mut vm),
+                    sf + 3,
+                    mut vm
+                )
+                let opts2 = List.filter(runIDEProtocol_fn_11_f, opts, mut vm)?
+                return leave(tup2(lastPos, opts2, mut vm), sf, mut vm)
+            } else if t.ptr() && t.a(0, vm).is(PolyML.PTnextSibling, vm) {
+                let f = t.a(0, vm).a(0, vm)
+                tree = ap_0(f, mut vm)?
+                n = Int.sub(n, num(1), mut vm)
+                vm.sp = sf
+                continue
+            } else {
+                fail exn(num(11), S_Match, unit, L_TopLevelPolyML_sml_1001, mut vm)
+            }
+        }
+    }
+}
+
+pub const runIDEProtocol_fn_10_c: u32 = 0x801025dd
+pub const runIDEProtocol_fn_10_f: V = V { r: 16104 }
+pub fn runIDEProtocol_fn_10(x1: V, mut vm: VM) -> bool {
+    if x1.is(PolyML.PTnextSibling, vm) { true } else { false }
+}
+
+pub const runIDEProtocol_fn_11_c: u32 = 0x801025de
+pub const runIDEProtocol_fn_11_f: V = V { r: 16106 }
+pub fn runIDEProtocol_fn_11(x1: V, mut vm: VM) -> bool {
+    if x1.is(PolyML.PTparent, vm) {
+        true
+    } else if x1.is(PolyML.PTpreviousSibling, vm) {
+        true
+    } else {
+        false
+    }
+}
+
+pub const runIDEProtocol_fn_12_c: u32 = 0x800001ea
+pub fn runIDEProtocol_fn_12(parseRootRef: V, itemCount: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    runIDEProtocol_moveToNth(parseRootRef, Int.sub(itemCount, num(1), mut vm), mut vm)?
+}
+
+pub const runIDEProtocol_next_c: u32 = 0x800001f7
+pub fn runIDEProtocol_next(parseRootRef: V, itemCount: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    runIDEProtocol_moveToNth(parseRootRef, Int.add(itemCount, num(1), mut vm), mut vm)?
+}
+
+pub fn runIDEProtocol_navigateTo(searchLocation: V, lastParsetree: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let lastParsetree = lastParsetree
+    loop {
+        // This is the first.
+        // Move in the selected direction.  Returns the tree as the result of the move.
+        let endOffset = searchLocation.a(0, vm)
+        let startOffset = searchLocation.a(1, vm)
+        if lastParsetree == NONE {
+            return NONE
+        } else {
+            let endPosition = lastParsetree.a(0, vm).a(0, vm).a(3, vm)
+            let startPosition = lastParsetree.a(0, vm).a(0, vm).a(4, vm)
+            let tree = lastParsetree.a(0, vm).a(1, vm)
+            if (startOffset == startPosition) && (endOffset == endPosition) {
+                return lastParsetree
+            } else if Fixed.ge(startOffset, startPosition) && Fixed.le(endOffset, endPosition) {
+                let sf = enter3(lastParsetree, searchLocation, tree, mut vm)
+                // No change
+                // We're there already.
+                // It's this node or a child.
+                let child = runIDEProtocol_find(tree, Down, mut vm)
+                if child.ptr() {
+                    // See if the element we want is actually a child.
+                    let child2 = child.a(0, vm)
+                    let t = ap_0(child2, mut vm)?
+                    let t2 = runIDEProtocol_findChild(startOffset, endOffset, t.a(0, vm), t.a(1, vm), mut vm)?
+                    if t2 == NONE {
+                        return leave(lastParsetree, sf, mut vm)
+                    } else {
+                        // See which child it is.
+                        // In this
+                        let child3 = t2.a(0, vm)
+                        lastParsetree = some(child3, mut vm)
+                        vm.sp = sf
+                        continue
+                    }
+                } else {
+                    return leave(lastParsetree, sf, mut vm)
+                }
+            } else {
+                let sf = enter2(searchLocation, tree, mut vm)
+                let t3 = runIDEProtocol_find(tree, Up, mut vm)
+                if t3.ptr() {
+                    // No children.
+                    // Must go out.
+                    let p = t3.a(0, vm)
+                    let t4 = ap_0(p, mut vm)?
+                    lastParsetree = some(t4, mut vm)
+                    vm.sp = sf
+                    continue
+                } else {
+                    return leave(NONE, sf, mut vm)
+                }
+            }
+        }
+    }
+}
+
+pub fn runIDEProtocol_find(x1: V, dir: V, mut vm: VM) -> V {
+    let x1 = x1
+    loop {
+        poll1(x1, mut vm)
+        if x1 == nil {
+            return NONE
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTparent, vm) && (dir == Up) {
+            let p = x1.a(0, vm).a(0, vm)
+            return some(p, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTpreviousSibling, vm) && (dir == Left) {
+            let p2 = x1.a(0, vm).a(0, vm)
+            return some(p2, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTnextSibling, vm) && (dir == Right) {
+            let p3 = x1.a(0, vm).a(0, vm)
+            return some(p3, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTfirstChild, vm) && (dir == Down) {
+            let p4 = x1.a(0, vm).a(0, vm)
+            return some(p4, mut vm)
+        } else {
+            let tl = x1.a(1, vm)
+            x1 = tl
+            continue
+        }
+    }
+}
+
+pub fn runIDEProtocol_findChild(startOffset: V, endOffset: V, location: V, child: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let location = location
+    let child = child
+    loop {
+        poll2(location, child, mut vm)
+        let endPosition = location.a(3, vm)
+        let startPosition = location.a(4, vm)
+        if Fixed.ge(startOffset, startPosition) && Fixed.le(endOffset, endPosition) {
+            let t = tup2(location, child, mut vm)
+            return some(t, mut vm)
+        } else {
+            let t2 = runIDEProtocol_find(child, Right, mut vm)
+            if t2 == NONE {
+                return NONE
+            } else {
+                let next = t2.a(0, vm)
+                let t3 = ap_0(next, mut vm)?
+                location = t3.a(0, vm)
+                child = t3.a(1, vm)
+                continue
+            }
+        }
+    }
+}
+
+pub fn runIDEProtocol_runProtocol(readRequest: V, parseLock: V, lastParsetree: V, sendResponse: V, currentCompilation: V, mut vm: VM) needs { Os } fails { Ex } {
+    let currentCompilation = currentCompilation
+    loop {
+        let sf = enter5(currentCompilation, lastParsetree, parseLock, readRequest, sendResponse, mut vm)
+        let t = ap_0(readRequest, mut vm)?
+        if t.tag(vm) == PropertyRequest {
+            // Not found
+            // Main protocol loop.
+            // Return the location of the given tree.
+            let location = keep(t.a(0, vm), sf + 5, mut vm)
+            let requestId = keep(t.a(1, vm), sf + 6, mut vm)
+            let parseTreeId = keep(t.a(2, vm), sf + 7, mut vm)
+            // Properties of selected node.
+            // Get the current parse tree and check the ID matches
+            let t2 = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+            let lastParsetree2 = t2.a(1, vm)
+            let currentParseID = keep(t2.a(2, vm), sf + 8, mut vm)
+            let t3 = if str_eq(parseTreeId, currentParseID, vm) {
+                let newTree = keep(runIDEProtocol_navigateTo(location, lastParsetree2, mut vm)?, sf + 9, mut vm)
+                // Update the last tree if it's still valid.
+                runIDEProtocol_updateLastParse(lastParsetree, parseLock, currentParseID, newTree, mut vm)?
+                let commands = if newTree == NONE {
+                    nil
+                } else {
+                    let tree = newTree.a(0, vm).a(1, vm)
+                    List.foldl(runIDEProtocol_printCode_f, nil, tree, mut vm)?
+                }
+                tup2(commands, runIDEProtocol_treeLocation(newTree, mut vm), mut vm)
+            } else {
+                tup2(nil, tup2(num(0), num(0), mut vm), mut vm)
+            }
+            let commands2 = t3.a(0, vm)
+            let location2 = t3.a(1, vm)
+            // Only include references if there is at least one
+            // local reference.
+            // Wrong ID.
+            let _ = ap_1(
+                sendResponse,
+                con4(PropertyResponse, commands2, location2, requestId, currentParseID, mut vm),
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else if t.tag(vm) == MoveRequest {
+            let location3 = keep(t.a(0, vm), sf + 5, mut vm)
+            let direction = t.a(1, vm)
+            let requestId2 = keep(t.a(2, vm), sf + 6, mut vm)
+            let parseTreeId2 = keep(t.a(3, vm), sf + 7, mut vm)
+            // Get location after a move relative to a selected node.
+            let t4 = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+            let lastParsetree3 = t4.a(1, vm)
+            let currentParseID2 = keep(t4.a(2, vm), sf + 8, mut vm)
+            let newLocation = if str_eq(parseTreeId2, currentParseID2, vm) {
+                let t5 = runIDEProtocol_navigateTo(location3, lastParsetree3, mut vm)?
+                // Move to the given location, then move in the required direction.
+                let newTree2 = keep(
+                    if t5 == NONE {
+                        NONE
+                    } else {
+                        let location4 = t5.a(0, vm).a(0, vm)
+                        let tree2 = t5.a(0, vm).a(1, vm)
+                        let t6 = runIDEProtocol_find_2(location4, tree2, tree2, direction, mut vm)?
+                        some(t6, mut vm)
+                    },
+                    sf + 9,
+                    mut vm
+                )
+                // No change
+                // Update the last tree if it's still valid.
+                runIDEProtocol_updateLastParse(lastParsetree, parseLock, currentParseID2, newTree2, mut vm)?
+                runIDEProtocol_treeLocation(newTree2, mut vm)
+            } else {
+                tup2(num(0), num(0), mut vm)
+            }
+            // Return the location of the updated tree.
+            let _ = ap_1(sendResponse, con3(MoveResponse, newLocation, requestId2, currentParseID2, mut vm), mut vm)?
+            vm.sp = sf
+            continue
+        } else if t.tag(vm) == TypeRequest {
+            let location5 = keep(t.a(0, vm), sf + 5, mut vm)
+            let requestId3 = keep(t.a(1, vm), sf + 6, mut vm)
+            let parseTreeId3 = keep(t.a(2, vm), sf + 7, mut vm)
+            // Type of value at selected node.
+            let t7 = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+            let lastParsetree4 = t7.a(1, vm)
+            let currentParseID3 = keep(t7.a(2, vm), sf + 8, mut vm)
+            let t11 = if str_eq(parseTreeId3, currentParseID3, vm) {
+                // Move to the required location.
+                let newTree3 = keep(runIDEProtocol_navigateTo(location5, lastParsetree4, mut vm)?, sf + 9, mut vm)
+                runIDEProtocol_updateLastParse(lastParsetree, parseLock, currentParseID3, newTree3, mut vm)?
+                // If it has a type return it.
+                let typeRes = if newTree3 == NONE {
+                    NONE
+                } else {
+                    let tree3 = newTree3.a(0, vm).a(1, vm)
+                    let t8 = List.find(runIDEProtocol_fn_13_f, tree3, mut vm)?
+                    if t8.ptr() && t8.a(0, vm).is(PolyML.PTtype, vm) {
+                        // Print the type if it's there.  Don't include any mark-up.
+                        // TODO: This uses the global name space to find types and structures.
+                        // It really should use the local name space but that requires adding
+                        // an environment to the parse tree.
+                        let t9 = t8.a(0, vm).a(0, vm)
+                        let t10 = missing(S_PolyML_NameSpace_Values_printTyp, mut vm)?
+                        some(t10, mut vm)
+                    } else {
+                        NONE
+                    }
+                }
+                tup2(typeRes, runIDEProtocol_treeLocation(newTree3, mut vm), mut vm)
+            } else {
+                tup2(NONE, tup2(num(0), num(0), mut vm), mut vm)
+            }
+            let typeRes2 = t11.a(0, vm)
+            let location6 = t11.a(1, vm)
+            let _ = ap_1(
+                sendResponse,
+                con4(TypeResponse, typeRes2, location6, requestId3, currentParseID3, mut vm),
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else if t.tag(vm) == DecRequest {
+            let decType = t.a(0, vm)
+            let location7 = keep(t.a(1, vm), sf + 5, mut vm)
+            let requestId4 = keep(t.a(2, vm), sf + 6, mut vm)
+            let parseTreeId4 = keep(t.a(3, vm), sf + 7, mut vm)
+            // Information about declaration location of identifier at selected node.
+            let t12 = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+            let lastParsetree5 = t12.a(1, vm)
+            let currentParseID4 = keep(t12.a(2, vm), sf + 8, mut vm)
+            let t13 = if str_eq(parseTreeId4, currentParseID4, vm) {
+                // Move to the required location.
+                let newTree4 = keep(runIDEProtocol_navigateTo(location7, lastParsetree5, mut vm)?, sf + 9, mut vm)
+                runIDEProtocol_updateLastParse(lastParsetree, parseLock, currentParseID4, newTree4, mut vm)?
+                let decLocation = if newTree4 == NONE {
+                    NONE
+                } else {
+                    // If it has the right kind of property return it.
+                    let tree4 = newTree4.a(0, vm).a(1, vm)
+                    let getLoc = if decType == DecLocal {
+                        runIDEProtocol_fn_14_f
+                    } else if decType == DecOpen {
+                        runIDEProtocol_fn_15_f
+                    } else {
+                        runIDEProtocol_fn_16_f
+                    }
+                    runIDEProtocol_findLoc(getLoc, tree4, mut vm)?
+                }
+                tup2(decLocation, runIDEProtocol_treeLocation(newTree4, mut vm), mut vm)
+            } else {
+                tup2(NONE, tup2(num(0), num(0), mut vm), mut vm)
+            }
+            let decLocation2 = t13.a(0, vm)
+            let location8 = t13.a(1, vm)
+            // Seatch in the properties of the current node for the property we want.
+            // Keep trying.
+            let _ = ap_1(
+                sendResponse,
+                con4(DecResponse, location8, requestId4, decLocation2, currentParseID4, mut vm),
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else if t.tag(vm) == RefRequest {
+            let location9 = keep(t.a(0, vm), sf + 5, mut vm)
+            let requestId5 = keep(t.a(1, vm), sf + 6, mut vm)
+            let parseTreeId5 = keep(t.a(2, vm), sf + 7, mut vm)
+            // Type of value at selected node.
+            let t14 = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+            let lastParsetree6 = t14.a(1, vm)
+            let currentParseID5 = keep(t14.a(2, vm), sf + 8, mut vm)
+            let t16 = if str_eq(parseTreeId5, currentParseID5, vm) {
+                // Move to the required location.
+                let newTree5 = keep(runIDEProtocol_navigateTo(location9, lastParsetree6, mut vm)?, sf + 9, mut vm)
+                runIDEProtocol_updateLastParse(lastParsetree, parseLock, currentParseID5, newTree5, mut vm)?
+                // Find the local references.
+                let references = if newTree5 == NONE {
+                    nil
+                } else {
+                    let tree5 = newTree5.a(0, vm).a(1, vm)
+                    let t15 = List.find(runIDEProtocol_fn_17_f, tree5, mut vm)?
+                    if t15.ptr() && t15.a(0, vm).is(PolyML.PTreferences, vm) {
+                        let l = t15.a(0, vm).a(1, vm)
+                        List.map(runIDEProtocol_fn_18_f, l, mut vm)?
+                    } else {
+                        nil
+                    }
+                }
+                tup2(references, runIDEProtocol_treeLocation(newTree5, mut vm), mut vm)
+            } else {
+                tup2(nil, tup2(num(0), num(0), mut vm), mut vm)
+            }
+            let references2 = t16.a(0, vm)
+            let location10 = t16.a(1, vm)
+            let _ = ap_1(
+                sendResponse,
+                con4(RefResponse, location10, requestId5, references2, currentParseID5, mut vm),
+                mut vm
+            )?
+            vm.sp = sf
+            continue
+        } else if t.tag(vm) == CompileRequest {
+            let fileName2 = t.a(0, vm)
+            let requestId6 = keep(t.a(1, vm), sf + 5, mut vm)
+            let sourceCode = t.a(2, vm)
+            let preludeCode = t.a(3, vm)
+            let startPosition = t.a(4, vm)
+            // Unlike the other requests this is done asynchronously.
+            // Even success may include warning messages.
+            // Put in the results without printing.
+            // Compile the prelude.  Simply returns true if it succeeded and false on any error.
+            // Note: Unlike the main compilation this is run with the interlock held and
+            // interrupts deferred.
+            // Compile each "program" until either we get to the end or an exception.
+            // Reached the end of the input without error.
+            // Compile the code and get the result.
+            // No exception in compiler: run the code and check that it
+            // runs successfully.
+            // Continue.
+            // The prelude may update the current parse tree.
+            // This is run with the lock held.
+            // Compile the main source code.
+            // We need to define our own compilerResultFun in order to capture the parse trees.
+            // Add the parsetree to the list.  Record this as the position of the last valid tree.
+            // Not if parse failed.
+            // Compile each "program" until either we get to the end or an exception.
+            // Reached the end of the input without error.
+            // E.g. Interrupted
+            // Compilation succeeded.
+            // Run the code.  If it raised an exception pass that back.
+            // Continue.
+            // First run the prelude.  If there are any errors report them and stop.
+            // Succeeded - continue
+            // Error - stop
+            // Leave the parse tree unchanged.
+            // We can do the main compilation.
+            // The rest of this code is interruptible
+            // TODO: Multiple interrupts could result in not sending a
+            // result packet.
+            // May be warning messages.
+            // Update the tree unless parsing failed and we don't have one.
+            // Return existing tree.
+            // Send the response.
+            // Prelude failed.
+            // compileThread
+            // First see if the last compilation has terminated.  Starting a new
+            // compilation before the previous one has finished is really a
+            // protocol error.
+            let isStillRunning = if currentCompilation == NONE {
+                false
+            } else {
+                let lastCompileThread = currentCompilation.a(0, vm).a(1, vm)
+                Rts.PolyThreadIsActive(lastCompileThread, mut vm).b()
+            }
+            if isStillRunning {
+                let r = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+                let parseTreeId6 = r.a(2, vm)
+                let result = con1(PreludeFail, S_Thread_still_running, mut vm)
+                let _ = ap_1(
+                    sendResponse,
+                    con4(CompilerResponse, result, requestId6, startPosition, parseTreeId6, mut vm),
+                    mut vm
+                )?
+                vm.sp = sf
+                return ()
+            } else {
+                // The compile thread is run with interrupts deferred initially.
+                let thread = Thread.Thread.fork_(
+                    closure8(
+                        runIDEProtocol_compileThread_c,
+                        lastParsetree,
+                        parseLock,
+                        fileName2,
+                        preludeCode,
+                        sendResponse,
+                        requestId6,
+                        startPosition,
+                        sourceCode,
+                        mut vm
+                    ),
+                    cons(con1(Thread.Thread.InterruptState, Thread.Thread.InterruptDefer, mut vm), nil, mut vm),
+                    mut vm
+                )?
+                let t17 = tup2(requestId6, thread, mut vm)
+                currentCompilation = some(t17, mut vm)
+                vm.sp = sf
+                continue
+            }
+        } else if t.tag(vm) == KillRequest {
+            let requestId7 = t.a(0, vm)
+            // Kill compilation.
+            // No compilation.
+            // Different ID running.
+            if currentCompilation == NONE {
+                ()
+            } else {
+                let id = currentCompilation.a(0, vm).a(0, vm)
+                let thread2 = currentCompilation.a(0, vm).a(1, vm)
+                if str_eq(requestId7, id, vm) { Thread.Thread.interrupt(thread2, mut vm)? } else { () }
+            }
+            vm.sp = sf
+            continue
+        } else {
+            let req1 = t.a(0, vm)
+            let req2 = t.a(1, vm)
+            let req = tup2(req1, req2, mut vm)
+            let t18 = req.a(0, vm)
+            let t19 = req.a(1, vm)
+            // Respond with an empty response.
+            let _ = ap_1(sendResponse, con2(UnknownResponse, t18, t19, mut vm), mut vm)?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+pub fn runIDEProtocol_treeLocation(x1: V, mut vm: VM) -> V {
+    if x1 == NONE {
+        tup2(num(0), num(0), mut vm)
+    } else {
+        let endPosition = x1.a(0, vm).a(0, vm).a(3, vm)
+        let startPosition = x1.a(0, vm).a(0, vm).a(4, vm)
+        tup2(endPosition, startPosition, mut vm)
+    }
+}
+
+pub const runIDEProtocol_printCode_c: u32 = 0x802007d4
+pub const runIDEProtocol_printCode_f: V = V { r: 16134 }
+pub fn runIDEProtocol_printCode(x1: V, rest: V, mut vm: VM) -> V fails { Ex } {
+    if x1.is(PolyML.PTparent, vm) {
+        cons(S_U, rest, mut vm)
+    } else if x1.is(PolyML.PTpreviousSibling, vm) {
+        cons(S_P, rest, mut vm)
+    } else if x1.is(PolyML.PTnextSibling, vm) {
+        cons(S_N, rest, mut vm)
+    } else if x1.is(PolyML.PTfirstChild, vm) {
+        cons(S_C, rest, mut vm)
+    } else if x1.is(PolyML.PTtype, vm) {
+        cons(S_T, rest, mut vm)
+    } else if x1.is(PolyML.PTdeclaredAt, vm) {
+        cons(S_I, rest, mut vm)
+    } else if x1.is(PolyML.PTopenedAt, vm) {
+        cons(S_J, rest, mut vm)
+    } else if x1.is(PolyML.PTstructureAt, vm) {
+        cons(S_S, rest, mut vm)
+    } else if x1.is(PolyML.PTreferences, vm) && x1.a(1, vm).ptr() {
+        cons(S_V, rest, mut vm)
+    } else if x1.is(PolyML.PTreferences, vm) && (x1.a(1, vm) == nil) {
+        rest
+    } else if x1.is(PolyML.PTprint, vm) {
+        rest
+    } else if x1.is(PolyML.PTbreakPoint, vm) {
+        rest
+    } else if x1.is(PolyML.PTcompletions, vm) {
+        rest
+    } else if x1.is(PolyML.PTdefId, vm) {
+        rest
+    } else if x1.is(PolyML.PTrefId, vm) {
+        rest
+    } else {
+        fail match_failure(L_TopLevelPolyML_sml_1091, mut vm)
+    }
+}
+
+pub fn runIDEProtocol_find_2(location: V, tree: V, x1: V, dir: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll3(location, tree, x1, mut vm)
+        if x1 == nil {
+            return tup2(location, tree, mut vm)
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTparent, vm) && (dir == DirUp) {
+            let p = x1.a(0, vm).a(0, vm)
+            return ap_0(p, mut vm)?
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTpreviousSibling, vm) && (dir == DirLeft) {
+            let p2 = x1.a(0, vm).a(0, vm)
+            return ap_0(p2, mut vm)?
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTnextSibling, vm) && (dir == DirRight) {
+            let p3 = x1.a(0, vm).a(0, vm)
+            return ap_0(p3, mut vm)?
+        } else if x1.ptr() && x1.a(0, vm).is(PolyML.PTfirstChild, vm) && (dir == DirDown) {
+            let p4 = x1.a(0, vm).a(0, vm)
+            return ap_0(p4, mut vm)?
+        } else {
+            let tl = x1.a(1, vm)
+            x1 = tl
+            continue
+        }
+    }
+}
+
+pub const runIDEProtocol_fn_13_c: u32 = 0x801025df
+pub const runIDEProtocol_fn_13_f: V = V { r: 16108 }
+pub fn runIDEProtocol_fn_13(x1: V, mut vm: VM) -> bool {
+    if x1.is(PolyML.PTtype, vm) { true } else { false }
+}
+
+pub const runIDEProtocol_fn_14_c: u32 = 0x801025e0
+pub const runIDEProtocol_fn_14_f: V = V { r: 16110 }
+pub fn runIDEProtocol_fn_14(x1: V, mut vm: VM) -> V {
+    if x1.is(PolyML.PTdeclaredAt, vm) {
+        let p = x1.a(0, vm)
+        some(p, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub const runIDEProtocol_fn_15_c: u32 = 0x801025e1
+pub const runIDEProtocol_fn_15_f: V = V { r: 16112 }
+pub fn runIDEProtocol_fn_15(x1: V, mut vm: VM) -> V {
+    if x1.is(PolyML.PTopenedAt, vm) {
+        let p = x1.a(0, vm)
+        some(p, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub const runIDEProtocol_fn_16_c: u32 = 0x801025e2
+pub const runIDEProtocol_fn_16_f: V = V { r: 16114 }
+pub fn runIDEProtocol_fn_16(x1: V, mut vm: VM) -> V {
+    if x1.is(PolyML.PTstructureAt, vm) {
+        let p = x1.a(0, vm)
+        some(p, mut vm)
+    } else {
+        NONE
+    }
+}
+
+pub fn runIDEProtocol_findLoc(getLoc: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return NONE
+        } else {
+            let hd = x1.a(0, vm)
+            let tl = x1.a(1, vm)
+            let sf = enter3(getLoc, hd, tl, mut vm)
+            let t = ap_1(getLoc, hd, mut vm)?
+            if t.ptr() {
+                let location = t.a(0, vm)
+                return leave(some(location, mut vm), sf, mut vm)
+            } else {
+                x1 = tl
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub const runIDEProtocol_fn_17_c: u32 = 0x801025e3
+pub const runIDEProtocol_fn_17_f: V = V { r: 16116 }
+pub fn runIDEProtocol_fn_17(x1: V, mut vm: VM) -> bool {
+    if x1.is(PolyML.PTreferences, vm) { true } else { false }
+}
+
+pub const runIDEProtocol_fn_18_c: u32 = 0x80500019
+pub const runIDEProtocol_fn_18_f: V = V { r: 16118 }
+pub fn runIDEProtocol_fn_18(x1: V, x2: V, x3: V, endPosition: V, startPosition: V, mut vm: VM) -> V {
+    tup2(endPosition, startPosition, mut vm)
+}
+
+pub const runIDEProtocol_compileThread_c: u32 = 0x800001e7
+pub fn runIDEProtocol_compileThread(lastParsetree: V, parseLock: V, fileName2: V, preludeCode: V, sendResponse: V, requestId: V, startPosition: V, sourceCode: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter7(fileName2, lastParsetree, parseLock, preludeCode, requestId, sendResponse, sourceCode, mut vm)
+    let t = runIDEProtocol_compilePreludeString(lastParsetree, parseLock, preludeCode, mut vm)?
+    if if t == NONE {
+        true
+    } else {
+        let preludeError = keep(t.a(0, vm), sf + 7, mut vm)
+        let t2 = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+        let currentId = t2.a(2, vm)
+        let result = con1(PreludeFail, preludeError, mut vm)
+        let _ = ap_1(sendResponse, con4(CompilerResponse, result, requestId, startPosition, currentId, mut vm), mut vm)?
+        false
+    } {
+        Thread.Thread.setAttributes(
+            list(
+                [
+                    con1(Thread.Thread.EnableBroadcastInterrupt, vtrue, mut vm),
+                    con1(Thread.Thread.InterruptState, Thread.Thread.InterruptAsynch, mut vm)
+                ],
+                mut vm
+            ),
+            mut vm
+        )?
+        let t3 = runIDEProtocol_compileString(fileName2, sourceCode, startPosition, mut vm)
+        let result2 = keep(t3.a(0, vm), sf + 7, mut vm)
+        let finalPosition = keep(t3.a(1, vm), sf + 8, mut vm)
+        let resultTrees = keep(t3.a(2, vm), sf + 9, mut vm)
+        let errors = t3.a(3, vm)
+        let errorPackets = keep(List.map(runIDEProtocol_makeErrorPacket_f, errors, mut vm)?, sf + 10, mut vm)
+        let compileResult = keep(
+            if result2 == Success {
+                con1(Succeeded, errorPackets, mut vm)
+            } else if result2.ptr() {
+                let exn_ = result2.a(0, vm)
+                let t4 = PolyML.Exception.exceptionLocation(exn_, mut vm)
+                let exLoc = keep(
+                    if t4.ptr() {
+                        let loc = t4.a(0, vm)
+                        cons(con1(PolyML.ContextLocation, loc, mut vm), nil, mut vm)
+                    } else {
+                        nil
+                    },
+                    sf + 11,
+                    mut vm
+                )
+                let t5 = get(vm.g(printDepth), vm)
+                let depth = FixedInt.fromInt(t5, mut vm)?
+                let t6 = cons(pretty_type(num(6), exn_, depth, mut vm)?, nil, mut vm)
+                let exceptionString = con4(PolyML.PrettyBlock, num(0), vfalse, exLoc, t6, mut vm)
+                con2(RuntimeException, exceptionString, errorPackets, mut vm)
+            } else if result2 == Interrupted {
+                con1(CompileCancelled, errorPackets, mut vm)
+            } else {
+                con1(CompileFail, errorPackets, mut vm)
+            },
+            sf + 11,
+            mut vm
+        )
+        let parseTreeId = if resultTrees == nil {
+            let r = runIDEProtocol_getCurrentParse(parseLock, lastParsetree, mut vm)?
+            r.a(2, vm)
+        } else {
+            runIDEProtocol_setParseTree(lastParsetree, parseLock, resultTrees, requestId, mut vm)?
+            requestId
+        }
+        let finalOffset = FixedInt.fromInt(finalPosition, mut vm)?
+        let _ = ap_1(
+            sendResponse,
+            con4(CompilerResponse, compileResult, requestId, finalOffset, parseTreeId, mut vm),
+            mut vm
+        )?
+        vm.sp = sf
+    } else {
+        vm.sp = sf
+    }
+}
+
+pub fn runIDEProtocol_resultFun(fixes2: V, types2: V, values2: V, functors: V, signatures: V, structures: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter6(fixes2, functors, signatures, structures, types2, values2, mut vm)
+    List.app(vm.g(globalNameSpace).a(5, vm), fixes2, mut vm)?
+    List.app(vm.g(globalNameSpace).a(9, vm), types2, mut vm)?
+    List.app(vm.g(globalNameSpace).a(6, vm), signatures, mut vm)?
+    List.app(vm.g(globalNameSpace).a(15, vm), structures, mut vm)?
+    List.app(vm.g(globalNameSpace).a(13, vm), functors, mut vm)?
+    let t = vm.g(globalNameSpace).a(7, vm)
+    vm.sp = sf
+    List.app(t, values2, mut vm)?
+}
+
+pub fn runIDEProtocol_compilePreludeString(lastParsetree: V, parseLock: V, stringInput: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(lastParsetree, parseLock, stringInput, mut vm)
+    let stringStream = TextIO.openString(stringInput, mut vm)?
+    let t = closure2(runIDEProtocol_runloop_c, stringStream, lastParsetree, mut vm)
+    vm.sp = sf
+    runIDEProtocol_withLock(parseLock, t, mut vm)?
+}
+
+pub const runIDEProtocol_compilerResultFun_c: u32 = 0x802007d1
+pub const runIDEProtocol_compilerResultFun_f: V = V { r: 16096 }
+pub fn runIDEProtocol_compilerResultFun(x1: V, codeOpt: V, mut vm: VM) -> V fails { Ex } {
+    if codeOpt.ptr() {
+        let code = codeOpt.a(0, vm)
+        closure1(runIDEProtocol_fn_19_c, code, mut vm)
+    } else {
+        fail exn(num(2), S_Fail, S_Static_Errors, L_TopLevelPolyML_sml_1322, mut vm)
+    }
+}
+
+pub const runIDEProtocol_fn_19_c: u32 = 0x800001eb
+pub fn runIDEProtocol_fn_19(code: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = ap_0(code, mut vm)?
+    runIDEProtocol_resultFun(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), t.a(5, vm), mut vm)?
+}
+
+pub fn runIDEProtocol_compilerLoop(stringStream: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    loop {
+        let sf = enter1(stringStream, mut vm)
+        if BasicImperativeIO.endOfStream<TextIO.ImpIO>(stringStream, mut vm)? {
+            return leave(NONE, sf, mut vm)
+        } else {
+            let h1 = vm.sp
+            let t2 = try {
+                tup2(
+                    polyCompiler(
+                        closure1(runIDEProtocol_fn_20_c, stringStream, mut vm),
+                        list(
+                            [
+                                con1(CPOutStream, TextIO.print_f, mut vm),
+                                con1(CPCompilerResultFun, runIDEProtocol_compilerResultFun_f, mut vm)
+                            ],
+                            mut vm
+                        ),
+                        mut vm
+                    )?,
+                    NONE,
+                    mut vm
+                )
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                let t = make_string(num(6), exn2, mut vm)?
+                tup2(runIDEProtocol_fn_21_f, some(t, mut vm), mut vm)
+            } }
+            let code = t2.a(0, vm)
+            let result = t2.a(1, vm)
+            if result == NONE {
+                let h1_2 = vm.sp
+                let t4 = try {
+                    let _ = ap_0(code, mut vm)?
+                    NONE
+                } catch { Ex { v } => {
+                    vm.sp = h1_2
+                    let exn3 = closed(v)
+                    let t3 = make_string(num(6), exn3, mut vm)?
+                    some(t3, mut vm)
+                } }
+                if t4 == NONE {
+                    vm.sp = sf
+                    continue
+                } else {
+                    return leave(t4, sf, mut vm)
+                }
+            } else {
+                return leave(result, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const runIDEProtocol_fn_20_c: u32 = 0x800001ec
+pub fn runIDEProtocol_fn_20(stringStream: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    BasicImperativeIO.input1<TextIO.ImpIO>(stringStream, mut vm)?
+}
+
+pub const runIDEProtocol_fn_21_c: u32 = 0x800001ed
+pub const runIDEProtocol_fn_21_f: V = V { r: 16120 }
+pub fn runIDEProtocol_fn_21(mut vm: VM) {
+}
+
+pub const runIDEProtocol_runloop_c: u32 = 0x800001fc
+pub fn runIDEProtocol_runloop(stringStream: V, lastParsetree: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(lastParsetree, stringStream, mut vm)
+    let res = runIDEProtocol_compilerLoop(stringStream, mut vm)?
+    let t = get(vm.g(parseTree), vm)
+    let t2 = t
+    if t2.a(1, vm) == nil {
+        set(lastParsetree, NONE, mut vm)
+    } else {
+        let hd = t2.a(1, vm).a(0, vm)
+        let t3 = some(hd, mut vm)
+        set(lastParsetree, t3, mut vm)
+    }
+    leave(res, sf, mut vm)
+}
+
+pub fn runIDEProtocol_compileString(fileName2: V, stringInput: V, startPosition: V, mut vm: VM) -> V needs { Os } {
+    let errorList = ref_(nil, mut vm)
+    let stringPosition = ref_(num(0), mut vm)
+    let stringSize = load_untagged(stringInput, word(0), vm)
+    let resultTrees = ref_(nil, mut vm)
+    let lastTreePosition = ref_(num(0), mut vm)
+    let sf = enter8(
+        errorList,
+        fileName2,
+        lastTreePosition,
+        resultTrees,
+        startPosition,
+        stringInput,
+        stringPosition,
+        stringSize,
+        mut vm
+    )
+    let t2 = runIDEProtocol_compilerLoop_2(
+        stringPosition,
+        stringSize,
+        stringInput,
+        startPosition,
+        errorList,
+        resultTrees,
+        lastTreePosition,
+        fileName2,
+        mut vm
+    )
+    let t = get(lastTreePosition, vm)
+    let t4 = Int.add(startPosition, t, mut vm)
+    let t3 = get(resultTrees, vm)
+    let t5 = get(errorList, vm)
+    leave(tup4(t2, t4, t3, t5, mut vm), sf, mut vm)
+}
+
+pub const runIDEProtocol_readIn_c: u32 = 0x800001f9
+pub fn runIDEProtocol_readIn(stringPosition: V, stringSize: V, stringInput: V, mut vm: VM) -> V fails { Ex } {
+    let t = get(stringPosition, vm)
+    if Int.ge(t, stringSize, vm) {
+        NONE
+    } else {
+        let t2 = String_.sub(stringInput, t, mut vm)?
+        let t3 = some(t2, mut vm)
+        let t4 = Int.add(t, num(1), mut vm)
+        set(stringPosition, t4, mut vm)
+        t3
+    }
+}
+
+pub const runIDEProtocol_compilerResultFun_2_c: u32 = 0x802007d2
+pub fn runIDEProtocol_compilerResultFun_2(resultTrees: V, stringPosition: V, lastTreePosition: V, parsetree2: V, codeOpt: V, mut vm: VM) -> V fails { Ex } {
+    if parsetree2.ptr() {
+        let pt = parsetree2.a(0, vm)
+        let sf = enter5(codeOpt, lastTreePosition, pt, resultTrees, stringPosition, mut vm)
+        let t = get(resultTrees, vm)
+        let t2 = List.at(t, cons(pt, nil, mut vm), mut vm)
+        set(resultTrees, t2, mut vm)
+        let t3 = get(stringPosition, vm)
+        set(lastTreePosition, t3, mut vm)
+        vm.sp = sf
+    } else {
+        ()
+    }
+    if codeOpt.ptr() {
+        let code = codeOpt.a(0, vm)
+        closure1(runIDEProtocol_fn_22_c, code, mut vm)
+    } else {
+        fail exn(num(2), S_Fail, S_Static_Errors, L_TopLevelPolyML_sml_1391, mut vm)
+    }
+}
+
+pub const runIDEProtocol_fn_22_c: u32 = 0x800001ee
+pub fn runIDEProtocol_fn_22(code: V, mut vm: VM) needs { Os } fails { Ex } {
+    let t = ap_0(code, mut vm)?
+    runIDEProtocol_resultFun(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), t.a(5, vm), mut vm)?
+}
+
+pub fn runIDEProtocol_compilerLoop_2(stringPosition: V, stringSize: V, stringInput: V, startPosition: V, errorList: V, resultTrees: V, lastTreePosition: V, fileName2: V, mut vm: VM) -> V needs { Os } {
+    loop {
+        let t = get(stringPosition, vm)
+        if Int.ge(t, stringSize, vm) {
+            return Success
+        } else {
+            let sf = enter8(
+                errorList,
+                fileName2,
+                lastTreePosition,
+                resultTrees,
+                startPosition,
+                stringInput,
+                stringPosition,
+                stringSize,
+                mut vm
+            )
+            let h1 = vm.sp
+            let t12 = try {
+                let t11 = keep(
+                    closure3(runIDEProtocol_readIn_c, stringPosition, stringSize, stringInput, mut vm),
+                    sf + 8,
+                    mut vm
+                )
+                let t6 = keep(con1(CPOutStream, TextIO.print_f, mut vm), sf + 9, mut vm)
+                let t7 = keep(
+                    con1(CPLineOffset, closure2(runIDEProtocol_fn_23_c, stringPosition, startPosition, mut vm), mut vm),
+                    sf + 10,
+                    mut vm
+                )
+                let t8 = keep(
+                    con1(CPErrorMessageProc, closure1(runIDEProtocol_fn_24_c, errorList, mut vm), mut vm),
+                    sf + 11,
+                    mut vm
+                )
+                let t9 = keep(
+                    con1(
+                        CPCompilerResultFun,
+                        closure3(
+                            runIDEProtocol_compilerResultFun_2_c,
+                            resultTrees,
+                            stringPosition,
+                            lastTreePosition,
+                            mut vm
+                        ),
+                        mut vm
+                    ),
+                    sf + 12,
+                    mut vm
+                )
+                let t10 = keep(con1(CPFileName, fileName2, mut vm), sf + 13, mut vm)
+                let t2 = runIDEProtocol_toplevelParseTree(resultTrees, mut vm)
+                let t3 = t2.a(0, vm)
+                let t4 = t2.a(1, vm)
+                let t5 = t2.a(2, vm)
+                tup2(
+                    polyCompiler(
+                        t11,
+                        list([t6, t7, t8, t9, t10, con3(CPRootTree, t3, t4, t5, mut vm)], mut vm),
+                        mut vm
+                    )?,
+                    Success,
+                    mut vm
+                )
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(2) {
+                    tup2(runIDEProtocol_fn_25_f, Errors, mut vm)
+                } else {
+                    tup2(runIDEProtocol_fn_26_f, Interrupted, mut vm)
+                }
+            } }
+            let code = t12.a(0, vm)
+            let result = t12.a(1, vm)
+            if result == Success {
+                let h1_2 = vm.sp
+                let t13 = try {
+                    let _ = ap_0(code, mut vm)?
+                    Success
+                } catch { Ex { v } => {
+                    vm.sp = h1_2
+                    let exn3 = closed(v)
+                    con1(Exception, exn3, mut vm)
+                } }
+                if t13 == Success {
+                    vm.sp = sf
+                    continue
+                } else {
+                    return leave(t13, sf, mut vm)
+                }
+            } else {
+                return leave(result, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const runIDEProtocol_fn_23_c: u32 = 0x800001ef
+pub fn runIDEProtocol_fn_23(stringPosition: V, startPosition: V, mut vm: VM) -> V {
+    let t = get(stringPosition, vm)
+    Int.add(startPosition, t, mut vm)
+}
+
+pub const runIDEProtocol_fn_24_c: u32 = 0x801025e5
+pub fn runIDEProtocol_fn_24(errorList: V, msg: V, mut vm: VM) {
+    let sf = enter2(errorList, msg, mut vm)
+    let t = get(errorList, vm)
+    let t2 = List.at(t, cons(msg, nil, mut vm), mut vm)
+    set(errorList, t2, mut vm)
+    vm.sp = sf
+}
+
+pub const runIDEProtocol_fn_25_c: u32 = 0x800001f0
+pub const runIDEProtocol_fn_25_f: V = V { r: 16122 }
+pub fn runIDEProtocol_fn_25(mut vm: VM) {
+}
+
+pub const runIDEProtocol_fn_26_c: u32 = 0x800001f1
+pub const runIDEProtocol_fn_26_f: V = V { r: 16124 }
+pub fn runIDEProtocol_fn_26(mut vm: VM) {
+}
+
+pub const runIDEProtocol_makeErrorPacket_c: u32 = 0x80400051
+pub const runIDEProtocol_makeErrorPacket_f: V = V { r: 16130 }
+pub fn runIDEProtocol_makeErrorPacket(hard: V, x2: V, message: V, location: V, mut vm: VM) -> V {
+    tup3(message, location, hard, mut vm)
+}
+
+/// unit -> unit
+pub fn runIDEProtocol(mut vm: VM) needs { Os } fails { Ex } {
+    let t = if get(vm.g(parseTree), vm).a(1, vm).ptr() {
+        let hd = get(vm.g(parseTree), vm).a(1, vm).a(0, vm)
+        some(hd, mut vm)
+    } else {
+        NONE
+    }
+    let lastParsetree = ref_(t, mut vm)
+    let parseLock = new_mutex(mut vm)
+    let outputLock = new_mutex(mut vm)
+    let t2 = OS.Process.getEnv(S_POLYIDESOCKET, mut vm)?
+    let t12 = if t2 == NONE {
+        let outStream = BasicImperativeIO.getOutstream<TextIO.ImpIO>(vm.g(TextIO.stdOut), mut vm)?
+        let sf = enter4(lastParsetree, outStream, outputLock, parseLock, mut vm)
+        let t3 = BasicStreamIO.protectOut<TextIO.TextStreamIO.BasicTextStreamIO>(
+            BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(12),
+            outStream,
+            mut vm
+        )?
+        let writer = t3.a(0, vm)
+        let buffMode = t3.a(1, vm)
+        let name = keep(writer.a(0, vm), sf + 4, mut vm)
+        let block = keep(writer.a(1, vm), sf + 5, mut vm)
+        let ioDesc = keep(writer.a(5, vm), sf + 6, mut vm)
+        let writeArr = keep(writer.a(7, vm), sf + 7, mut vm)
+        let writeVec = keep(writer.a(8, vm), sf + 8, mut vm)
+        let canOutput = keep(writer.a(9, vm), sf + 9, mut vm)
+        let chunkSize = keep(writer.a(10, vm), sf + 10, mut vm)
+        let lockedWriteVec = if writeVec == NONE {
+            NONE
+        } else {
+            let writeVec2 = writeVec.a(0, vm)
+            some(closure2(runIDEProtocol_fn_c, outputLock, writeVec2, mut vm), mut vm)
+        }
+        let lockedWriteArray = if writeArr == NONE {
+            NONE
+        } else {
+            let writeArr2 = writeArr.a(0, vm)
+            some(closure2(runIDEProtocol_fn_2_c, outputLock, writeArr2, mut vm), mut vm)
+        }
+        let lockedWriter = con14(
+            PrimIO.WR,
+            name,
+            block,
+            runIDEProtocol_fn_3_f,
+            NONE,
+            NONE,
+            ioDesc,
+            NONE,
+            lockedWriteArray,
+            lockedWriteVec,
+            canOutput,
+            chunkSize,
+            NONE,
+            NONE,
+            NONE,
+            mut vm
+        )
+        let t5 = vm.g(TextIO.stdOut)
+        let t4 = tup2(PrimIO.augmentWriter<LibraryIOSupport.TextPrimIO>(lockedWriter, mut vm), buffMode, mut vm)
+        BasicImperativeIO.setOutstream<TextIO.ImpIO>(
+            t5,
+            ThreadLib.protect(
+                vm.g(BasicStreamIO.at<TextIO.TextStreamIO.BasicTextStreamIO>(BasicStreamIO.ostreamLock)),
+                BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(11),
+                t4,
+                mut vm
+            )?,
+            mut vm
+        )
+        let unLockedWriter = con14(
+            PrimIO.WR,
+            name,
+            block,
+            runIDEProtocol_fn_4_f,
+            NONE,
+            NONE,
+            ioDesc,
+            NONE,
+            writeArr,
+            writeVec,
+            canOutput,
+            chunkSize,
+            NONE,
+            NONE,
+            NONE,
+            mut vm
+        )
+        let t6 = tup2(PrimIO.augmentWriter<LibraryIOSupport.TextPrimIO>(unLockedWriter, mut vm), buffMode, mut vm)
+        let outStream2 = ThreadLib.protect(
+            vm.g(BasicStreamIO.at<TextIO.TextStreamIO.BasicTextStreamIO>(BasicStreamIO.ostreamLock)),
+            BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(11),
+            t6,
+            mut vm
+        )?
+        leave(
+            tup3(
+                runIDEProtocol_readRequest_f,
+                closure2(runIDEProtocol_sendStartedMessage_c, outStream2, outputLock, mut vm),
+                closure2(runIDEProtocol_sendResponse_2_c, outStream2, outputLock, mut vm),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        let portNo = t2.a(0, vm)
+        let socket = GenericSock.socket(vm.g(INet4Addr.inetAF), vm.g(Socket.SOCK.stream_), mut vm)?
+        let sf = enter5(lastParsetree, outputLock, parseLock, portNo, socket, mut vm)
+        let t7 = Option.valOf(NetHostDB.getByName(S_localhost, mut vm)?, mut vm)?
+        let localhost = keep(
+            NetHostDB.addr(t7.a(0, vm), t7.a(1, vm), t7.a(2, vm), t7.a(3, vm), mut vm)?,
+            sf + 5,
+            mut vm
+        )
+        let port = Option.valOf(LargeInt.fromString(portNo, mut vm)?, mut vm)?
+        Socket.connect(socket, missing(S_PolyNetworkCreateIP4Address, mut vm)?, mut vm)?
+        let lockedWriteVec2 = closure2(
+            ThreadLib.protect_c2,
+            outputLock,
+            closure1(runIDEProtocol_writeVecToSocket_c, socket, mut vm),
+            mut vm
+        )
+        let writeVec3 = some(lockedWriteVec2, mut vm)
+        let t8 = socket.a(0, vm)
+        let ioDesc2 = some(t8, mut vm)
+        let lockedWriter2 = con14(
+            PrimIO.WR,
+            S_TextIO_stdOut,
+            NONE,
+            runIDEProtocol_close_f,
+            NONE,
+            NONE,
+            ioDesc2,
+            NONE,
+            NONE,
+            writeVec3,
+            NONE,
+            num(4096),
+            NONE,
+            NONE,
+            NONE,
+            mut vm
+        )
+        let t10 = vm.g(TextIO.stdOut)
+        let t9 = tup2(PrimIO.augmentWriter<LibraryIOSupport.TextPrimIO>(lockedWriter2, mut vm), IO.LINE_BUF, mut vm)
+        BasicImperativeIO.setOutstream<TextIO.ImpIO>(
+            t10,
+            ThreadLib.protect(
+                vm.g(BasicStreamIO.at<TextIO.TextStreamIO.BasicTextStreamIO>(BasicStreamIO.ostreamLock)),
+                BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(11),
+                t9,
+                mut vm
+            )?,
+            mut vm
+        )
+        let readVec = some(closure1(runIDEProtocol_readVecFromSocket_c, socket, mut vm), mut vm)
+        let t11 = socket.a(0, vm)
+        let ioDesc3 = some(t11, mut vm)
+        let reader = con15(
+            PrimIO.RD,
+            S_socket,
+            runIDEProtocol_avail_f,
+            NONE,
+            runIDEProtocol_close_2_f,
+            NONE,
+            NONE,
+            ioDesc3,
+            NONE,
+            NONE,
+            readVec,
+            NONE,
+            num(4096),
+            NONE,
+            NONE,
+            NONE,
+            mut vm
+        )
+        let binStream = BasicStreamIO.mkInstream<BinIO.StreamIO>(
+            keep(PrimIO.augmentReader<LibraryIOSupport.BinPrimIO>(reader, mut vm), sf + 6, mut vm),
+            ap_1(vm.g(Word8Vector.fromList), nil, mut vm)?,
+            mut vm
+        )?
+        let inStream = ref_(binStream, mut vm)
+        leave(
+            tup3(
+                closure1(runIDEProtocol_readRequest_2_c, inStream, mut vm),
+                closure2(runIDEProtocol_sendStartedMessage_2_c, socket, outputLock, mut vm),
+                closure2(runIDEProtocol_sendResponse_5_c, socket, outputLock, mut vm),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    }
+    let readRequest = t12.a(0, vm)
+    let sendStartedMessage = t12.a(1, vm)
+    let sendResponse = t12.a(2, vm)
+    let sf = enter5(lastParsetree, parseLock, readRequest, sendResponse, sendStartedMessage, mut vm)
+    // Turn off interrupts for the interface thread.
+    Thread.Thread.setAttributes(
+        list(
+            [
+                con1(Thread.Thread.EnableBroadcastInterrupt, vfalse, mut vm),
+                con1(Thread.Thread.InterruptState, Thread.Thread.InterruptDefer, mut vm)
+            ],
+            mut vm
+        ),
+        mut vm
+    )?
+    let _ = ap_0(sendStartedMessage, mut vm)?
+    vm.sp = sf
+    runIDEProtocol_runProtocol(readRequest, parseLock, lastParsetree, sendResponse, NONE, mut vm)?
+}
+
+// No compilation.
+// runIDEProtocol.
+/// int * 'a -> 'b
+pub fn polySpecificGeneral(code: V, arg: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup2(code, arg, mut vm)
+    Rts.PolySpecificGeneral(t.a(0, vm), t.a(1, vm), mut vm)?
+}
+
+// This is the root function to run the Poly/ML top level.
+pub fn PolyML.rootFunction_rtsRelease(mut vm: VM) -> V fails { Ex } {
+    polySpecificGeneral(num(10), unit, mut vm)?
+}
+
+pub fn PolyML.rootFunction_rtsHelp(mut vm: VM) -> V fails { Ex } {
+    polySpecificGeneral(num(19), unit, mut vm)?
+}
+
+pub fn PolyML.rootFunction_switchOption(argList: V, option: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    List.exists(closure1(PolyML.rootFunction_fn_c, option, mut vm), argList, mut vm)?
+}
+
+pub const PolyML.rootFunction_fn_c: u32 = 0x80101611
+pub fn PolyML.rootFunction_fn(option: V, s: V, mut vm: VM) -> bool {
+    str_eq(s, option, vm)
+}
+
+pub fn PolyML.rootFunction_getFileName(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll1(x1, mut vm)
+        if x1.ptr() && str_eq(x1.a(0, vm), S_script, vm) && x1.a(1, vm).ptr() {
+            // -v option : Print version information and exit
+            // --help option: Print argument information and exit.
+            // Run the IDE communication protocol.
+            // The next argument is the file name.  Open it but skip
+            // the first line if it's #!.   The rest of this code is
+            // largely copied from PolyML.use.
+            let fileName2 = x1.a(1, vm).a(0, vm)
+            return fileName2
+        } else if x1 == nil {
+            TextIO.print(S_Missing_file_name_after_script, mut vm)?
+            return OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+        } else {
+            let tail = x1.a(1, vm)
+            x1 = tail
+            continue
+        }
+    }
+}
+
+pub const PolyML.rootFunction_getChar_c: u32 = 0x80000121
+pub fn PolyML.rootFunction_getChar(stream_: V, lineNo: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(lineNo, stream_, mut vm)
+    let t = get(stream_, vm)
+    let t2 = BasicStreamIO.input1<TextIO.TextStreamIO.BasicTextStreamIO>(t, mut vm)?
+    if t2 == NONE {
+        leave(NONE, sf, mut vm)
+    } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr(10)) {
+        let eoln = t2.a(0, vm).a(0, vm)
+        let strm = t2.a(0, vm).a(1, vm)
+        let t3 = get(lineNo, vm)
+        let t4 = Int.add(t3, num(1), mut vm)
+        set(lineNo, t4, mut vm)
+        set(stream_, strm, mut vm)
+        leave(some(eoln, mut vm), sf, mut vm)
+    } else {
+        let c = t2.a(0, vm).a(0, vm)
+        let strm2 = t2.a(0, vm).a(1, vm)
+        set(stream_, strm2, mut vm)
+        leave(some(c, mut vm), sf, mut vm)
+    }
+}
+
+pub const PolyML.rootFunction_fn_2_c: u32 = 0x80000120
+pub fn PolyML.rootFunction_fn_2(lineNo: V, mut vm: VM) -> V {
+    let t = get(lineNo, vm)
+    t
+}
+
+pub const PolyML.rootFunction_fn_3_c: u32 = 0x80101612
+pub const PolyML.rootFunction_fn_3_f: V = V { r: 11532 }
+pub fn PolyML.rootFunction_fn_3(x1: V, mut vm: VM) {
+    let _ = Rts.PolyThreadBroadcastInterrupt(mut vm)
+}
+
+pub fn PolyML.rootFunction_tryUseFileArguments(x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll1(x1, mut vm)
+        if x1 == nil {
+            return ()
+        } else if x1.ptr() && str_eq(x1.a(0, vm), S_use, vm) && (x1.a(1, vm) == nil) {
+            // Quieten.
+            // Report exceptions in running code.
+            // Normal termination: close the stream.
+            // Enter normal Poly/ML top-level.
+            // Set up a handler for SIGINT if that is currently set to SIG_DFL.
+            // If a handler has been set up by an initialisation function don't replace it.
+            // done successfully
+            TextIO.print(S_use_requires_a_filename_to_be_gi, mut vm)?
+            let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+            return ()
+        } else if x1.ptr() && str_eq(x1.a(0, vm), S_use, vm) && x1.a(1, vm).ptr() {
+            let filenameArg = x1.a(1, vm).a(0, vm)
+            let moreArgs = x1.a(1, vm).a(1, vm)
+            let sf = enter2(filenameArg, moreArgs, mut vm)
+            let h1 = vm.sp
+            try {
+                use(filenameArg, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                TextIO.print(hat(hat(S_Error_trying_to_use_the_file, filenameArg, mut vm)?, S_270A, mut vm)?, mut vm)?
+                let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+            } }
+            x1 = moreArgs
+            vm.sp = sf
+            continue
+        } else if x1.ptr() && str_eq(x1.a(0, vm), S_eval, vm) && (x1.a(1, vm) == nil) {
+            TextIO.print(S_eval_requires_a_string_to_be_giv, mut vm)?
+            let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+            return ()
+        } else if x1.ptr() && str_eq(x1.a(0, vm), S_eval, vm) && x1.a(1, vm).ptr() {
+            let useString = x1.a(1, vm).a(0, vm)
+            let moreArgs2 = x1.a(1, vm).a(1, vm)
+            // Compile and execute commands from the string.
+            let p = ref_(num(0), mut vm)
+            let sf = enter3(moreArgs2, p, useString, mut vm)
+            loop {
+                vm.look()
+                let t = get(p, vm)
+                let t2 = load_untagged(useString, word(0), vm)
+                if !Int.lt(t, t2, vm) {
+                    break
+                }
+                let h1_2 = vm.sp
+                let code = try {
+                    polyCompiler(closure2(PolyML.rootFunction_getChar_2_c, p, useString, mut vm), nil, mut vm)?
+                } catch { Ex { v } => {
+                    vm.sp = h1_2
+                    let exn3 = closed(v)
+                    OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+                } }
+                let h1_3 = vm.sp
+                try {
+                    let _ = ap_0(code, mut vm)?
+                } catch { Ex { v } => {
+                    vm.sp = h1_3
+                    let exn4 = closed(v)
+                    // Report exceptions in running code.
+                    TextIO.print(
+                        hat(hat(S_Exception_3, make_string(num(6), exn4, mut vm)?, mut vm)?, S_raised_2, mut vm)?,
+                        mut vm
+                    )?
+                    let _ = OS.Process.exit(vm.g(OS.Process.failure), mut vm)?
+                } }
+            }
+            x1 = moreArgs2
+            vm.sp = sf
+            continue
+        } else {
+            let args2 = x1.a(1, vm)
+            x1 = args2
+            continue
+        }
+    }
+}
+
+pub const PolyML.rootFunction_getChar_2_c: u32 = 0x80000122
+pub fn PolyML.rootFunction_getChar_2(p: V, useString: V, mut vm: VM) -> V fails { Ex } {
+    let t = get(p, vm)
+    let t2 = load_untagged(useString, word(0), vm)
+    if Int.ge(t, t2, vm) {
+        NONE
+    } else {
+        let t3 = get(p, vm)
+        let t4 = String_.sub(useString, t3, mut vm)?
+        let t5 = some(t4, mut vm)
+        let t6 = get(p, vm)
+        let t7 = Int.add(t6, num(1), mut vm)
+        set(p, t7, mut vm)
+        t5
+    }
+}
+
+pub const PolyML.rootFunction_c: u32 = 0x8000011f
+pub const PolyML.rootFunction_f: V = V { r: 11530 }
+/// unit -> unit
+pub fn PolyML.rootFunction(mut vm: VM) needs { Os } fails { Ex } {
+    let argList = Rts.PolyGetCommandlineArguments(mut vm)
+    let t = polySpecificGeneral(num(9), unit, mut vm)?
+    let gitVersion = if str_eq(t, S_empty, vm) { S_empty } else { hat(hat(S_Git_version, t, mut vm)?, S_29, mut vm)? }
+    let sf = enter2(argList, gitVersion, mut vm)
+    if PolyML.rootFunction_switchOption(argList, S_v_2, mut vm)? {
+        let t2 = String_.concat(
+            list(
+                [
+                    S_Poly_ML,
+                    S_Poly_ML_5_9_1_Release,
+                    S_RTS_version,
+                    PolyML.rootFunction_rtsRelease(mut vm)?,
+                    gitVersion,
+                    S_0A
+                ],
+                mut vm
+            ),
+            mut vm
+        )?
+        vm.sp = sf
+        TextIO.print(t2, mut vm)?
+    } else if PolyML.rootFunction_switchOption(argList, S_help, mut vm)? {
+        TextIO.print(
+            String_.concat(list([S_Poly_ML, S_Poly_ML_5_9_1_Release, gitVersion, S_0A], mut vm), mut vm)?,
+            mut vm
+        )?
+        TextIO.print(S_Compiler_arguments, mut vm)?
+        TextIO.print(S_0A, mut vm)?
+        TextIO.print(S_v_Print_the_version_of_Poly_ML_a, mut vm)?
+        TextIO.print(S_help_Print_this_message_and_exit, mut vm)?
+        TextIO.print(S_q_Suppress_the_start_up_message_, mut vm)?
+        TextIO.print(S_i_Interactive_mode_Default_if_in, mut vm)?
+        TextIO.print(S_use_FILE_Executes_use_FILE_befor, mut vm)?
+        TextIO.print(S_eval_STRING_Compiles_and_execute, mut vm)?
+        TextIO.print(S_error_exit_Exit_shell_on_unhandl, mut vm)?
+        TextIO.print(S_with_markup_Include_extra_mark_u, mut vm)?
+        TextIO.print(S_ideprotocol_v2_Run_the_IDE_commu, mut vm)?
+        TextIO.print(S_script_FILE_The_input_is_a_scrip, mut vm)?
+        TextIO.print(S_Run_time_system_arguments, mut vm)?
+        let t3 = PolyML.rootFunction_rtsHelp(mut vm)?
+        vm.sp = sf
+        TextIO.print(t3, mut vm)?
+    } else if PolyML.rootFunction_switchOption(argList, S_ideprotocol, mut vm)? {
+        vm.sp = sf
+        runIDEProtocol(mut vm)?
+    } else if PolyML.rootFunction_switchOption(argList, S_script, mut vm)? {
+        let fileName2 = keep(PolyML.rootFunction_getFileName(argList, mut vm)?, sf + 2, mut vm)
+        let inStream = BasicImperativeIO.getInstream<TextIO.ImpIO>(TextIO.openIn(fileName2, mut vm)?, mut vm)?
+        let stream_ = keep(ref_(inStream, mut vm), sf + 3, mut vm)
+        let lineNo = keep(ref_(num(1), mut vm), sf + 4, mut vm)
+        let t4 = BasicStreamIO.inputN<TextIO.TextStreamIO.BasicTextStreamIO>(inStream, num(2), mut vm)?
+        let start = t4.a(0, vm)
+        if str_eq(start, S_2321, vm) {
+            loop {
+                vm.look()
+                let t5 = PolyML.rootFunction_getChar(stream_, lineNo, mut vm)?
+                if !(if t5 == NONE {
+                    false
+                } else if t5.ptr() && (t5.a(0, vm) == chr(10)) {
+                    false
+                } else {
+                    true
+                }) {
+                    break
+                }
+            }
+        } else {
+            ()
+        }
+        set(vm.g(printDepth), num(0), mut vm)
+        loop {
+            vm.look()
+            let t6 = get(stream_, vm)
+            if BasicStreamIO.endOfStream<TextIO.TextStreamIO.BasicTextStreamIO>(t6, mut vm)? {
+                break
+            }
+            let h1 = vm.sp
+            let code = try {
+                polyCompiler(
+                    closure2(PolyML.rootFunction_getChar_c, stream_, lineNo, mut vm),
+                    list(
+                        [
+                            con1(CPFileName, fileName2, mut vm),
+                            con1(CPLineNo, closure1(PolyML.rootFunction_fn_2_c, lineNo, mut vm), mut vm)
+                        ],
+                        mut vm
+                    ),
+                    mut vm
+                )?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = keep(closed(v), sf + 5, mut vm)
+                let t7 = get(stream_, vm)
+                BasicStreamIO.closeIn<TextIO.TextStreamIO.BasicTextStreamIO>(t7, mut vm)?
+                PolyML.Exception.reraise_(exn2, mut vm)?
+            } }
+            let h1_2 = vm.sp
+            try {
+                let _ = ap_0(code, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn3 = keep(closed(v), sf + 5, mut vm)
+                TextIO.print(
+                    hat(hat(S_Exception_3, make_string(num(6), exn3, mut vm)?, mut vm)?, S_raised_2, mut vm)?,
+                    mut vm
+                )?
+                let t8 = get(stream_, vm)
+                let _ = BasicStreamIO.input1<TextIO.TextStreamIO.BasicTextStreamIO>(t8, mut vm)?
+                let _ = PolyML.Exception.reraise_(exn3, mut vm)?
+            } }
+        }
+        let t9 = get(stream_, vm)
+        vm.sp = sf
+        BasicStreamIO.closeIn<TextIO.TextStreamIO.BasicTextStreamIO>(t9, mut vm)?
+    } else {
+        if PolyML.rootFunction_switchOption(argList, S_q, mut vm)? {
+            set(vm.g(printDepth), num(0), mut vm)
+        } else {
+            TextIO.print(
+                String_.concat(list([S_Poly_ML, S_Poly_ML_5_9_1_Release, gitVersion, S_0A], mut vm), mut vm)?,
+                mut vm
+            )?
+        }
+        let t10 = Signal.signal(num(2), Signal.SIG_IGN, mut vm)
+        if t10 == Signal.SIG_IGN {
+            ()
+        } else if t10 == Signal.SIG_DFL {
+            let _ = Signal.signal(num(2), con1(Signal.SIG_HANDLE, PolyML.rootFunction_fn_3_f, mut vm), mut vm)
+        } else {
+            let _ = Signal.signal(num(2), t10, mut vm)
+        }
+        PolyML.rootFunction_tryUseFileArguments(argList, mut vm)?
+        PolyML.shell(mut vm)?
+        let _ = OS.Process.exit(vm.g(OS.Process.success), mut vm)?
+        vm.sp = sf
+    }
+}
+
+pub fn Init.TopLevelPolyML_sml_383(mut vm: VM) {
+    vm.set_g(parseTree, ref_(tup2(S_empty, nil, mut vm), mut vm))
+}
+

@@ -1,0 +1,681 @@
+// Title:      Tools/IsaPlanner/rw_inst.ML
+//     Author:     Lucas Dixon, University of Edinburgh
+//
+// Rewriting using a conditional meta-equality theorem which supports
+// schematic variable instantiation.
+namespace isabelle
+
+// signature RW_INST =
+// sig
+//   val rw: Proof.context ->
+//     ((indexname * (sort * typ)) list * (* type var instantiations *)
+//      (indexname * (typ * term)) list) (* schematic var instantiations *)
+//     * (string * typ) list (* Fake named bounds + types *)
+//     * (string * typ) list (* names of bound + types *)
+//     * term -> (* outer term for instantiation *)
+//     thm -> (* rule with indexes lifted *)
+//     thm -> (* target thm *)
+//     thm  (* rewritten theorem possibly with additional premises for rule conditions *)
+// end;
+
+// Given (string,type) pairs capturing the free vars that need to be
+// allified in the assumption, and a theorem with assumptions possibly
+// containing the free vars, then we give back the assumptions allified
+// as hidden hyps.
+//
+// Given: x
+// th: A vs ==> B vs
+// Results in: "B vs" [!!x. A x]
+pub const RW_Inst.allify_conditions_allify_c: u32 = 0x81000062
+pub const RW_Inst.allify_conditions_allify_f: V = V { r: 12542 }
+pub const RW_Inst.allify_conditions_allify_c1: u32 = 0x80101965
+pub fn RW_Inst.allify_conditions_allify(x: V, T: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Logic.all_const(T, mut vm)
+    let sf = enter4(T, t, t2, x, mut vm)
+    let t3 = Term.abstract_over(con2(Term.Free, x, T, mut vm), t, mut vm)?
+    let t4 = con3(Term.Abs, x, T, t3, mut vm)
+    leave(con2(Term.dollar, t2, t4, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.allify_conditions_o_c: u32 = 0x80101967
+pub fn RW_Inst.allify_conditions_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    ap_1(t, con2(Term.Free, t3, t4, mut vm), mut vm)?
+}
+
+pub const RW_Inst.allify_conditions_o_2_c: u32 = 0x80101968
+pub fn RW_Inst.allify_conditions_o_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    ap_1(t, t4, mut vm)?
+}
+
+pub const RW_Inst.allify_conditions_o_3_c: u32 = 0x80101969
+pub fn RW_Inst.allify_conditions_o_3(cTs: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(cTs, t, mut vm)
+    let t2 = Thm.assume(t, mut vm)?
+    vm.sp = sf
+    Basics.fold(Thm.forall_elim_f, cTs, t2, mut vm)?
+}
+
+pub const RW_Inst.allify_conditions_curry_c: u32 = 0x80a00258
+pub const RW_Inst.allify_conditions_curry_f: V = V { r: 12544 }
+pub const RW_Inst.allify_conditions_curry_c1: u32 = 0x80101966
+pub fn RW_Inst.allify_conditions_curry(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Drule.comp(false, t, t2, mut vm)?
+}
+
+/// Proof.context -> (string * Basic_Term.typ) list -> Thm.thm -> Basic_Thm.thm * Thm.cterm list
+pub fn RW_Inst.allify_conditions(ctxt: V, Ts: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(Ts, ctxt, th, mut vm)
+    let t2 = if ctxt.ptr() {
+        // Given a list of variables that were bound, and a that has been
+        // instantiated with free variable placeholders for the bound vars, it
+        // creates an abstracted version of the theorem, with local bound vars as
+        // lambda-params:
+        //
+        // Ts:
+        // ("x", ty)
+        //
+        // rule::
+        // C :x ==> P :x = Q :x
+        //
+        // results in:
+        // ("!! x. C x", (%x. p x = %y. p y) [!! x. C x])
+        //
+        // note: assumes rule is instantiated
+        // Note, we take abstraction in the order of last abstraction first
+        // now we change the names of temporary free vars that represent
+        // bound vars with binders outside the redex
+        // rename conflicting free's in the rule to avoid cconflicts
+        // with introduced vars from bounds outside in redex
+        // make unconditional rule and prems
+        // using these names create lambda-abstracted version of the rule
+        // given names to avoid, and vars that need to be fixed, it gives
+        // unique new names to the vars so that they can be fixed as free
+        // variables
+        // make fixed unique free variable instantiations for non-ground vars
+        // Create a table of vars to be renamed after instantiation - ie
+        // other uninstantiated vars in the hyps of the rule
+        // ie ?z in C ?z ?x ==> A ?x ?y = B ?x ?y
+        // make a new fresh typefree instantiation for the given tvar
+        // make instantiations to fix type variables that are not
+        // already instantiated (in ignore_ixs) from the list of terms.
+        // cross-instantiate the instantiations - ie for each instantiation
+        // replace all occurrences in other instantiations - no loops are possible
+        // and thus only one-parsing of the instantiations is necessary.
+        // as above but for types -- I don't know if this is needed, will we ever incur mixed up types?
+        // assume that rule and target_thm have distinct var names. THINK:
+        // efficient version with tables for vars for: target vars, introduced
+        // vars, and rule vars, for quicker instantiation?  The outerterm defines
+        // which part of the target_thm was modified.  Note: we take Ts in the
+        // upterm order, ie last abstraction first., and with an outeterm where
+        // the abstracted subterm has the arguments in the revered order, ie
+        // first abstraction first.  FakeTs has abstractions using the fake name
+        // - ie the name distinct from all other abstractions.
+        // fix all non-instantiated tvars
+        // FIXME proper context!?
+        // certified instantiations for types
+        // type instantiated versions
+        // type instanitated outer term
+        // type-instantiate the var instantiations
+        // cross-instantiate
+        // create certms of instantiations
+        // The instantiated rule
+        // Create a table of vars to be renamed after instantiation - ie
+        // other uninstantiated vars in the hyps the *instantiated* rule
+        // ie ?z in C ?z ?x ==> A ?x ?y = B ?x ?y
+        // Create the specific version of the rule for this target application
+        // create an instantiated version of the target thm
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t3 = closure1(Thm.global_cterm_of_c1, t2, mut vm)
+    let cTs = keep(List.map(closure1(RW_Inst.allify_conditions_o_c, t3, mut vm), Ts, mut vm)?, sf + 3, mut vm)
+    let t5 = if ctxt.ptr() {
+        let t4 = ctxt.a(2, vm)
+        t4
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t6 = closure1(Thm.global_cterm_of_c1, t5, mut vm)
+    let t7 = closure2(Basics.fold_rev_c2, RW_Inst.allify_conditions_allify_f, Ts, mut vm)
+    let cterm_asms = keep(
+        List.map(
+            keep(closure2(RW_Inst.allify_conditions_o_2_c, t6, t7, mut vm), sf + 4, mut vm),
+            Thm.prems_of(th, mut vm),
+            mut vm
+        )?,
+        sf + 4,
+        mut vm
+    )
+    let allifyied_asm_thms = List.map(closure1(RW_Inst.allify_conditions_o_3_c, cTs, mut vm), cterm_asms, mut vm)?
+    leave(
+        tup2(Basics.fold(RW_Inst.allify_conditions_curry_f, allifyied_asm_thms, th, mut vm)?, cterm_asms, mut vm),
+        sf,
+        mut vm
+    )
+}
+
+pub const RW_Inst.mk_abstractedrule_fn_c: u32 = 0x81200002
+pub const RW_Inst.mk_abstractedrule_fn_c1: u32 = 0x80300096
+pub fn RW_Inst.mk_abstractedrule_fn(ctxt: V, x1: V, n2: V, rnf: V, rnt: V, Ts__: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = x1.a(0, vm)
+    let faken = t.a(0, vm)
+    let t2 = x1.a(1, vm)
+    let ty = t2.a(1, vm)
+    let sf = enter7(Ts__, ctxt, faken, n2, rnf, rnt, ty, mut vm)
+    let t4 = if ctxt.ptr() {
+        let t3 = ctxt.a(2, vm)
+        t3
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t5 = Thm.global_cterm_of(t4, con2(Term.Free, faken, ty, mut vm), mut vm)?
+    let t9 = keep(cons(t5, rnf, mut vm), sf + 7, mut vm)
+    let t7 = if ctxt.ptr() {
+        let t6 = ctxt.a(2, vm)
+        t6
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t8 = Thm.global_cterm_of(t7, con2(Term.Free, n2, ty, mut vm), mut vm)?
+    let t11 = cons(t8, rnt, mut vm)
+    let t10 = tup2(n2, ty, mut vm)
+    leave(tup3(t9, t11, cons(t10, Ts__, mut vm), mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.mk_abstractedrule_fn_2_c: u32 = 0x80200504
+pub const RW_Inst.mk_abstractedrule_fn_2_f: V = V { r: 12546 }
+pub fn RW_Inst.mk_abstractedrule_fn_2(x1: V, ct: V, mut vm: VM) -> V {
+    let n = x1.a(0, vm)
+    closure2(Thm.abstract_rule_c2, n, ct, mut vm)
+}
+
+pub const RW_Inst.mk_abstractedrule_c3: u32 = 0x8010196a
+/// context -> (string * 'a) list -> (string * Basic_Term.typ) list -> Thm.thm -> Thm.cterm list * Thm.thm
+pub fn RW_Inst.mk_abstractedrule(ctxt: V, TsFake: V, Ts: V, rule: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(Ts, TsFake, ctxt, rule, mut vm)
+    let t = Thm.full_prop_of(rule, mut vm)?
+    let t2 = rule.a(1, vm)
+    let t3 = t2.a(1, vm)
+    let ns = keep(
+        IsaND.variant_names(
+            ctxt,
+            keep(cons(t, t3, mut vm), sf + 4, mut vm),
+            List.map(Library.fst_f, Ts, mut vm)?,
+            mut vm
+        )?,
+        sf + 4,
+        mut vm
+    )
+    let t4 = Basics.fold(
+        keep(closure1(RW_Inst.mk_abstractedrule_fn_c, ctxt, mut vm), sf + 5, mut vm),
+        Library.tilde_tilde(Library.tilde_tilde(TsFake, Ts, mut vm)?, ns, mut vm)?,
+        tup3(nil, nil, nil, mut vm),
+        mut vm
+    )?
+    let fromnames = t4.a(0, vm)
+    let tonames = keep(t4.a(1, vm), sf + 5, mut vm)
+    let Ts_ = keep(t4.a(2, vm), sf + 6, mut vm)
+    let t5 = Basics.fold_rev(Thm.forall_intr_f, fromnames, rule, mut vm)?
+    let rule_ = keep(Basics.fold(Thm.forall_elim_f, tonames, t5, mut vm)?, sf + 7, mut vm)
+    let t6 = RW_Inst.allify_conditions(ctxt, List.revAppend(Ts_, nil, mut vm), rule_, mut vm)?
+    let uncond_rule = keep(t6.a(0, vm), sf + 8, mut vm)
+    let cprems = keep(t6.a(1, vm), sf + 9, mut vm)
+    let t7 = Library.tilde_tilde(Ts_, tonames, mut vm)?
+    let abstractions = List.revAppend(t7, nil, mut vm)
+    let abstract_rule = Basics.fold(RW_Inst.mk_abstractedrule_fn_2_f, abstractions, uncond_rule, mut vm)?
+    leave(tup2(cprems, abstract_rule, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.mk_renamings_fn_c: u32 = 0x80b00048
+pub const RW_Inst.mk_renamings_fn_f: V = V { r: 12550 }
+pub const RW_Inst.mk_renamings_fn_c1: u32 = 0x80200507
+pub fn RW_Inst.mk_renamings_fn(t: V, tyvs: V, vs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, tyvs, vs, mut vm)
+    leave(
+        tup2(
+            keep(
+                Basics.fold(
+                    keep(closure1(Library.insert_c1, Prim.eq_2_f, mut vm), sf + 3, mut vm),
+                    ap_2(vm.g(Misc_Legacy.add_term_tvars), t, nil, mut vm)?,
+                    tyvs,
+                    mut vm
+                )?,
+                sf + 3,
+                mut vm
+            ),
+            Basics.fold(
+                keep(closure1(Library.insert_c1, Prim.eq_2_f, mut vm), sf + 4, mut vm),
+                List.map(Term.dest_Var_f, Misc_Legacy.add_term_vars(t, nil, mut vm)?, mut vm)?,
+                vs,
+                mut vm
+            )?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const RW_Inst.mk_renamings_o_c: u32 = 0x8010196c
+pub const RW_Inst.mk_renamings_o_f: V = V { r: 12554 }
+pub fn RW_Inst.mk_renamings_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(0, vm)
+    let t3 = t2.a(0, vm)
+    t3
+}
+
+pub const RW_Inst.mk_renamings_fn_2_c: u32 = 0x81000063
+pub const RW_Inst.mk_renamings_fn_2_f: V = V { r: 12552 }
+pub const RW_Inst.mk_renamings_fn_2_c1: u32 = 0x8010196b
+pub fn RW_Inst.mk_renamings_fn_2(xi: V, T: V, y: V, mut vm: VM) -> V {
+    tup2(tup2(xi, T, mut vm), con2(Term.Free, y, T, mut vm), mut vm)
+}
+
+/// context -> Basic_Term.term -> Thm.thm -> (((string * int) * Basic_Term.typ) * Basic_Term.term) list
+pub fn RW_Inst.mk_renamings(ctxt: V, tgt: V, rule_inst: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ctxt, rule_inst, tgt, mut vm)
+    let rule_conds = keep(Thm.prems_of(rule_inst, mut vm), sf + 3, mut vm)
+    let t = Basics.fold(RW_Inst.mk_renamings_fn_f, rule_conds, tup2(nil, nil, mut vm), mut vm)?
+    let cond_vs = keep(t.a(1, vm), sf + 4, mut vm)
+    let termvars = List.map(Term.dest_Var_f, Misc_Legacy.add_term_vars(tgt, nil, mut vm)?, mut vm)?
+    let vars_to_fix = keep(
+        Basics.fold(closure1(Library.insert_c1, Prim.eq_2_f, mut vm), termvars, cond_vs, mut vm)?,
+        sf + 5,
+        mut vm
+    )
+    let ys = IsaND.variant_names(
+        ctxt,
+        keep(cons(tgt, rule_conds, mut vm), sf + 6, mut vm),
+        List.map(RW_Inst.mk_renamings_o_f, vars_to_fix, mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    Library.map2(RW_Inst.mk_renamings_fn_2_f, vars_to_fix, ys, mut vm)?
+}
+
+pub const RW_Inst.new_tfree_c: u32 = 0x81100010
+pub const RW_Inst.new_tfree_f: V = V { r: 12556 }
+pub const RW_Inst.new_tfree_c1: u32 = 0x80200508
+/// (string * int) * class list -> ((string * int) * (class list * Basic_Term.typ)) list * string list -> ((string * int) * (class list * Basic_Term.typ)) list * string list
+pub fn RW_Inst.new_tfree(tv1: V, tv2: V, pairs: V, used_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(pairs, tv1, tv2, used_, mut vm)
+    let t = keep(closure1(Name.variants_c1, ap_1(vm.g(Name.make_context), used_, mut vm)?, mut vm), sf + 4, mut vm)
+    let t2 = Library.string_of_indexname(tv1.a(0, vm), tv1.a(1, vm), mut vm)?
+    let v2 = Library.the_single(ap_1(t, cons(t2, nil, mut vm), mut vm)?, mut vm)?
+    let t3 = tup2(tv1, tup2(tv2, con2(Term.TFree, v2, tv2, mut vm), mut vm), mut vm)
+    leave(tup2(cons(t3, pairs, mut vm), cons(v2, used_, mut vm), mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.mk_fixtvar_tyinsts_fn_c: u32 = 0x80b00047
+pub const RW_Inst.mk_fixtvar_tyinsts_fn_f: V = V { r: 12548 }
+pub const RW_Inst.mk_fixtvar_tyinsts_fn_c1: u32 = 0x80200505
+pub fn RW_Inst.mk_fixtvar_tyinsts_fn(t: V, varixs: V, tfrees: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, tfrees, varixs, mut vm)
+    leave(
+        tup2(
+            keep(ap_2(vm.g(Misc_Legacy.add_term_tvars), t, varixs, mut vm)?, sf + 3, mut vm),
+            ap_2(vm.g(Misc_Legacy.add_term_tfrees), t, tfrees, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub const RW_Inst.mk_fixtvar_tyinsts_fn_2_c: u32 = 0x80200506
+pub fn RW_Inst.mk_fixtvar_tyinsts_fn_2(ignore_ixs: V, ix: V, s: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    !Library.member(Prim.eq_2_f, ignore_ixs, ix, mut vm)?
+}
+
+/// ((string * int) * 'a) list -> Basic_Term.term list -> ((string * int) * (class list * Basic_Term.typ)) list * (string * class list) list
+pub fn RW_Inst.mk_fixtvar_tyinsts(ignore_insts: V, ts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ignore_insts, ts, mut vm)
+    let ignore_ixs = keep(List.map(Library.fst_f, ignore_insts, mut vm)?, sf + 2, mut vm)
+    let t = Basics.fold_rev(RW_Inst.mk_fixtvar_tyinsts_fn_f, ts, tup2(nil, nil, mut vm), mut vm)?
+    let tvars = t.a(0, vm)
+    let tfrees = keep(t.a(1, vm), sf + 3, mut vm)
+    let unfixed_tvars = keep(
+        List.filter(closure1(RW_Inst.mk_fixtvar_tyinsts_fn_2_c, ignore_ixs, mut vm), tvars, mut vm)?,
+        sf + 4,
+        mut vm
+    )
+    let t2 = Basics.fold_rev(
+        RW_Inst.new_tfree_f,
+        unfixed_tvars,
+        tup2(nil, List.map(Library.fst_f, tfrees, mut vm)?, mut vm),
+        mut vm
+    )?
+    let fixtyinsts = t2.a(0, vm)
+    leave(tup2(fixtyinsts, tfrees, mut vm), sf, mut vm)
+}
+
+pub fn RW_Inst.cross_inst_instL(ix: V, x2: V, mut vm: VM) -> V {
+    let t = x2.a(1, vm)
+    closure1(List.map_c1, closure2(RW_Inst.cross_inst_fn_c, ix, t, mut vm), mut vm)
+}
+
+pub const RW_Inst.cross_inst_fn_c: u32 = 0x80200502
+pub fn RW_Inst.cross_inst_fn(ix: V, t: V, ix2: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ty2 = x2.a(0, vm)
+    let t2 = x2.a(1, vm)
+    let sf = enter5(ix, ix2, t, t2, ty2, mut vm)
+    leave(
+        tup2(ix2, tup2(ty2, Term.subst_vars(nil, cons(tup2(ix, t, mut vm), nil, mut vm), t2, mut vm)?, mut vm), mut vm),
+        sf,
+        mut vm
+    )
+}
+
+pub fn RW_Inst.cross_inst_cross_instL(x1: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let l = l
+    loop {
+        if x1 == nil {
+            return List.revAppend(l, nil, mut vm)
+        } else {
+            let ix = x1.a(0, vm).a(0, vm)
+            let t = x1.a(0, vm).a(1, vm)
+            let insts = x1.a(1, vm)
+            let sf = enter4(insts, ix, l, t, mut vm)
+            let t4 = keep(ap_1(RW_Inst.cross_inst_instL(ix, t, mut vm), insts, mut vm)?, sf + 4, mut vm)
+            let t2 = keep(tup2(ix, t, mut vm), sf + 5, mut vm)
+            let t3 = ap_1(RW_Inst.cross_inst_instL(ix, t, mut vm), l, mut vm)?
+            x1 = t4
+            l = cons(t2, t3, mut vm)
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// ((string * int) * ('a * Term.term)) list -> ((string * int) * ('a * Term.term)) list
+pub fn RW_Inst.cross_inst(insts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    RW_Inst.cross_inst_cross_instL(insts, nil, mut vm)?
+}
+
+pub fn RW_Inst.cross_inst_typs_instL(ix: V, x2: V, mut vm: VM) -> V {
+    let ty = x2.a(1, vm)
+    closure1(List.map_c1, closure2(RW_Inst.cross_inst_typs_fn_c, ix, ty, mut vm), mut vm)
+}
+
+pub const RW_Inst.cross_inst_typs_fn_c: u32 = 0x80200503
+pub fn RW_Inst.cross_inst_typs_fn(ix: V, ty: V, ix2: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let srt2 = x2.a(0, vm)
+    let ty2 = x2.a(1, vm)
+    let sf = enter5(ix, ix2, srt2, ty, ty2, mut vm)
+    leave(
+        tup2(
+            ix2,
+            tup2(srt2, Term.typ_subst_TVars(cons(tup2(ix, ty, mut vm), nil, mut vm), ty2, mut vm)?, mut vm),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub fn RW_Inst.cross_inst_typs_cross_instL(x1: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let l = l
+    loop {
+        if x1 == nil {
+            return List.revAppend(l, nil, mut vm)
+        } else {
+            let ix = x1.a(0, vm).a(0, vm)
+            let t = x1.a(0, vm).a(1, vm)
+            let insts = x1.a(1, vm)
+            let sf = enter4(insts, ix, l, t, mut vm)
+            let t4 = keep(ap_1(RW_Inst.cross_inst_typs_instL(ix, t, mut vm), insts, mut vm)?, sf + 4, mut vm)
+            let t2 = keep(tup2(ix, t, mut vm), sf + 5, mut vm)
+            let t3 = ap_1(RW_Inst.cross_inst_typs_instL(ix, t, mut vm), l, mut vm)?
+            x1 = t4
+            l = cons(t2, t3, mut vm)
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// ((string * int) * ('a * Term.typ)) list -> ((string * int) * ('a * Term.typ)) list
+pub fn RW_Inst.cross_inst_typs(insts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    RW_Inst.cross_inst_typs_cross_instL(insts, nil, mut vm)?
+}
+
+pub const RW_Inst.rw_fn_c: u32 = 0x8020050d
+pub fn RW_Inst.rw_fn(ctxt: V, ix: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let s = x2.a(0, vm)
+    let ty = x2.a(1, vm)
+    let sf = enter4(ctxt, ix, s, ty, mut vm)
+    let t3 = keep(tup2(ix, s, mut vm), sf + 4, mut vm)
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    leave(tup2(t3, Thm.global_ctyp_of(t2, ty, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.rw_fn_2_c: u32 = 0x8020050e
+pub const RW_Inst.rw_fn_2_f: V = V { r: 12562 }
+pub fn RW_Inst.rw_fn_2(ix: V, x2: V, mut vm: VM) -> V {
+    let ty = x2.a(1, vm)
+    tup2(ix, ty, mut vm)
+}
+
+pub const RW_Inst.rw_apsnd_c: u32 = 0x8020050b
+pub fn RW_Inst.rw_apsnd(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(t2, ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.rw_apsnd_2_c: u32 = 0x8020050c
+pub fn RW_Inst.rw_apsnd_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(t2, ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.rw_fn_3_c: u32 = 0x81000064
+pub const RW_Inst.rw_fn_3_c1: u32 = 0x8010196d
+pub fn RW_Inst.rw_fn_3(term_typ_inst: V, ix: V, x2: V, insts_tyinst: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ty = x2.a(0, vm)
+    let t = x2.a(1, vm)
+    let sf = enter5(insts_tyinst, ix, t, term_typ_inst, ty, mut vm)
+    let t2 = tup2(
+        ix,
+        tup2(
+            keep(Term.typ_subst_TVars(term_typ_inst, ty, mut vm)?, sf + 5, mut vm),
+            Term.subst_TVars(term_typ_inst, t, mut vm)?,
+            mut vm
+        ),
+        mut vm
+    )
+    leave(cons(t2, insts_tyinst, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.rw_fn_4_c: u32 = 0x8020050f
+pub fn RW_Inst.rw_fn_4(ctxt: V, ix: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ty = x2.a(0, vm)
+    let t = x2.a(1, vm)
+    let sf = enter4(ctxt, ix, t, ty, mut vm)
+    let t4 = keep(tup2(ix, ty, mut vm), sf + 4, mut vm)
+    let t3 = if ctxt.ptr() {
+        let t2 = ctxt.a(2, vm)
+        t2
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    leave(tup2(t4, Thm.global_cterm_of(t3, t, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.rw_fn_5_c: u32 = 0x80200510
+pub fn RW_Inst.rw_fn_5(ctxt: V, x: V, y: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t3 = closure1(Thm.global_cterm_of_c1, t2, mut vm)
+    let t4 = x.a(0, vm)
+    let t5 = x.a(1, vm)
+    let t6 = con2(Term.Var, t4, t5, mut vm)
+    let sf = enter3(t3, t6, y, mut vm)
+    leave(tup2(keep(ap_1(t3, t6, mut vm)?, sf + 3, mut vm), ap_1(t3, y, mut vm)?, mut vm), sf, mut vm)
+}
+
+pub const RW_Inst.rw_fn_6_c: u32 = 0x80200511
+pub const RW_Inst.rw_fn_6_f: V = V { r: 12564 }
+pub fn RW_Inst.rw_fn_6(ix: V, x2: V, mut vm: VM) -> V {
+    let t = x2.a(1, vm)
+    tup2(ix, t, mut vm)
+}
+
+pub const RW_Inst.rw_fn_7_c: u32 = 0x80200512
+pub const RW_Inst.rw_fn_7_f: V = V { r: 12566 }
+pub fn RW_Inst.rw_fn_7(x1: V, t: V, mut vm: VM) -> V {
+    let ix = x1.a(0, vm)
+    tup2(ix, t, mut vm)
+}
+
+pub const RW_Inst.rw_apfst_c: u32 = 0x80200509
+pub const RW_Inst.rw_apfst_f: V = V { r: 12558 }
+pub fn RW_Inst.rw_apfst(t: V, t2: V, mut vm: VM) -> V fails { Ex } {
+    let t3 = t.a(1, vm)
+    tup2(Term.dest_Var(t3, mut vm)?, t2, mut vm)
+}
+
+pub const RW_Inst.rw_apfst_2_c: u32 = 0x8020050a
+pub const RW_Inst.rw_apfst_2_f: V = V { r: 12560 }
+pub fn RW_Inst.rw_apfst_2(t: V, t2: V, mut vm: VM) -> V fails { Ex } {
+    let t3 = t.a(1, vm)
+    tup2(Term.dest_Var(t3, mut vm)?, t2, mut vm)
+}
+
+/// Proof.context -> (((string * int) * (class list * Basic_Term.typ)) list * ((string * int) * (Term.typ * Term.term)) list) * (string * Term.typ) list * (string * Term.typ) list * Term.term -> Thm.thm -> Thm.thm -> Basic_Thm.thm
+pub fn RW_Inst.rw(ctxt: V, x2: V, FakeTs: V, Ts: V, outerterm: V, rule: V, target_thm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let nonfixed_typinsts = x2.a(0, vm)
+    let unprepinsts = x2.a(1, vm)
+    let sf = enter8(FakeTs, Ts, ctxt, nonfixed_typinsts, outerterm, rule, target_thm, unprepinsts, mut vm)
+    let t = rule.a(1, vm)
+    let t3 = t.a(2, vm)
+    let t2 = target_thm.a(1, vm)
+    let t4 = RW_Inst.mk_fixtvar_tyinsts(nonfixed_typinsts, list([t3, t2.a(2, vm)], mut vm), mut vm)?
+    let fixtyinsts = t4.a(0, vm)
+    let othertfrees = keep(t4.a(1, vm), sf + 8, mut vm)
+    let typinsts = keep(
+        RW_Inst.cross_inst_typs(List.at(nonfixed_typinsts, fixtyinsts, mut vm), mut vm)?,
+        sf + 9,
+        mut vm
+    )
+    let ctyp_insts = keep(
+        Term_Items.make<TVars.Term_Items>(
+            List.map(closure1(RW_Inst.rw_fn_c, ctxt, mut vm), typinsts, mut vm)?,
+            mut vm
+        )?,
+        sf + 10,
+        mut vm
+    )
+    let tgt_th_tyinst = keep(
+        Thm.instantiate(ctyp_insts, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), target_thm, mut vm)?,
+        sf + 11,
+        mut vm
+    )
+    let rule_tyinst = keep(
+        Thm.instantiate(ctyp_insts, vm.g(Term_Items.at<Vars.Term_Items>(Term_Items.empty)), rule, mut vm)?,
+        sf + 12,
+        mut vm
+    )
+    let term_typ_inst = keep(List.map(RW_Inst.rw_fn_2_f, typinsts, mut vm)?, sf + 13, mut vm)
+    let outerterm_tyinst = keep(Term.subst_TVars(term_typ_inst, outerterm, mut vm)?, sf + 14, mut vm)
+    let t5 = closure1(Term.typ_subst_TVars_c1, term_typ_inst, mut vm)
+    let FakeTs_tyinst = keep(List.map(closure1(RW_Inst.rw_apsnd_c, t5, mut vm), FakeTs, mut vm)?, sf + 15, mut vm)
+    let t6 = closure1(Term.typ_subst_TVars_c1, term_typ_inst, mut vm)
+    let Ts_tyinst = keep(List.map(closure1(RW_Inst.rw_apsnd_2_c, t6, mut vm), Ts, mut vm)?, sf + 16, mut vm)
+    let insts_tyinst = Basics.fold_rev(closure1(RW_Inst.rw_fn_3_c, term_typ_inst, mut vm), unprepinsts, nil, mut vm)?
+    let insts_tyinst_inst = keep(RW_Inst.cross_inst(insts_tyinst, mut vm)?, sf + 17, mut vm)
+    let cinsts_tyinst = keep(
+        Term_Items.make<Vars.Term_Items>(
+            List.map(closure1(RW_Inst.rw_fn_4_c, ctxt, mut vm), insts_tyinst_inst, mut vm)?,
+            mut vm
+        )?,
+        sf + 18,
+        mut vm
+    )
+    let t7 = closure2(
+        Thm.instantiate_c1,
+        vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)),
+        cinsts_tyinst,
+        mut vm
+    )
+    let rule_inst = keep(ap_1(t7, rule_tyinst, mut vm)?, sf + 19, mut vm)
+    let t8 = tgt_th_tyinst.a(1, vm)
+    let renamings = keep(RW_Inst.mk_renamings(ctxt, t8.a(2, vm), rule_inst, mut vm)?, sf + 20, mut vm)
+    let cterm_renamings = keep(List.map(closure1(RW_Inst.rw_fn_5_c, ctxt, mut vm), renamings, mut vm)?, sf + 21, mut vm)
+    let t9 = closure1(Term.subst_Vars_c1, List.map(RW_Inst.rw_fn_6_f, insts_tyinst_inst, mut vm)?, mut vm)
+    let t10 = keep(ap_1(t9, outerterm_tyinst, mut vm)?, sf + 22, mut vm)
+    let t11 = closure1(Term.subst_Vars_c1, List.map(RW_Inst.rw_fn_7_f, renamings, mut vm)?, mut vm)
+    let outerterm_inst = ap_1(t11, t10, mut vm)?
+    let t13 = if ctxt.ptr() {
+        let t12 = ctxt.a(2, vm)
+        t12
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let couter_inst = keep(Thm.reflexive(Thm.global_cterm_of(t13, outerterm_inst, mut vm)?, mut vm)?, sf + 23, mut vm)
+    let t14 = closure2(
+        Thm.instantiate_c1,
+        vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)),
+        Term_Items.make<Vars.Term_Items>(List.map(RW_Inst.rw_apfst_f, cterm_renamings, mut vm)?, mut vm)?,
+        mut vm
+    )
+    let t15 = ap_1(t14, rule_inst, mut vm)?
+    let t16 = closure3(RW_Inst.mk_abstractedrule_c3, ctxt, FakeTs_tyinst, Ts_tyinst, mut vm)
+    let t17 = ap_1(t16, t15, mut vm)?
+    let cprems = keep(t17.a(0, vm), sf + 24, mut vm)
+    let abstract_rule_inst = t17.a(1, vm)
+    let t18 = keep(Thm.combination(couter_inst, abstract_rule_inst, mut vm)?, sf + 25, mut vm)
+    let t19 = Drule.beta_eta_conversion(Thm.cprop_of(t18, mut vm), mut vm)?
+    let specific_tgt_rule = keep(
+        if Thm.is_reflexive(t19, mut vm)? { t18 } else { Thm.equal_elim(t19, t18, mut vm)? },
+        sf + 26,
+        mut vm
+    )
+    let t20 = closure2(
+        Thm.instantiate_c1,
+        vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)),
+        cinsts_tyinst,
+        mut vm
+    )
+    let t21 = keep(ap_1(t20, tgt_th_tyinst, mut vm)?, sf + 27, mut vm)
+    let t22 = closure2(
+        Thm.instantiate_c1,
+        vm.g(Term_Items.at<TVars.Term_Items>(Term_Items.empty)),
+        Term_Items.make<Vars.Term_Items>(List.map(RW_Inst.rw_apfst_2_f, cterm_renamings, mut vm)?, mut vm)?,
+        mut vm
+    )
+    let tgt_th_inst = keep(ap_1(t22, t21, mut vm)?, sf + 28, mut vm)
+    let t23 = ListPair.unzip(cterm_renamings, mut vm)
+    let vars = keep(t23.a(0, vm), sf + 29, mut vm)
+    let frees_of_fixed_vars = keep(t23.a(1, vm), sf + 30, mut vm)
+    let t24 = Drule.beta_eta_conversion(Thm.cprop_of(tgt_th_inst, mut vm), mut vm)?
+    let t25 = if Thm.is_reflexive(t24, mut vm)? { tgt_th_inst } else { Thm.equal_elim(t24, tgt_th_inst, mut vm)? }
+    let t26 = closure1(Thm.equal_elim_c1, specific_tgt_rule, mut vm)
+    let t27 = ap_1(t26, t25, mut vm)?
+    let t28 = Basics.fold_rev(Thm.implies_intr_f, cprems, t27, mut vm)?
+    let t29 = Basics.fold_rev(Thm.forall_intr_f, frees_of_fixed_vars, t28, mut vm)?
+    let t30 = keep(Basics.fold(Thm.forall_elim_f, vars, t29, mut vm)?, sf + 31, mut vm)
+    let t31 = closure1(Thm.varifyT_global__c1, Term_Items.make_set<TFrees.Items>(othertfrees, mut vm)?, mut vm)
+    let t32 = ap_1(t31, t30, mut vm)?
+    let t33 = t32.a(1, vm)
+    vm.sp = sf
+    Drule.zero_var_indexes(t33, mut vm)?
+}
+

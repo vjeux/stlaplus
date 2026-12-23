@@ -1,0 +1,576 @@
+// Title:      Pure/PIDE/execution.ML
+//     Author:     Makarius
+//
+// Global management of execution.  Unique running execution serves as
+// barrier for further exploration of forked command execs.
+namespace isabelle
+
+// signature EXECUTION =
+// sig
+//   val start: unit -> Document_ID.execution
+//   val discontinue: unit -> unit
+//   val is_running: Document_ID.execution -> bool
+//   val active_tasks: string -> Future.task list
+//   val worker_task_active: bool -> string -> unit
+//   val is_running_exec: Document_ID.exec -> bool
+//   val running: Document_ID.execution -> Document_ID.exec -> Future.group list -> bool
+//   val snapshot: Document_ID.exec list -> Future.task list
+//   val join: Document_ID.exec list -> unit
+//   val peek: Document_ID.exec -> Future.group list
+//   val cancel: Document_ID.exec -> unit
+//   type params = {name: string, pos: Position.T, pri: int}
+//   val fork: params -> (unit -> 'a) -> 'a future
+//   val print: params -> (unit -> unit) -> unit
+//   val fork_prints: Document_ID.exec -> unit
+//   val purge: Document_ID.exec list -> unit
+//   val reset: unit -> Future.group list
+//   val shutdown: unit -> unit
+// end;
+
+// global state
+// type print = {name: string, pri: int, body: unit -> unit};
+
+// type execs = (Future.group list * print list) (*active forks, prints*) Inttab.table;
+
+pub const Execution.init_execs: u32 = 1940
+
+// datatype state =
+//   State of
+//    {execution_id: Document_ID.execution,  (*overall document execution*)
+//     nodes: Future.task list Symtab.table,  (*active nodes*)
+//     execs: execs};  (*running command execs*)
+pub const Execution.State: u32 = 0
+
+pub const Execution.state: u32 = 1941
+
+/// unit -> {execs: (group list * {pri: int, body: unit -> unit, name: string} list) Inttab.table, nodes: task list Symtab.table, execution_id: execution}
+pub fn Execution.get_state(mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Synchronized.value(vm.g(Execution.state), mut vm)?
+    let args1 = t.a(0, vm)
+    let args2 = t.a(1, vm)
+    let args3 = t.a(2, vm)
+    let args4 = tup3(args1, args2, args3, mut vm)
+    args4
+}
+
+pub const Execution.change_state_result_o_c: u32 = 0x8010061f
+pub fn Execution.change_state_result_o(f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let execs = t.a(0, vm)
+    let nodes = t.a(1, vm)
+    let execution_id = t.a(2, vm)
+    let t2 = ap_3(f, execution_id, nodes, execs, mut vm)?
+    let result = t2.a(0, vm)
+    let args_ = t2.a(1, vm)
+    let t3 = args_.a(0, vm)
+    let t4 = args_.a(1, vm)
+    let t5 = args_.a(2, vm)
+    let t6 = tup2(result, con3(Execution.State, t5, t4, t3, mut vm), mut vm)
+    some(t6, mut vm)
+}
+
+/// (execution * task list Symtab.table * (group list * {pri: int, body: unit -> unit, name: string} list) Inttab.table -> 'a * (execution * task list Symtab.table * (group list * {pri: int, body: unit -> unit, name: string} list) Inttab.table)) -> 'a
+pub fn Execution.change_state_result(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Synchronized.guarded_access(vm.g(Execution.state), closure1(Execution.change_state_result_o_c, f, mut vm), mut vm)?
+}
+
+pub const Execution.change_state_o_c: u32 = 0x8010061e
+pub fn Execution.change_state_o(f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let execs = t.a(0, vm)
+    let nodes = t.a(1, vm)
+    let execution_id = t.a(2, vm)
+    let t2 = ap_3(f, execution_id, nodes, execs, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let t5 = t2.a(2, vm)
+    let t6 = tup2(unit, con3(Execution.State, t5, t4, t3, mut vm), mut vm)
+    some(t6, mut vm)
+}
+
+/// (execution * task list Symtab.table * (group list * {pri: int, body: unit -> unit, name: string} list) Inttab.table -> execution * task list Symtab.table * (group list * {pri: int, body: unit -> unit, name: string} list) Inttab.table) -> unit
+pub fn Execution.change_state(f: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = Synchronized.guarded_access(vm.g(Execution.state), closure1(Execution.change_state_o_c, f, mut vm), mut vm)?
+}
+
+/// generic -> string
+pub fn Execution.unregistered(exec_id: V, mut vm: VM) -> V fails { Ex } {
+    hat(S_Unregistered_execution, Library.signed_string_of_int(exec_id, mut vm)?, mut vm)?
+}
+
+// unique running execution
+pub const Execution.start_fn_c: u32 = 0x80300038
+pub fn Execution.start_fn(execution_id: V, x1: V, nodes: V, execs: V, mut vm: VM) -> V {
+    tup3(execution_id, nodes, execs, mut vm)
+}
+
+/// unit -> generic
+pub fn Execution.start(mut vm: VM) -> V needs { Os } fails { Ex } {
+    let execution_id = ap_0(vm.g(Document_ID.make), mut vm)?
+    let sf = enter1(execution_id, mut vm)
+    Execution.change_state(closure1(Execution.start_fn_c, execution_id, mut vm), mut vm)?
+    leave(execution_id, sf, mut vm)
+}
+
+pub const Execution.discontinue_fn_c: u32 = 0x80300030
+pub const Execution.discontinue_fn_f: V = V { r: 6996 }
+pub fn Execution.discontinue_fn(x1: V, nodes: V, execs: V, mut vm: VM) -> V {
+    tup3(vm.g(Document_ID.none), nodes, execs, mut vm)
+}
+
+/// unit -> unit
+pub fn Execution.discontinue(mut vm: VM) needs { Os } fails { Ex } {
+    Execution.change_state(Execution.discontinue_fn_f, mut vm)?
+}
+
+/// execution -> bool
+pub fn Execution.is_running(execution_id: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter1(execution_id, mut vm)
+    let r = Execution.get_state(mut vm)?
+    leave(Int.eq(execution_id, r.a(2, vm), vm), sf, mut vm)
+}
+
+// active nodes
+/// Symtab.key -> task list
+pub fn Execution.active_tasks(node_name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(node_name, mut vm)
+    let r = Execution.get_state(mut vm)?
+    let t = r.a(1, vm)
+    vm.sp = sf
+    Table.lookup_list<Symtab>(t, node_name, mut vm)?
+}
+
+pub const Execution.worker_task_active_fn_c: u32 = 0x80300039
+pub fn Execution.worker_task_active_fn(insert: bool, node_name: V, execution_id: V, nodes: V, execs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(execs, execution_id, node_name, nodes, mut vm)
+    let t = if insert { Table.fun_<Symtab>(53) } else { Table.fun_<Symtab>(55) }
+    let t2 = ap_2(
+        keep(ap_1(t, Task_Queue.eq_task_f, mut vm)?, sf + 4, mut vm),
+        node_name,
+        Basics.the(Thread_Data.get_(vm.g(Future.worker_task_var), mut vm)?, mut vm)?,
+        mut vm
+    )?
+    let nodes_ = ap_1(t2, nodes, mut vm)?
+    leave(tup3(execution_id, nodes_, execs, mut vm), sf, mut vm)
+}
+
+/// bool -> Symtab.key -> unit
+pub fn Execution.worker_task_active(insert: bool, node_name: V, mut vm: VM) needs { Os } fails { Ex } {
+    Execution.change_state(closure2(Execution.worker_task_active_fn_c, vbool(insert), node_name, mut vm), mut vm)?
+}
+
+// running execs
+/// Inttab.key -> bool
+pub fn Execution.is_running_exec(exec_id: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter1(exec_id, mut vm)
+    let r = Execution.get_state(mut vm)?
+    let t = r.a(0, vm)
+    vm.sp = sf
+    Table.defined<Inttab>(t, exec_id, mut vm)?
+}
+
+pub const Execution.running_fn_c: u32 = 0x80300037
+pub fn Execution.running_fn(execution_id: V, exec_id: V, groups: V, execution_id_: V, nodes: V, execs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ok = if Int.eq(execution_id, execution_id_, vm) {
+        let sf = enter5(exec_id, execs, execution_id_, groups, nodes, mut vm)
+        leave(!Table.defined<Inttab>(execs, exec_id, mut vm)?, sf, mut vm)
+    } else {
+        false
+    }
+    let t = closure2(Table.code<Inttab>(43), exec_id, tup2(groups, nil, mut vm), mut vm)
+    let execs_ = if ok {
+        let sf = enter4(execs, execution_id_, nodes, t, mut vm)
+        leave(ap_1(t, execs, mut vm)?, sf, mut vm)
+    } else {
+        execs
+    }
+    tup2(vbool(ok), tup3(execution_id_, nodes, execs_, mut vm), mut vm)
+}
+
+/// execution -> Inttab.key -> group list -> bool
+pub fn Execution.running(execution_id: V, exec_id: V, groups: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Execution.change_state_result(closure3(Execution.running_fn_c, execution_id, exec_id, groups, mut vm), mut vm)?.b()
+}
+
+// exec groups and tasks
+pub const Execution.exec_groups_c1: u32 = 0x80100620
+/// (group list * {pri: int, body: unit -> unit, name: string} list) Inttab.table -> Inttab.key -> group list
+pub fn Execution.exec_groups(execs: V, exec_id: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Table.lookup<Inttab>(execs, exec_id, mut vm)?
+    if t.ptr() {
+        let groups = t.a(0, vm).a(0, vm)
+        groups
+    } else {
+        nil
+    }
+}
+
+pub const Execution.snapshot_bq_c: u32 = 0x80100627
+pub fn Execution.snapshot_bq(exec_ids: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(exec_ids, t, mut vm)
+    let execs = t.a(2, vm)
+    leave(
+        tup2(
+            Future.snapshot(
+                Library.maps(closure1(Execution.exec_groups_c1, execs, mut vm), exec_ids, mut vm)?,
+                mut vm
+            )?,
+            t,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+/// Inttab.key list -> task list
+pub fn Execution.snapshot(exec_ids: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if exec_ids == nil {
+        nil
+    } else {
+        Execution.change_state_result(closure1(Execution.snapshot_bq_c, exec_ids, mut vm), mut vm)?
+    }
+}
+
+/// Inttab.key list -> unit
+pub fn Execution.join(exec_ids: V, mut vm: VM) needs { Os } fails { Ex } {
+    loop {
+        let sf = enter1(exec_ids, mut vm)
+        let t = keep(Execution.snapshot(exec_ids, mut vm)?, sf + 1, mut vm)
+        if t == nil {
+            vm.sp = sf
+            return ()
+        } else {
+            let t2 = Task_Queue.new_group(NONE, mut vm)?
+            let group = some(t2, mut vm)
+            let t3 = closure5(Future.forks_c1, num(0), t, S_Execution_join, group, vfalse, mut vm)
+            let t4 = Library.the_single(ap_1(t3, cons(Library.I_f, nil, mut vm), mut vm)?, mut vm)?
+            let _ = Exn.release(Future.join_result(t4, mut vm)?, mut vm)?
+            vm.sp = sf
+            continue
+        }
+    }
+}
+
+/// Inttab.key -> group list
+pub fn Execution.peek(exec_id: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(exec_id, mut vm)
+    let r = Execution.get_state(mut vm)?
+    let t = r.a(0, vm)
+    vm.sp = sf
+    Execution.exec_groups(t, exec_id, mut vm)?
+}
+
+pub const Execution.cancel_c: u32 = 0x8010061d
+pub const Execution.cancel_f: V = V { r: 6994 }
+/// Inttab.key -> unit
+pub fn Execution.cancel(exec_id: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(exec_id, mut vm)
+    let t = Execution.peek(exec_id, mut vm)?
+    vm.sp = sf
+    List.app(Future.cancel_group_f, t, mut vm)?
+}
+
+// fork
+pub const Execution.status_o_c: u32 = 0x80100628
+pub fn Execution.status_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    YXML.output_markup_only(t3.a(0, vm), t3.a(1, vm), mut vm)?
+}
+
+/// Task_Queue.task -> (string * (string * string) list) list -> unit
+pub fn Execution.status(task: V, markups: V, mut vm: VM) needs { Os } fails { Ex } {
+    // print
+    // cleanup
+    let t = get(vm.g(Multithreading.trace), vm)
+    let props = if Int.ge(t, num(2), vm) {
+        let sf = enter2(markups, task, mut vm)
+        leave(cons(tup2(vm.g(Markup.taskN), Task_Queue.str_of_task(task, mut vm)?, mut vm), nil, mut vm), sf, mut vm)
+    } else {
+        nil
+    }
+    let t2 = closure1(Markup.properties_c1, props, mut vm)
+    Private_Output.status(List.map(closure1(Execution.status_o_c, t2, mut vm), markups, mut vm)?, mut vm)?
+}
+
+// type params = {name: string, pos: Position.T, pri: int};
+
+pub const Execution.fork__fn_c: u32 = 0x80100621
+pub fn Execution.fork__fn(pos: V, pri: V, name: V, e: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1_0(
+        Position.setmp_thread_data(pos, mut vm),
+        closure4(Execution.fork__fn_2_c, pos, pri, name, e, mut vm),
+        mut vm
+    )?
+}
+
+pub const Execution.fork__fn_2_c: u32 = 0x80000068
+pub fn Execution.fork__fn_2(pos: V, pri: V, name: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(e, name, pos, pri, mut vm)
+    let exec_id = keep(Basics.the_default(num(0), Position.parse_id(pos, mut vm)?, mut vm), sf + 4, mut vm)
+    let group = keep(Task_Queue.new_group(ap_0(vm.g(Future.worker_group), mut vm)?, mut vm)?, sf + 5, mut vm)
+    Execution.change_state(closure2(Execution.fork__fn_3_c, exec_id, group, mut vm), mut vm)?
+    let group2 = some(group, mut vm)
+    let t = closure5(Future.forks_c1, pri, nil, name, group2, vfalse, mut vm)
+    let future = keep(
+        Library.the_single(
+            ap_1(t, cons(closure3(Execution.fork__fn_4_c, e, pos, exec_id, mut vm), nil, mut vm), mut vm)?,
+            mut vm
+        )?,
+        sf + 6,
+        mut vm
+    )
+    Execution.status(Future.task_of(future, mut vm), cons(vm.g(Markup.forked), nil, mut vm), mut vm)?
+    leave(future, sf, mut vm)
+}
+
+pub const Execution.fork__fn_3_c: u32 = 0x80300031
+pub fn Execution.fork__fn_3(exec_id: V, group: V, execution_id: V, nodes: V, execs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(exec_id, execs, execution_id, group, nodes, mut vm)
+    let t = Table.lookup<Inttab>(execs, exec_id, mut vm)?
+    if t.ptr() {
+        let groups = t.a(0, vm).a(0, vm)
+        let prints = t.a(0, vm).a(1, vm)
+        let execs_ = Table.update<Inttab>(exec_id, tup2(cons(group, groups, mut vm), prints, mut vm), execs, mut vm)?
+        leave(tup3(execution_id, nodes, execs_, mut vm), sf, mut vm)
+    } else {
+        let t2 = Execution.unregistered(exec_id, mut vm)?
+        fail raise_(exn_value(num(2), S_Fail, t2, mut vm), L_execution_158, mut vm)
+    }
+}
+
+pub const Execution.fork__fn_4_c: u32 = 0x80000069
+pub fn Execution.fork__fn_4(e: V, pos: V, exec_id: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(e, exec_id, pos, mut vm)
+    let task = keep(Basics.the(Thread_Data.get_(vm.g(Future.worker_task_var), mut vm)?, mut vm)?, sf + 3, mut vm)
+    Execution.status(task, cons(vm.g(Markup.running), nil, mut vm), mut vm)?
+    let t = Isabelle_Thread.Exn.capture(closure1(Execution.fork__interruptible_task_c, e, mut vm), unit, mut vm)?
+    let t2 = closure1(Future.identify_result_c1, pos, mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    let t4 = closure1(Exn.map_exn_c1, Runtime.thread_context_f, mut vm)
+    let result = keep(ap_1(t4, t3, mut vm)?, sf + 4, mut vm)
+    let errors = keep(
+        Isabelle_Thread.Exn.capture(
+            closure4(Execution.fork__fn_6_c, result, task, pos, exec_id, mut vm),
+            unit,
+            mut vm
+        )?,
+        sf + 5,
+        mut vm
+    )
+    Execution.status(task, cons(vm.g(Markup.joined), nil, mut vm), mut vm)?
+    let _ = Exn.release(errors, mut vm)?
+    vm.sp = sf
+    Exn.release(result, mut vm)?
+}
+
+pub const Execution.fork__interruptible_task_c: u32 = 0x80100623
+pub fn Execution.fork__interruptible_task(e: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(e, t, mut vm)
+    let t2 = if Basics.is_some(Thread_Data.get_(vm.g(Future.worker_task_var), mut vm)?, mut vm) {
+        vm.g(Thread_Attributes.private_interrupts)
+    } else {
+        vm.g(Thread_Attributes.public_interrupts)
+    }
+    let t3 = keep(
+        Thread_Attributes.with_attributes(t2, closure2(Execution.fork__fn_5_c, e, t, mut vm), mut vm)?,
+        sf + 2,
+        mut vm
+    )
+    let _ = Exn.release(Isabelle_Thread.expose_interrupt_result(mut vm)?, mut vm)?
+    leave(t3, sf, mut vm)
+}
+
+pub const Execution.fork__fn_5_c: u32 = 0x80100622
+pub fn Execution.fork__fn_5(e: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(e, t, mut vm)?
+}
+
+pub const Execution.fork__fn_6_c: u32 = 0x8000006a
+pub fn Execution.fork__fn_6(result: V, task: V, pos: V, exec_id: V, mut vm: VM) needs { Os } fails { Ex } {
+    if result.tag(vm) == Exn.Exn {
+        let exn_ = result.a(0, vm)
+        let sf = enter4(exec_id, exn_, pos, task, mut vm)
+        Execution.status(task, cons(vm.g(Markup.failed), nil, mut vm), mut vm)?
+        Execution.status(task, cons(vm.g(Markup.finished), nil, mut vm), mut vm)?
+        let t = Markup.bad(mut vm)?
+        Position.report(pos, t.a(0, vm), t.a(1, vm), mut vm)?
+        if exec_id == num(0) {
+            vm.sp = sf
+        } else {
+            let t2 = keep(closure1(Future.error_message_c1, pos, mut vm), sf + 4, mut vm)
+            let t3 = Runtime.exn_messages(exn_, mut vm)?
+            vm.sp = sf
+            List.app(t2, t3, mut vm)?
+        }
+    } else {
+        Execution.status(task, cons(vm.g(Markup.finished), nil, mut vm), mut vm)?
+    }
+}
+
+/// {pos: Position.T, pri: int, name: string} -> (unit -> 'a) -> 'a Future.future
+pub fn Execution.fork_(pos: V, pri: V, name: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Thread_Attributes.with_attributes(
+        vm.g(Thread_Attributes.no_interrupts),
+        closure4(Execution.fork__fn_c, pos, pri, name, e, mut vm),
+        mut vm
+    )?
+}
+
+pub const Execution.print_fn_c: u32 = 0x80300034
+pub fn Execution.print_fn(pos: V, pri: V, e: V, name: V, execution_id: V, nodes: V, execs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(e, execs, execution_id, name, nodes, pos, pri, mut vm)
+    let exec_id = keep(Basics.the_default(num(0), Position.parse_id(pos, mut vm)?, mut vm), sf + 7, mut vm)
+    let print = keep(tup3(pri, e, name, mut vm), sf + 8, mut vm)
+    let t = Table.lookup<Inttab>(execs, exec_id, mut vm)?
+    if t.ptr() {
+        let groups = t.a(0, vm).a(0, vm)
+        let prints = t.a(0, vm).a(1, vm)
+        let execs_ = Table.update<Inttab>(exec_id, tup2(groups, cons(print, prints, mut vm), mut vm), execs, mut vm)?
+        leave(tup3(execution_id, nodes, execs_, mut vm), sf, mut vm)
+    } else {
+        let t2 = Execution.unregistered(exec_id, mut vm)?
+        fail raise_(exn_value(num(2), S_Fail, t2, mut vm), L_execution_201, mut vm)
+    }
+}
+
+/// {pos: Position.T, pri: int, name: string} -> (unit -> unit) -> unit
+pub fn Execution.print(pos: V, pri: V, name: V, e: V, mut vm: VM) needs { Os } fails { Ex } {
+    Execution.change_state(closure4(Execution.print_fn_c, pos, pri, e, name, mut vm), mut vm)?
+}
+
+pub const Execution.fork_prints_fn_c: u32 = 0x80300032
+pub fn Execution.fork_prints_fn(pos: V, pri: V, body: V, name: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = Execution.fork_(pos, pri, name, body, mut vm)?
+}
+
+pub const Execution.fork_prints_fn_2_c: u32 = 0x80300033
+pub const Execution.fork_prints_fn_2_f: V = V { r: 6998 }
+pub fn Execution.fork_prints_fn_2(x1: V, body: V, x3: V, mut vm: VM) needs { Os } fails { Ex } {
+    let _ = ap_0(body, mut vm)?
+}
+
+/// generic -> unit
+pub fn Execution.fork_prints(exec_id: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter1(exec_id, mut vm)
+    let r = Execution.get_state(mut vm)?
+    let t = Table.lookup<Inttab>(r.a(0, vm), exec_id, mut vm)?
+    if t.ptr() {
+        let prints = keep(t.a(0, vm).a(1, vm), sf + 1, mut vm)
+        if Future.relevant(prints, mut vm)? {
+            let pos = Position.thread_data(unit, mut vm)?
+            let t2 = keep(closure1(Execution.fork_prints_fn_c, pos, mut vm), sf + 2, mut vm)
+            let t3 = List.revAppend(prints, nil, mut vm)
+            vm.sp = sf
+            List.app(t2, t3, mut vm)?
+        } else {
+            let t4 = List.revAppend(prints, nil, mut vm)
+            vm.sp = sf
+            List.app(Execution.fork_prints_fn_2_f, t4, mut vm)?
+        }
+    } else {
+        let t5 = Execution.unregistered(exec_id, mut vm)?
+        fail raise_(exn_value(num(2), S_Fail, t5, mut vm), L_execution_213, mut vm)
+    }
+}
+
+pub const Execution.purge_fn_c: u32 = 0x80300035
+pub fn Execution.purge_fn(exec_ids: V, execution_id: V, nodes: V, execs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(exec_ids, execs, execution_id, nodes, mut vm)
+    let execs_ = keep(Basics.fold(Table.fun_<Inttab>(56), exec_ids, execs, mut vm)?, sf + 4, mut vm)
+    let t = Table.fold_table<Inttab>(closure1(Execution.purge_fn_2_c, execs_, mut vm), mut vm)
+    let _ = ap_1_0(t, execs_, mut vm)?
+    leave(tup3(execution_id, nodes, execs_, mut vm), sf, mut vm)
+}
+
+pub const Execution.purge_fn_2_c: u32 = 0x80f00001
+pub const Execution.purge_fn_2_c1: u32 = 0x8000006b
+pub fn Execution.purge_fn_2(execs_: V, exec_id: V, x2: V, mut vm: VM) needs { Os } fails { Ex } {
+    let groups = x2.a(0, vm)
+    let sf = enter3(exec_id, execs_, groups, mut vm)
+    if Table.defined<Inttab>(execs_, exec_id, mut vm)? {
+        vm.sp = sf
+    } else {
+        let t = closure1(List.app_c1, closure1(Execution.purge_fn_3_c, exec_id, mut vm), mut vm)
+        let _ = ap_1(t, groups, mut vm)?
+        vm.sp = sf
+    }
+}
+
+pub const Execution.purge_fn_3_c: u32 = 0x80100624
+pub fn Execution.purge_fn_3(exec_id: V, group: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter2(exec_id, group, mut vm)
+    if Task_Queue.is_canceled(group, mut vm)? {
+        vm.sp = sf
+    } else {
+        let t = hat(S_Attempt_to_purge_valid_execution, Library.signed_string_of_int(exec_id, mut vm)?, mut vm)?
+        fail raise_(exn_value(num(2), S_Fail, t, mut vm), L_execution_227, mut vm)
+    }
+}
+
+/// Inttab.key list -> unit
+pub fn Execution.purge(exec_ids: V, mut vm: VM) needs { Os } fails { Ex } {
+    Execution.change_state(closure1(Execution.purge_fn_c, exec_ids, mut vm), mut vm)?
+}
+
+pub const Execution.reset_fn_c: u32 = 0x80300036
+pub const Execution.reset_fn_f: V = V { r: 7000 }
+pub fn Execution.reset_fn(x1: V, x2: V, execs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Execution.reset_o_f
+    let groups = Table.fold_table_fold<Inttab>(t, execs, nil, mut vm)?
+    tup2(
+        groups,
+        tup3(vm.g(Document_ID.none), vm.g(Table.at<Symtab>(Table.empty)), vm.g(Execution.init_execs), mut vm),
+        mut vm
+    )
+}
+
+pub const Execution.reset_o_c: u32 = 0x80100626
+pub const Execution.reset_o_f: V = V { r: 7002 }
+pub fn Execution.reset_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    let t3 = t2.a(0, vm)
+    closure1(Execution.reset_append_c, t3, mut vm)
+}
+
+pub const Execution.reset_append_c: u32 = 0x80100625
+pub fn Execution.reset_append(t: V, t2: V, mut vm: VM) -> V {
+    List.at(t, t2, mut vm)
+}
+
+/// unit -> group list
+pub fn Execution.reset(mut vm: VM) -> V needs { Os } fails { Ex } {
+    Execution.change_state_result(Execution.reset_fn_f, mut vm)?
+}
+
+/// unit -> unit
+pub fn Execution.shutdown(mut vm: VM) needs { Os } fails { Ex } {
+    Future.shutdown(mut vm)?
+    let sf = enter0(mut vm)
+    let t = Library.maps(Task_Queue.group_status_f, Execution.reset(mut vm)?, mut vm)?
+    if t == nil {
+        vm.sp = sf
+    } else {
+        fail raise_(Par_Exn.make(t, mut vm)?, L_execution_239, mut vm)
+    }
+}
+
+pub fn Init.execution_ML_1052(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(
+        Execution.init_execs,
+        Table.make<Inttab>(cons(tup2(vm.g(Document_ID.none), tup2(nil, nil, mut vm), mut vm), nil, mut vm), mut vm)?
+    )
+    vm.set_g(
+        Execution.state,
+        Synchronized.var(
+            S_Execution_state,
+            con3(
+                Execution.State,
+                vm.g(Execution.init_execs),
+                vm.g(Table.at<Symtab>(Table.empty)),
+                vm.g(Document_ID.none),
+                mut vm
+            ),
+            mut vm
+        )
+    )
+}
+

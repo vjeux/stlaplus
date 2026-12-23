@@ -1,0 +1,1163 @@
+// Title:      Provers/hypsubst.ML
+//     Authors:    Martin D Coen, Tobias Nipkow and Lawrence C Paulson
+//     Copyright   1995  University of Cambridge
+//
+// Basic equational reasoning: hyp_subst_tac and methods "hypsubst", "simplesubst".
+//
+// Tactic to substitute using (at least) the assumption x=t in the rest
+// of the subgoal, and to delete (at least) that assumption.  Original
+// version due to Martin Coen.
+//
+// This version uses the simplifier, and requires it to be already present.
+//
+// Test data:
+//
+// Goal "!!x.[| Q(x,y,z); y=x; a=x; z=y; P(y) |] ==> P(z)";
+// Goal "!!x.[| Q(x,y,z); z=f(x); x=z |] ==> P(z)";
+// Goal "!!y. [| ?x=y; P(?x) |] ==> y = a";
+// Goal "!!z. [| ?x=y; P(?x) |] ==> y = a";
+//
+// Goal "!!x a. [| x = f(b); g(a) = b |] ==> P(x)";
+//
+// by (bound_hyp_subst_tac 1);
+// by (hyp_subst_tac 1);
+//
+// Here hyp_subst_tac goes wrong; harder still to prove P(f(f(a))) & P(f(a))
+// Goal "P(a) --> (EX y. a=y --> P(f(a)))";
+//
+// Goal "!!x. [| Q(x,h1); P(a,h2); R(x,y,h3); R(y,z,h4); x=f(y); \
+// \                 P(x,h5); P(y,h6); K(x,h7) |] ==> Q(x,c)";
+// by (blast_hyp_subst_tac true 1);
+namespace isabelle
+
+pub const Init._K__98_c: u32 = 0x80100b94
+pub const Init._K__98_f: V = V { r: 8462 }
+pub fn Init._K__98(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Isabelle46680.ML_context: u32 = 3371
+
+pub const Isabelle46680.binding: u32 = 3372
+
+pub const Isabelle46680.bindinga: u32 = 3373
+
+pub const Isabelle46680.bindingb: u32 = 3374
+
+pub const Isabelle46680.bindingc: u32 = 3375
+
+pub fn Init._1774(mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter0(mut vm)
+    vm.set_g(
+        Isabelle46680.ML_context,
+        ap_1(
+            keep(Config.map_ctxt(vm.g(Context_Position.visible), Init._K__98_f, mut vm), sf + 0, mut vm),
+            Context.the_local_context(unit, mut vm)?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Isabelle46680.binding,
+        Binding.make(
+            S_hypsubst_thin,
+            Position.make0(num(223), num(9573), num(9586), S_empty, S_src_Provers_hypsubst_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle46680.bindinga,
+        Binding.make(
+            S_hypsubst,
+            Position.make0(num(295), num(12238), num(12246), S_empty, S_src_Provers_hypsubst_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle46680.bindingb,
+        Binding.make(
+            S_hypsubst_thin,
+            Position.make0(num(298), num(12407), num(12420), S_empty, S_src_Provers_hypsubst_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle46680.bindingc,
+        Binding.make(
+            S_simplesubst,
+            Position.make0(num(302), num(12615), num(12626), S_empty, S_src_Provers_hypsubst_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.sp = sf
+}
+
+// signature HYPSUBST_DATA =
+// sig
+//   val dest_Trueprop    : term -> term
+//   val dest_eq          : term -> term * term
+//   val dest_imp         : term -> term * term
+//   val eq_reflection    : thm               (* a=b ==> a==b *)
+//   val rev_eq_reflection: thm               (* a==b ==> a=b *)
+//   val imp_intr         : thm               (* (P ==> Q) ==> P-->Q *)
+//   val rev_mp           : thm               (* [| P;  P-->Q |] ==> Q *)
+//   val subst            : thm               (* [| a=b;  P(a) |] ==> P(b) *)
+//   val sym              : thm               (* a=b ==> b=a *)
+//   val thin_refl        : thm               (* [|x=x; PROP W|] ==> PROP W *)
+// end;
+
+// signature HYPSUBST =
+// sig
+//   val bound_hyp_subst_tac    : Proof.context -> int -> tactic
+//   val hyp_subst_tac_thin     : bool -> Proof.context -> int -> tactic
+//   val hyp_subst_thin         : bool Config.T
+//   val hyp_subst_tac          : Proof.context -> int -> tactic
+//   val blast_hyp_subst_tac    : Proof.context -> bool -> int -> tactic
+//   val stac                   : Proof.context -> thm -> int -> tactic
+// end;
+
+pub trait Hypsubst.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn dest_eq(a: V, mut vm: VM) -> V fails { Ex };
+    fn dest_imp(a: V, mut vm: VM) -> V fails { Ex };
+    fn dest_Trueprop(a: V, mut vm: VM) -> V fails { Ex };
+    fn sym(mut vm: VM) -> V;
+    fn subst(mut vm: VM) -> V;
+    fn rev_mp(mut vm: VM) -> V;
+    fn imp_intr(mut vm: VM) -> V;
+    fn thin_refl(mut vm: VM) -> V;
+    fn dest_Trueprop_v(mut vm: VM) -> V;
+    fn eq_reflection(mut vm: VM) -> V;
+    fn rev_eq_reflection(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Hypsubst.at<K: Hypsubst.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Hypsubst.code<K: Hypsubst.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Hypsubst.fun_<K: Hypsubst.ARG>(i: u32) -> V { K.fun_(i) }
+
+pub const Hypsubst.EQ_VAR: u32 = 10
+
+// Simplifier turns Bound variables to special Free variables:
+// change it back (any Bound variable will do)
+/// Basic_Term.term -> Basic_Term.term
+pub fn Hypsubst.inspect_contract<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Envir.eta_contract(t, mut vm)?
+    if t2.tag(vm) == Term.Free {
+        let a = t2.a(0, vm)
+        let T = t2.a(1, vm)
+        if String_.isPrefix(S_3A, a, mut vm) { con1(Term.Bound, num(0), mut vm) } else { con2(Term.Free, a, T, mut vm) }
+    } else {
+        t2
+    }
+}
+
+pub const Hypsubst.has_vars: u32 = 11
+
+pub const Hypsubst.has_tvars: u32 = 12
+
+// If novars then we forbid Vars in the equality.
+// If bnd then we only look for Bound variables to eliminate.
+// When can we safely delete the equality?
+//   Not if it equates two constants; consider 0=1.
+//   Not if it resembles x=t[x], since substitution does not eliminate x.
+//   Not if it resembles ?x=0; consider ?x=0 ==> ?x=1 or even ?x=0 ==> P
+//   Not if it involves a variable free in the premises,
+//       but we can't check for this -- hence bnd and bound_hyp_subst_tac
+// Prefer to eliminate Bound variables if possible.
+// Result:  true = use as is,  false = reorient first
+//   also returns var to substitute, relevant if it is Free
+/// bool -> bool -> Term.term * Term.term -> bool * Basic_Term.term
+pub fn Hypsubst.inspect_pair<K: Hypsubst.ARG>(bnd: bool, novars: bool, t: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if if novars {
+        let sf = enter2(t, u, mut vm)
+        leave(
+            ap_1(vm.g(Hypsubst.at<K>(Hypsubst.has_tvars)), t, mut vm)?.b()
+                || ap_1(vm.g(Hypsubst.at<K>(Hypsubst.has_tvars)), u, mut vm)?.b(),
+            sf,
+            mut vm
+        )
+    } else {
+        false
+    } {
+        fail exn(num(11), S_Match, unit, L_hypsubst_85, mut vm)
+    } else {
+        let sf = enter2(t, u, mut vm)
+        let t2 = keep(Hypsubst.inspect_contract<K>(t, mut vm)?, sf + 2, mut vm)
+        let t3 = keep(Hypsubst.inspect_contract<K>(u, mut vm)?, sf + 3, mut vm)
+        if t2.tag(vm) == Term.Bound {
+            // variables in the type!
+            let i = keep(t2.a(0, vm), sf + 4, mut vm)
+            if Term.loose_bvar1(u, i, mut vm)
+                || (novars && ap_1(vm.g(Hypsubst.at<K>(Hypsubst.has_vars)), u, mut vm)?.b()) {
+                fail exn(num(11), S_Match, unit, L_hypsubst_90, mut vm)
+            } else {
+                leave(tup2(vtrue, con1(Term.Bound, i, mut vm), mut vm), sf, mut vm)
+            }
+        } else if t3.tag(vm) == Term.Bound {
+            // eliminates t
+            let i2 = keep(t3.a(0, vm), sf + 4, mut vm)
+            if Term.loose_bvar1(t, i2, mut vm)
+                || (novars && ap_1(vm.g(Hypsubst.at<K>(Hypsubst.has_vars)), t, mut vm)?.b()) {
+                fail exn(num(11), S_Match, unit, L_hypsubst_94, mut vm)
+            } else {
+                leave(tup2(vfalse, con1(Term.Bound, i2, mut vm), mut vm), sf, mut vm)
+            }
+        } else if t2.tag(vm) == Term.Free {
+            if bnd
+                || Logic.occs(t2, u, mut vm)?
+                || (novars && ap_1(vm.g(Hypsubst.at<K>(Hypsubst.has_vars)), u, mut vm)?.b()) {
+                fail exn(num(11), S_Match, unit, L_hypsubst_98, mut vm)
+            } else {
+                leave(tup2(vtrue, t2, mut vm), sf, mut vm)
+            }
+        } else if t3.tag(vm) == Term.Free {
+            if bnd
+                || Logic.occs(t3, t, mut vm)?
+                || (novars && ap_1(vm.g(Hypsubst.at<K>(Hypsubst.has_vars)), t, mut vm)?.b()) {
+                fail exn(num(11), S_Match, unit, L_hypsubst_102, mut vm)
+            } else {
+                leave(tup2(vfalse, t3, mut vm), sf, mut vm)
+            }
+        } else {
+            fail exn(num(11), S_Match, unit, L_hypsubst_104, mut vm)
+        }
+    }
+}
+
+// eliminates u
+// eliminates t
+// eliminates u
+// Locates a substitutable variable on the left (resp. right) of an equality
+// assumption.  Returns the number of intervening assumptions.
+pub fn Hypsubst.eq_var_check_free<K: Hypsubst.ARG>(check_frees: bool, ts: V, orient: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x3.tag(vm) == Term.Free {
+        let f1 = x3.a(0, vm)
+        let f2 = x3.a(1, vm)
+        let f = tup2(f1, f2, mut vm)
+        if if !check_frees {
+            true
+        } else if !orient.b() {
+            true
+        } else {
+            let t = f.a(0, vm)
+            let t2 = f.a(1, vm)
+            let t3 = con2(Term.Free, t, t2, mut vm)
+            List.exists(closure1(Hypsubst.code<K>(0), t3, mut vm), ts, mut vm)?
+        } {
+            tup2(orient, vtrue, mut vm)
+        } else {
+            fail exn(num(11), S_Match, unit, L_hypsubst_113, mut vm)
+        }
+    } else {
+        tup2(orient, vfalse, mut vm)
+    }
+}
+
+pub fn Hypsubst.eq_var_curry<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    vbool(Logic.occs(t, t2, mut vm)?)
+}
+
+pub fn Hypsubst.eq_var_eq_var_aux<K: Hypsubst.ARG>(check_frees: bool, bnd: bool, novars: bool, k: V, x2: V, hs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        poll3(k, x2, hs, mut vm)
+        if (x2.tag(vm) == Term.dollar)
+            && (x2.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x2.a(0, vm).a(0, vm), S_Pure_all, vm)
+            && (x2.a(0, vm).a(1, vm).tag(vm) == Term.Type)
+            && str_eq(x2.a(0, vm).a(1, vm).a(0, vm), S_fun, vm)
+            && x2.a(0, vm).a(1, vm).a(1, vm).ptr()
+            && (x2.a(0, vm).a(1, vm).a(1, vm).a(0, vm).tag(vm) == Term.Type)
+            && str_eq(x2.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(0, vm), S_fun, vm)
+            && x2.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(1, vm).ptr()
+            && x2.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(1, vm).a(1, vm).ptr()
+            && (x2.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(1, vm).a(1, vm).a(1, vm) == nil)
+            && x2.a(0, vm).a(1, vm).a(1, vm).a(1, vm).ptr()
+            && (x2.a(0, vm).a(1, vm).a(1, vm).a(1, vm).a(1, vm) == nil)
+            && (x2.a(1, vm).tag(vm) == Term.Abs) {
+            let t = x2.a(1, vm).a(2, vm)
+            x2 = t
+            continue
+        } else if (x2.tag(vm) == Term.dollar)
+            && (x2.a(0, vm).tag(vm) == Term.dollar)
+            && (x2.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x2.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm) {
+            let A = x2.a(0, vm).a(1, vm)
+            let B = x2.a(1, vm)
+            let sf = enter4(A, B, hs, k, mut vm)
+            let h1 = vm.sp
+            return leave(
+                try {
+                    let t2 = K.dest_eq(K.dest_Trueprop(A, mut vm)?, mut vm)?
+                    let t3 = Hypsubst.inspect_pair<K>(bnd, novars, t2.a(0, vm), t2.a(1, vm), mut vm)?
+                    tup2(
+                        k,
+                        Hypsubst.eq_var_check_free<K>(
+                            check_frees,
+                            cons(B, hs, mut vm),
+                            t3.a(0, vm),
+                            t3.a(1, vm),
+                            mut vm
+                        )?,
+                        mut vm
+                    )
+                } catch { Ex { v } => {
+                    vm.sp = h1
+                    let exn2 = closed(v)
+                    if exn2.a(0, vm) == vm.g(Term.TERM) {
+                        Hypsubst.eq_var_eq_var_aux<K>(
+                            check_frees,
+                            bnd,
+                            novars,
+                            Int.add(k, num(1), mut vm),
+                            B,
+                            cons(A, hs, mut vm),
+                            mut vm
+                        )?
+                    } else if exn2.a(0, vm) == num(11) {
+                        Hypsubst.eq_var_eq_var_aux<K>(
+                            check_frees,
+                            bnd,
+                            novars,
+                            Int.add(k, num(1), mut vm),
+                            B,
+                            cons(A, hs, mut vm),
+                            mut vm
+                        )?
+                    } else {
+                        fail reraise(exn2)
+                    }
+                } },
+                sf,
+                mut vm
+            )
+        } else {
+            fail exn(vm.g(Hypsubst.at<K>(Hypsubst.EQ_VAR)), S_EQ_VAR, unit, L_hypsubst_121, mut vm)
+        }
+    }
+}
+
+/// bool -> bool -> bool -> Basic_Term.term -> int * (bool * bool)
+pub fn Hypsubst.eq_var<K: Hypsubst.ARG>(bnd: bool, novars: bool, check_frees: bool, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Hypsubst.eq_var_eq_var_aux<K>(check_frees, bnd, novars, num(0), t, nil, mut vm)?
+}
+
+pub fn Hypsubst.thin_free_eq_tac_fn<K: Hypsubst.ARG>(ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    // For the simpset.  Adds ALL suitable equalities, even if not first!
+    // No vars are allowed here, as simpsets are built from meta-assumptions
+    // reorient
+    // Select a suitable equality assumption; substitute throughout the subgoal
+    // If bnd is true, then it replaces Bound variables only.
+    // FIXME: "etac Data.rev_mp i" will not behave as expected if goal has
+    // premises containing meta-implications or quantifiers
+    // Old version of the tactic above -- slower but the only way
+    // to handle equalities containing Vars.
+    // Substitutes for Free or Bound variables,
+    // discarding equalities on Bound variables
+    // and on Free variables if thin=true
+    // Substitutes for Bound variables only -- this is always safe
+    // * Version for Blast_tac.  Hyps that are affected by the substitution are
+    // moved to the front.  Defect: even trivial changes are noticed, such as
+    // substitutions in the arguments of a function Var. *
+    // final re-reversal of the changed assumptions
+    // Use imp_intr, comparing the old hyps with the new ones as they come out.
+    // leave affected hyps at end
+    let t3 = t.a(1, vm)
+    let h1 = vm.sp
+    try {
+        let sf = enter3(ctxt, t2, t3, mut vm)
+        let t4 = Hypsubst.eq_var<K>(false, false, false, t3, mut vm)?
+        let k = keep(t4.a(0, vm), sf + 3, mut vm)
+        let h1_2 = vm.sp
+        let ok = try {
+            let t5 = Hypsubst.eq_var<K>(false, false, true, t3, mut vm)?
+            let t6 = t5.a(0, vm)
+            Int.gt(t6, k, vm)
+        } catch { Ex { v } => {
+            vm.sp = h1_2
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Hypsubst.at<K>(Hypsubst.EQ_VAR)) { true } else { fail reraise(exn2) }
+        } }
+        leave(
+            if ok {
+                closure1(
+                    Tactical.EVERY_c1,
+                    list(
+                        [
+                            keep(Tactic.rotate_tac(k, t2, mut vm), sf + 4, mut vm),
+                            ap_1(
+                                Tactic.eresolve_tac(ctxt, cons(vm.g(Drule.thin_rl), nil, mut vm), mut vm)?,
+                                t2,
+                                mut vm
+                            )?,
+                            Tactic.rotate_tac(Int.sub(num(0), k, mut vm), t2, mut vm)
+                        ],
+                        mut vm
+                    ),
+                    mut vm
+                )
+            } else {
+                Tactical.no_tac_f
+            },
+            sf,
+            mut vm
+        )
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn3 = closed(v)
+        if exn3.a(0, vm) == vm.g(Hypsubst.at<K>(Hypsubst.EQ_VAR)) { Tactical.no_tac_f } else { fail reraise(exn3) }
+    } }
+}
+
+/// Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.thin_free_eq_tac<K: Hypsubst.ARG>(ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure1(Hypsubst.code<K>(1), ctxt, mut vm), t, t2, mut vm)?
+}
+
+/// bool -> Thm.thm -> Basic_Thm.thm list
+pub fn Hypsubst.mk_eqs<K: Hypsubst.ARG>(bnd: bool, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        // omit selected equality, returning other hyps
+        // apply an equality or definition ONCE;
+        // fails unless the substitution has an effect
+        // method setup
+        let t = th.a(1, vm)
+        let t2 = K.dest_eq(K.dest_Trueprop(t.a(2, vm), mut vm)?, mut vm)?
+        let sf = enter2(t2, th, mut vm)
+        let t3 = Hypsubst.inspect_pair<K>(bnd, false, t2.a(0, vm), t2.a(1, vm), mut vm)?
+        let t4 = t3.a(0, vm)
+        let t5 = if t4.b() {
+            Thm.RS(th, K.eq_reflection(mut vm), mut vm)?
+        } else {
+            Thm.symmetric(Thm.RS(th, K.eq_reflection(mut vm), mut vm)?, mut vm)?
+        }
+        leave(cons(t5, nil, mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Term.TERM) {
+            nil
+        } else if exn2.a(0, vm) == num(11) {
+            nil
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub fn Hypsubst.gen_hyp_subst_tac_fn<K: Hypsubst.ARG>(bnd: bool, ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    let h1 = vm.sp
+    try {
+        let sf = enter3(ctxt, t2, t3, mut vm)
+        let t4 = Hypsubst.eq_var<K>(bnd, true, true, t3, mut vm)?
+        let k = keep(t4.a(0, vm), sf + 3, mut vm)
+        let t5 = t4.a(1, vm)
+        let orient = t5.a(0, vm)
+        let is_free = t5.a(1, vm)
+        let t6 = Raw_Simplifier.put_simpset(vm.g(Raw_Simplifier.empty_ss), ctxt, mut vm)?
+        let t7 = closure1(Hypsubst.code<K>(3), vbool(bnd), mut vm)
+        let hyp_subst_ctxt = Raw_Simplifier.set_mksimps_context(closure1(Hypsubst.code<K>(4), t7, mut vm), t6, mut vm)?
+        let t8 = keep(Tactic.rotate_tac(k, t2, mut vm), sf + 4, mut vm)
+        let t9 = keep(ap_1(Simplifier.asm_lr_simp_tac(hyp_subst_ctxt, mut vm)?, t2, mut vm)?, sf + 5, mut vm)
+        let t10 = keep(
+            if !is_free.b() {
+                ap_1(Tactic.eresolve_tac(ctxt, cons(vm.g(Drule.thin_rl), nil, mut vm), mut vm)?, t2, mut vm)?
+            } else if orient.b() {
+                ap_1(Tactic.eresolve_tac(ctxt, cons(K.rev_mp(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?
+            } else {
+                ap_1(
+                    Tactic.eresolve_tac(
+                        ctxt,
+                        cons(Thm.RS(K.sym(mut vm), K.rev_mp(mut vm), mut vm)?, nil, mut vm),
+                        mut vm
+                    )?,
+                    t2,
+                    mut vm
+                )?
+            },
+            sf + 6,
+            mut vm
+        )
+        let t11 = keep(Tactic.rotate_tac(Int.sub(num(0), k, mut vm), t2, mut vm), sf + 7, mut vm)
+        let t12 = if is_free.b() {
+            ap_1(Tactic.resolve_tac(ctxt, cons(K.imp_intr(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?
+        } else {
+            Tactical.all_tac_f
+        }
+        leave(closure1(Tactical.EVERY_c1, list([t8, t9, t10, t11, t12], mut vm), mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) {
+            Tactical.no_tac_f
+        } else if exn2.a(0, vm) == vm.g(Hypsubst.at<K>(Hypsubst.EQ_VAR)) {
+            Tactical.no_tac_f
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub fn Hypsubst.gen_hyp_subst_tac_fn_2<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(ap_1(t, t2, mut vm)?, t3, mut vm), sf, mut vm)
+}
+
+/// Proof.context -> bool -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.gen_hyp_subst_tac<K: Hypsubst.ARG>(ctxt: V, bnd: bool, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure2(Hypsubst.code<K>(2), vbool(bnd), ctxt, mut vm), t, t2, mut vm)?
+}
+
+pub const Hypsubst.ssubst: u32 = 13
+
+pub fn Hypsubst.inst_subst_tac_fn<K: Hypsubst.ARG>(rl: V, b: bool, ctxt: V, cBi: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(cBi, ctxt, i, rl, mut vm)
+    let t = cBi.a(1, vm)
+    let t2 = Basics.try_(Hypsubst.fun_<K>(7), t, mut vm)?
+    if t2.ptr() {
+        let t3 = keep(t2.a(0, vm).a(0, vm), sf + 4, mut vm)
+        let t_ = keep(t2.a(0, vm).a(1, vm), sf + 5, mut vm)
+        let t4 = keep(cBi.a(1, vm), sf + 6, mut vm)
+        let ps = keep(Logic.strip_params(t4, mut vm), sf + 7, mut vm)
+        let t5 = List.map(Library.snd_f, ps, mut vm)?
+        let t6 = List.revAppend(t5, nil, mut vm)
+        let U = keep(Term.fastype_of_term(t6, t3, mut vm)?, sf + 8, mut vm)
+        let Q = keep(K.dest_Trueprop(Logic.strip_assums_concl(t4, mut vm), mut vm)?, sf + 9, mut vm)
+        let rl_ = keep(Thm.lift_rule(cBi, rl, mut vm)?, sf + 10, mut vm)
+        let t7 = rl_.a(1, vm)
+        let t8 = Term.dest_Var(
+            Term.head_of(K.dest_Trueprop(Logic.strip_assums_concl(t7.a(2, vm), mut vm), mut vm)?, mut vm),
+            mut vm
+        )?
+        let ixn = keep(t8.a(0, vm), sf + 11, mut vm)
+        let T = keep(t8.a(1, vm), sf + 12, mut vm)
+        let t9 = K.dest_eq(
+            K.dest_Trueprop(
+                Logic.strip_assums_concl(
+                    List.hd(ap_1(Thm.take_prems_of(num(1), mut vm), rl_, mut vm)?, mut vm)?,
+                    mut vm
+                ),
+                mut vm
+            )?,
+            mut vm
+        )?
+        let v1 = keep(t9.a(0, vm), sf + 13, mut vm)
+        let v2 = keep(t9.a(1, vm), sf + 14, mut vm)
+        let t10 = Library.split_last(Term.binder_types(T, mut vm), mut vm)?
+        let Ts = keep(t10.a(0, vm), sf + 15, mut vm)
+        let V_ = keep(t10.a(1, vm), sf + 16, mut vm)
+        let t14 = keep(List.at(ps, cons(tup2(S_x_2, U, mut vm), nil, mut vm), mut vm), sf + 17, mut vm)
+        let t11 = keep(if b { t3 } else { t_ }, sf + 18, mut vm)
+        let t15 = if t11.tag(vm) == Term.Bound {
+            let j = keep(t11.a(0, vm), sf + 19, mut vm)
+            let t13 = keep(Library.upto(num(1), j, mut vm), sf + 20, mut vm)
+            let t12 = Library.upto(keep(Int.add(j, num(2), mut vm), sf + 21, mut vm), length(ps, mut vm), mut vm)
+            Term.subst_bounds(
+                List.map(Term.Bound_con_f, List.at(t13, cons(num(0), t12, mut vm), mut vm), mut vm)?,
+                Q,
+                mut vm
+            )?
+        } else {
+            Term.abstract_over(t11, ap_1(Term.incr_bv(num(1), num(0), mut vm)?, Q, mut vm)?, mut vm)?
+        }
+        let u = keep(Basics.fold_rev(Term.abs_f, t14, t15, mut vm)?, sf + 17, mut vm)
+        let t17 = if ctxt.ptr() {
+            let t16 = ctxt.a(2, vm)
+            t16
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+        let t18 = keep(closure1(Thm.global_cterm_of_c1, t17, mut vm), sf + 18, mut vm)
+        let t19 = tup2(
+            keep(Hypsubst.inst_subst_tac_t<K>(t18, V_, mut vm)?, sf + 19, mut vm),
+            Hypsubst.inst_subst_tac_t<K>(t18, U, mut vm)?,
+            mut vm
+        )
+        let t20 = Thm.match_(t19.a(0, vm), t19.a(1, vm), mut vm)?
+        let instT = keep(t20.a(0, vm), sf + 19, mut vm)
+        let t22 = if ctxt.ptr() {
+            let t21 = ctxt.a(2, vm)
+            t21
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+        let t23 = closure1(Thm.global_cterm_of_c1, t22, mut vm)
+        let t30 = keep(closure1(Hypsubst.code<K>(8), t23, mut vm), sf + 20, mut vm)
+        let t26 = keep(
+            tup2(
+                tup2(
+                    ixn,
+                    Term.minus_minus_minus_gt(Ts, Term.minus_minus_gt(U, Term.body_type(T, mut vm), mut vm), mut vm)?,
+                    mut vm
+                ),
+                u,
+                mut vm
+            ),
+            sf + 21,
+            mut vm
+        )
+        let t24 = Term.dest_Var(Term.head_of(v1, mut vm), mut vm)?
+        let t25 = t24.a(0, vm)
+        let t29 = keep(
+            tup2(
+                keep(tup2(t25, Term.minus_minus_minus_gt(Ts, U, mut vm)?, mut vm), sf + 22, mut vm),
+                Basics.fold_rev(Term.abs_f, ps, t3, mut vm)?,
+                mut vm
+            ),
+            sf + 22,
+            mut vm
+        )
+        let t27 = Term.dest_Var(Term.head_of(v2, mut vm), mut vm)?
+        let t28 = t27.a(0, vm)
+        let t31 = keep(
+            Drule.instantiate_normalize(
+                instT,
+                Term_Items.make<Vars.Term_Items>(
+                    List.map(
+                        t30,
+                        list(
+                            [
+                                t26,
+                                t29,
+                                tup2(
+                                    keep(tup2(t28, Term.minus_minus_minus_gt(Ts, U, mut vm)?, mut vm), sf + 23, mut vm),
+                                    Basics.fold_rev(Term.abs_f, ps, t_, mut vm)?,
+                                    mut vm
+                                )
+                            ],
+                            mut vm
+                        ),
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                rl_,
+                mut vm
+            )?,
+            sf + 20,
+            mut vm
+        )
+        let t32 = Thm.nprems_of(rl, mut vm)
+        vm.sp = sf
+        Tactic.compose_tac(ctxt, vtrue, t31, t32, i, mut vm)
+    } else {
+        leave(Tactical.no_tac_f, sf, mut vm)
+    }
+}
+
+pub fn Hypsubst.inst_subst_tac_hash_gt<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Logic.strip_assums_hyp(t, mut vm)?
+    let t3 = List.hd(t2, mut vm)?
+    let t4 = K.dest_Trueprop(t3, mut vm)?
+    let t5 = K.dest_eq(t4, mut vm)?
+    let t6 = t5.a(0, vm)
+    let t7 = t5.a(1, vm)
+    let sf = enter2(t6, t7, mut vm)
+    leave(
+        tup2(keep(Envir.eta_contract(t6, mut vm)?, sf + 2, mut vm), Envir.eta_contract(t7, mut vm)?, mut vm),
+        sf,
+        mut vm
+    )
+}
+
+pub fn Hypsubst.inst_subst_tac_t<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_1(t, Logic.mk_type(t2, mut vm), mut vm)?
+}
+
+pub fn Hypsubst.inst_subst_tac_apsnd<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    leave(tup2(t2, ap_1(t, t3, mut vm)?, mut vm), sf, mut vm)
+}
+
+/// Proof.context -> bool -> Thm.thm -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.inst_subst_tac<K: Hypsubst.ARG>(ctxt: V, b: bool, rl: V, i: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure3(Hypsubst.code<K>(6), rl, vbool(b), ctxt, mut vm), i, st, mut vm)?
+}
+
+/// Proof.context -> Basic_Thm.thm -> Thm.thm
+pub fn Hypsubst.rev_dup_elim<K: Hypsubst.ARG>(ctxt: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, th, mut vm)
+    let t = Thm.RSN(th, tup2(num(2), vm.g(Drule.revcut_rl), mut vm), mut vm)?
+    let t2 = closure2(Thm.assumption_c2, some(ctxt, mut vm), num(2), mut vm)
+    let t3 = ap_1(t2, t, mut vm)?
+    vm.sp = sf
+    Seq.hd(t3, mut vm)?
+}
+
+pub fn Hypsubst.vars_gen_hyp_subst_tac_fn<K: Hypsubst.ARG>(bnd: bool, ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    let h1 = vm.sp
+    try {
+        let sf = enter3(ctxt, t2, t3, mut vm)
+        let t4 = length(Logic.strip_assums_hyp(t3, mut vm)?, mut vm)
+        let n = keep(Int.sub(t4, num(1), mut vm), sf + 3, mut vm)
+        let t5 = Hypsubst.eq_var<K>(bnd, false, true, t3, mut vm)?
+        let k = keep(t5.a(0, vm), sf + 4, mut vm)
+        let t6 = t5.a(1, vm)
+        let orient = t6.a(0, vm)
+        let is_free = t6.a(1, vm)
+        let rl = if is_free.b() {
+            Hypsubst.rev_dup_elim<K>(ctxt, vm.g(Hypsubst.at<K>(Hypsubst.ssubst)), mut vm)?
+        } else {
+            vm.g(Hypsubst.at<K>(Hypsubst.ssubst))
+        }
+        let rl2 = keep(if orient.b() { rl } else { Thm.RS(K.sym(mut vm), rl, mut vm)? }, sf + 5, mut vm)
+        let t9 = keep(
+            Tactical.REPEAT_DETERM_N(
+                k,
+                ap_1(Tactic.eresolve_tac(ctxt, cons(K.rev_mp(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?,
+                mut vm
+            ),
+            sf + 6,
+            mut vm
+        )
+        let t10 = keep(Tactic.rotate_tac(num(1), t2, mut vm), sf + 7, mut vm)
+        let t11 = keep(
+            Tactical.REPEAT_DETERM_N(
+                keep(Int.sub(n, k, mut vm), sf + 8, mut vm),
+                ap_1(Tactic.eresolve_tac(ctxt, cons(K.rev_mp(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?,
+                mut vm
+            ),
+            sf + 8,
+            mut vm
+        )
+        let t12 = keep(closure4(Hypsubst.code<K>(10), ctxt, orient, rl2, t2, mut vm), sf + 9, mut vm)
+        let t7 = ap_1(Tactic.resolve_tac(ctxt, cons(K.imp_intr(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?
+        let t8 = Tactic.rotate_tac(num(-1), t2, mut vm)
+        let t13 = closure1(
+            Tactical.EVERY_c1,
+            list(
+                [
+                    t9,
+                    t10,
+                    t11,
+                    t12,
+                    Tactical.REPEAT_DETERM_N(n, closure2(Hypsubst.code<K>(11), t8, t7, mut vm), mut vm)
+                ],
+                mut vm
+            ),
+            mut vm
+        )
+        leave(closure1(Hypsubst.code<K>(12), t13, mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) {
+            Tactical.no_tac_f
+        } else if exn2.a(0, vm) == vm.g(Hypsubst.at<K>(Hypsubst.EQ_VAR)) {
+            Tactical.no_tac_f
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub fn Hypsubst.vars_gen_hyp_subst_tac_THEN<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub fn Hypsubst.vars_gen_hyp_subst_tac_DETERM<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
+    if t3 == NONE {
+        vm.g(Seq.empty)
+    } else {
+        let t4 = t3.a(0, vm).a(0, vm)
+        Seq.cons_(t4, vm.g(Seq.empty), mut vm)
+    }
+}
+
+/// Proof.context -> bool -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.vars_gen_hyp_subst_tac<K: Hypsubst.ARG>(ctxt: V, bnd: bool, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure2(Hypsubst.code<K>(9), vbool(bnd), ctxt, mut vm), t, t2, mut vm)?
+}
+
+pub fn Hypsubst.hyp_subst_tac_thin_K_<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V {
+    Tactical.no_tac_f
+}
+
+pub fn Hypsubst.hyp_subst_tac_thin_o<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    let t4 = Tactical.REPEAT_DETERM_N(num(-1), t3, mut vm)
+    closure2(Hypsubst.code<K>(21), t4, t3, mut vm)
+}
+
+pub fn Hypsubst.hyp_subst_tac_thin_THEN<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t2, t3, mut vm)?, mut vm)?
+    let t6 = if t4 == NONE {
+        vm.g(Seq.empty)
+    } else {
+        let t5 = t4.a(0, vm).a(0, vm)
+        Seq.cons_(t5, vm.g(Seq.empty), mut vm)
+    }
+    vm.sp = sf
+    Seq.maps(t, t6, mut vm)
+}
+
+/// bool -> Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.hyp_subst_tac_thin<K: Hypsubst.ARG>(thin: bool, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(ctxt, mut vm)
+    let t = Tactic.ematch_tac(ctxt, cons(K.thin_refl(mut vm), nil, mut vm), mut vm)?
+    let t2 = closure2(Hypsubst.code<K>(13), ctxt, vfalse, mut vm)
+    let t3 = closure2(Hypsubst.code<K>(15), ctxt, vfalse, mut vm)
+    let t4 = if thin { closure1(Hypsubst.code<K>(17), ctxt, mut vm) } else { Hypsubst.fun_<K>(19) }
+    let t5 = Tactical.FIRST_(list([t, t2, t3, t4], mut vm), mut vm)?
+    leave(closure1(Hypsubst.code<K>(20), t5, mut vm), sf, mut vm)
+}
+
+pub fn Hypsubst.init_K_<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V {
+    vfalse
+}
+
+pub const Hypsubst.hyp_subst_thin: u32 = 14
+
+/// Proof.context -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.hyp_subst_tac<K: Hypsubst.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(ctxt, mut vm)
+    let t = Config.get_generic(
+        con1(Context.Proof, ctxt, mut vm),
+        vm.g(Hypsubst.at<K>(Hypsubst.hyp_subst_thin)),
+        mut vm
+    )?.b()
+    vm.sp = sf
+    Hypsubst.hyp_subst_tac_thin<K>(t, ctxt, mut vm)?
+}
+
+pub fn Hypsubst.reverse_n_tac_THEN<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub fn Hypsubst.reverse_n_tac_THEN_2<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub fn Hypsubst.reverse_n_tac_THEN_3<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+/// Proof.context -> int -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.reverse_n_tac<K: Hypsubst.ARG>(ctxt: V, n: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n == num(0) {
+        Tactical.all_tac_f
+    } else if n == num(1) {
+        Tactic.rotate_tac(num(-1), i, mut vm)
+    } else {
+        let sf = enter3(ctxt, i, n, mut vm)
+        let t = keep(Tactic.rotate_tac(num(-1), i, mut vm), sf + 3, mut vm)
+        let t2 = ap_1(Tactic.eresolve_tac(ctxt, cons(K.rev_mp(mut vm), nil, mut vm), mut vm)?, i, mut vm)?
+        let t3 = keep(
+            Tactical.REPEAT_DETERM_N(n, closure2(Hypsubst.code<K>(22), t2, t, mut vm), mut vm),
+            sf + 3,
+            mut vm
+        )
+        let t4 = ap_1(Tactic.resolve_tac(ctxt, cons(K.imp_intr(mut vm), nil, mut vm), mut vm)?, i, mut vm)?
+        let t5 = Tactic.rotate_tac(num(-1), i, mut vm)
+        let t6 = Tactical.REPEAT_DETERM_N(n, closure2(Hypsubst.code<K>(23), t5, t4, mut vm), mut vm)
+        leave(closure2(Hypsubst.code<K>(24), t6, t3, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Hypsubst.all_imp_intr_tac_imptac<K: Hypsubst.ARG>(ctxt: V, i: V, r: V, x2: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let r = r
+    let x2 = x2
+    let st = st
+    loop {
+        if x2 == nil {
+            let sf = enter4(ctxt, i, r, st, mut vm)
+            let t = Hypsubst.reverse_n_tac<K>(ctxt, r, i, mut vm)?
+            vm.sp = sf
+            return ap_1(t, st, mut vm)?
+        } else {
+            let hyp = x2.a(0, vm)
+            let hyps = x2.a(1, vm)
+            let sf = enter6(ctxt, hyp, hyps, i, r, st, mut vm)
+            let t2 = Thm.cprem_of(st, i, mut vm)?
+            let t3 = t2.a(1, vm)
+            let t4 = Logic.strip_assums_concl(t3, mut vm)
+            let t5 = K.dest_Trueprop(t4, mut vm)?
+            let t6 = K.dest_imp(t5, mut vm)?
+            let hyp_ = t6.a(0, vm)
+            let t9 = if Envir.aeconv(hyp, hyp_, mut vm)? {
+                let t7 = ap_1(Tactic.resolve_tac(ctxt, cons(K.imp_intr(mut vm), nil, mut vm), mut vm)?, i, mut vm)?
+                let t8 = Tactic.rotate_tac(num(-1), i, mut vm)
+                tup2(r, closure2(Hypsubst.code<K>(26), t8, t7, mut vm), mut vm)
+            } else {
+                tup2(
+                    keep(Int.add(r, num(1), mut vm), sf + 6, mut vm),
+                    ap_1(Tactic.resolve_tac(ctxt, cons(K.imp_intr(mut vm), nil, mut vm), mut vm)?, i, mut vm)?,
+                    mut vm
+                )
+            }
+            let r_ = keep(t9.a(0, vm), sf + 6, mut vm)
+            let tac = t9.a(1, vm)
+            let t10 = Seq.pull(ap_1(tac, st, mut vm)?, mut vm)?
+            if t10 == NONE {
+                let t11 = vm.g(Seq.empty)
+                vm.sp = sf
+                return Seq.cons_(st, t11, mut vm)
+            } else {
+                let st_ = t10.a(0, vm).a(0, vm)
+                r = r_
+                x2 = hyps
+                st = st_
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub fn Hypsubst.all_imp_intr_tac_THEN<K: Hypsubst.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+/// Proof.context -> Basic_Term.term list -> int -> Basic_Thm.thm -> Thm.thm Seq.seq
+pub fn Hypsubst.all_imp_intr_tac<K: Hypsubst.ARG>(ctxt: V, hyps: V, i: V, mut vm: VM) -> V {
+    let sf = enter3(ctxt, hyps, i, mut vm)
+    leave(closure4(Hypsubst.code<K>(25), ctxt, i, num(0), List.revAppend(hyps, nil, mut vm), mut vm), sf, mut vm)
+}
+
+pub fn Hypsubst.blast_hyp_subst_tac_fn<K: Hypsubst.ARG>(trace: bool, ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    let h1 = vm.sp
+    try {
+        let sf = enter3(ctxt, t2, t3, mut vm)
+        let t4 = Hypsubst.eq_var<K>(false, false, false, t3, mut vm)?
+        let k = keep(t4.a(0, vm), sf + 3, mut vm)
+        let t5 = t4.a(1, vm)
+        let symopt = t5.a(0, vm)
+        let hyps0 = keep(
+            List.map(K.dest_Trueprop_v(mut vm), Logic.strip_assums_hyp(t3, mut vm)?, mut vm)?,
+            sf + 4,
+            mut vm
+        )
+        let hyps = keep(
+            List.at(
+                keep(List.take(hyps0, k, mut vm)?, sf + 5, mut vm),
+                List.drop(hyps0, Int.add(k, num(1), mut vm), mut vm)?,
+                mut vm
+            ),
+            sf + 5,
+            mut vm
+        )
+        let n = keep(length(hyps, mut vm), sf + 6, mut vm)
+        if trace { Private_Output.tracing(S_Substituting_an_equality, mut vm)? } else { () }
+        let t7 = keep(
+            Tactical.REPEAT_DETERM_N(
+                k,
+                ap_1(Tactic.eresolve_tac(ctxt, cons(K.rev_mp(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?,
+                mut vm
+            ),
+            sf + 7,
+            mut vm
+        )
+        let t8 = keep(Tactic.rotate_tac(num(1), t2, mut vm), sf + 8, mut vm)
+        let t9 = keep(
+            Tactical.REPEAT_DETERM_N(
+                keep(Int.sub(n, k, mut vm), sf + 9, mut vm),
+                ap_1(Tactic.eresolve_tac(ctxt, cons(K.rev_mp(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?,
+                mut vm
+            ),
+            sf + 9,
+            mut vm
+        )
+        let t6 = if symopt.b() { vm.g(Hypsubst.at<K>(Hypsubst.ssubst)) } else { K.subst(mut vm) }
+        let t10 = closure1(
+            Tactical.EVERY_c1,
+            list(
+                [
+                    t7,
+                    t8,
+                    t9,
+                    keep(closure4(Hypsubst.code<K>(10), ctxt, symopt, t6, t2, mut vm), sf + 10, mut vm),
+                    Hypsubst.all_imp_intr_tac<K>(ctxt, hyps, t2, mut vm)
+                ],
+                mut vm
+            ),
+            mut vm
+        )
+        leave(closure1(Hypsubst.code<K>(28), t10, mut vm), sf, mut vm)
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) {
+            Tactical.no_tac_f
+        } else if exn2.a(0, vm) == vm.g(Hypsubst.at<K>(Hypsubst.EQ_VAR)) {
+            Tactical.no_tac_f
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub fn Hypsubst.blast_hyp_subst_tac_DETERM<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
+    if t3 == NONE {
+        vm.g(Seq.empty)
+    } else {
+        let t4 = t3.a(0, vm).a(0, vm)
+        Seq.cons_(t4, vm.g(Seq.empty), mut vm)
+    }
+}
+
+/// Proof.context -> bool -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.blast_hyp_subst_tac<K: Hypsubst.ARG>(ctxt: V, trace: bool, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure2(Hypsubst.code<K>(27), vbool(trace), ctxt, mut vm), t, t2, mut vm)?
+}
+
+/// Proof.context -> Basic_Thm.thm -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Hypsubst.stac<K: Hypsubst.ARG>(ctxt: V, th: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, th, mut vm)
+    let h1 = vm.sp
+    let th_ = try {
+        Thm.RS(th, K.rev_eq_reflection(mut vm), mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Thm.THM) { th } else { fail reraise(exn2) }
+    } }
+    leave(
+        closure1(
+            Tactical.CHANGED_GOAL_c1,
+            Tactic.resolve_tac(
+                ctxt,
+                cons(Thm.RS(th_, vm.g(Hypsubst.at<K>(Hypsubst.ssubst)), mut vm)?, nil, mut vm),
+                mut vm
+            )?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub fn Hypsubst.init_gt_gt<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Attrib.thm(t.a(0, vm), t.a(1, vm), mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(closure1(Hypsubst.code<K>(29), t3, mut vm), t4, mut vm)
+}
+
+pub fn Hypsubst.init_fn<K: Hypsubst.ARG>(t: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Hypsubst.stac<K>(ctxt, t, mut vm)?
+    closure1(Hypsubst.code<K>(30), t2, mut vm)
+}
+
+pub fn Hypsubst.init_Method.SIMPLE_METHOD__<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Method.SIMPLE_METHOD__(Tactical.HEADGOAL_f, t, t2, mut vm)?
+}
+
+pub fn Hypsubst.init_succeed<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V {
+    tup2(Hypsubst.fun_<K>(31), t, mut vm)
+}
+
+pub fn Hypsubst.init_fn_2<K: Hypsubst.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Hypsubst.hyp_subst_tac_thin<K>(true, ctxt, mut vm)?
+    closure1(Hypsubst.code<K>(32), t, mut vm)
+}
+
+pub fn Hypsubst.init_Method.SIMPLE_METHOD___2<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Method.SIMPLE_METHOD__(Tactical.HEADGOAL_f, closure1(Hypsubst.code<K>(33), t, mut vm), t2, mut vm)?
+}
+
+pub fn Hypsubst.init_o<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Tactical.CHANGED_PROP_c1, ap_1(t, t2, mut vm)?, mut vm)
+}
+
+pub fn Hypsubst.init_succeed_2<K: Hypsubst.ARG>(t: V, mut vm: VM) -> V {
+    tup2(Hypsubst.fun_<K>(34), t, mut vm)
+}
+
+pub fn Hypsubst.init_fn_3<K: Hypsubst.ARG>(ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Hypsubst.hyp_subst_tac<K>(ctxt, mut vm)?
+    closure1(Hypsubst.code<K>(35), t, mut vm)
+}
+
+pub fn Hypsubst.init_Method.SIMPLE_METHOD___3<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Method.SIMPLE_METHOD__(Tactical.HEADGOAL_f, closure1(Hypsubst.code<K>(36), t, mut vm), t2, mut vm)?
+}
+
+pub fn Hypsubst.init_o_2<K: Hypsubst.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Tactical.CHANGED_PROP_c1, ap_1(t, t2, mut vm)?, mut vm)
+}
+
+pub fn Hypsubst.init<K: Hypsubst.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(Hypsubst.at<K>(Hypsubst.EQ_VAR), new_exn(mut vm))
+    vm.set_g(Hypsubst.at<K>(Hypsubst.has_vars), Term.exists_subterm(Term.is_Var_f, mut vm))
+    vm.set_g(Hypsubst.at<K>(Hypsubst.has_tvars), Term.exists_type(Term.exists_subtype(Term.is_TVar_f, mut vm), mut vm))
+    vm.set_g(
+        Hypsubst.at<K>(Hypsubst.ssubst),
+        Drule.zero_var_indexes(Thm.RS(K.sym(mut vm), K.subst(mut vm), mut vm)?, mut vm)?
+    )
+    vm.set_g(
+        Hypsubst.at<K>(Hypsubst.hyp_subst_thin),
+        Attrib.setup_config(Attrib.config_bool_f, vm.g(Isabelle46680.binding), Hypsubst.fun_<K>(37), mut vm)?
+    )
+    let t = vm.g(Context.generic_context_var)
+    let sf = enter0(mut vm)
+    Thread_Data.put(
+        t,
+        some(
+            con1(
+                Context.Theory,
+                ap_1(
+                    keep(
+                        Method.setup(vm.g(Isabelle46680.bindingc), Hypsubst.fun_<K>(38), S_simple_substitution, mut vm),
+                        sf + 0,
+                        mut vm
+                    ),
+                    ap_1(
+                        keep(
+                            Method.setup(
+                                vm.g(Isabelle46680.bindingb),
+                                Hypsubst.fun_<K>(39),
+                                S_substitution_using_an_assumption,
+                                mut vm
+                            ),
+                            sf + 1,
+                            mut vm
+                        ),
+                        ap_1(
+                            keep(
+                                Method.setup(
+                                    vm.g(Isabelle46680.bindinga),
+                                    Hypsubst.fun_<K>(40),
+                                    S_substitution_using_an_assumption_2,
+                                    mut vm
+                                ),
+                                sf + 2,
+                                mut vm
+                            ),
+                            Context.the_theory(Context.the_generic_context(mut vm)?, mut vm)?,
+                            mut vm
+                        )?,
+                        mut vm
+                    )?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.sp = sf
+}
+

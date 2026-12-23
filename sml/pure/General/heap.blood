@@ -1,0 +1,139 @@
+// Title:      Pure/General/heap.ML
+//     Author:     Lawrence C Paulson and Markus Wenzel
+//
+// Heaps over linearly ordered types.  See also Chris Okasaki: "Purely
+// Functional Data Structures" (Chapter 3), Cambridge University Press,
+// 1998.
+namespace isabelle
+
+// signature HEAP =
+// sig
+//   type elem
+//   type T
+//   val empty: T
+//   val is_empty: T -> bool
+//   val merge: T * T -> T
+//   val insert: elem -> T -> T
+//   val min: T -> elem            (*exception Empty*)
+//   val delete_min: T -> T        (*exception Empty*)
+//   val min_elem: T -> elem * T   (*exception Empty*)
+//   val upto: elem -> T -> elem list * T
+// end;
+
+pub trait Heap.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex };
+    fn ord_direct() -> bool;
+    fn ord_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Heap.at<K: Heap.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Heap.code<K: Heap.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Heap.fun_<K: Heap.ARG>(i: u32) -> V { K.fun_(i) }
+@inline(always) pub fn Heap.arg_ord<K: Heap.ARG>(a: V, b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.ord_direct() { K.ord(a, b, mut vm)? } else { ap_2(K.ord_v(mut vm), a, b, mut vm)? }
+}
+
+// datatype heap
+// type elem = elem;
+
+// datatype T = Empty | Heap of int * elem * T * T;
+pub const Heap.Empty: V = V { r: 0x80000000 }
+pub const Heap.Heap: u32 = 0
+
+pub const Heap.empty: u32 = 1
+
+// empty heaps
+/// T -> bool
+pub fn Heap.is_empty<K: Heap.ARG>(x1: V, mut vm: VM) -> bool {
+    if x1 == Heap.Empty { true } else { false }
+}
+
+// build heaps
+/// T -> int
+pub fn Heap.rank<K: Heap.ARG>(x1: V, mut vm: VM) -> V {
+    if x1 == Heap.Empty {
+        num(0)
+    } else {
+        let r = x1.a(0, vm)
+        r
+    }
+}
+
+/// elem -> T -> T -> T
+pub fn Heap.heap<K: Heap.ARG>(x: V, a: V, b: V, mut vm: VM) -> V {
+    let t = Heap.rank<K>(a, mut vm)
+    let t2 = Heap.rank<K>(b, mut vm)
+    if Int.ge(t, t2, vm) {
+        let t3 = Heap.rank<K>(b, mut vm)
+        let t4 = Int.add(t3, num(1), mut vm)
+        con4(Heap.Heap, t4, x, a, b, mut vm)
+    } else {
+        let t5 = Heap.rank<K>(a, mut vm)
+        let t6 = Int.add(t5, num(1), mut vm)
+        con4(Heap.Heap, t6, x, b, a, mut vm)
+    }
+}
+
+/// T * T -> T
+pub fn Heap.merge<K: Heap.ARG>(h2: V, h3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if h3 == Heap.Empty {
+        h2
+    } else if h2 == Heap.Empty {
+        h3
+    } else {
+        let x1 = h2.a(1, vm)
+        let a1_ = h2.a(2, vm)
+        let b1 = h2.a(3, vm)
+        let x2 = h3.a(1, vm)
+        let a2_ = h3.a(2, vm)
+        let b2 = h3.a(3, vm)
+        let sf = enter8(a1_, a2_, b1, b2, h2, h3, x1, x2, mut vm)
+        let t = isabelle.Heap.arg_ord<K>(x1, x2, mut vm)?
+        if t == GREATER {
+            let t2 = Heap.merge<K>(h2, b2, mut vm)?
+            vm.sp = sf
+            Heap.heap<K>(x2, a2_, t2, mut vm)
+        } else {
+            let t3 = Heap.merge<K>(b1, h3, mut vm)?
+            vm.sp = sf
+            Heap.heap<K>(x1, a1_, t3, mut vm)
+        }
+    }
+}
+
+/// elem -> T -> T
+pub fn Heap.insert<K: Heap.ARG>(x: V, h2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Heap.merge<K>(con4(Heap.Heap, num(1), x, Heap.Empty, Heap.Empty, mut vm), h2, mut vm)?
+}
+
+// minimum element
+/// T -> elem
+pub fn Heap.min<K: Heap.ARG>(x1: V, mut vm: VM) -> V fails { Ex } {
+    if x1 == Heap.Empty {
+        fail exn(vm.g(List.Empty), S_Empty, unit, L_heap_68, mut vm)
+    } else {
+        let x = x1.a(1, vm)
+        x
+    }
+}
+
+/// T -> T
+pub fn Heap.delete_min<K: Heap.ARG>(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == Heap.Empty {
+        fail exn(vm.g(List.Empty), S_Empty, unit, L_heap_71, mut vm)
+    } else {
+        let a = x1.a(2, vm)
+        let b = x1.a(3, vm)
+        Heap.merge<K>(a, b, mut vm)?
+    }
+}
+
+// initial interval
+// nonfix upto;
+
+pub fn Heap.init<K: Heap.ARG>(mut vm: VM) {
+    vm.set_g(isabelle.Heap.at<K>(Heap.empty), Heap.Empty)
+}
+

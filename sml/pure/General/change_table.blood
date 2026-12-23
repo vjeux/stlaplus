@@ -1,0 +1,511 @@
+// Title:      Pure/General/change_table.ML
+//     Author:     Makarius
+//
+// Generic tables with extra bookkeeping of changes relative to some
+// common base version, subject to implicit block structure.  Support for
+// efficient join/merge of big global tables with small local updates.
+namespace isabelle
+
+// signature CHANGE_TABLE =
+// sig
+//   structure Table: TABLE
+//   type key = Table.key
+//   exception DUP of key
+//   exception SAME
+//   type 'a T
+//   val table_of: 'a T -> 'a Table.table
+//   val empty: 'a T
+//   val is_empty: 'a T -> bool
+//   val change_base: bool -> 'a T -> 'a T
+//   val change_ignore: 'a T -> 'a T
+//   val join: (key -> 'a * 'a -> 'a) (*exception SAME*) -> 'a T * 'a T -> 'a T  (*exception DUP*)
+//   val merge: ('a * 'a -> bool) -> 'a T * 'a T -> 'a T  (*exception DUP*)
+//   val fold: (key * 'b -> 'a -> 'a) -> 'b T -> 'a -> 'a
+//   val dest: 'a T -> (key * 'a) list
+//   val lookup_key: 'a T -> key -> (key * 'a) option
+//   val lookup: 'a T -> key -> 'a option
+//   val defined: 'a T -> key -> bool
+//   val update: key * 'a -> 'a T -> 'a T
+//   val update_new: key * 'a -> 'a T -> 'a T  (*exception DUP*)
+//   val map_entry: key -> ('a -> 'a) -> 'a T -> 'a T
+//   val map_default: key * 'a -> ('a -> 'a) -> 'a T -> 'a T
+//   val delete_safe: key -> 'a T -> 'a T
+//   val lookup_list: 'a list T -> Table.key -> 'a list
+//   val insert_list: ('a * 'a -> bool) -> key * 'a -> 'a list T -> 'a list T
+//   val remove_list: ('b * 'a -> bool) -> key * 'b -> 'a list T -> 'a list T
+//   val update_list: ('a * 'a -> bool) -> key * 'a -> 'a list T -> 'a list T
+//   val merge_list: ('a * 'a -> bool) -> 'a list T * 'a list T -> 'a list T
+// end;
+
+pub trait Change_Table.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex };
+    fn ord_direct() -> bool;
+    fn ord_v(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Change_Table.at<K: Change_Table.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Change_Table.code<K: Change_Table.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Change_Table.fun_<K: Change_Table.ARG>(i: u32) -> V { K.fun_(i) }
+@inline(always) pub fn Change_Table.arg_ord<K: Change_Table.ARG>(a: V, b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.ord_direct() { K.ord(a, b, mut vm)? } else { ap_2(K.ord_v(mut vm), a, b, mut vm)? }
+}
+
+pub struct Change_Table.Table<K> {}
+impl<K: Change_Table.ARG> Table.ARG for Change_Table.Table<K> {
+    @overflow(wrap) fn base() -> u32 { K.base() + 2 }
+    @overflow(wrap) fn code(i: u32) -> u32 { K.code(i + 18) }
+    @overflow(wrap) fn fun_(i: u32) -> V { K.fun_(i + 18) }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } { K.ord(a, b, mut vm)? }
+    fn ord_direct() -> bool { K.ord_direct() }
+    fn ord_v(mut vm: VM) -> V {
+        K.ord_v(mut vm)
+    }
+}
+
+pub struct Change_Table.Set<K> {}
+impl<K: Change_Table.ARG> Set.ARG for Change_Table.Set<K> {
+    @overflow(wrap) fn base() -> u32 { K.base() + 7 }
+    @overflow(wrap) fn code(i: u32) -> u32 { K.code(i + 79) }
+    @overflow(wrap) fn fun_(i: u32) -> V { K.fun_(i + 79) }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } { K.ord(a, b, mut vm)? }
+    fn ord_direct() -> bool { K.ord_direct() }
+    fn ord_v(mut vm: VM) -> V {
+        K.ord_v(mut vm)
+    }
+}
+
+// type key = Table.key;
+
+// optional change
+// datatype change =
+//   No_Change | Change of {base: serial, depth: int, changes: Set.T option};
+pub const Change_Table.Change: u32 = 0
+pub const Change_Table.No_Change: V = V { r: 0x80000000 }
+
+/// change -> change
+pub fn Change_Table.ignore_change<K: Change_Table.ARG>(change: V, mut vm: VM) -> V {
+    if change.ptr() && change.a(2, vm).ptr() {
+        let base = change.a(0, vm)
+        let depth = change.a(1, vm)
+        con3(Change_Table.Change, base, depth, NONE, mut vm)
+    } else {
+        change
+    }
+}
+
+/// Set.elem -> change -> change
+pub fn Change_Table.update_change<K: Change_Table.ARG>(key: V, change: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if change.ptr() && change.a(2, vm).ptr() {
+        let base = change.a(0, vm)
+        let depth = change.a(1, vm)
+        let ch = change.a(2, vm).a(0, vm)
+        let sf = enter4(base, ch, depth, key, mut vm)
+        let t = Set.insert<Change_Table.Set<K>>(key, ch, mut vm)?
+        let t2 = some(t, mut vm)
+        leave(con3(Change_Table.Change, base, depth, t2, mut vm), sf, mut vm)
+    } else {
+        change
+    }
+}
+
+/// bool -> change -> change
+pub fn Change_Table.base_change<K: Change_Table.ARG>(x1: bool, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if vbool(x1).b() && (x2 == Change_Table.No_Change) {
+        let t = ap_0(vm.g(Library.serial), mut vm)?
+        let t2 = some(vm.g(isabelle.Set.at<Change_Table.Set<K>>(Set.empty)), mut vm)
+        con3(Change_Table.Change, t, num(0), t2, mut vm)
+    } else if vbool(x1).b() && x2.ptr() {
+        let base = x2.a(0, vm)
+        let depth = x2.a(1, vm)
+        let changes = x2.a(2, vm)
+        let t3 = Int.add(depth, num(1), mut vm)
+        con3(Change_Table.Change, base, t3, changes, mut vm)
+    } else if !vbool(x1).b() && x2.ptr() {
+        let base2 = x2.a(0, vm)
+        let depth2 = x2.a(1, vm)
+        let changes2 = x2.a(2, vm)
+        if depth2 == num(0) {
+            Change_Table.No_Change
+        } else {
+            let t4 = Int.sub(depth2, num(1), mut vm)
+            con3(Change_Table.Change, base2, t4, changes2, mut vm)
+        }
+    } else {
+        fail exn(num(2), S_Fail, S_Unbalanced_change_structure, L_change_table_73, mut vm)
+    }
+}
+
+/// unit -> 'a
+pub fn Change_Table.cannot_merge<K: Change_Table.ARG>(mut vm: VM) -> V fails { Ex } {
+    fail exn(num(2), S_Fail, S_Cannot_merge_incompatible_change, L_change_table_75, mut vm)
+}
+
+/// change * change -> (bool * Set.T * change) option
+pub fn Change_Table.merge_change<K: Change_Table.ARG>(x1: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    if (x1 == Change_Table.No_Change) && (x2 == Change_Table.No_Change) {
+        NONE
+    } else if x1.ptr() && x2.ptr() {
+        let change11 = x1.a(0, vm)
+        let change12 = x1.a(1, vm)
+        let change13 = x1.a(2, vm)
+        let change21 = x2.a(0, vm)
+        let change22 = x2.a(1, vm)
+        let change23 = x2.a(2, vm)
+        let change1 = tup3(change11, change12, change13, mut vm)
+        let change2 = tup3(change21, change22, change23, mut vm)
+        let base1 = change1.a(0, vm)
+        let depth1 = change1.a(1, vm)
+        let changes1 = change1.a(2, vm)
+        let base2 = change2.a(0, vm)
+        let depth2 = change2.a(1, vm)
+        let changes2 = change2.a(2, vm)
+        if Int.eq(base1, base2, vm) && Int.eq(depth1, depth2, vm) {
+            ()
+        } else {
+            let _ = Change_Table.cannot_merge<K>(mut vm)?
+        }
+        let t = if changes2.ptr() {
+            let ch2 = changes2.a(0, vm)
+            tup2(vfalse, ch2, mut vm)
+        } else if changes1.ptr() {
+            let ch1 = changes1.a(0, vm)
+            tup2(vtrue, ch1, mut vm)
+        } else {
+            Change_Table.cannot_merge<K>(mut vm)?
+        }
+        let swapped = t.a(0, vm)
+        let ch2_2 = t.a(1, vm)
+        let t2 = tup3(swapped, ch2_2, con3(Change_Table.Change, base1, depth1, NONE, mut vm), mut vm)
+        some(t2, mut vm)
+    } else {
+        Change_Table.cannot_merge<K>(mut vm)?
+    }
+}
+
+// table with changes
+// datatype 'a T = Change_Table of {change: change, table: 'a Table.table};
+pub const Change_Table.Change_Table: u32 = 0
+
+pub const Change_Table.empty: u32 = 1
+
+/// 'a T -> bool
+pub fn Change_Table.is_empty<K: Change_Table.ARG>(x1: V, mut vm: VM) -> bool {
+    let table = x1.a(0, vm)
+    let change = x1.a(1, vm)
+    if change == Change_Table.No_Change { Table.is_empty<Change_Table.Table<K>>(table, mut vm) } else { false }
+}
+
+pub fn Change_Table.change_base_map_change_table<K: Change_Table.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter3(t, t3, t4, mut vm)
+    let t5 = ap_1(t, t4, mut vm)?
+    leave(con2(Change_Table.Change_Table, t3, t5, mut vm), sf, mut vm)
+}
+
+/// bool -> 'a T -> 'a T
+pub fn Change_Table.change_base<K: Change_Table.ARG>(begin: bool, mut vm: VM) -> V {
+    let t = closure1(isabelle.Change_Table.code<K>(0), vbool(begin), mut vm)
+    closure1(isabelle.Change_Table.code<K>(1), t, mut vm)
+}
+
+/// 'a T -> 'a T
+pub fn Change_Table.change_ignore<K: Change_Table.ARG>(arg: V, mut vm: VM) -> V {
+    let t = arg.a(0, vm)
+    let t2 = arg.a(1, vm)
+    let t3 = Change_Table.ignore_change<K>(t2, mut vm)
+    con2(Change_Table.Change_Table, t, t3, mut vm)
+}
+
+// join and merge
+pub fn Change_Table.join_maybe_swap<K: Change_Table.ARG>(swapped: V, x: V, y: V, mut vm: VM) -> V {
+    if swapped.b() { tup2(y, x, mut vm) } else { tup2(x, y, mut vm) }
+}
+
+pub fn Change_Table.join_update<K: Change_Table.ARG>(tab2: V, f: V, swapped: V, key: V, tab: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(f, key, tab, tab2, mut vm)
+    let t = Table.lookup<Change_Table.Table<K>>(tab2, key, mut vm)?
+    if t == NONE {
+        leave(tab, sf, mut vm)
+    } else {
+        let y = keep(t.a(0, vm), sf + 4, mut vm)
+        let t2 = Table.lookup<Change_Table.Table<K>>(tab, key, mut vm)?
+        if t2 == NONE {
+            vm.sp = sf
+            Table.update<Change_Table.Table<K>>(key, y, tab, mut vm)?
+        } else {
+            let x = keep(t2.a(0, vm), sf + 5, mut vm)
+            let h1 = vm.sp
+            let t4 = try {
+                let t3 = ap_1(ap_1(f, key, mut vm)?, Change_Table.join_maybe_swap<K>(swapped, x, y, mut vm), mut vm)?
+                some(t3, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(isabelle.Table.at<Change_Table.Table<K>>(Table.SAME)) {
+                    NONE
+                } else {
+                    fail reraise(exn2)
+                }
+            } }
+            if t4 == NONE {
+                leave(tab, sf, mut vm)
+            } else {
+                let z = t4.a(0, vm)
+                vm.sp = sf
+                Table.update<Change_Table.Table<K>>(key, z, tab, mut vm)?
+            }
+        }
+    }
+}
+
+/// (Table.key -> 'a * 'a -> 'a) -> 'a T * 'a T -> 'a T
+pub fn Change_Table.join<K: Change_Table.ARG>(f: V, arg1: V, arg2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let table1 = arg1.a(0, vm)
+    let change1 = arg1.a(1, vm)
+    let table2 = arg2.a(0, vm)
+    let change2 = arg2.a(1, vm)
+    if (change1 == change2) && (table1 == table2) {
+        arg1
+    } else if Change_Table.is_empty<K>(arg2, mut vm) {
+        arg1
+    } else if Change_Table.is_empty<K>(arg1, mut vm) {
+        arg2
+    } else {
+        let t = Change_Table.merge_change<K>(change1, change2, mut vm)?
+        if t == NONE {
+            let t2 = Table.join<Change_Table.Table<K>>(f, table1, table2, mut vm)?
+            con2(Change_Table.Change_Table, t2, Change_Table.No_Change, mut vm)
+        } else {
+            let swapped = t.a(0, vm).a(0, vm)
+            let ch2 = t.a(0, vm).a(1, vm)
+            let change_ = t.a(0, vm).a(2, vm)
+            let t3 = Change_Table.join_maybe_swap<K>(swapped, table1, table2, mut vm)
+            let tab1 = t3.a(0, vm)
+            let tab2 = t3.a(1, vm)
+            let t4 = closure3(isabelle.Change_Table.code<K>(2), tab2, f, swapped, mut vm)
+            let sf = enter4(ch2, change_, t4, tab1, mut vm)
+            let t5 = Set.fold_set_fold<Change_Table.Set<K>>(t4, ch2, tab1, mut vm)?
+            leave(con2(Change_Table.Change_Table, t5, change_, mut vm), sf, mut vm)
+        }
+    }
+}
+
+pub fn Change_Table.merge_fn<K: Change_Table.ARG>(eq: V, key: V, xy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(eq, key, xy, mut vm)
+    if ap_1(eq, xy, mut vm)?.b() {
+        fail exn(vm.g(isabelle.Table.at<Change_Table.Table<K>>(Table.SAME)), S_SAME, unit, L_change_table_141, mut vm)
+    } else {
+        fail exn(vm.g(isabelle.Table.at<Change_Table.Table<K>>(Table.DUP)), S_DUP, key, L_change_table_141_2, mut vm)
+    }
+}
+
+/// ('a * 'a -> bool) -> 'a T * 'a T -> 'a T
+pub fn Change_Table.merge<K: Change_Table.ARG>(eq: V, arg1: V, arg2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Change_Table.join<K>(closure1(isabelle.Change_Table.code<K>(4), eq, mut vm), arg1, arg2, mut vm)?
+}
+
+pub fn Change_Table.merge_list_fn<K: Change_Table.ARG>(eq: V, x1: V, xy: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(eq, xy, mut vm)
+    if Library.eq_list(eq, xy, mut vm)? {
+        fail exn(vm.g(isabelle.Table.at<Change_Table.Table<K>>(Table.SAME)), S_SAME, unit, L_change_table_144, mut vm)
+    } else {
+        let t = xy.a(0, vm)
+        let t2 = xy.a(1, vm)
+        vm.sp = sf
+        Library.merge(eq, t, t2, mut vm)?
+    }
+}
+
+/// ('a * 'a -> bool) -> 'a list T * 'a list T -> 'a list T
+pub fn Change_Table.merge_list<K: Change_Table.ARG>(eq: V, arg1: V, arg2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Change_Table.join<K>(closure1(isabelle.Change_Table.code<K>(6), eq, mut vm), arg1, arg2, mut vm)?
+}
+
+// derived operations
+/// (Table.key * 'a -> 'b -> 'b) -> 'a T -> 'b -> 'b
+pub fn Change_Table.fold<K: Change_Table.ARG>(f: V, arg: V, mut vm: VM) -> V {
+    let t = arg.a(0, vm)
+    closure2(isabelle.Table.code<Change_Table.Table<K>>(2), f, t, mut vm)
+}
+
+/// 'a T -> (Table.key * 'a) list
+pub fn Change_Table.dest<K: Change_Table.ARG>(arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = arg.a(0, vm)
+    Table.dest<Change_Table.Table<K>>(t, mut vm)?
+}
+
+/// 'a T -> Table.key -> (Table.key * 'a) option
+pub fn Change_Table.lookup_key<K: Change_Table.ARG>(arg: V, mut vm: VM) -> V {
+    let t = arg.a(0, vm)
+    closure1(isabelle.Table.code<Change_Table.Table<K>>(40), t, mut vm)
+}
+
+/// 'a T -> Table.key -> 'a option
+pub fn Change_Table.lookup<K: Change_Table.ARG>(arg: V, mut vm: VM) -> V {
+    let t = arg.a(0, vm)
+    closure1(isabelle.Table.code<Change_Table.Table<K>>(41), t, mut vm)
+}
+
+/// 'a T -> Table.key -> bool
+pub fn Change_Table.defined<K: Change_Table.ARG>(arg: V, mut vm: VM) -> V {
+    let t = arg.a(0, vm)
+    closure1(isabelle.Table.code<Change_Table.Table<K>>(42), t, mut vm)
+}
+
+pub fn Change_Table.update_change_table<K: Change_Table.ARG>(key: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter4(key, t, t3, t4, mut vm)
+    let t5 = keep(Change_Table.update_change<K>(key, t4, mut vm)?, sf + 4, mut vm)
+    let t6 = ap_1(t, t3, mut vm)?
+    leave(con2(Change_Table.Change_Table, t6, t5, mut vm), sf, mut vm)
+}
+
+/// Set.elem * 'a -> 'a T -> 'a T
+pub fn Change_Table.update<K: Change_Table.ARG>(key: V, x: V, mut vm: VM) -> V {
+    let t = closure2(isabelle.Table.code<Change_Table.Table<K>>(43), key, x, mut vm)
+    closure2(isabelle.Change_Table.code<K>(8), key, t, mut vm)
+}
+
+pub fn Change_Table.update_new_change_table<K: Change_Table.ARG>(key: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter4(key, t, t3, t4, mut vm)
+    let t5 = keep(Change_Table.update_change<K>(key, t4, mut vm)?, sf + 4, mut vm)
+    let t6 = ap_1(t, t3, mut vm)?
+    leave(con2(Change_Table.Change_Table, t6, t5, mut vm), sf, mut vm)
+}
+
+/// Set.elem * 'a -> 'a T -> 'a T
+pub fn Change_Table.update_new<K: Change_Table.ARG>(key: V, x: V, mut vm: VM) -> V {
+    let t = closure2(isabelle.Table.code<Change_Table.Table<K>>(19), key, x, mut vm)
+    closure2(isabelle.Change_Table.code<K>(9), key, t, mut vm)
+}
+
+pub fn Change_Table.map_entry_change_table<K: Change_Table.ARG>(key: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter4(key, t, t3, t4, mut vm)
+    let t5 = keep(Change_Table.update_change<K>(key, t4, mut vm)?, sf + 4, mut vm)
+    let t6 = ap_1(t, t3, mut vm)?
+    leave(con2(Change_Table.Change_Table, t6, t5, mut vm), sf, mut vm)
+}
+
+/// Set.elem -> ('a -> 'a) -> 'a T -> 'a T
+pub fn Change_Table.map_entry<K: Change_Table.ARG>(key: V, f: V, mut vm: VM) -> V {
+    let t = closure2(isabelle.Table.code<Change_Table.Table<K>>(44), key, f, mut vm)
+    closure2(isabelle.Change_Table.code<K>(10), key, t, mut vm)
+}
+
+pub fn Change_Table.map_default_fn<K: Change_Table.ARG>(f: V, x: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t == NONE {
+        ap_1(f, x, mut vm)?
+    } else {
+        let t2 = t.a(0, vm)
+        ap_1(f, t2, mut vm)?
+    }
+}
+
+/// Set.elem * 'a -> ('a -> 'a) -> 'a T -> 'a T
+pub fn Change_Table.map_default<K: Change_Table.ARG>(key: V, x: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let sf = enter5(f, key, t2, t3, x, mut vm)
+    let t4 = keep(Change_Table.update_change<K>(key, t3, mut vm)?, sf + 5, mut vm)
+    let t5 = Table.modify<Change_Table.Table<K>>(
+        key,
+        closure2(isabelle.Change_Table.code<K>(11), f, x, mut vm),
+        t2,
+        mut vm
+    )?
+    leave(con2(Change_Table.Change_Table, t5, t4, mut vm), sf, mut vm)
+}
+
+pub fn Change_Table.delete_safe_change_table<K: Change_Table.ARG>(key: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter4(key, t, t3, t4, mut vm)
+    let t5 = keep(Change_Table.update_change<K>(key, t4, mut vm)?, sf + 4, mut vm)
+    let t6 = ap_1(t, t3, mut vm)?
+    leave(con2(Change_Table.Change_Table, t6, t5, mut vm), sf, mut vm)
+}
+
+/// Set.elem -> 'a T -> 'a T
+pub fn Change_Table.delete_safe<K: Change_Table.ARG>(key: V, mut vm: VM) -> V {
+    let t = closure1(isabelle.Table.code<Change_Table.Table<K>>(45), key, mut vm)
+    closure2(isabelle.Change_Table.code<K>(12), key, t, mut vm)
+}
+
+/// 'a list T -> Table.key -> 'a list
+pub fn Change_Table.lookup_list<K: Change_Table.ARG>(arg: V, mut vm: VM) -> V {
+    let t = arg.a(0, vm)
+    closure1(isabelle.Table.code<Change_Table.Table<K>>(46), t, mut vm)
+}
+
+pub fn Change_Table.remove_list_change_table<K: Change_Table.ARG>(key: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter4(key, t, t3, t4, mut vm)
+    let t5 = keep(Change_Table.update_change<K>(key, t4, mut vm)?, sf + 4, mut vm)
+    let t6 = ap_1(t, t3, mut vm)?
+    leave(con2(Change_Table.Change_Table, t6, t5, mut vm), sf, mut vm)
+}
+
+/// ('a * 'b -> bool) -> Set.elem * 'a -> 'b list T -> 'b list T
+pub fn Change_Table.remove_list<K: Change_Table.ARG>(eq: V, key: V, x: V, mut vm: VM) -> V {
+    let t = closure3(isabelle.Table.code<Change_Table.Table<K>>(47), eq, key, x, mut vm)
+    closure2(isabelle.Change_Table.code<K>(13), key, t, mut vm)
+}
+
+pub fn Change_Table.update_list_change_table<K: Change_Table.ARG>(key: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    let sf = enter4(key, t, t3, t4, mut vm)
+    let t5 = keep(Change_Table.update_change<K>(key, t4, mut vm)?, sf + 4, mut vm)
+    let t6 = ap_1(t, t3, mut vm)?
+    leave(con2(Change_Table.Change_Table, t6, t5, mut vm), sf, mut vm)
+}
+
+/// ('a * 'a -> bool) -> Set.elem * 'a -> 'a list T -> 'a list T
+pub fn Change_Table.update_list<K: Change_Table.ARG>(eq: V, key: V, x: V, mut vm: VM) -> V {
+    let t = Table.update_list<Change_Table.Table<K>>(eq, key, x, mut vm)
+    closure2(isabelle.Change_Table.code<K>(14), key, t, mut vm)
+}
+
+pub fn Change_Table.init<K: Change_Table.ARG>(mut vm: VM) {
+    Table.init<Change_Table.Table<K>>(mut vm)
+    Set.init<Change_Table.Set<K>>(mut vm)
+    vm.set_g(
+        isabelle.Change_Table.at<K>(Change_Table.empty),
+        con2(
+            Change_Table.Change_Table,
+            vm.g(isabelle.Table.at<Change_Table.Table<K>>(Table.empty)),
+            Change_Table.No_Change,
+            mut vm
+        )
+    )
+}
+
+// structure Change_Table = Change_Table(type key = string val ord = fast_string_ord);
+
+pub struct Change_Table_2 {}
+impl Change_Table.ARG for Change_Table_2 {
+    fn base() -> u32 { 4228 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x801001f3, 1 => 0x801001f5, 2 => 0x80a00039, 3 => 0x801001f8, 4 => 0x80a0003b, 5 => 0x801001fc, 8 => 0x801001ff, 9 => 0x80100201, 10 => 0x801001fb, 12 => 0x801001f7, 15 => 0x8020008a, 16 => 0x80200089, 17 => 0x80200088, 20 => 0x80101e8b, 22 => 0x80101e7c, 27 => 0x80101ee2, 28 => 0x80101e5d, 29 => 0x80101f34, 30 => 0x80101f51, 32 => 0x80101eff, 37 => 0x80101f4b, 38 => 0x81000078, 39 => 0x80101eab, 40 => 0x80101eb8, 58 => 0x80101ed4, 59 => 0x80101ec9, 60 => 0x80101e4f, 61 => 0x80101f28, 62 => 0x80101efc, 63 => 0x80101e74, 77 => 0x802005f5, 78 => 0x80200620, 79 => 0x80a00295, 80 => 0x80101b17, 81 => 0x80a00281, 82 => 0x80101b03, 88 => 0x80101b4c, 89 => 0x80101b2b, 90 => 0x80200565, 91 => 0x80a002ac, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 15 => 6048, 16 => 6046, 27 => 14048, 28 => 13808, 77 => 13858, 78 => 13944, 90 => 12942, 91 => 12990, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        Library.fast_string_ord(a, b, mut vm)
+    }
+    fn ord_direct() -> bool { true }
+    fn ord_v(mut vm: VM) -> V {
+        Library.fast_string_ord_f
+    }
+}
+
+pub fn Init.change_table_ML_625(mut vm: VM) {
+    Change_Table.init<Change_Table_2>(mut vm)
+}
+

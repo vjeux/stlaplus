@@ -1,0 +1,2024 @@
+// Title:      Pure/unify.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//     Copyright   Cambridge University 1992
+//
+// Higher-Order Unification.
+//
+// Types as well as terms are unified.  The outermost functions assume
+// the terms to be unified already have the same type.  In resolution,
+// this is assured because both have type "prop".
+namespace isabelle
+
+// signature UNIFY =
+// sig
+//   val search_bound: int Config.T
+//   val unify_trace: bool Config.T
+//   val unify_trace_bound: int Config.T
+//   val unify_trace_simp: bool Config.T
+//   val unify_trace_types: bool Config.T
+//   val hounifiers: (string * typ) list -> Context.generic * Envir.env * ((term * term) list) ->
+//     (Envir.env * (term * term) list) Seq.seq
+//   val unifiers: Context.generic * Envir.env * ((term * term) list) ->
+//     (Envir.env * (term * term) list) Seq.seq
+//   val smash_unifiers: Context.generic -> (term * term) list -> Envir.env -> Envir.env Seq.seq
+// end
+
+pub const Init.unify_ML_o_c: u32 = 0x80101045
+pub const Init.unify_ML_o_f: V = V { r: 10026 }
+pub fn Init.unify_ML_o(t: V, mut vm: VM) -> V {
+    con1(Config.Int, num(60), mut vm)
+}
+
+pub const Unify.search_bound: u32 = 1691
+
+pub const Init.unify_ML_o_2_c: u32 = 0x80101046
+pub const Init.unify_ML_o_2_f: V = V { r: 10028 }
+pub fn Init.unify_ML_o_2(t: V, mut vm: VM) -> V {
+    con1(Config.Bool, vfalse, mut vm)
+}
+
+pub const Unify.unify_trace: u32 = 1692
+
+pub const Init.unify_ML_o_3_c: u32 = 0x80101047
+pub const Init.unify_ML_o_3_f: V = V { r: 10030 }
+pub fn Init.unify_ML_o_3(t: V, mut vm: VM) -> V {
+    con1(Config.Int, num(50), mut vm)
+}
+
+pub const Unify.unify_trace_bound: u32 = 1693
+
+pub const Init.unify_ML_o_4_c: u32 = 0x80101048
+pub const Init.unify_ML_o_4_f: V = V { r: 10032 }
+pub fn Init.unify_ML_o_4(t: V, mut vm: VM) -> V {
+    con1(Config.Bool, vfalse, mut vm)
+}
+
+pub const Unify.unify_trace_simp: u32 = 1694
+
+pub const Init.unify_ML_o_5_c: u32 = 0x80101049
+pub const Init.unify_ML_o_5_f: V = V { r: 10034 }
+pub fn Init.unify_ML_o_5(t: V, mut vm: VM) -> V {
+    con1(Config.Bool, vfalse, mut vm)
+}
+
+pub const Unify.unify_trace_types: u32 = 1695
+
+// Unification options
+// unification quits above this depth
+// diagnostics
+// tracing starts above this depth, 0 for full
+// print dpairs before calling SIMPL
+// announce potential incompleteness of type unification
+// type binderlist = (string * typ) list;
+
+// type dpair = binderlist * term * term;
+
+pub const Unify.fastype_c1: u32 = 0x80200781
+/// Envir.env -> ('a * Basic_Term.typ) list * Basic_Term.term -> Basic_Term.typ
+pub fn Unify.fastype(env: V, Ts: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(Ts, env, t, mut vm)
+    let t2 = keep(Envir.fastype(env, mut vm), sf + 3, mut vm)
+    let t3 = List.map(Library.snd_f, Ts, mut vm)?
+    vm.sp = sf
+    ap_1_1(t2, t3, t, mut vm)?
+}
+
+// eta normal form
+pub fn Unify.eta_norm_etif(t: V, x1: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if (x1.tag(vm) == Term.Type)
+            && str_eq(x1.a(0, vm), S_fun, vm)
+            && x1.a(1, vm).ptr()
+            && x1.a(1, vm).a(1, vm).ptr()
+            && (x1.a(1, vm).a(1, vm).a(1, vm) == nil) {
+            let T = x1.a(1, vm).a(0, vm)
+            let U = x1.a(1, vm).a(1, vm).a(0, vm)
+            let sf = enter4(T, U, t, t2, mut vm)
+            let t3 = ap_1(Term.incr_bv(num(1), num(0), mut vm)?, t2, mut vm)?
+            let t4 = con1(Term.Bound, num(0), mut vm)
+            let t5 = Unify.eta_norm_etif(t, U, con2(Term.dollar, t3, t4, mut vm), mut vm)?
+            return leave(con3(Term.Abs, S_empty, T, t5, mut vm), sf, mut vm)
+        } else if x1.tag(vm) == Term.TVar {
+            let v1 = x1.a(0, vm)
+            let v2 = x1.a(1, vm)
+            let v3 = tup2(v1, v2, mut vm)
+            let sf = enter3(t, t2, v3, mut vm)
+            let t6 = Type.lookup(t, v3.a(0, vm), v3.a(1, vm), mut vm)?
+            if t6 == NONE {
+                return leave(t2, sf, mut vm)
+            } else {
+                let T2 = t6.a(0, vm)
+                x1 = T2
+                vm.sp = sf
+                continue
+            }
+        } else {
+            return t2
+        }
+    }
+}
+
+pub const Unify.eta_norm_eta_nm_c: u32 = 0x80200780
+pub fn Unify.eta_norm_eta_nm(t: V, env: V, rbinder: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t2.tag(vm) == Term.Abs {
+        let a = t2.a(0, vm)
+        let T = t2.a(1, vm)
+        let body = t2.a(2, vm)
+        let sf = enter6(T, a, body, env, rbinder, t, mut vm)
+        let t3 = tup2(a, T, mut vm)
+        let t4 = Unify.eta_norm_eta_nm(t, env, cons(t3, rbinder, mut vm), body, mut vm)?
+        leave(con3(Term.Abs, a, T, t4, mut vm), sf, mut vm)
+    } else {
+        let sf = enter4(env, rbinder, t, t2, mut vm)
+        let t5 = Unify.fastype(env, rbinder, t2, mut vm)?
+        vm.sp = sf
+        Unify.eta_norm_etif(t, t5, t2, mut vm)?
+    }
+}
+
+/// Envir.env -> (string * Basic_Term.typ) list * Basic_Term.term -> Basic_Term.term
+pub fn Unify.eta_norm(env: V, mut vm: VM) -> V {
+    let t = env.a(1, vm)
+    closure2(Unify.eta_norm_eta_nm_c, t, env, mut vm)
+}
+
+// OCCURS CHECK
+// Does the uvar occur in the term t?
+// two forms of search, for whether there is a rigid path to the current term.
+// "seen" is list of variables passed through, is a memo variable for sharing.
+// This version searches for nonrigid occurrence, returns true if found.
+// Since terms may contain variables with same name and different types,
+// the occurs check must ignore the types of variables. This avoids
+// that ?x::?'a is unified with f(?x::T), which may lead to a cyclic
+// substitution when ?'a is instantiated with T later.
+pub fn Unify.occurs_terms_occurs(seen: V, v2: V, env: V, x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return false
+        } else {
+            let t = x1.a(0, vm)
+            let ts = x1.a(1, vm)
+            let sf = enter5(env, seen, t, ts, v2, mut vm)
+            if Unify.occurs_terms_occur(seen, v2, env, t, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else {
+                x1 = ts
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub fn Unify.occurs_terms_occur(seen: V, v2: V, env: V, x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        poll4(seen, v2, env, x1, mut vm)
+        if x1.tag(vm) == Term.Const {
+            return false
+        } else if x1.tag(vm) == Term.Bound {
+            return false
+        } else if x1.tag(vm) == Term.Free {
+            return false
+        } else if x1.tag(vm) == Term.Var {
+            let w = x1.a(0, vm)
+            let T = x1.a(1, vm)
+            let sf = enter5(T, env, seen, v2, w, mut vm)
+            // no need to lookup: v has no assignment
+            // f a1 ... an  ---->  f  using the assignments
+            // Rigid occur check
+            // Returns Rigid    if it finds a rigid occurrence of the variable,
+            //         Nonrigid if it finds a nonrigid path to the variable.
+            //         NoOcc    otherwise.
+            //   Continues searching for a rigid occurrence even if it finds a nonrigid one.
+            //
+            // Condition for detecting non-unifable terms: [ section 5.3 of Huet (1975) ]
+            //    a rigid path to the variable, appearing with no arguments.
+            // Here completeness is sacrificed in order to reduce danger of divergence:
+            //    reject ALL rigid paths to the variable.
+            // Could check for rigid paths to bound variables that are out of scope.
+            // Not necessary because the assignment test looks at variable's ENTIRE rbinder.
+            //
+            // Treatment of head(arg1,...,argn):
+            // If head is a variable then no rigid path, switch to nonrigid search
+            // for arg1,...,argn.
+            // If head is an abstraction then possibly no rigid path (head could be a
+            //    constant function) so again use nonrigid search.  Happens only if
+            //    term is not in normal form.
+            //
+            // Warning: finds a rigid occurrence of ?f in ?f(t).
+            //   Should NOT be called in this case: there is a flex-flex unifier
+            // switch to nonrigid search?
+            // w is not assigned
+            // not in normal form
+            // Signals non-unifiability.  Does not signal errors!
+            // Raised if not an assignment
+            // Is the term eta-convertible to a single variable with the given rbinder?
+            // Examples: ?a   ?f(B.0)   ?g(B.1,B.0)
+            // Result is var a for use in SIMPL.
+            // Solve v=u by assignment -- "fixedpoint" to Huet -- if v not in u.
+            // If v occurs rigidly then nonunifiable.
+            // If v occurs nonrigidly then must use full algorithm.
+            // Extends an rbinder with a new disagreement pair, if both are abstractions.
+            // Tries to unify types of the bound variables!
+            // Checks that binders have same length, since terms should be eta-normal;
+            //   if not, raises TERM, probably indicating type mismatch.
+            // Uses variable a (unless the null string) to preserve user's naming.
+            // flexflex: the flex-flex pairs,  flexrigid: the flex-rigid pairs
+            // Does not perform assignments for flex-flex pairs:
+            //   may create nonrigid paths, which prevent other assignments.
+            // Does not even identify Vars in dpairs such as ?a \<equiv>\<^sup>? ?b; an attempt to
+            //   do so caused numerous problems with no compensating advantage.
+            // changed(env,t) checks whether the head of t is a variable assigned in env
+            // Recursion needed if any of the 'head variables' have been updated
+            // Clever would be to re-do just the affected dpairs
+            // Makes the terms E1,...,Em,    where Ts = [T...Tm].
+            // Each Ei is   ?Gi(B.(n-1),...,B.0), and has type Ti
+            // The B.j are bound vars of binder.
+            // The terms are not made in eta-normal-form, SIMPL does that later.
+            // If done here, eta-expansion must be recursive in the arguments!
+            // frequent case
+            // Abstraction over a list of types
+            // Abstraction over the binder of a type
+            // MATCH taking "big steps".
+            // Copies u into the Var v, using projection on targs or imitation.
+            // A projection is allowed unless SIMPL raises an exception.
+            // Allocates new variables in projection on a higher-order argument,
+            //   or if u is a variable (flex-flex dpair).
+            // Returns long sequence of every way of copying u, for backtracking
+            // For example, projection in ?b'(?a) may be wrong if other dpairs constrain ?a.
+            // The order for trying projections is crucial in ?b'(?a)
+            // NB "vname" is only used in the call to make_args!!
+            // Produce copies of uarg and cons them in front of uargs
+            // Produce sequence of all possible ways of copying the arg list
+            // attempt projection on argument with given typ
+            // higher-order projection: plug in targs for bound vars
+            // may raise exception CANTUNIFY
+            // make a list of projections
+            // try projections and imitation
+            // imitation last of all
+            // if Var, would be a loop!
+            let t = get(seen, vm)
+            if Library.member(Prim.eq_2_f, t, w, mut vm)? {
+                return leave(false, sf, mut vm)
+            } else if Term.eq_ix(v2, w, mut vm) {
+                return leave(true, sf, mut vm)
+            } else {
+                let t2 = get(seen, vm)
+                let t3 = cons(w, t2, mut vm)
+                set(seen, t3, mut vm)
+                let t4 = ap_2(Envir.lookup(env, mut vm), w, T, mut vm)?
+                if t4 == NONE {
+                    return leave(false, sf, mut vm)
+                } else {
+                    let t5 = t4.a(0, vm)
+                    x1 = t5
+                    vm.sp = sf
+                    continue
+                }
+            }
+        } else if x1.tag(vm) == Term.Abs {
+            let body = x1.a(2, vm)
+            x1 = body
+            continue
+        } else {
+            let f = x1.a(0, vm)
+            let t6 = x1.a(1, vm)
+            let sf = enter5(env, f, seen, t6, v2, mut vm)
+            if Unify.occurs_terms_occur(seen, v2, env, t6, mut vm)? {
+                return leave(true, sf, mut vm)
+            } else {
+                x1 = f
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+/// (string * int) list ref * Envir.env * (string * int) * Basic_Term.term list -> bool
+pub fn Unify.occurs_terms(seen: V, env: V, v2: V, ts: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    Unify.occurs_terms_occurs(seen, v2, env, ts, mut vm)?
+}
+
+/// Envir.env -> Basic_Term.term -> Basic_Term.term
+pub fn Unify.head_of_in(env: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = t
+    loop {
+        poll2(env, t, mut vm)
+        if t.tag(vm) == Term.dollar {
+            let f = t.a(0, vm)
+            t = f
+            continue
+        } else if t.tag(vm) == Term.Var {
+            let vT1 = t.a(0, vm)
+            let vT2 = t.a(1, vm)
+            let vT = tup2(vT1, vT2, mut vm)
+            let sf = enter3(env, t, vT, mut vm)
+            let t2 = ap_1(Envir.lookup(env, mut vm), vT, mut vm)?
+            if t2.ptr() {
+                let u = t2.a(0, vm)
+                t = u
+                vm.sp = sf
+                continue
+            } else {
+                return leave(t, sf, mut vm)
+            }
+        } else {
+            return t
+        }
+    }
+}
+
+// datatype occ = NoOcc | Nonrigid | Rigid;
+pub const Unify.NoOcc: V = V { r: 0x80000000 }
+pub const Unify.Nonrigid: V = V { r: 0x80000001 }
+pub const Unify.Rigid: V = V { r: 0x80000002 }
+
+pub fn Unify.rigid_occurs_term_nonrigid(seen: V, env: V, v2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Unify.occurs_terms(seen, env, v2, cons(t, nil, mut vm), mut vm)? { Unify.Nonrigid } else { Unify.NoOcc }
+}
+
+pub fn Unify.rigid_occurs_term_occomb(seen: V, v2: V, env: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    poll4(seen, v2, env, t, mut vm)
+    if t.tag(vm) == Term.dollar {
+        let f = t.a(0, vm)
+        let t2 = t.a(1, vm)
+        let sf = enter5(env, f, seen, t2, v2, mut vm)
+        let t3 = keep(Unify.rigid_occurs_term_occur(seen, v2, env, t2, mut vm)?, sf + 5, mut vm)
+        if t3 == Unify.Rigid {
+            leave(Unify.Rigid, sf, mut vm)
+        } else {
+            let t4 = Unify.rigid_occurs_term_occomb(seen, v2, env, f, mut vm)?
+            if t4 == Unify.NoOcc { leave(t3, sf, mut vm) } else { leave(t4, sf, mut vm) }
+        }
+    } else {
+        Unify.rigid_occurs_term_occur(seen, v2, env, t, mut vm)?
+    }
+}
+
+pub fn Unify.rigid_occurs_term_occur(seen: V, v2: V, env: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = t
+    loop {
+        poll4(seen, v2, env, t, mut vm)
+        if t.tag(vm) == Term.Const {
+            return Unify.NoOcc
+        } else if t.tag(vm) == Term.Bound {
+            return Unify.NoOcc
+        } else if t.tag(vm) == Term.Free {
+            return Unify.NoOcc
+        } else if t.tag(vm) == Term.Var {
+            let w = t.a(0, vm)
+            let T = t.a(1, vm)
+            let sf = enter5(T, env, seen, v2, w, mut vm)
+            let t2 = get(seen, vm)
+            if Library.member(Prim.eq_2_f, t2, w, mut vm)? {
+                return leave(Unify.NoOcc, sf, mut vm)
+            } else if Term.eq_ix(v2, w, mut vm) {
+                return leave(Unify.Rigid, sf, mut vm)
+            } else {
+                let t3 = get(seen, vm)
+                let t4 = cons(w, t3, mut vm)
+                set(seen, t4, mut vm)
+                let t5 = ap_2(Envir.lookup(env, mut vm), w, T, mut vm)?
+                if t5 == NONE {
+                    return leave(Unify.NoOcc, sf, mut vm)
+                } else {
+                    let t6 = t5.a(0, vm)
+                    t = t6
+                    vm.sp = sf
+                    continue
+                }
+            }
+        } else if t.tag(vm) == Term.Abs {
+            let body = t.a(2, vm)
+            t = body
+            continue
+        } else {
+            let f = t.a(0, vm)
+            let sf = enter5(env, f, seen, t, v2, mut vm)
+            let t7 = Unify.head_of_in(env, f, mut vm)?
+            if t7.tag(vm) == Term.Var {
+                let w2 = t7.a(0, vm)
+                if Term.eq_ix(v2, w2, mut vm) {
+                    return leave(Unify.Rigid, sf, mut vm)
+                } else {
+                    vm.sp = sf
+                    return Unify.rigid_occurs_term_nonrigid(seen, env, v2, t, mut vm)?
+                }
+            } else if t7.tag(vm) == Term.Abs {
+                vm.sp = sf
+                return Unify.rigid_occurs_term_nonrigid(seen, env, v2, t, mut vm)?
+            } else {
+                vm.sp = sf
+                return Unify.rigid_occurs_term_occomb(seen, v2, env, t, mut vm)?
+            }
+        }
+    }
+}
+
+/// (string * int) list ref * Envir.env * (string * int) * Basic_Term.term -> occ
+pub fn Unify.rigid_occurs_term(seen: V, env: V, v2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Unify.rigid_occurs_term_occur(seen, v2, env, t, mut vm)?
+}
+
+pub const Unify.CANTUNIFY: u32 = 1696
+
+pub const Unify.ASSIGN: u32 = 1697
+
+/// Context.generic -> Basic_Term.typ * Basic_Term.typ -> Envir.env -> Envir.env
+pub fn Unify.unify_types(context: V, TU1: V, TU2: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let h1 = vm.sp
+    try {
+        Pattern.unify_types(context, TU1, TU2, env, mut vm)?
+    } catch { Ex { v } => {
+        vm.sp = h1
+        let exn2 = closed(v)
+        if exn2.a(0, vm) == vm.g(Pattern.Unif) {
+            fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_188, mut vm)
+        } else {
+            fail reraise(exn2)
+        }
+    } }
+}
+
+pub fn Unify.test_unify_types_msg(context: V, U: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, U, context, mut vm)
+    let str_of = keep(
+        closure1(
+            Syntax.string_of_typ_c1,
+            Context.cases(Context.Proof_Context.init_global_f, Library.I_f, context, mut vm)?,
+            mut vm
+        ),
+        sf + 3,
+        mut vm
+    )
+    let t = keep(
+        hat(hat(S_Potential_loss_of_completeness, ap_1(str_of, U, mut vm)?, mut vm)?, S_203D20, mut vm)?,
+        sf + 4,
+        mut vm
+    )
+    let t2 = ap_1(str_of, T, mut vm)?
+    vm.sp = sf
+    hat(t, t2, mut vm)?
+}
+
+/// Context.generic -> Basic_Term.typ * Basic_Term.typ -> Envir.env -> Envir.env
+pub fn Unify.test_unify_types(context: V, T: V, U: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(T, U, context, env, mut vm)
+    let env_ = keep(Unify.unify_types(context, T, U, env, mut vm)?, sf + 4, mut vm)
+    if Term.is_TVar(T, mut vm) || Term.is_TVar(U, mut vm) {
+        if Config.get_generic(context, vm.g(Unify.unify_trace), mut vm)?.b()
+            && ap_1(vm.g(Context_Position.is_visible_generic), context, mut vm)?.b() {
+            Private_Output.tracing(Unify.test_unify_types_msg(context, U, T, mut vm)?, mut vm)?
+        } else {
+            ()
+        }
+    } else {
+        ()
+    }
+    leave(env_, sf, mut vm)
+}
+
+/// 'a list * int * Basic_Term.term -> (string * int) * Basic_Term.typ
+pub fn Unify.get_eta_var(x1: V, n: V, x3: V, mut vm: VM) -> V fails { Ex } {
+    let x1 = x1
+    let n = n
+    let x3 = x3
+    loop {
+        poll3(x1, n, x3, mut vm)
+        if (x1 == nil) && (x3.tag(vm) == Term.Var) {
+            let vT1 = x3.a(0, vm)
+            let vT2 = x3.a(1, vm)
+            let vT = tup2(vT1, vT2, mut vm)
+            return vT
+        } else if x1.ptr() && (x3.tag(vm) == Term.dollar) && (x3.a(1, vm).tag(vm) == Term.Bound) {
+            let rbinder = x1.a(1, vm)
+            let f = x3.a(0, vm)
+            let i = x3.a(1, vm).a(0, vm)
+            if Int.eq(n, i, vm) {
+                x1 = rbinder
+                n = Int.add(n, num(1), mut vm)
+                x3 = f
+                continue
+            } else {
+                fail exn(vm.g(Unify.ASSIGN), S_ASSIGN, unit, L_unify_204, mut vm)
+            }
+        } else {
+            fail exn(vm.g(Unify.ASSIGN), S_ASSIGN, unit, L_unify_205, mut vm)
+        }
+    }
+}
+
+/// Context.generic -> (string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term -> Envir.env -> Envir.env
+pub fn Unify.assignment(context: V, rbinder: V, t: V, u: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(context, env, rbinder, t, u, mut vm)
+    let vT = keep(Unify.get_eta_var(rbinder, num(0), t, mut vm)?, sf + 5, mut vm)
+    let v2 = vT.a(0, vm)
+    let T = keep(vT.a(1, vm), sf + 6, mut vm)
+    let t2 = Unify.rigid_occurs_term(ref_(nil, mut vm), env, v2, u, mut vm)?
+    if t2 == Unify.NoOcc {
+        let env2 = keep(
+            Unify.unify_types(
+                context,
+                keep(Envir.body_type(env, T, mut vm)?, sf + 7, mut vm),
+                Unify.fastype(env, rbinder, u, mut vm)?,
+                env,
+                mut vm
+            )?,
+            sf + 7,
+            mut vm
+        )
+        let t3 = Logic.rlist_abs(rbinder, u, mut vm)
+        vm.sp = sf
+        Envir.update(vT, t3, env2, mut vm)?
+    } else if t2 == Unify.Nonrigid {
+        fail exn(vm.g(Unify.ASSIGN), S_ASSIGN, unit, L_unify_217, mut vm)
+    } else {
+        fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_218, mut vm)
+    }
+}
+
+/// Context.generic -> (string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term -> Envir.env -> ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) * Envir.env
+pub fn Unify.new_dpair(context: V, rbinder: V, t1: V, t2: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let rbinder = rbinder
+    let t1 = t1
+    let t2 = t2
+    let env = env
+    loop {
+        if (t1.tag(vm) == Term.Abs) && (t2.tag(vm) == Term.Abs) {
+            let a = t1.a(0, vm)
+            let T = t1.a(1, vm)
+            let body1 = t1.a(2, vm)
+            let b = t2.a(0, vm)
+            let U = t2.a(1, vm)
+            let body2 = t2.a(2, vm)
+            let sf = enter9(T, U, a, b, body1, body2, context, env, rbinder, mut vm)
+            let env_ = Unify.unify_types(context, T, U, env, mut vm)?
+            let c = if str_eq(a, S_empty, vm) { b } else { a }
+            let t = tup2(c, T, mut vm)
+            rbinder = cons(t, rbinder, mut vm)
+            t1 = body1
+            t2 = body2
+            env = env_
+            vm.sp = sf
+            continue
+        } else if t1.tag(vm) == Term.Abs {
+            let t3 = tup2(S_new_dpair, nil, mut vm)
+            fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t3, mut vm), L_unify_232, mut vm)
+        } else if t2.tag(vm) == Term.Abs {
+            let t4 = tup2(S_new_dpair, nil, mut vm)
+            fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t4, mut vm), L_unify_233, mut vm)
+        } else {
+            return tup2(tup3(rbinder, t1, t2, mut vm), env, mut vm)
+        }
+    }
+}
+
+/// Context.generic -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) -> ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) * Envir.env
+pub fn Unify.head_norm_dpair(context: V, env: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let rbinder = x3.a(0, vm)
+    let t = x3.a(1, vm)
+    let u = x3.a(2, vm)
+    let sf = enter5(context, env, rbinder, t, u, mut vm)
+    let t2 = keep(
+        ap_2(
+            keep(Unify.eta_norm(env, mut vm), sf + 5, mut vm),
+            rbinder,
+            ap_1(Envir.head_norm(env, mut vm), t, mut vm)?,
+            mut vm
+        )?,
+        sf + 5,
+        mut vm
+    )
+    let t3 = ap_2(
+        keep(Unify.eta_norm(env, mut vm), sf + 6, mut vm),
+        rbinder,
+        ap_1(Envir.head_norm(env, mut vm), u, mut vm)?,
+        mut vm
+    )?
+    vm.sp = sf
+    Unify.new_dpair(context, rbinder, t2, t3, env, mut vm)?
+}
+
+pub fn Unify.SIMPL0_SIMRANDS(context: V, rbinder: V, u: V, flexflex: V, flexrigid: V, t: V, u2: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if (t.tag(vm) == Term.dollar) && (u2.tag(vm) == Term.dollar) {
+        let f = t.a(0, vm)
+        let t2 = t.a(1, vm)
+        let g = u2.a(0, vm)
+        let u3 = u2.a(1, vm)
+        let sf = enter10(context, env, f, flexflex, flexrigid, g, rbinder, t2, u, u3, mut vm)
+        let t3 = Unify.SIMPL0_SIMRANDS(context, rbinder, u, flexflex, flexrigid, f, g, env, mut vm)?
+        let t4 = tup3(rbinder, t2, u3, mut vm)
+        let t5 = t3.a(0, vm)
+        let t6 = t3.a(1, vm)
+        let t7 = t3.a(2, vm)
+        vm.sp = sf
+        Unify.SIMPL0(context, t4, t5, t6, t7, mut vm)?
+    } else if t.tag(vm) == Term.dollar {
+        let t8 = tup2(S_SIMPL_operands_mismatch, list([t, u], mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t8, mut vm), L_unify_256, mut vm)
+    } else if u2.tag(vm) == Term.dollar {
+        let t9 = tup2(S_SIMPL_operands_mismatch, list([t, u2], mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t9, mut vm), L_unify_258, mut vm)
+    } else {
+        tup3(env, flexflex, flexrigid, mut vm)
+    }
+}
+
+pub const Unify.SIMPL0_c1: u32 = 0x80c0000c
+pub const Unify.SIMPL0_c2: u32 = 0x803000c9
+/// Context.generic -> (string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list
+pub fn Unify.SIMPL0(context: V, dp0: V, env: V, flexflex: V, flexrigid: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(context, dp0, env, flexflex, flexrigid, mut vm)
+    let t = Unify.head_norm_dpair(context, env, dp0, mut vm)?
+    let dp = keep(t.a(0, vm), sf + 5, mut vm)
+    let rbinder = keep(dp.a(0, vm), sf + 6, mut vm)
+    let t2 = keep(dp.a(1, vm), sf + 7, mut vm)
+    let u = keep(dp.a(2, vm), sf + 8, mut vm)
+    let env2 = keep(t.a(1, vm), sf + 9, mut vm)
+    let t3 = Term.head_of(t2, mut vm)
+    let t4 = Term.head_of(u, mut vm)
+    if (t3.tag(vm) == Term.Var) && (t4.tag(vm) == Term.Var) {
+        let T = t3.a(1, vm)
+        let U = keep(t4.a(1, vm), sf + 10, mut vm)
+        let T_ = keep(Envir.body_type(env2, T, mut vm)?, sf + 11, mut vm)
+        let U_ = Envir.body_type(env2, U, mut vm)?
+        let env3 = Unify.unify_types(context, T_, U_, env2, mut vm)?
+        leave(tup3(env3, cons(dp, flexflex, mut vm), flexrigid, mut vm), sf, mut vm)
+    } else if t3.tag(vm) == Term.Var {
+        let h1 = vm.sp
+        leave(
+            try {
+                tup3(Unify.assignment(context, rbinder, t2, u, env2, mut vm)?, flexflex, flexrigid, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Unify.ASSIGN) {
+                    tup3(env2, flexflex, cons(dp, flexrigid, mut vm), mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else if t4.tag(vm) == Term.Var {
+        let h1_2 = vm.sp
+        leave(
+            try {
+                tup3(Unify.assignment(context, rbinder, u, t2, env2, mut vm)?, flexflex, flexrigid, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn3 = closed(v)
+                if exn3.a(0, vm) == vm.g(Unify.ASSIGN) {
+                    let t5 = tup3(rbinder, u, t2, mut vm)
+                    tup3(env2, flexflex, cons(t5, flexrigid, mut vm), mut vm)
+                } else {
+                    fail reraise(exn3)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else if (t3.tag(vm) == Term.Const) && (t4.tag(vm) == Term.Const) {
+        let a = t3.a(0, vm)
+        let T2 = t3.a(1, vm)
+        let b = t4.a(0, vm)
+        let U2 = t4.a(1, vm)
+        if str_eq(a, b, vm) {
+            let t6 = Unify.unify_types(context, T2, U2, env2, mut vm)?
+            vm.sp = sf
+            Unify.SIMPL0_SIMRANDS(context, rbinder, u, flexflex, flexrigid, t2, u, t6, mut vm)?
+        } else {
+            fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_275, mut vm)
+        }
+    } else if (t3.tag(vm) == Term.Bound) && (t4.tag(vm) == Term.Bound) {
+        let i = t3.a(0, vm)
+        let j = t4.a(0, vm)
+        if Int.eq(i, j, vm) {
+            vm.sp = sf
+            Unify.SIMPL0_SIMRANDS(context, rbinder, u, flexflex, flexrigid, t2, u, env2, mut vm)?
+        } else {
+            fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_277, mut vm)
+        }
+    } else if (t3.tag(vm) == Term.Free) && (t4.tag(vm) == Term.Free) {
+        let a2 = t3.a(0, vm)
+        let T3 = t3.a(1, vm)
+        let b2 = t4.a(0, vm)
+        let U3 = t4.a(1, vm)
+        if str_eq(a2, b2, vm) {
+            let t7 = Unify.unify_types(context, T3, U3, env2, mut vm)?
+            vm.sp = sf
+            Unify.SIMPL0_SIMRANDS(context, rbinder, u, flexflex, flexrigid, t2, u, t7, mut vm)?
+        } else {
+            fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_280, mut vm)
+        }
+    } else {
+        fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_281, mut vm)
+    }
+}
+
+/// Envir.env -> Basic_Term.term -> bool
+pub fn Unify.changed(env: V, x2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        poll2(env, x2, mut vm)
+        if x2.tag(vm) == Term.dollar {
+            let f = x2.a(0, vm)
+            x2 = f
+            continue
+        } else if x2.tag(vm) == Term.Var {
+            let v1 = x2.a(0, vm)
+            let v2 = x2.a(1, vm)
+            let v3 = tup2(v1, v2, mut vm)
+            let t = ap_1(Envir.lookup(env, mut vm), v3, mut vm)?
+            if t == NONE { return false } else { return true }
+        } else {
+            return false
+        }
+    }
+}
+
+pub const Unify.SIMPL_fn_c: u32 = 0x803000ca
+pub fn Unify.SIMPL_fn(env_: V, x1: V, t: V, u: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(env_, t, u, mut vm)
+    leave(Unify.changed(env_, t, mut vm)? || Unify.changed(env_, u, mut vm)?, sf, mut vm)
+}
+
+/// Context.generic -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list
+pub fn Unify.SIMPL(context: V, env: V, dpairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let env = env
+    let dpairs = dpairs
+    loop {
+        let sf = enter3(context, dpairs, env, mut vm)
+        let all_ = keep(
+            Basics.fold_rev(closure1(Unify.SIMPL0_c1, context, mut vm), dpairs, tup3(env, nil, nil, mut vm), mut vm)?,
+            sf + 3,
+            mut vm
+        )
+        let env_ = keep(all_.a(0, vm), sf + 4, mut vm)
+        let flexflex = all_.a(1, vm)
+        let flexrigid = all_.a(2, vm)
+        let dps = keep(List.at(flexrigid, flexflex, mut vm), sf + 5, mut vm)
+        if List.exists(closure1(Unify.SIMPL_fn_c, env_, mut vm), dps, mut vm)? {
+            env = env_
+            dpairs = dps
+            vm.sp = sf
+            continue
+        } else {
+            return leave(all_, sf, mut vm)
+        }
+    }
+}
+
+pub const Unify.make_args_funtype_c: u32 = 0x80102414
+pub fn Unify.make_args_funtype(binder: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Term.minus_minus_minus_gt(binder, T, mut vm)?
+}
+
+pub const Unify.make_args_fn_c: u32 = 0x80102413
+pub fn Unify.make_args_fn(binder: V, var: V, mut vm: VM) -> V {
+    let sf = enter2(binder, var, mut vm)
+    let t = length(binder, mut vm)
+    vm.sp = sf
+    Logic.combound(var, num(0), t, mut vm)
+}
+
+/// string -> Basic_Term.typ list * Envir.env * Basic_Term.typ list -> Envir.env * Basic_Term.term list
+pub fn Unify.make_args(name: V, binder: V, env: V, Ts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Ts == nil {
+        tup2(env, nil, mut vm)
+    } else {
+        let sf = enter4(Ts, binder, env, name, mut vm)
+        let t = Envir.genvars(
+            name,
+            env,
+            List.map(closure1(Unify.make_args_funtype_c, binder, mut vm), Ts, mut vm)?,
+            mut vm
+        )?
+        let env_ = keep(t.a(0, vm), sf + 4, mut vm)
+        let vars = t.a(1, vm)
+        leave(tup2(env_, List.map(closure1(Unify.make_args_fn_c, binder, mut vm), vars, mut vm)?, mut vm), sf, mut vm)
+    }
+}
+
+/// Basic_Term.typ list * Basic_Term.term -> Basic_Term.term
+pub fn Unify.types_abs(x1: V, u: V, mut vm: VM) -> V {
+    if x1 == nil {
+        u
+    } else {
+        let T = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let sf = enter3(T, Ts, u, mut vm)
+        let t = Unify.types_abs(Ts, u, mut vm)
+        leave(con3(Term.Abs, S_empty, T, t, mut vm), sf, mut vm)
+    }
+}
+
+/// Envir.env * Basic_Term.typ * Basic_Term.term -> Basic_Term.term
+pub fn Unify.type_abs(env: V, T: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, env, t, mut vm)
+    let t2 = Envir.binder_types(env, T, mut vm)?
+    vm.sp = sf
+    Unify.types_abs(t2, t, mut vm)
+}
+
+pub fn Unify.matchcopy_mc(context: V, vname: V, rbinder: V, targs: V, u: V, ed: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let env = ed.a(0, vm)
+    let dpairs = ed.a(1, vm)
+    let sf = enter8(context, dpairs, ed, env, rbinder, targs, u, vname, mut vm)
+    let unify_trace_types = Config.get_generic(context, vm.g(Unify.unify_trace_types), mut vm)?.b()
+    let t = Term.strip_comb(u, mut vm)
+    let uhead = keep(t.a(0, vm), sf + 8, mut vm)
+    let uargs = keep(t.a(1, vm), sf + 9, mut vm)
+    let base = keep(Envir.body_type(env, Unify.fastype(env, rbinder, uhead, mut vm)?, mut vm)?, sf + 10, mut vm)
+    let t2 = closure1(Unify.fastype_c1, env, mut vm)
+    let Ts = keep(List.map(closure2(Unify.matchcopy_curry_c, t2, rbinder, mut vm), targs, mut vm)?, sf + 11, mut vm)
+    if uhead.tag(vm) == Term.Abs {
+        let a = uhead.a(0, vm)
+        let T = uhead.a(1, vm)
+        let body = keep(uhead.a(2, vm), sf + 12, mut vm)
+        let t4 = keep(closure2(Unify.matchcopy_fn_3_c, a, T, mut vm), sf + 13, mut vm)
+        let t3 = tup2(a, T, mut vm)
+        let t5 = Unify.matchcopy_mc(
+            context,
+            vname,
+            keep(cons(t3, rbinder, mut vm), sf + 14, mut vm),
+            List.at(
+                List.map(Term.incr_bv(num(1), num(0), mut vm)?, targs, mut vm)?,
+                cons(con1(Term.Bound, num(0), mut vm), nil, mut vm),
+                mut vm
+            ),
+            body,
+            ed,
+            mut vm
+        )?
+        vm.sp = sf
+        Seq.map(t4, t5, mut vm)
+    } else if uhead.tag(vm) == Term.Var {
+        let w = uhead.a(0, vm)
+        // a flex-flex dpair: make variable for t
+        let t6 = Envir.genvar(
+            keep(w.a(0, vm), sf + 12, mut vm),
+            env,
+            Term.minus_minus_minus_gt(Ts, base, mut vm)?,
+            mut vm
+        )?
+        let env_ = keep(t6.a(0, vm), sf + 12, mut vm)
+        let newhd = keep(t6.a(1, vm), sf + 13, mut vm)
+        let tabs = keep(Logic.combound(newhd, num(0), length(Ts, mut vm), mut vm), sf + 14, mut vm)
+        let tsub = ap_2(vm.g(Term.list_comb), newhd, targs, mut vm)?
+        let t7 = tup3(rbinder, tsub, u, mut vm)
+        let t8 = tup2(tabs, tup2(env_, cons(t7, dpairs, mut vm), mut vm), mut vm)
+        let t9 = vm.g(Seq.empty)
+        vm.sp = sf
+        Seq.cons_(t8, t9, mut vm)
+    } else {
+        let t10 = Unify.matchcopy_make_projs(u, targs, Ts, targs, mut vm)?
+        let t11 = List.revAppend(t10, nil, mut vm)
+        vm.sp = sf
+        Unify.matchcopy_matchfun(
+            unify_trace_types,
+            context,
+            base,
+            env,
+            vname,
+            Ts,
+            targs,
+            rbinder,
+            u,
+            dpairs,
+            uhead,
+            ed,
+            uargs,
+            t11,
+            mut vm
+        )?
+    }
+}
+
+pub const Unify.matchcopy_copycons_c1: u32 = 0x80200784
+pub fn Unify.matchcopy_copycons(context: V, vname: V, rbinder: V, targs: V, uarg: V, uargs: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let env = x3.a(0, vm)
+    let dpairs = x3.a(1, vm)
+    let sf = enter8(context, dpairs, env, rbinder, targs, uarg, uargs, vname, mut vm)
+    let t = keep(closure1(Unify.matchcopy_fn_c, uargs, mut vm), sf + 8, mut vm)
+    let t2 = Unify.matchcopy_mc(
+        context,
+        vname,
+        rbinder,
+        targs,
+        ap_2(
+            keep(Unify.eta_norm(env, mut vm), sf + 9, mut vm),
+            rbinder,
+            ap_1(Envir.head_norm(env, mut vm), uarg, mut vm)?,
+            mut vm
+        )?,
+        tup2(env, dpairs, mut vm),
+        mut vm
+    )?
+    vm.sp = sf
+    Seq.map(t, t2, mut vm)
+}
+
+pub const Unify.matchcopy_fn_c: u32 = 0x80200785
+pub fn Unify.matchcopy_fn(uargs: V, uarg_: V, ed_: V, mut vm: VM) -> V {
+    tup2(cons(uarg_, uargs, mut vm), ed_, mut vm)
+}
+
+pub fn Unify.matchcopy_copyargs(ed: V, context: V, vname: V, rbinder: V, targs: V, x1: V, mut vm: VM) -> V {
+    if x1 == nil {
+        Seq.cons_(tup2(nil, ed, mut vm), vm.g(Seq.empty), mut vm)
+    } else {
+        let uarg = x1.a(0, vm)
+        let uargs = x1.a(1, vm)
+        let sf = enter7(context, ed, rbinder, targs, uarg, uargs, vname, mut vm)
+        let t = keep(
+            closure5(Unify.matchcopy_copycons_c1, context, vname, rbinder, targs, uarg, mut vm),
+            sf + 7,
+            mut vm
+        )
+        let t2 = Unify.matchcopy_copyargs(ed, context, vname, rbinder, targs, uargs, mut vm)
+        vm.sp = sf
+        Seq.maps(t, t2, mut vm)
+    }
+}
+
+pub const Unify.matchcopy_joinargs_c: u32 = 0x80200787
+pub fn Unify.matchcopy_joinargs(uhead: V, uargs_: V, ed_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(ed_, uargs_, uhead, mut vm)
+    leave(tup2(ap_2(vm.g(Term.list_comb), uhead, uargs_, mut vm)?, ed_, mut vm), sf, mut vm)
+}
+
+pub const Unify.matchcopy_curry_c: u32 = 0x80102415
+pub fn Unify.matchcopy_curry(t: V, rbinder: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_2(t, rbinder, t2, mut vm)?
+}
+
+pub fn Unify.matchcopy_projenv(unify_trace_types: bool, context: V, base: V, env: V, vname: V, Ts: V, targs: V, rbinder: V, u: V, dpairs: V, head: V, x2: V, targ: V, tail: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let Us = x2.a(0, vm)
+    let bary = x2.a(1, vm)
+    let sf = enter14(Ts, Us, bary, base, context, dpairs, env, head, rbinder, tail, targ, targs, u, vname, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let env2 = if unify_trace_types {
+                Unify.test_unify_types(context, base, bary, env, mut vm)?
+            } else {
+                Unify.unify_types(context, base, bary, env, mut vm)?
+            }
+            con1(
+                Seq.Seq,
+                closure12(
+                    Unify.matchcopy_fn_2_c,
+                    vname,
+                    Ts,
+                    env2,
+                    Us,
+                    targs,
+                    rbinder,
+                    targ,
+                    u,
+                    context,
+                    dpairs,
+                    head,
+                    tail,
+                    mut vm
+                ),
+                mut vm
+            )
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Unify.CANTUNIFY) { tail } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Unify.matchcopy_fn_2_c: u32 = 0x800001dd
+pub fn Unify.matchcopy_fn_2(vname: V, Ts: V, env: V, Us: V, targs: V, rbinder: V, targ: V, u: V, context: V, dpairs: V, head: V, tail: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter12(Ts, Us, context, dpairs, env, head, rbinder, tail, targ, targs, u, vname, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = Unify.make_args(vname, Ts, env, Us, mut vm)?
+            let env_ = keep(t.a(0, vm), sf + 12, mut vm)
+            let args2 = keep(t.a(1, vm), sf + 13, mut vm)
+            let dp = tup3(
+                rbinder,
+                ap_2(
+                    vm.g(Term.list_comb),
+                    targ,
+                    List.map(closure1(Unify.matchcopy_plugin_c, targs, mut vm), args2, mut vm)?,
+                    mut vm
+                )?,
+                u,
+                mut vm
+            )
+            let t2 = Unify.SIMPL(context, env_, cons(dp, dpairs, mut vm), mut vm)?
+            let env2 = keep(t2.a(0, vm), sf + 14, mut vm)
+            let frigid = keep(t2.a(1, vm), sf + 15, mut vm)
+            let fflex = keep(t2.a(2, vm), sf + 16, mut vm)
+            let t3 = tup2(
+                tup2(
+                    keep(ap_2(vm.g(Term.list_comb), head, args2, mut vm)?, sf + 17, mut vm),
+                    tup2(env2, List.at(frigid, fflex, mut vm), mut vm),
+                    mut vm
+                ),
+                tail,
+                mut vm
+            )
+            some(t3, mut vm)
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Unify.CANTUNIFY) { Seq.pull(tail, mut vm)? } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Unify.matchcopy_plugin_c: u32 = 0x80102416
+pub fn Unify.matchcopy_plugin(targs: V, arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_2(vm.g(Term.list_comb), Term.head_of(arg, mut vm), targs, mut vm)?
+}
+
+pub fn Unify.matchcopy_make_projs(u: V, targs: V, x1: V, x2: V, mut vm: VM) -> V fails { Ex } {
+    if x1.ptr() && x2.ptr() {
+        let T = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let targ = x2.a(0, vm)
+        let targs2 = x2.a(1, vm)
+        let sf = enter6(T, Ts, targ, targs, targs2, u, mut vm)
+        let t = length(Ts, mut vm)
+        let t2 = keep(tup3(con1(Term.Bound, t, mut vm), T, targ, mut vm), sf + 6, mut vm)
+        let t3 = Unify.matchcopy_make_projs(u, targs, Ts, targs2, mut vm)?
+        leave(cons(t2, t3, mut vm), sf, mut vm)
+    } else if (x1 == nil) && (x2 == nil) {
+        nil
+    } else {
+        let t4 = tup2(S_make_projs, cons(u, targs, mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t4, mut vm), L_unify_373, mut vm)
+    }
+}
+
+pub fn Unify.matchcopy_matchfun(unify_trace_types: bool, context: V, base: V, env: V, vname: V, Ts: V, targs: V, rbinder: V, u: V, dpairs: V, uhead: V, ed: V, uargs: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.ptr() {
+        let bvar = x1.a(0, vm).a(0, vm)
+        let T = x1.a(0, vm).a(1, vm)
+        let targ = x1.a(0, vm).a(2, vm)
+        let projs = x1.a(1, vm)
+        let sf = enter16(
+            T,
+            Ts,
+            base,
+            bvar,
+            context,
+            dpairs,
+            ed,
+            env,
+            projs,
+            rbinder,
+            targ,
+            targs,
+            u,
+            uargs,
+            uhead,
+            vname,
+            mut vm
+        )
+        let t = keep(Envir.strip_type(env, T, mut vm)?, sf + 16, mut vm)
+        let t2 = Unify.matchcopy_matchfun(
+            unify_trace_types,
+            context,
+            base,
+            env,
+            vname,
+            Ts,
+            targs,
+            rbinder,
+            u,
+            dpairs,
+            uhead,
+            ed,
+            uargs,
+            projs,
+            mut vm
+        )?
+        vm.sp = sf
+        Unify.matchcopy_projenv(
+            unify_trace_types,
+            context,
+            base,
+            env,
+            vname,
+            Ts,
+            targs,
+            rbinder,
+            u,
+            dpairs,
+            bvar,
+            t,
+            targ,
+            t2,
+            mut vm
+        )?
+    } else if uhead.tag(vm) == Term.Const {
+        let sf = enter7(context, ed, rbinder, targs, uargs, uhead, vname, mut vm)
+        let t3 = keep(closure1(Unify.matchcopy_joinargs_c, uhead, mut vm), sf + 7, mut vm)
+        let t4 = Unify.matchcopy_copyargs(ed, context, vname, rbinder, targs, uargs, mut vm)
+        vm.sp = sf
+        Seq.map(t3, t4, mut vm)
+    } else if uhead.tag(vm) == Term.Free {
+        let sf = enter7(context, ed, rbinder, targs, uargs, uhead, vname, mut vm)
+        let t5 = keep(closure1(Unify.matchcopy_joinargs_c, uhead, mut vm), sf + 7, mut vm)
+        let t6 = Unify.matchcopy_copyargs(ed, context, vname, rbinder, targs, uargs, mut vm)
+        vm.sp = sf
+        Seq.map(t5, t6, mut vm)
+    } else {
+        vm.g(Seq.empty)
+    }
+}
+
+pub const Unify.matchcopy_fn_3_c: u32 = 0x80200786
+pub fn Unify.matchcopy_fn_3(a: V, T: V, body_: V, ed_: V, mut vm: VM) -> V {
+    tup2(con3(Term.Abs, a, T, body_, mut vm), ed_, mut vm)
+}
+
+// Call matchcopy to produce assignments to the variable in the dpair
+pub const Unify.MATCH_new_dset_c: u32 = 0x8020077c
+pub fn Unify.MATCH_new_dset(vT: V, Ts: V, u_: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let env_ = x2.a(0, vm)
+    let dpairs_ = x2.a(1, vm)
+    let sf = enter5(Ts, dpairs_, env_, u_, vT, mut vm)
+    let t = ap_1(Envir.lookup(env_, mut vm), vT, mut vm)?
+    if t == NONE {
+        leave(tup2(Envir.update(vT, Unify.types_abs(Ts, u_, mut vm), env_, mut vm)?, dpairs_, mut vm), sf, mut vm)
+    } else {
+        // if v was updated to s, must unify s with u'
+        let s = keep(t.a(0, vm), sf + 5, mut vm)
+        let t2 = tup3(nil, s, Unify.types_abs(Ts, u_, mut vm), mut vm)
+        leave(tup2(env_, cons(t2, dpairs_, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+/// Context.generic -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list -> (Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list) Seq.seq
+pub fn Unify.MATCH(context: V, env: V, x3: V, dpairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let rbinder = x3.a(0, vm)
+    let t = x3.a(1, vm)
+    let u = x3.a(2, vm)
+    let sf = enter6(context, dpairs, env, rbinder, t, u, mut vm)
+    let t2 = Term.strip_comb(t, mut vm)
+    if t2.a(0, vm).tag(vm) == Term.Var {
+        let v2 = keep(t2.a(0, vm).a(0, vm), sf + 6, mut vm)
+        let T = t2.a(0, vm).a(1, vm)
+        let targs = keep(t2.a(1, vm), sf + 7, mut vm)
+        let vT = keep(tup2(v2, T, mut vm), sf + 8, mut vm)
+        let Ts = Envir.binder_types(env, T, mut vm)?
+        let t4 = keep(closure2(Unify.MATCH_new_dset_c, vT, Ts, mut vm), sf + 9, mut vm)
+        let t3 = v2.a(0, vm)
+        let t5 = Unify.matchcopy_mc(context, t3, rbinder, targs, u, tup2(env, dpairs, mut vm), mut vm)?
+        vm.sp = sf
+        Seq.map(t4, t5, mut vm)
+    } else {
+        fail bind_failure(L_unify_402, mut vm)
+    }
+}
+
+// *** Flex-flex processing ***
+// At end of unification, do flex-flex assignments like ?a -> ?f(?b)
+// Attempts to update t with u, raising ASSIGN if impossible
+/// Context.generic -> Envir.env * (string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term -> Envir.env
+pub fn Unify.ff_assign(context: V, env: V, rbinder: V, t: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(context, env, rbinder, t, u, mut vm)
+    let vT = keep(Unify.get_eta_var(rbinder, num(0), t, mut vm)?, sf + 5, mut vm)
+    let v2 = vT.a(0, vm)
+    let T = keep(vT.a(1, vm), sf + 6, mut vm)
+    if Unify.occurs_terms(ref_(nil, mut vm), env, v2, cons(u, nil, mut vm), mut vm)? {
+        fail exn(vm.g(Unify.ASSIGN), S_ASSIGN, unit, L_unify_421, mut vm)
+    } else {
+        let env2 = keep(
+            Unify.unify_types(
+                context,
+                keep(Envir.body_type(env, T, mut vm)?, sf + 7, mut vm),
+                Unify.fastype(env, rbinder, u, mut vm)?,
+                env,
+                mut vm
+            )?,
+            sf + 7,
+            mut vm
+        )
+        let t2 = Logic.rlist_abs(rbinder, u, mut vm)
+        vm.sp = sf
+        Envir.vupdate(vT, t2, env2, mut vm)?
+    }
+}
+
+pub const Unify.CHANGE_FAIL: u32 = 1698
+
+// If an argument contains a banned Bound, then it should be deleted.
+// But if the only path is flexible, this is difficult; the code gives up!
+// In \<lambda>x y. ?a x \<equiv>\<^sup>? \<lambda>x y. ?b (?c y) should we instantiate ?b or ?c
+// flexible occurrence of banned variable, or other reason to quit
+// Flex argument: a term, its type, and the index that refers to it.
+// type flarg = {t: term, T: typ, j: int};
+
+// Form the arguments into records for deletion/sorting.
+/// int list * Basic_Term.term list * Basic_Term.typ list -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list
+pub fn Unify.flexargs(x1: V, x2: V, x3: V, mut vm: VM) -> V fails { Ex } {
+    if (x1 == nil) && (x2 == nil) && (x3 == nil) {
+        nil
+    } else if x1.ptr() && x2.ptr() && x3.ptr() {
+        let j = x1.a(0, vm)
+        let js = x1.a(1, vm)
+        let t = x2.a(0, vm)
+        let ts = x2.a(1, vm)
+        let T = x3.a(0, vm)
+        let Ts = x3.a(1, vm)
+        let t2 = tup3(T, j, t, mut vm)
+        let sf = enter4(Ts, js, t2, ts, mut vm)
+        let t3 = Unify.flexargs(js, ts, Ts, mut vm)?
+        leave(cons(t2, t3, mut vm), sf, mut vm)
+    } else {
+        fail exn(vm.g(Unify.CHANGE_FAIL), S_CHANGE_FAIL, unit, L_unify_440, mut vm)
+    }
+}
+
+// We give up if we see a variable of function type not applied to a full list of
+// arguments (remember, this code assumes that terms are fully eta-expanded).  This situation
+// can occur if a type variable is instantiated with a function type.
+// Check whether the 'banned' bound var indices occur rigidly in t
+pub const Unify.rigid_bound_c1: u32 = 0x80102423
+/// int * int list -> Basic_Term.term -> bool
+pub fn Unify.rigid_bound(lev: V, banned: V, t: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(banned, lev, t, mut vm)
+    let t2 = Term.strip_comb(t, mut vm)
+    let head = t2.a(0, vm)
+    let args2 = keep(t2.a(1, vm), sf + 3, mut vm)
+    if head.tag(vm) == Term.Bound {
+        let i = head.a(0, vm)
+        leave(
+            Library.member(Prim.eq_int_f, banned, Int.sub(i, lev, mut vm), mut vm)?
+                || List.exists(closure2(Unify.rigid_bound_c1, lev, banned, mut vm), args2, mut vm)?,
+            sf,
+            mut vm
+        )
+    } else if head.tag(vm) == Term.Var {
+        leave(false, sf, mut vm)
+    } else if head.tag(vm) == Term.Abs {
+        // no rigid occurrences here!
+        let u = head.a(2, vm)
+        leave(
+            Unify.rigid_bound(Int.add(lev, num(1), mut vm), banned, u, mut vm)?
+                || List.exists(closure2(Unify.rigid_bound_c1, lev, banned, mut vm), args2, mut vm)?,
+            sf,
+            mut vm
+        )
+    } else {
+        let t3 = closure2(Unify.rigid_bound_c1, lev, banned, mut vm)
+        vm.sp = sf
+        List.exists(t3, args2, mut vm)?
+    }
+}
+
+// Squash down indices at level >=lev to delete the banned from a term.
+pub fn Unify.change_bnos_change(banned: V, lev: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t.tag(vm) == Term.Bound {
+        let i = t.a(0, vm)
+        if Int.lt(i, lev, vm) {
+            con1(Term.Bound, i, mut vm)
+        } else {
+            let sf = enter3(banned, i, lev, mut vm)
+            if Library.member(Prim.eq_int_f, banned, Int.sub(i, lev, mut vm), mut vm)? {
+                fail exn(vm.g(Unify.CHANGE_FAIL), S_CHANGE_FAIL, unit, L_unify_465, mut vm)
+            } else {
+                let t2 = length(List.filter(closure2(Unify.change_bnos_fn_c, i, lev, mut vm), banned, mut vm)?, mut vm)
+                let t3 = Int.sub(i, t2, mut vm)
+                leave(con1(Term.Bound, t3, mut vm), sf, mut vm)
+            }
+        }
+    } else if t.tag(vm) == Term.Abs {
+        // *flexible occurrence: give up*
+        let a = t.a(0, vm)
+        let T = t.a(1, vm)
+        let t4 = t.a(2, vm)
+        let sf = enter5(T, a, banned, lev, t4, mut vm)
+        let t5 = Unify.change_bnos_change(banned, Int.add(lev, num(1), mut vm), t4, mut vm)?
+        leave(con3(Term.Abs, a, T, t5, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.dollar {
+        let t6 = t.a(0, vm)
+        let u = t.a(1, vm)
+        let sf = enter4(banned, lev, t6, u, mut vm)
+        let t7 = keep(Unify.change_bnos_change(banned, lev, t6, mut vm)?, sf + 4, mut vm)
+        let t8 = Unify.change_bnos_change(banned, lev, u, mut vm)?
+        leave(con2(Term.dollar, t7, t8, mut vm), sf, mut vm)
+    } else {
+        t
+    }
+}
+
+pub const Unify.change_bnos_fn_c: u32 = 0x8010240f
+pub fn Unify.change_bnos_fn(i: V, lev: V, j: V, mut vm: VM) -> bool {
+    let t = Int.sub(i, lev, mut vm)
+    Int.lt(j, t, vm)
+}
+
+// Change indices, delete the argument if it contains a banned Bound
+pub const Unify.change_arg_c1: u32 = 0x8140000f
+pub const Unify.change_arg_c2: u32 = 0x8010240e
+/// int list -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list
+pub fn Unify.change_arg(banned: V, T: V, j: V, t: V, args2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(T, args2, banned, j, t, mut vm)
+    if Unify.rigid_bound(num(0), banned, t, mut vm)? {
+        leave(args2, sf, mut vm)
+    } else {
+        let t2 = Unify.change_bnos_change(banned, num(0), t, mut vm)?
+        let t3 = tup3(T, j, t2, mut vm)
+        leave(cons(t3, args2, mut vm), sf, mut vm)
+    }
+}
+
+// delete argument!
+// Sort the arguments to create assignments if possible:
+// create eta-terms like ?g B.1 B.0
+/// {T: Basic_Term.typ, j: int, t: Basic_Term.term} * {T: Basic_Term.typ, j: int, t: Basic_Term.term} -> bool
+pub fn Unify.less_arg(x1: V, x2: V, mut vm: VM) -> bool {
+    if (x1.a(2, vm).tag(vm) == Term.Bound) && (x2.a(2, vm).tag(vm) == Term.Bound) {
+        let i1 = x1.a(2, vm).a(0, vm)
+        let i2 = x2.a(2, vm).a(0, vm)
+        Int.lt(i2, i1, vm)
+    } else {
+        false
+    }
+}
+
+/// {T: Basic_Term.typ, j: int, t: Basic_Term.term} -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list
+pub fn Unify.ins_arg(x: V, x2: V, mut vm: VM) -> V {
+    if x2 == nil {
+        cons(x, nil, mut vm)
+    } else {
+        let y = x2.a(0, vm)
+        let ys = x2.a(1, vm)
+        if Unify.less_arg(y, x, mut vm) {
+            let sf = enter3(x, y, ys, mut vm)
+            let t = Unify.ins_arg(x, ys, mut vm)
+            leave(cons(y, t, mut vm), sf, mut vm)
+        } else {
+            let t2 = cons(y, ys, mut vm)
+            cons(x, t2, mut vm)
+        }
+    }
+}
+
+/// {T: Basic_Term.typ, j: int, t: Basic_Term.term} list -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list
+pub fn Unify.sort_args(x1: V, mut vm: VM) -> V {
+    if x1 == nil {
+        nil
+    } else {
+        let x = x1.a(0, vm)
+        let xs = x1.a(1, vm)
+        let sf = enter2(x, xs, mut vm)
+        let t = Unify.sort_args(xs, mut vm)
+        vm.sp = sf
+        Unify.ins_arg(x, t, mut vm)
+    }
+}
+
+// Test whether the new term would be eta-equivalent to a variable --
+// if so then there is no point in creating a new variable
+/// int -> {T: Basic_Term.typ, j: int, t: Basic_Term.term} list -> bool
+pub fn Unify.decreasing(n: V, x2: V, mut vm: VM) -> bool {
+    let n = n
+    let x2 = x2
+    loop {
+        poll2(n, x2, mut vm)
+        if x2 == nil {
+            return n == num(0)
+        } else {
+            let j = x2.a(0, vm).a(1, vm)
+            let args2 = x2.a(1, vm)
+            if Int.eq(j, Int.sub(n, num(1), mut vm), vm) {
+                n = Int.sub(n, num(1), mut vm)
+                x2 = args2
+                continue
+            } else {
+                return false
+            }
+        }
+    }
+}
+
+// Delete banned indices in the term, simplifying it.
+// Force an assignment, if possible, by sorting the arguments.
+// Update its head; squash indices in arguments.
+pub const Unify.clean_term_sel_c: u32 = 0x80102411
+pub const Unify.clean_term_sel_f: V = V { r: 15548 }
+pub fn Unify.clean_term_sel(r: V, mut vm: VM) -> V {
+    r.a(2, vm)
+}
+
+pub const Unify.clean_term_sel_2_c: u32 = 0x80102412
+pub const Unify.clean_term_sel_2_f: V = V { r: 15550 }
+pub fn Unify.clean_term_sel_2(r: V, mut vm: VM) -> V {
+    r.a(0, vm)
+}
+
+pub const Unify.clean_term_o_c: u32 = 0x80102410
+pub const Unify.clean_term_o_f: V = V { r: 15546 }
+pub fn Unify.clean_term_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    con1(Term.Bound, t2, mut vm)
+}
+
+/// int list -> Envir.env * Basic_Term.term -> Envir.env * Basic_Term.term
+pub fn Unify.clean_term(banned: V, env: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(banned, env, t, mut vm)
+    let t2 = Term.strip_comb(t, mut vm)
+    if t2.a(0, vm).tag(vm) == Term.Var {
+        let v2 = keep(t2.a(0, vm).a(0, vm), sf + 3, mut vm)
+        let T = keep(t2.a(0, vm).a(1, vm), sf + 4, mut vm)
+        let ts = keep(t2.a(1, vm), sf + 5, mut vm)
+        let t3 = Envir.strip_type(env, T, mut vm)?
+        let Ts = keep(t3.a(0, vm), sf + 6, mut vm)
+        let U = keep(t3.a(1, vm), sf + 7, mut vm)
+        let t4 = length(ts, mut vm)
+        let js = Library.downto(Int.sub(t4, num(1), mut vm), num(0), mut vm)
+        let args2 = keep(
+            Unify.sort_args(
+                Basics.fold_rev(
+                    keep(closure1(Unify.change_arg_c1, banned, mut vm), sf + 8, mut vm),
+                    Unify.flexargs(js, ts, Ts, mut vm)?,
+                    nil,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            sf + 8,
+            mut vm
+        )
+        let ts_ = keep(List.map(Unify.clean_term_sel_f, args2, mut vm)?, sf + 9, mut vm)
+        if Unify.decreasing(length(Ts, mut vm), args2, mut vm) {
+            leave(
+                tup2(env, ap_2(vm.g(Term.list_comb), con2(Term.Var, v2, T, mut vm), ts_, mut vm)?, mut vm),
+                sf,
+                mut vm
+            )
+        } else {
+            let t5 = Envir.genvar(
+                keep(v2.a(0, vm), sf + 10, mut vm),
+                env,
+                Term.minus_minus_minus_gt(List.map(Unify.clean_term_sel_2_f, args2, mut vm)?, U, mut vm)?,
+                mut vm
+            )?
+            let env_ = keep(t5.a(0, vm), sf + 10, mut vm)
+            let v_ = keep(t5.a(1, vm), sf + 11, mut vm)
+            let body = ap_2(vm.g(Term.list_comb), v_, List.map(Unify.clean_term_o_f, args2, mut vm)?, mut vm)?
+            let env2 = keep(
+                Envir.vupdate(
+                    keep(tup2(v2, T, mut vm), sf + 12, mut vm),
+                    Unify.types_abs(Ts, body, mut vm),
+                    env_,
+                    mut vm
+                )?,
+                sf + 12,
+                mut vm
+            )
+            leave(
+                tup2(
+                    env2,
+                    Same.commit(
+                        keep(closure1(Envir.norm_term_same_c1, env2, mut vm), sf + 13, mut vm),
+                        ap_2(vm.g(Term.list_comb), v_, ts_, mut vm)?,
+                        mut vm
+                    )?,
+                    mut vm
+                ),
+                sf,
+                mut vm
+            )
+        }
+    } else {
+        fail bind_failure(L_unify_502, mut vm)
+    }
+}
+
+// the vupdate affects ts' if they contain v
+// Add tpair if not trivial or already there.
+// Should check for swapped pairs??
+pub const Unify.add_tpair_same_c: u32 = 0x8020077e
+pub fn Unify.add_tpair_same(t: V, u: V, t_: V, u_: V, mut vm: VM) -> bool {
+    Term.aconv(t, t_, mut vm) && Term.aconv(u, u_, mut vm)
+}
+
+/// (string * Basic_Term.typ) list * (Basic_Term.term * Basic_Term.term) * (Basic_Term.term * Basic_Term.term) list -> (Basic_Term.term * Basic_Term.term) list
+pub fn Unify.add_tpair(rbinder: V, x2: V, tpairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t0 = x2.a(0, vm)
+    let u0 = x2.a(1, vm)
+    if Term.aconv(t0, u0, mut vm) {
+        tpairs
+    } else {
+        let sf = enter4(rbinder, t0, tpairs, u0, mut vm)
+        let t = keep(Logic.rlist_abs(rbinder, t0, mut vm), sf + 4, mut vm)
+        let u = keep(Logic.rlist_abs(rbinder, u0, mut vm), sf + 5, mut vm)
+        if List.exists(closure2(Unify.add_tpair_same_c, t, u, mut vm), tpairs, mut vm)? {
+            leave(tpairs, sf, mut vm)
+        } else {
+            let t2 = tup2(t, u, mut vm)
+            leave(cons(t2, tpairs, mut vm), sf, mut vm)
+        }
+    }
+}
+
+// Simplify both terms and check for assignments.
+// Bound vars in the binder are "banned" unless used in both t AND u
+pub const Unify.clean_ffpair_add_index_c: u32 = 0x81100018
+pub const Unify.clean_ffpair_add_index_c1: u32 = 0x8020077f
+pub fn Unify.clean_ffpair_add_index(loot: V, loou: V, j: V, x2: V, bnos: V, newbinder: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let a = x2.a(0, vm)
+    let T = x2.a(1, vm)
+    let sf = enter7(T, a, bnos, j, loot, loou, newbinder, mut vm)
+    if Library.member(Prim.eq_int_f, loot, j, mut vm)? && Library.member(Prim.eq_int_f, loou, j, mut vm)? {
+        let t = tup2(a, T, mut vm)
+        leave(tup2(bnos, cons(t, newbinder, mut vm), mut vm), sf, mut vm)
+    } else {
+        leave(tup2(cons(j, bnos, mut vm), newbinder, mut vm), sf, mut vm)
+    }
+}
+
+/// Context.generic -> ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) * (Envir.env * (Basic_Term.term * Basic_Term.term) list) -> Envir.env * (Basic_Term.term * Basic_Term.term) list
+pub fn Unify.clean_ffpair(context: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let rbinder = x2.a(0, vm)
+    let t = x2.a(1, vm)
+    let u = x2.a(2, vm)
+    let env = x3.a(0, vm)
+    let tpairs = x3.a(1, vm)
+    let sf = enter6(context, env, rbinder, t, tpairs, u, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let loot = keep(Term.loose_bnos(t, mut vm)?, sf + 6, mut vm)
+            let loou = Term.loose_bnos(u, mut vm)?
+            let t3 = keep(closure2(Unify.clean_ffpair_add_index_c, loot, loou, mut vm), sf + 7, mut vm)
+            let t2 = length(rbinder, mut vm)
+            // needed by both: keep
+            // remove
+            let t4 = Basics.fold_rev(
+                t3,
+                Library.tilde_tilde(Library.upto(num(0), Int.sub(t2, num(1), mut vm), mut vm), rbinder, mut vm)?,
+                tup2(nil, nil, mut vm),
+                mut vm
+            )?
+            let banned = keep(t4.a(0, vm), sf + 7, mut vm)
+            let rbin_ = keep(t4.a(1, vm), sf + 8, mut vm)
+            let t5 = Unify.clean_term(banned, env, t, mut vm)?
+            let env_ = t5.a(0, vm)
+            let t_ = keep(t5.a(1, vm), sf + 9, mut vm)
+            let t6 = Unify.clean_term(banned, env_, u, mut vm)?
+            let env__ = keep(t6.a(0, vm), sf + 10, mut vm)
+            let u_ = keep(t6.a(1, vm), sf + 11, mut vm)
+            let h1_2 = vm.sp
+            try {
+                tup2(Unify.ff_assign(context, env__, rbin_, t_, u_, mut vm)?, tpairs, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Unify.ASSIGN) {
+                    let h1_3 = vm.sp
+                    try {
+                        tup2(Unify.ff_assign(context, env__, rbin_, u_, t_, mut vm)?, tpairs, mut vm)
+                    } catch { Ex { v } => {
+                        vm.sp = h1_3
+                        let exn3 = closed(v)
+                        if exn3.a(0, vm) == vm.g(Unify.ASSIGN) {
+                            tup2(env__, Unify.add_tpair(rbin_, tup2(t_, u_, mut vm), tpairs, mut vm)?, mut vm)
+                        } else {
+                            fail reraise(exn3)
+                        }
+                    } }
+                } else {
+                    fail reraise(exn2)
+                }
+            } }
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn4 = closed(v)
+            if exn4.a(0, vm) == vm.g(Unify.CHANGE_FAIL) {
+                tup2(env, Unify.add_tpair(rbinder, tup2(t, u, mut vm), tpairs, mut vm)?, mut vm)
+            } else {
+                fail reraise(exn4)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+// IF the flex-flex dpair is an assignment THEN do it  ELSE  put in tpairs
+// eliminates trivial tpairs like t=t, as well as repeated ones
+// trivial tpairs can easily escape SIMPL:  ?A=t, ?A=?B, ?B=t gives t=t
+// Resulting tpairs MAY NOT be in normal form:  assignments may occur here.
+pub const Unify.add_ffpair_c1: u32 = 0x81500001
+pub const Unify.add_ffpair_c2: u32 = 0x8020077d
+/// Context.generic -> (string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term -> Envir.env * (Basic_Term.term * Basic_Term.term) list -> Envir.env * (Basic_Term.term * Basic_Term.term) list
+pub fn Unify.add_ffpair(context: V, rbinder: V, t0: V, u0: V, env: V, tpairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(context, env, rbinder, t0, tpairs, u0, mut vm)
+    let t = keep(Same.commit(closure1(Envir.norm_term_same_c1, env, mut vm), t0, mut vm)?, sf + 6, mut vm)
+    let u = keep(Same.commit(closure1(Envir.norm_term_same_c1, env, mut vm), u0, mut vm)?, sf + 7, mut vm)
+    let t2 = Term.head_of(t, mut vm)
+    let t3 = Term.head_of(u, mut vm)
+    if (t2.tag(vm) == Term.Var) && (t3.tag(vm) == Term.Var) {
+        let v2 = t2.a(0, vm)
+        let T = t2.a(1, vm)
+        let w = t3.a(0, vm)
+        let U = t3.a(1, vm)
+        if Term.eq_ix(v2, w, mut vm) {
+            if equal(T, U, vm) {
+                leave(tup2(env, Unify.add_tpair(rbinder, tup2(t, u, mut vm), tpairs, mut vm)?, mut vm), sf, mut vm)
+            } else {
+                let t4 = tup2(S_add_ffpair_Var_name_confusion, list([t, u], mut vm), mut vm)
+                fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t4, mut vm), L_unify_565, mut vm)
+            }
+        } else if ap_2(vm.g(Term_Ord.indexname_ord), v2, w, mut vm)? == LESS {
+            let t5 = tup3(rbinder, u, t, mut vm)
+            let t6 = tup2(env, tpairs, mut vm)
+            vm.sp = sf
+            Unify.clean_ffpair(context, t5, t6, mut vm)?
+        } else {
+            let t7 = tup3(rbinder, t, u, mut vm)
+            let t8 = tup2(env, tpairs, mut vm)
+            vm.sp = sf
+            Unify.clean_ffpair(context, t7, t8, mut vm)?
+        }
+    } else {
+        let t9 = tup2(S_add_ffpair_Vars_expected, list([t, u], mut vm), mut vm)
+        fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t9, mut vm), L_unify_569, mut vm)
+    }
+}
+
+// Check for identical variables...
+// ...occur check would falsely return true!
+// prefer to update the LARGER variable
+// Print a tracing message + list of dpairs.
+// In t \<equiv> u print u first because it may be rigid or flexible --
+//   t is always flexible.
+pub fn Unify.print_dpairs_pdp(context: V, env: V, rbinder: V, t: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(context, env, rbinder, t, u, mut vm)
+    let ctxt = keep(Context.cases(Context.Proof_Context.init_global_f, Library.I_f, context, mut vm)?, sf + 5, mut vm)
+    let t3 = keep(Unify.print_dpairs_termT(ctxt, env, rbinder, u, mut vm)?, sf + 6, mut vm)
+    let t2 = con1(PolyML.PrettyString, S_equiv_sup, mut vm)
+    let t4 = list(
+        [
+            t3,
+            keep(con1(Pretty.T, t2, mut vm), sf + 7, mut vm),
+            keep(Pretty.brk_indent(num(1), num(0), mut vm)?, sf + 8, mut vm),
+            Unify.print_dpairs_termT(ctxt, env, rbinder, t, mut vm)?
+        ],
+        mut vm
+    )
+    let t5 = Pretty.blk(num(0), t4, mut vm)?
+    vm.sp = sf
+    Pretty.string_of(t5, mut vm)?
+}
+
+pub fn Unify.print_dpairs_termT(ctxt: V, env: V, rbinder: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(ctxt, env, rbinder, t, mut vm)
+    let t2 = keep(Syntax.pretty_term(ctxt, mut vm), sf + 4, mut vm)
+    let t3 = Same.commit(
+        keep(closure1(Envir.norm_term_same_c1, env, mut vm), sf + 5, mut vm),
+        Logic.rlist_abs(rbinder, t, mut vm),
+        mut vm
+    )?
+    vm.sp = sf
+    ap_1(t2, t3, mut vm)?
+}
+
+pub const Unify.print_dpairs_fn_c: u32 = 0x80102422
+pub fn Unify.print_dpairs_fn(context: V, env: V, dp: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter3(context, dp, env, mut vm)
+    if Config.get_generic(context, vm.g(Unify.unify_trace), mut vm)?.b()
+        && ap_1(vm.g(Context_Position.is_visible_generic), context, mut vm)?.b() {
+        let t = Unify.print_dpairs_pdp(context, env, dp.a(0, vm), dp.a(1, vm), dp.a(2, vm), mut vm)?
+        vm.sp = sf
+        Private_Output.tracing(t, mut vm)?
+    } else {
+        vm.sp = sf
+    }
+}
+
+/// Context.generic -> string -> Envir.env * ((string * Basic_Term.typ) list * Basic_Term.term * Basic_Term.term) list -> unit
+pub fn Unify.print_dpairs(context: V, msg: V, env: V, dpairs: V, mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter4(context, dpairs, env, msg, mut vm)
+    if Config.get_generic(context, vm.g(Unify.unify_trace), mut vm)?.b()
+        && ap_1(vm.g(Context_Position.is_visible_generic), context, mut vm)?.b() {
+        Private_Output.tracing(msg, mut vm)?
+    } else {
+        ()
+    }
+    let t = closure2(Unify.print_dpairs_fn_c, context, env, mut vm)
+    vm.sp = sf
+    List.app(t, dpairs, mut vm)?
+}
+
+// Unify the dpairs in the environment.
+// Returns flex-flex disagreement pairs NOT IN normal form.
+// SIMPL may raise exception CANTUNIFY.
+pub const Unify.hounifiers_add_unify_c1: u32 = 0x80200782
+pub fn Unify.hounifiers_add_unify(unify_trace_bound: V, unify_trace_simp: bool, context: V, search_bound: V, tdepth: V, x2: V, reseq: V, mut vm: VM) -> V {
+    let env = x2.a(0, vm)
+    let dpairs = x2.a(1, vm)
+    con1(
+        Seq.Seq,
+        closure8(
+            Unify.hounifiers_fn_c,
+            tdepth,
+            unify_trace_bound,
+            vbool(unify_trace_simp),
+            context,
+            env,
+            dpairs,
+            reseq,
+            search_bound,
+            mut vm
+        ),
+        mut vm
+    )
+}
+
+pub const Unify.hounifiers_fn_c: u32 = 0x800001dc
+pub fn Unify.hounifiers_fn(tdepth: V, unify_trace_bound: V, unify_trace_simp: bool, context: V, env: V, dpairs: V, reseq: V, search_bound: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter7(context, dpairs, env, reseq, search_bound, tdepth, unify_trace_bound, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            if Int.gt(tdepth, unify_trace_bound, vm) && unify_trace_simp {
+                Unify.print_dpairs(context, S_Enter_SIMPL, env, dpairs, mut vm)?
+            } else {
+                ()
+            }
+            let t = Unify.SIMPL(context, env, dpairs, mut vm)?
+            let env_ = keep(t.a(0, vm), sf + 7, mut vm)
+            let flexflex = keep(t.a(1, vm), sf + 8, mut vm)
+            let flexrigid = t.a(2, vm)
+            if flexrigid == nil {
+                let t2 = tup2(
+                    Basics.fold_rev(
+                        closure1(Unify.add_ffpair_c1, context, mut vm),
+                        flexflex,
+                        tup2(env_, nil, mut vm),
+                        mut vm
+                    )?,
+                    reseq,
+                    mut vm
+                )
+                some(t2, mut vm)
+            } else {
+                let dp = keep(flexrigid.a(0, vm), sf + 9, mut vm)
+                let frigid_ = keep(flexrigid.a(1, vm), sf + 10, mut vm)
+                if Int.gt(tdepth, search_bound, vm) {
+                    if ap_1(vm.g(Context_Position.is_visible_generic), context, mut vm)?.b() {
+                        Private_Output.warning(S_Unification_bound_exceeded_see_u, mut vm)?
+                    } else {
+                        ()
+                    }
+                    Seq.pull(reseq, mut vm)?
+                } else {
+                    if Int.gt(tdepth, unify_trace_bound, vm) {
+                        Unify.print_dpairs(context, S_Enter_MATCH, env_, List.at(flexrigid, flexflex, mut vm), mut vm)?
+                    } else {
+                        ()
+                    }
+                    Seq.pull(
+                        Seq.it_right(
+                            keep(
+                                closure5(
+                                    Unify.hounifiers_add_unify_c1,
+                                    unify_trace_bound,
+                                    vbool(unify_trace_simp),
+                                    context,
+                                    search_bound,
+                                    Int.add(tdepth, num(1), mut vm),
+                                    mut vm
+                                ),
+                                sf + 11,
+                                mut vm
+                            ),
+                            Unify.MATCH(context, env_, dp, List.at(frigid_, flexflex, mut vm), mut vm)?,
+                            reseq,
+                            mut vm
+                        ),
+                        mut vm
+                    )?
+                }
+            }
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Unify.CANTUNIFY) {
+                if Int.gt(tdepth, unify_trace_bound, vm) {
+                    if Config.get_generic(context, vm.g(Unify.unify_trace), mut vm)?.b()
+                        && ap_1(vm.g(Context_Position.is_visible_generic), context, mut vm)?.b() {
+                        Private_Output.tracing(S_Failure_node, mut vm)?
+                    } else {
+                        ()
+                    }
+                } else {
+                    ()
+                }
+                Seq.pull(reseq, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Unify.hounifiers_fn_2_c: u32 = 0x80200783
+pub fn Unify.hounifiers_fn_2(binders: V, t: V, u: V, mut vm: VM) -> V {
+    tup3(binders, t, u, mut vm)
+}
+
+/// (string * Basic_Term.typ) list -> Context.generic * Envir.env * (Basic_Term.term * Basic_Term.term) list -> (Envir.env * (Basic_Term.term * Basic_Term.term) list) Seq.seq
+pub fn Unify.hounifiers(binders: V, context: V, env: V, tus: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(binders, context, env, tus, mut vm)
+    let unify_trace_bound = keep(Config.get_generic(context, vm.g(Unify.unify_trace_bound), mut vm)?, sf + 4, mut vm)
+    let unify_trace_simp = Config.get_generic(context, vm.g(Unify.unify_trace_simp), mut vm)?.b()
+    let search_bound = keep(Config.get_generic(context, vm.g(Unify.search_bound), mut vm)?, sf + 5, mut vm)
+    let dps = List.map(closure1(Unify.hounifiers_fn_2_c, binders, mut vm), tus, mut vm)?
+    let t = tup2(env, dps, mut vm)
+    let t2 = vm.g(Seq.empty)
+    vm.sp = sf
+    Unify.hounifiers_add_unify(unify_trace_bound, unify_trace_simp, context, search_bound, num(1), t, t2, mut vm)
+}
+
+/// Context.generic * Envir.env * (Basic_Term.term * Basic_Term.term) list -> (Envir.env * (Basic_Term.term * Basic_Term.term) list) Seq.seq
+pub fn Unify.unifiers(params1: V, params2: V, params3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(params1, params2, params3, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            Seq.cons_(
+                tup2(Basics.fold(closure1(Pattern.unify_c1, params1, mut vm), params3, params2, mut vm)?, nil, mut vm),
+                vm.g(Seq.empty),
+                mut vm
+            )
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Pattern.Unif) {
+                vm.g(Seq.empty)
+            } else if exn2.a(0, vm) == vm.g(Pattern.Pattern) {
+                Unify.hounifiers(nil, params1, params2, params3, mut vm)?
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+// For smash_flexflex1
+/// Envir.env * Basic_Term.term -> (string * int) * Basic_Term.typ
+pub fn Unify.var_head_of(env: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Term.head_of(
+        Term.strip_abs_body(Same.commit(closure1(Envir.norm_term_same_c1, env, mut vm), t, mut vm)?, mut vm),
+        mut vm
+    )
+    if t2.tag(vm) == Term.Var {
+        let v2 = t2.a(0, vm)
+        let T = t2.a(1, vm)
+        tup2(v2, T, mut vm)
+    } else {
+        fail exn(vm.g(Unify.CANTUNIFY), S_CANTUNIFY, unit, L_unify_638, mut vm)
+    }
+}
+
+// not flexible, cannot use trivial substitution
+// Eliminate a flex-flex pair by the trivial substitution, see Huet (1975)
+// Unifies ?f t1 ... rm with ?g u1 ... un by ?f -> \<lambda>x1...xm. ?a, ?g -> \<lambda>x1...xn. ?a
+// Unfortunately, unifies ?f t u with ?g t u by ?f, ?g -> \<lambda>x y. ?a,
+// though just ?g->?f is a more general unifier.
+// Unlike Huet (1975), does not smash together all variables of same type --
+//   requires more work yet gives a less general unifier (fewer variables).
+// Handles ?f t1 ... rm with ?f u1 ... um to avoid multiple updates.
+pub const Unify.smash_flexflex1_c: u32 = 0x810000a7
+pub const Unify.smash_flexflex1_f: V = V { r: 15566 }
+pub const Unify.smash_flexflex1_c1: u32 = 0x80102424
+/// Basic_Term.term * Basic_Term.term -> Envir.env -> Envir.env
+pub fn Unify.smash_flexflex1(t: V, u: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(env, t, u, mut vm)
+    let vT = keep(Unify.var_head_of(env, t, mut vm)?, sf + 3, mut vm)
+    let v2 = keep(vT.a(0, vm), sf + 4, mut vm)
+    let T = keep(vT.a(1, vm), sf + 5, mut vm)
+    let wU = keep(Unify.var_head_of(env, u, mut vm)?, sf + 6, mut vm)
+    let U = keep(wU.a(1, vm), sf + 7, mut vm)
+    let t2 = Envir.genvar(keep(v2.a(0, vm), sf + 8, mut vm), env, Envir.body_type(env, T, mut vm)?, mut vm)?
+    let env_ = keep(t2.a(0, vm), sf + 8, mut vm)
+    let var = keep(t2.a(1, vm), sf + 9, mut vm)
+    let env__ = keep(Envir.vupdate(wU, Unify.type_abs(env_, U, var, mut vm)?, env_, mut vm)?, sf + 10, mut vm)
+    if equal(vT, wU, vm) {
+        leave(env__, sf, mut vm)
+    } else {
+        let t3 = Unify.type_abs(env_, T, var, mut vm)?
+        vm.sp = sf
+        Envir.vupdate(vT, t3, env__, mut vm)?
+    }
+}
+
+// the other update would be identical
+// Smash all flex-flexpairs.  Should allow selection of pairs by a predicate?
+pub const Unify.smash_flexflex_c: u32 = 0x8020078c
+pub const Unify.smash_flexflex_f: V = V { r: 15564 }
+/// Envir.env * (Basic_Term.term * Basic_Term.term) list -> Envir.env
+pub fn Unify.smash_flexflex(env: V, tpairs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold_rev(Unify.smash_flexflex1_f, tpairs, env, mut vm)?
+}
+
+// Returns unifiers with no remaining disagreement pairs
+/// Context.generic -> (Basic_Term.term * Basic_Term.term) list -> Envir.env -> Envir.env Seq.seq
+pub fn Unify.smash_unifiers(context: V, tus: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(context, env, tus, mut vm)
+    let t = Unify.unifiers(context, env, tus, mut vm)?
+    vm.sp = sf
+    Seq.map(Unify.smash_flexflex_f, t, mut vm)
+}
+
+pub fn Init.unify_ML_915(mut vm: VM) needs { Os } fails { Ex } {
+    vm.set_g(
+        Unify.search_bound,
+        ap_1(
+            vm.g(Config.int),
+            Config.declare(
+                S_unify_search_bound,
+                Position.line_file_only(num(32), S_unify_ML, mut vm),
+                Init.unify_ML_o_f,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Unify.unify_trace,
+        ap_1(
+            vm.g(Config.bool_),
+            Config.declare(
+                S_unify_trace,
+                Position.line_file_only(num(37), S_unify_ML, mut vm),
+                Init.unify_ML_o_2_f,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Unify.unify_trace_bound,
+        ap_1(
+            vm.g(Config.int),
+            Config.declare(
+                S_unify_trace_bound,
+                Position.line_file_only(num(40), S_unify_ML, mut vm),
+                Init.unify_ML_o_3_f,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Unify.unify_trace_simp,
+        ap_1(
+            vm.g(Config.bool_),
+            Config.declare(
+                S_unify_trace_simp,
+                Position.line_file_only(num(43), S_unify_ML, mut vm),
+                Init.unify_ML_o_4_f,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Unify.unify_trace_types,
+        ap_1(
+            vm.g(Config.bool_),
+            Config.declare(
+                S_unify_trace_types,
+                Position.line_file_only(num(46), S_unify_ML, mut vm),
+                Init.unify_ML_o_5_f,
+                mut vm
+            )?,
+            mut vm
+        )?
+    )
+    vm.set_g(Unify.CANTUNIFY, new_exn(mut vm))
+    vm.set_g(Unify.ASSIGN, new_exn(mut vm))
+    vm.set_g(Unify.CHANGE_FAIL, new_exn(mut vm))
+}
+

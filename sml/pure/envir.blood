@@ -1,0 +1,1168 @@
+// Title:      Pure/envir.ML
+//     Author:     Lawrence C Paulson, Cambridge University Computer Laboratory
+//
+// Free-form environments.  The type of a term variable / sort of a type variable is
+// part of its name.  The lookup function must apply type substitutions,
+// since they may change the identity of a variable.
+namespace isabelle
+
+// signature ENVIR =
+// sig
+//   type tenv = (typ * term) Vartab.table
+//   datatype env = Envir of {maxidx: int, tenv: tenv, tyenv: Type.tyenv}
+//   val maxidx_of: env -> int
+//   val term_env: env -> tenv
+//   val type_env: env -> Type.tyenv
+//   val is_empty: env -> bool
+//   val empty: int -> env
+//   val init: env
+//   val merge: env * env -> env
+//   val insert_sorts: env -> sort list -> sort list
+//   val genvars: string -> env * typ list -> env * term list
+//   val genvar: string -> env * typ -> env * term
+//   val lookup1: tenv -> indexname * typ -> term option
+//   val lookup: env -> indexname * typ -> term option
+//   val update: (indexname * typ) * term -> env -> env
+//   val above: env -> int -> bool
+//   val vupdate: (indexname * typ) * term -> env -> env
+//   val norm_type_same: Type.tyenv -> typ Same.operation
+//   val norm_types_same: Type.tyenv -> typ list Same.operation
+//   val norm_type: Type.tyenv -> typ -> typ
+//   val norm_term_same: env -> term Same.operation
+//   val norm_term: env -> term -> term
+//   val beta_norm: term -> term
+//   val head_norm: env -> term -> term
+//   val eta_long: typ list -> term -> term
+//   val eta_contract: term -> term
+//   val beta_eta_contract: term -> term
+//   val aeconv: term * term -> bool
+//   val body_type: env -> typ -> typ
+//   val binder_types: env -> typ -> typ list
+//   val strip_type: env -> typ -> typ list * typ
+//   val fastype: env -> typ list -> term -> typ
+//   val subst_type_same: Type.tyenv -> typ Same.operation
+//   val subst_term_types_same: Type.tyenv -> term Same.operation
+//   val subst_term_same: Type.tyenv * tenv -> term Same.operation
+//   val subst_type: Type.tyenv -> typ -> typ
+//   val subst_term_types: Type.tyenv -> term -> term
+//   val subst_term: Type.tyenv * tenv -> term -> term
+//   val expand_atom: typ -> typ * term -> term
+//   val expand_term: (term -> (typ * term) option) -> term -> term
+//   val expand_term_defs: (term -> string * typ) -> ((string * typ) * term) list -> term -> term
+// end;
+
+// * datatype env *
+// Updating can destroy environment in 2 ways!
+// (1) variables out of range
+// (2) circular assignments
+// type tenv = (typ * term) Vartab.table;
+
+// datatype env = Envir of
+//  {maxidx: int,          (*upper bound of maximum index of vars*)
+//   tenv: tenv,           (*assignments to Vars*)
+//   tyenv: Type.tyenv};   (*assignments to TVars*)
+pub const Envir.Envir: u32 = 0
+
+/// env -> bool
+pub fn Envir.is_empty(env: V, mut vm: VM) -> bool {
+    let t = env.a(0, vm)
+    if Table.is_empty<Vartab>(t, mut vm) {
+        let t2 = env.a(1, vm)
+        Table.is_empty<Vartab>(t2, mut vm)
+    } else {
+        false
+    }
+}
+
+pub const Envir.init: u32 = 1674
+
+// build env
+/// env * env -> env
+pub fn Envir.merge(x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tenv1 = x1.a(0, vm)
+    let tyenv1 = x1.a(1, vm)
+    let maxidx1 = x1.a(2, vm)
+    let tenv2 = x2.a(0, vm)
+    let tyenv2 = x2.a(1, vm)
+    let maxidx2 = x2.a(2, vm)
+    let t = LargeInt.max(maxidx1, maxidx2, mut vm)
+    let sf = enter5(t, tenv1, tenv2, tyenv1, tyenv2, mut vm)
+    let t2 = keep(Table.merge<Vartab>(Prim.eq_2_f, tenv1, tenv2, mut vm)?, sf + 5, mut vm)
+    let t3 = Table.merge<Vartab>(Prim.eq_2_f, tyenv1, tyenv2, mut vm)?
+    leave(con3(Envir.Envir, t2, t3, t, mut vm), sf, mut vm)
+}
+
+pub const Init.envir_ML_o_c: u32 = 0x80100c78
+pub const Init.envir_ML_o_f: V = V { r: 8834 }
+pub fn Init.envir_ML_o(t: V, mut vm: VM) -> V {
+    let t2 = t.a(1, vm)
+    closure1(Sorts.insert_typ_c1, t2.a(1, vm), mut vm)
+}
+
+pub const Init.envir_ML_o_2_c: u32 = 0x80100c79
+pub fn Init.envir_ML_o_2(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t2.a(1, vm)
+    ap_1(t, t3, mut vm)?
+}
+
+pub const Envir.insert_sorts: u32 = 1675
+
+// NB: type unification may invent new sorts
+// FIXME tenv!?
+// Generate a list of distinct variables.
+// Increments index to make them distinct from ALL present variables.
+pub fn Envir.genvars_genvs(name: V, maxidx: V, n: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        nil
+    } else if x2.ptr() && (x2.a(1, vm) == nil) {
+        let T = x2.a(0, vm)
+        let t = tup2(name, Int.add(maxidx, num(1), mut vm), mut vm)
+        cons(con2(Term.Var, t, T, mut vm), nil, mut vm)
+    } else {
+        let T2 = x2.a(0, vm)
+        let Ts = x2.a(1, vm)
+        let sf = enter5(T2, Ts, maxidx, n, name, mut vm)
+        let t2 = tup2(
+            hat(name, Library.radixstring(num(26), S_a_2, n, mut vm)?, mut vm)?,
+            Int.add(maxidx, num(1), mut vm),
+            mut vm
+        )
+        let t3 = keep(con2(Term.Var, t2, T2, mut vm), sf + 5, mut vm)
+        let t4 = Envir.genvars_genvs(name, maxidx, Int.add(n, num(1), mut vm), Ts, mut vm)?
+        leave(cons(t3, t4, mut vm), sf, mut vm)
+    }
+}
+
+/// string -> env * Basic_Term.typ list -> env * Basic_Term.term list
+pub fn Envir.genvars(name: V, x2: V, Ts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tenv = x2.a(0, vm)
+    let tyenv = x2.a(1, vm)
+    let maxidx = x2.a(2, vm)
+    let sf = enter5(Ts, maxidx, name, tenv, tyenv, mut vm)
+    let maxidx2 = Int.add(maxidx, num(1), mut vm)
+    leave(
+        tup2(
+            keep(con3(Envir.Envir, tenv, tyenv, maxidx2, mut vm), sf + 5, mut vm),
+            Envir.genvars_genvs(name, maxidx, num(0), Ts, mut vm)?,
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+// Generate a variable.
+/// string -> env * Basic_Term.typ -> env * Basic_Term.term
+pub fn Envir.genvar(name: V, env: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Envir.genvars(name, env, cons(T, nil, mut vm), mut vm)?
+    if t.a(1, vm).ptr() && (t.a(1, vm).a(1, vm) == nil) {
+        let env_ = t.a(0, vm)
+        let v2 = t.a(1, vm).a(0, vm)
+        tup2(env_, v2, mut vm)
+    } else {
+        fail bind_failure(L_envir_112, mut vm)
+    }
+}
+
+/// string * int -> Basic_Term.typ -> Basic_Term.typ -> 'a
+pub fn Envir.var_clash(xi: V, T: V, T_: V, mut vm: VM) -> V fails { Ex } {
+    let t = tup3(
+        S_Variable_has_two_distinct_types,
+        nil,
+        list([con2(Term.Var, xi, T_, mut vm), con2(Term.Var, xi, T, mut vm)], mut vm),
+        mut vm
+    )
+    fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t, mut vm), L_envir_116, mut vm)
+}
+
+// When dealing with environments produced by matching instead
+// of unification, there is no need to chase assigned TVars.
+// In this case, we can simply ignore the type substitution
+// and use = instead of eq_type.
+/// (Basic_Term.typ * 'a) Vartab.table -> (string * int) * Basic_Term.typ -> 'a option
+pub fn Envir.lookup1(tenv: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, tenv, mut vm)
+    let t3 = Table.lookup<Vartab>(tenv, t, mut vm)?
+    if t3 == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t4 = t3.a(0, vm).a(0, vm)
+        let t5 = t3.a(0, vm).a(1, vm)
+        if equal(t2, t4, vm) {
+            leave(some(t5, mut vm), sf, mut vm)
+        } else {
+            vm.sp = sf
+            Envir.var_clash(t, t2, t4, mut vm)?
+        }
+    }
+}
+
+pub const Envir.lookup_lookup_check_c: u32 = 0x80200182
+pub fn Envir.lookup_lookup_check(tenv: V, t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, tenv, mut vm)
+    let t4 = Table.lookup<Vartab>(tenv, t2, mut vm)?
+    if t4 == NONE {
+        leave(NONE, sf, mut vm)
+    } else {
+        let t5 = keep(t4.a(0, vm).a(0, vm), sf + 4, mut vm)
+        let t6 = keep(t4.a(0, vm).a(1, vm), sf + 5, mut vm)
+        if ap_2(t, t3, t5, mut vm)?.b() {
+            leave(some(t6, mut vm), sf, mut vm)
+        } else {
+            vm.sp = sf
+            Envir.var_clash(t2, t3, t5, mut vm)?
+        }
+    }
+}
+
+/// env -> (string * int) * Basic_Term.typ -> Basic_Term.term option
+pub fn Envir.lookup(x1: V, mut vm: VM) -> V {
+    let tenv = x1.a(0, vm)
+    let tyenv = x1.a(1, vm)
+    let t = Type.unified(tyenv, mut vm)
+    closure2(Envir.lookup_lookup_check_c, tenv, t, mut vm)
+}
+
+/// ((string * int) * Basic_Term.typ) * Basic_Term.term -> env -> env
+pub fn Envir.update(x1: V, t: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let xi = x1.a(0, vm)
+    let T = x1.a(1, vm)
+    let tenv = x3.a(0, vm)
+    let tyenv = x3.a(1, vm)
+    let maxidx = x3.a(2, vm)
+    let sf = enter6(T, maxidx, t, tenv, tyenv, xi, mut vm)
+    let tenv2 = Table.update_new<Vartab>(xi, tup2(T, t, mut vm), tenv, mut vm)?
+    leave(con3(Envir.Envir, tenv2, tyenv, maxidx, mut vm), sf, mut vm)
+}
+
+// Determine if the least index updated exceeds lim
+/// env -> int -> bool
+pub fn Envir.above(x1: V, lim: V, mut vm: VM) -> bool {
+    let tenv = x1.a(0, vm)
+    let tyenv = x1.a(1, vm)
+    let sf = enter3(lim, tenv, tyenv, mut vm)
+    let t = Table.min<Vartab>(tenv, mut vm)
+    leave(
+        if if t.ptr() {
+            let i = t.a(0, vm).a(0, vm).a(1, vm)
+            Int.gt(i, lim, vm)
+        } else {
+            true
+        } {
+            let t2 = Table.min<Vartab>(tyenv, mut vm)
+            if t2.ptr() {
+                let i2 = t2.a(0, vm).a(0, vm).a(1, vm)
+                Int.gt(i2, lim, vm)
+            } else {
+                true
+            }
+        } else {
+            false
+        },
+        sf,
+        mut vm
+    )
+}
+
+// Update, checking Var-Var assignments: try to suppress higher indexes
+/// ((string * int) * Basic_Term.typ) * Basic_Term.term -> env -> env
+pub fn Envir.vupdate(x1: V, t: V, env: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    let t = t
+    loop {
+        let a = x1.a(0, vm)
+        let U = x1.a(1, vm)
+        if t.tag(vm) == Term.Var {
+            let name_ = t.a(0, vm)
+            let T = t.a(1, vm)
+            let nT = tup2(name_, T, mut vm)
+            if equal(a, name_, vm) {
+                return env
+            } else {
+                let sf = enter7(T, U, a, env, nT, name_, t, mut vm)
+                if ap_2(vm.g(Term_Ord.indexname_ord), a, name_, mut vm)? == LESS {
+                    let t2 = ap_1(Envir.lookup(env, mut vm), nT, mut vm)?
+                    if t2 == NONE {
+                        let t3 = con2(Term.Var, a, T, mut vm)
+                        vm.sp = sf
+                        return Envir.update(nT, t3, env, mut vm)?
+                    } else {
+                        // cycle!
+                        // if already assigned, chase
+                        let u = t2.a(0, vm)
+                        x1 = tup2(a, U, mut vm)
+                        t = u
+                        vm.sp = sf
+                        continue
+                    }
+                } else {
+                    let t4 = tup2(a, U, mut vm)
+                    vm.sp = sf
+                    return Envir.update(t4, t, env, mut vm)?
+                }
+            }
+        } else {
+            return Envir.update(tup2(a, U, mut vm), t, env, mut vm)?
+        }
+    }
+}
+
+// * beta normalization wrt. environment *
+// Chases variables in env.  Does not exploit sharing of variable bindings
+// Does not check types, so could loop.
+pub const Envir.norm_type0_norm_c: u32 = 0x801005f2
+pub fn Envir.norm_type0_norm(tyenv: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Type {
+        let a = x1.a(0, vm)
+        let Ts = x1.a(1, vm)
+        let sf = enter3(Ts, a, tyenv, mut vm)
+        let t = Same.map(closure1(Envir.norm_type0_norm_c, tyenv, mut vm), Ts, mut vm)?
+        leave(con2(Term.Type, a, t, mut vm), sf, mut vm)
+    } else if x1.tag(vm) == Term.TFree {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_163, mut vm)
+    } else {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        let sf = enter2(tyenv, v3, mut vm)
+        let t2 = Type.lookup(tyenv, v3.a(0, vm), v3.a(1, vm), mut vm)?
+        if t2.ptr() {
+            let U = t2.a(0, vm)
+            let t3 = closure1(Envir.norm_type0_norm_c, tyenv, mut vm)
+            vm.sp = sf
+            Same.commit(t3, U, mut vm)?
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_167, mut vm)
+        }
+    }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Basic_Term.typ -> Basic_Term.typ
+pub fn Envir.norm_type0(tyenv: V, mut vm: VM) -> V {
+    closure1(Envir.norm_type0_norm_c, tyenv, mut vm)
+}
+
+pub const Envir.norm_term1_norm_c: u32 = 0x801005ef
+pub fn Envir.norm_term1_norm(tenv: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Var {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        let sf = enter2(tenv, v3, mut vm)
+        let t = Envir.lookup1(tenv, v3.a(0, vm), v3.a(1, vm), mut vm)?
+        if t.ptr() {
+            let u = t.a(0, vm)
+            let t2 = closure1(Envir.norm_term1_norm_c, tenv, mut vm)
+            vm.sp = sf
+            Same.commit(t2, u, mut vm)?
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_175, mut vm)
+        }
+    } else if x1.tag(vm) == Term.Abs {
+        let a = x1.a(0, vm)
+        let T = x1.a(1, vm)
+        let body = x1.a(2, vm)
+        let sf = enter4(T, a, body, tenv, mut vm)
+        let t3 = Envir.norm_term1_norm(tenv, body, mut vm)?
+        leave(con3(Term.Abs, a, T, t3, mut vm), sf, mut vm)
+    } else if (x1.tag(vm) == Term.dollar) && (x1.a(0, vm).tag(vm) == Term.Abs) {
+        let body2 = x1.a(0, vm).a(2, vm)
+        let t4 = x1.a(1, vm)
+        let sf = enter3(body2, t4, tenv, mut vm)
+        let t5 = keep(closure1(Envir.norm_term1_norm_c, tenv, mut vm), sf + 3, mut vm)
+        let t6 = Term.subst_bound(t4, body2, mut vm)?
+        vm.sp = sf
+        Same.commit(t5, t6, mut vm)?
+    } else if x1.tag(vm) == Term.dollar {
+        let f = x1.a(0, vm)
+        let t7 = x1.a(1, vm)
+        let sf = enter3(f, t7, tenv, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                let t8 = keep(Envir.norm_term1_norm(tenv, f, mut vm)?, sf + 3, mut vm)
+                if t8.tag(vm) == Term.Abs {
+                    let body3 = t8.a(2, vm)
+                    Same.commit(
+                        keep(closure1(Envir.norm_term1_norm_c, tenv, mut vm), sf + 4, mut vm),
+                        Term.subst_bound(t7, body3, mut vm)?,
+                        mut vm
+                    )?
+                } else {
+                    let t9 = Same.commit(closure1(Envir.norm_term1_norm_c, tenv, mut vm), t7, mut vm)?
+                    con2(Term.dollar, t8, t9, mut vm)
+                }
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Same.SAME) {
+                    let t10 = Envir.norm_term1_norm(tenv, t7, mut vm)?
+                    con2(Term.dollar, f, t10, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_183, mut vm)
+    }
+}
+
+pub const Envir.norm_term2_norm_c: u32 = 0x801005f0
+pub fn Envir.norm_term2_norm(normT: V, envir: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Const {
+        let a = x1.a(0, vm)
+        let T = x1.a(1, vm)
+        let sf = enter3(T, a, normT, mut vm)
+        let t = ap_1(normT, T, mut vm)?
+        leave(con2(Term.Const, a, t, mut vm), sf, mut vm)
+    } else if x1.tag(vm) == Term.Free {
+        let a2 = x1.a(0, vm)
+        let T2 = x1.a(1, vm)
+        let sf = enter3(T2, a2, normT, mut vm)
+        let t2 = ap_1(normT, T2, mut vm)?
+        leave(con2(Term.Free, a2, t2, mut vm), sf, mut vm)
+    } else if x1.tag(vm) == Term.Var {
+        let xi = x1.a(0, vm)
+        let T3 = x1.a(1, vm)
+        let sf = enter4(T3, envir, normT, xi, mut vm)
+        let t3 = ap_2(Envir.lookup(envir, mut vm), xi, T3, mut vm)?
+        if t3.ptr() {
+            let u = t3.a(0, vm)
+            let t4 = closure2(Envir.norm_term2_norm_c, normT, envir, mut vm)
+            vm.sp = sf
+            Same.commit(t4, u, mut vm)?
+        } else {
+            let t5 = ap_1(normT, T3, mut vm)?
+            leave(con2(Term.Var, xi, t5, mut vm), sf, mut vm)
+        }
+    } else if x1.tag(vm) == Term.Abs {
+        let a3 = x1.a(0, vm)
+        let T4 = x1.a(1, vm)
+        let body = x1.a(2, vm)
+        let sf = enter5(T4, a3, body, envir, normT, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                let t6 = keep(ap_1(normT, T4, mut vm)?, sf + 5, mut vm)
+                let t7 = Same.commit(closure2(Envir.norm_term2_norm_c, normT, envir, mut vm), body, mut vm)?
+                con3(Term.Abs, a3, t6, t7, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Same.SAME) {
+                    let t8 = Envir.norm_term2_norm(normT, envir, body, mut vm)?
+                    con3(Term.Abs, a3, T4, t8, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else if (x1.tag(vm) == Term.dollar) && (x1.a(0, vm).tag(vm) == Term.Abs) {
+        let body2 = x1.a(0, vm).a(2, vm)
+        let t9 = x1.a(1, vm)
+        let sf = enter4(body2, envir, normT, t9, mut vm)
+        let t10 = keep(closure2(Envir.norm_term2_norm_c, normT, envir, mut vm), sf + 4, mut vm)
+        let t11 = Term.subst_bound(t9, body2, mut vm)?
+        vm.sp = sf
+        Same.commit(t10, t11, mut vm)?
+    } else if x1.tag(vm) == Term.dollar {
+        let f = x1.a(0, vm)
+        let t12 = x1.a(1, vm)
+        let sf = enter4(envir, f, normT, t12, mut vm)
+        let h1_2 = vm.sp
+        leave(
+            try {
+                let t13 = keep(Envir.norm_term2_norm(normT, envir, f, mut vm)?, sf + 4, mut vm)
+                if t13.tag(vm) == Term.Abs {
+                    let body3 = t13.a(2, vm)
+                    Same.commit(
+                        keep(closure2(Envir.norm_term2_norm_c, normT, envir, mut vm), sf + 5, mut vm),
+                        Term.subst_bound(t12, body3, mut vm)?,
+                        mut vm
+                    )?
+                } else {
+                    let t14 = Same.commit(closure2(Envir.norm_term2_norm_c, normT, envir, mut vm), t12, mut vm)?
+                    con2(Term.dollar, t13, t14, mut vm)
+                }
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn3 = closed(v)
+                if exn3.a(0, vm) == vm.g(Same.SAME) {
+                    let t15 = Envir.norm_term2_norm(normT, envir, t12, mut vm)?
+                    con2(Term.dollar, f, t15, mut vm)
+                } else {
+                    fail reraise(exn3)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_204, mut vm)
+    }
+}
+
+/// env -> Basic_Term.term -> Basic_Term.term
+pub fn Envir.norm_term2(envir: V, mut vm: VM) -> V {
+    let tyenv = envir.a(1, vm)
+    let normT = Envir.norm_type0(tyenv, mut vm)
+    closure2(Envir.norm_term2_norm_c, normT, envir, mut vm)
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Basic_Term.typ -> Basic_Term.typ
+pub fn Envir.norm_type_same(tyenv: V, mut vm: VM) -> V {
+    if Table.is_empty<Vartab>(tyenv, mut vm) { Same.same_f } else { Envir.norm_type0(tyenv, mut vm) }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Basic_Term.typ list -> Basic_Term.typ list
+pub fn Envir.norm_types_same(tyenv: V, mut vm: VM) -> V {
+    if Table.is_empty<Vartab>(tyenv, mut vm) {
+        Same.same_f
+    } else {
+        closure1(Same.map_c1, Envir.norm_type0(tyenv, mut vm), mut vm)
+    }
+}
+
+pub const Envir.norm_term_same_c1: u32 = 0x801005f1
+/// env -> Term.term -> Basic_Term.term
+pub fn Envir.norm_term_same(envir: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tenv = envir.a(0, vm)
+    let tyenv = envir.a(1, vm)
+    if Envir.is_empty(envir, mut vm) && !Term.could_beta_contract(t, mut vm) {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_220, mut vm)
+    } else if Table.is_empty<Vartab>(tyenv, mut vm) {
+        Envir.norm_term1_norm(tenv, t, mut vm)?
+    } else {
+        ap_1(Envir.norm_term2(envir, mut vm), t, mut vm)?
+    }
+}
+
+pub const Envir.beta_norm_c: u32 = 0x801005e7
+pub const Envir.beta_norm_f: V = V { r: 6950 }
+/// Term.term -> Term.term
+pub fn Envir.beta_norm(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Same.commit(closure1(Envir.norm_term_same_c1, vm.g(Envir.init), mut vm), x, mut vm)?
+}
+
+// head normal form for unification
+pub const Envir.head_norm_norm_c: u32 = 0x801005ee
+pub fn Envir.head_norm_norm(env: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Var {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        let sf = enter2(env, v3, mut vm)
+        let t = ap_1(Envir.lookup(env, mut vm), v3, mut vm)?
+        if t.ptr() {
+            let u = t.a(0, vm)
+            let t2 = Envir.head_norm(env, mut vm)
+            vm.sp = sf
+            ap_1(t2, u, mut vm)?
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_237, mut vm)
+        }
+    } else if x1.tag(vm) == Term.Abs {
+        let a = x1.a(0, vm)
+        let T = x1.a(1, vm)
+        let body = x1.a(2, vm)
+        let sf = enter4(T, a, body, env, mut vm)
+        let t3 = Envir.head_norm_norm(env, body, mut vm)?
+        leave(con3(Term.Abs, a, T, t3, mut vm), sf, mut vm)
+    } else if (x1.tag(vm) == Term.dollar) && (x1.a(0, vm).tag(vm) == Term.Abs) {
+        let body2 = x1.a(0, vm).a(2, vm)
+        let t4 = x1.a(1, vm)
+        let sf = enter3(body2, env, t4, mut vm)
+        let t5 = keep(closure1(Envir.head_norm_norm_c, env, mut vm), sf + 3, mut vm)
+        let t6 = Term.subst_bound(t4, body2, mut vm)?
+        vm.sp = sf
+        Same.commit(t5, t6, mut vm)?
+    } else if x1.tag(vm) == Term.dollar {
+        let f = x1.a(0, vm)
+        let t7 = x1.a(1, vm)
+        let sf = enter3(env, f, t7, mut vm)
+        let t8 = Envir.head_norm_norm(env, f, mut vm)?
+        if t8.tag(vm) == Term.Abs {
+            let body3 = t8.a(2, vm)
+            let t9 = keep(closure1(Envir.head_norm_norm_c, env, mut vm), sf + 3, mut vm)
+            let t10 = Term.subst_bound(t7, body3, mut vm)?
+            vm.sp = sf
+            Same.commit(t9, t10, mut vm)?
+        } else {
+            leave(con2(Term.dollar, t8, t7, mut vm), sf, mut vm)
+        }
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_244, mut vm)
+    }
+}
+
+/// env -> Basic_Term.term -> Basic_Term.term
+pub fn Envir.head_norm(env: V, mut vm: VM) -> V {
+    closure1(Same.commit_c1, closure1(Envir.head_norm_norm_c, env, mut vm), mut vm)
+}
+
+// eta-long beta-normal form
+// full eta contraction
+pub const Envir.decr_same_c1: u32 = 0x801005e8
+/// int -> Basic_Term.term -> Basic_Term.term
+pub fn Envir.decr_same(lev: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.tag(vm) == Term.Bound {
+        let i = x2.a(0, vm)
+        if Int.ge(i, lev, vm) {
+            let t = Int.sub(i, num(1), mut vm)
+            con1(Term.Bound, t, mut vm)
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_270, mut vm)
+        }
+    } else if x2.tag(vm) == Term.Abs {
+        let a = x2.a(0, vm)
+        let T = x2.a(1, vm)
+        let body = x2.a(2, vm)
+        let sf = enter4(T, a, body, lev, mut vm)
+        let t2 = Envir.decr_same(Int.add(lev, num(1), mut vm), body, mut vm)?
+        leave(con3(Term.Abs, a, T, t2, mut vm), sf, mut vm)
+    } else if x2.tag(vm) == Term.dollar {
+        let t3 = x2.a(0, vm)
+        let u = x2.a(1, vm)
+        let sf = enter3(lev, t3, u, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                let t4 = keep(Envir.decr_same(lev, t3, mut vm)?, sf + 3, mut vm)
+                let t5 = Same.commit(closure1(Envir.decr_same_c1, lev, mut vm), u, mut vm)?
+                con2(Term.dollar, t4, t5, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Same.SAME) {
+                    let t6 = Envir.decr_same(lev, u, mut vm)?
+                    con2(Term.dollar, t3, t6, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_275, mut vm)
+    }
+}
+
+pub const Envir.eta_same_c: u32 = 0x801005e9
+pub const Envir.eta_same_f: V = V { r: 6952 }
+/// Basic_Term.term -> Basic_Term.term
+pub fn Envir.eta_same(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Abs {
+        let a = x1.a(0, vm)
+        let T = x1.a(1, vm)
+        let body = x1.a(2, vm)
+        let sf = enter3(T, a, body, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                let t = keep(Envir.eta_same(body, mut vm)?, sf + 3, mut vm)
+                if (t.tag(vm) == Term.dollar) && (t.a(1, vm).tag(vm) == Term.Bound) && (t.a(1, vm).a(0, vm) == num(0)) {
+                    let f = keep(t.a(0, vm), sf + 4, mut vm)
+                    if Term.loose_bvar1(f, num(0), mut vm) {
+                        con3(Term.Abs, a, T, t, mut vm)
+                    } else {
+                        Same.commit(closure1(Envir.decr_same_c1, num(0), mut vm), f, mut vm)?
+                    }
+                } else {
+                    con3(Term.Abs, a, T, t, mut vm)
+                }
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Same.SAME) {
+                    if (body.tag(vm) == Term.dollar)
+                        && (body.a(1, vm).tag(vm) == Term.Bound)
+                        && (body.a(1, vm).a(0, vm) == num(0)) {
+                        let f2 = keep(body.a(0, vm), sf + 3, mut vm)
+                        if Term.loose_bvar1(f2, num(0), mut vm) {
+                            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_285, mut vm)
+                        } else {
+                            Same.commit(closure1(Envir.decr_same_c1, num(0), mut vm), f2, mut vm)?
+                        }
+                    } else {
+                        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_287, mut vm)
+                    }
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else if x1.tag(vm) == Term.dollar {
+        let t2 = x1.a(0, vm)
+        let u = x1.a(1, vm)
+        let sf = enter2(t2, u, mut vm)
+        let h1_2 = vm.sp
+        leave(
+            try {
+                let t3 = keep(Envir.eta_same(t2, mut vm)?, sf + 2, mut vm)
+                let t4 = Same.commit(Envir.eta_same_f, u, mut vm)?
+                con2(Term.dollar, t3, t4, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn3 = closed(v)
+                if exn3.a(0, vm) == vm.g(Same.SAME) {
+                    let t5 = Envir.eta_same(u, mut vm)?
+                    con2(Term.dollar, t2, t5, mut vm)
+                } else {
+                    fail reraise(exn3)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_291, mut vm)
+    }
+}
+
+/// Term.term -> Basic_Term.term
+pub fn Envir.eta_contract(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Term.could_eta_contract(t, mut vm) { Same.commit(Envir.eta_same_f, t, mut vm)? } else { t }
+}
+
+/// Basic_Term.term * Basic_Term.term -> bool
+pub fn Envir.aeconv(t: V, u: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if Term.aconv(t, u, mut vm) {
+        true
+    } else {
+        let sf = enter2(t, u, mut vm)
+        leave(
+            Term.aconv(keep(Envir.eta_contract(t, mut vm)?, sf + 2, mut vm), Envir.eta_contract(u, mut vm)?, mut vm),
+            sf,
+            mut vm
+        )
+    }
+}
+
+/// env -> Basic_Term.typ -> Basic_Term.typ
+pub fn Envir.body_type(env: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let T = T
+    loop {
+        poll2(env, T, mut vm)
+        if (T.tag(vm) == Term.Type)
+            && str_eq(T.a(0, vm), S_fun, vm)
+            && T.a(1, vm).ptr()
+            && T.a(1, vm).a(1, vm).ptr()
+            && (T.a(1, vm).a(1, vm).a(1, vm) == nil) {
+            let T2 = T.a(1, vm).a(1, vm).a(0, vm)
+            T = T2
+            continue
+        } else if T.tag(vm) == Term.TVar {
+            let v1 = T.a(0, vm)
+            let v2 = T.a(1, vm)
+            let v3 = tup2(v1, v2, mut vm)
+            let sf = enter3(T, env, v3, mut vm)
+            let t = env.a(1, vm)
+            let t2 = Type.lookup(t, v3.a(0, vm), v3.a(1, vm), mut vm)?
+            if t2 == NONE {
+                return leave(T, sf, mut vm)
+            } else {
+                let T_ = t2.a(0, vm)
+                T = T_
+                vm.sp = sf
+                continue
+            }
+        } else {
+            return T
+        }
+    }
+}
+
+/// env -> Basic_Term.typ -> Basic_Term.typ list
+pub fn Envir.binder_types(env: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x2 = x2
+    loop {
+        if (x2.tag(vm) == Term.Type)
+            && str_eq(x2.a(0, vm), S_fun, vm)
+            && x2.a(1, vm).ptr()
+            && x2.a(1, vm).a(1, vm).ptr()
+            && (x2.a(1, vm).a(1, vm).a(1, vm) == nil) {
+            let T = x2.a(1, vm).a(0, vm)
+            let U = x2.a(1, vm).a(1, vm).a(0, vm)
+            let sf = enter3(T, U, env, mut vm)
+            let t = Envir.binder_types(env, U, mut vm)?
+            return leave(cons(T, t, mut vm), sf, mut vm)
+        } else if x2.tag(vm) == Term.TVar {
+            let v1 = x2.a(0, vm)
+            let v2 = x2.a(1, vm)
+            let v3 = tup2(v1, v2, mut vm)
+            let sf = enter2(env, v3, mut vm)
+            let t2 = env.a(1, vm)
+            let t3 = Type.lookup(t2, v3.a(0, vm), v3.a(1, vm), mut vm)?
+            if t3 == NONE {
+                return leave(nil, sf, mut vm)
+            } else {
+                let T_ = t3.a(0, vm)
+                x2 = T_
+                vm.sp = sf
+                continue
+            }
+        } else {
+            return nil
+        }
+    }
+}
+
+/// env -> Basic_Term.typ -> Basic_Term.typ list * Basic_Term.typ
+pub fn Envir.strip_type(env: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(T, env, mut vm)
+    leave(
+        tup2(keep(Envir.binder_types(env, T, mut vm)?, sf + 2, mut vm), Envir.body_type(env, T, mut vm)?, mut vm),
+        sf,
+        mut vm
+    )
+}
+
+// finds type of term without checking that combinations are consistent
+// Ts holds types of bound variables
+pub const Envir.fastype_fast_c: u32 = 0x80a000a1
+pub const Envir.fastype_fast_c1: u32 = 0x801005ed
+pub fn Envir.fastype_fast(tyenv: V, Ts: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2.tag(vm) == Term.dollar {
+        let f = x2.a(0, vm)
+        let u = x2.a(1, vm)
+        let sf = enter4(Ts, f, tyenv, u, mut vm)
+        let t = Type.devar(tyenv, Envir.fastype_fast(tyenv, Ts, f, mut vm)?, mut vm)?
+        if (t.tag(vm) == Term.Type)
+            && str_eq(t.a(0, vm), S_fun, vm)
+            && t.a(1, vm).ptr()
+            && t.a(1, vm).a(1, vm).ptr()
+            && (t.a(1, vm).a(1, vm).a(1, vm) == nil) {
+            let T = t.a(1, vm).a(1, vm).a(0, vm)
+            leave(T, sf, mut vm)
+        } else if t.tag(vm) == Term.TVar {
+            let t2 = tup2(S_fastype_expected_function_type, cons(con2(Term.dollar, f, u, mut vm), nil, mut vm), mut vm)
+            fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t2, mut vm), L_envir_329, mut vm)
+        } else {
+            let t3 = tup2(S_fastype_expected_function_type, cons(con2(Term.dollar, f, u, mut vm), nil, mut vm), mut vm)
+            fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t3, mut vm), L_envir_330, mut vm)
+        }
+    } else if x2.tag(vm) == Term.Const {
+        let T2 = x2.a(1, vm)
+        T2
+    } else if x2.tag(vm) == Term.Free {
+        let T3 = x2.a(1, vm)
+        T3
+    } else if x2.tag(vm) == Term.Bound {
+        let i = x2.a(0, vm)
+        let sf = enter2(Ts, i, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                List.nth(Ts, i, mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == num(8) {
+                    let t4 = tup2(S_fastype_Bound, cons(con1(Term.Bound, i, mut vm), nil, mut vm), mut vm)
+                    fail raise_(exn_value(vm.g(Term.TERM), S_TERM, t4, mut vm), L_envir_334, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else if x2.tag(vm) == Term.Var {
+        let T4 = x2.a(1, vm)
+        T4
+    } else {
+        let T5 = x2.a(1, vm)
+        let u2 = x2.a(2, vm)
+        let sf = enter4(T5, Ts, tyenv, u2, mut vm)
+        let t5 = Envir.fastype_fast(tyenv, cons(T5, Ts, mut vm), u2, mut vm)?
+        vm.sp = sf
+        Term.minus_minus_gt(T5, t5, mut vm)
+    }
+}
+
+/// env -> Basic_Term.typ list -> Basic_Term.term -> Basic_Term.typ
+pub fn Envir.fastype(x1: V, mut vm: VM) -> V {
+    let tyenv = x1.a(1, vm)
+    closure1(Envir.fastype_fast_c, tyenv, mut vm)
+}
+
+// * plain substitution -- without variable chasing *
+pub const Envir.subst_type0_fn_c: u32 = 0x801005f6
+pub fn Envir.subst_type0_fn(tyenv: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.TVar {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        let t = Type.lookup(tyenv, v3.a(0, vm), v3.a(1, vm), mut vm)?
+        if t.ptr() {
+            let U = t.a(0, vm)
+            U
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_348, mut vm)
+        }
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_349, mut vm)
+    }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Term.typ -> Term.typ
+pub fn Envir.subst_type0(tyenv: V, mut vm: VM) -> V {
+    Term.map_atyps_same(closure1(Envir.subst_type0_fn_c, tyenv, mut vm), mut vm)
+}
+
+pub const Envir.subst_term1_fn_c: u32 = 0x801005f3
+pub fn Envir.subst_term1_fn(tenv: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Var {
+        let v1 = x1.a(0, vm)
+        let v2 = x1.a(1, vm)
+        let v3 = tup2(v1, v2, mut vm)
+        let t = Envir.lookup1(tenv, v3.a(0, vm), v3.a(1, vm), mut vm)?
+        if t.ptr() {
+            let u = t.a(0, vm)
+            u
+        } else {
+            fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_355, mut vm)
+        }
+    } else {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_356, mut vm)
+    }
+}
+
+/// (Basic_Term.typ * Term.term) Vartab.table -> Term.term -> Term.term
+pub fn Envir.subst_term1(tenv: V, mut vm: VM) -> V {
+    Term.map_aterms_same(closure1(Envir.subst_term1_fn_c, tenv, mut vm), mut vm)
+}
+
+pub const Envir.subst_term2_subst_c: u32 = 0x801005f4
+pub fn Envir.subst_term2_subst(substT: V, tenv: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1.tag(vm) == Term.Const {
+        let a = x1.a(0, vm)
+        let T = x1.a(1, vm)
+        let sf = enter3(T, a, substT, mut vm)
+        let t = ap_1(substT, T, mut vm)?
+        leave(con2(Term.Const, a, t, mut vm), sf, mut vm)
+    } else if x1.tag(vm) == Term.Free {
+        let a2 = x1.a(0, vm)
+        let T2 = x1.a(1, vm)
+        let sf = enter3(T2, a2, substT, mut vm)
+        let t2 = ap_1(substT, T2, mut vm)?
+        leave(con2(Term.Free, a2, t2, mut vm), sf, mut vm)
+    } else if x1.tag(vm) == Term.Var {
+        let xi = x1.a(0, vm)
+        let T3 = x1.a(1, vm)
+        let sf = enter4(T3, substT, tenv, xi, mut vm)
+        let t3 = Envir.lookup1(tenv, xi, T3, mut vm)?
+        if t3.ptr() {
+            let u = t3.a(0, vm)
+            leave(u, sf, mut vm)
+        } else {
+            let t4 = ap_1(substT, T3, mut vm)?
+            leave(con2(Term.Var, xi, t4, mut vm), sf, mut vm)
+        }
+    } else if x1.tag(vm) == Term.Bound {
+        fail exn(vm.g(Same.SAME), S_SAME, unit, L_envir_367, mut vm)
+    } else if x1.tag(vm) == Term.Abs {
+        let a3 = x1.a(0, vm)
+        let T4 = x1.a(1, vm)
+        let t5 = x1.a(2, vm)
+        let sf = enter5(T4, a3, substT, t5, tenv, mut vm)
+        let h1 = vm.sp
+        leave(
+            try {
+                let t6 = keep(ap_1(substT, T4, mut vm)?, sf + 5, mut vm)
+                let t7 = Same.commit(closure2(Envir.subst_term2_subst_c, substT, tenv, mut vm), t5, mut vm)?
+                con3(Term.Abs, a3, t6, t7, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = closed(v)
+                if exn2.a(0, vm) == vm.g(Same.SAME) {
+                    let t8 = Envir.subst_term2_subst(substT, tenv, t5, mut vm)?
+                    con3(Term.Abs, a3, T4, t8, mut vm)
+                } else {
+                    fail reraise(exn2)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    } else {
+        let t9 = x1.a(0, vm)
+        let u2 = x1.a(1, vm)
+        let sf = enter4(substT, t9, tenv, u2, mut vm)
+        let h1_2 = vm.sp
+        leave(
+            try {
+                let t10 = keep(Envir.subst_term2_subst(substT, tenv, t9, mut vm)?, sf + 4, mut vm)
+                let t11 = Same.commit(closure2(Envir.subst_term2_subst_c, substT, tenv, mut vm), u2, mut vm)?
+                con2(Term.dollar, t10, t11, mut vm)
+            } catch { Ex { v } => {
+                vm.sp = h1_2
+                let exn3 = closed(v)
+                if exn3.a(0, vm) == vm.g(Same.SAME) {
+                    let t12 = Envir.subst_term2_subst(substT, tenv, u2, mut vm)?
+                    con2(Term.dollar, t9, t12, mut vm)
+                } else {
+                    fail reraise(exn3)
+                }
+            } },
+            sf,
+            mut vm
+        )
+    }
+}
+
+/// (Basic_Term.typ * Basic_Term.term) Vartab.table -> (class list * Basic_Term.typ) Vartab.table -> Basic_Term.term -> Basic_Term.term
+pub fn Envir.subst_term2(tenv: V, tyenv: V, mut vm: VM) -> V {
+    let substT = Envir.subst_type0(tyenv, mut vm)
+    closure2(Envir.subst_term2_subst_c, substT, tenv, mut vm)
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Term.typ -> Term.typ
+pub fn Envir.subst_type_same(tyenv: V, mut vm: VM) -> V {
+    if Table.is_empty<Vartab>(tyenv, mut vm) { Same.same_f } else { Envir.subst_type0(tyenv, mut vm) }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table -> Term.term -> Term.term
+pub fn Envir.subst_term_types_same(tyenv: V, mut vm: VM) -> V {
+    if Table.is_empty<Vartab>(tyenv, mut vm) {
+        Same.same_f
+    } else {
+        Term.map_types_same(Envir.subst_type0(tyenv, mut vm), mut vm)
+    }
+}
+
+/// (class list * Basic_Term.typ) Vartab.table * (Basic_Term.typ * Term.term) Vartab.table -> Term.term -> Term.term
+pub fn Envir.subst_term_same(tyenv: V, tenv: V, mut vm: VM) -> V {
+    if Table.is_empty<Vartab>(tenv, mut vm) {
+        Envir.subst_term_types_same(tyenv, mut vm)
+    } else if Table.is_empty<Vartab>(tyenv, mut vm) {
+        Envir.subst_term1(tenv, mut vm)
+    } else {
+        Envir.subst_term2(tenv, tyenv, mut vm)
+    }
+}
+
+pub const Envir.subst_type_c: u32 = 0x801005f5
+pub const Envir.subst_type_f: V = V { r: 6956 }
+/// (class list * Basic_Term.typ) Vartab.table -> Term.typ -> Term.typ
+pub fn Envir.subst_type(tyenv: V, mut vm: VM) -> V {
+    closure1(Same.commit_c1, Envir.subst_type_same(tyenv, mut vm), mut vm)
+}
+
+/// (class list * Basic_Term.typ) Vartab.table * (Basic_Term.typ * Term.term) Vartab.table -> Term.term -> Term.term
+pub fn Envir.subst_term(envs1: V, envs2: V, mut vm: VM) -> V {
+    closure1(Same.commit_c1, Envir.subst_term_same(envs1, envs2, mut vm), mut vm)
+}
+
+// * expand defined atoms -- with local beta reduction *
+/// Basic_Term.typ -> Basic_Term.typ * Term.term -> Term.term
+pub fn Envir.expand_atom(T: V, U: V, u: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, U, u, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = closure2(Type.raw_match_c1, U, T, mut vm)
+            let t2 = ap_1(t, vm.g(Table.at<Vartab>(Table.empty)), mut vm)?
+            Same.commit(Envir.subst_term_types_same(t2, mut vm), u, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Type.TYPE_MATCH) {
+                let t3 = tup3(S_expand_atom_ill_typed_replacemen, list([T, U], mut vm), cons(u, nil, mut vm), mut vm)
+                fail raise_(exn_value(vm.g(Term.TYPE), S_TYPE, t3, mut vm), L_envir_403, mut vm)
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub const Envir.expand_term_expand_c: u32 = 0x801005ec
+pub fn Envir.expand_term_expand(get_: V, tm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(get_, tm, mut vm)
+    let t = Term.strip_comb(tm, mut vm)
+    let head = keep(t.a(0, vm), sf + 2, mut vm)
+    let args2 = t.a(1, vm)
+    let args_ = keep(List.map(closure1(Envir.expand_term_expand_c, get_, mut vm), args2, mut vm)?, sf + 3, mut vm)
+    if head.tag(vm) == Term.Abs {
+        let x = keep(head.a(0, vm), sf + 4, mut vm)
+        let T = keep(head.a(1, vm), sf + 5, mut vm)
+        let t2 = head.a(2, vm)
+        let t3 = Envir.expand_term_expand(get_, t2, mut vm)?
+        let t4 = con3(Term.Abs, x, T, t3, mut vm)
+        vm.sp = sf
+        Envir.expand_term_comb(args_, t4, mut vm)?
+    } else {
+        let t5 = ap_1(get_, head, mut vm)?
+        if t5.ptr() {
+            let def = keep(t5.a(0, vm), sf + 4, mut vm)
+            let t6 = vm.g(Term.betapplys)
+            let t7 = Envir.expand_atom(Term.fastype_of_term(nil, head, mut vm)?, def.a(0, vm), def.a(1, vm), mut vm)?
+            vm.sp = sf
+            ap_2(t6, t7, args_, mut vm)?
+        } else {
+            vm.sp = sf
+            Envir.expand_term_comb(args_, head, mut vm)?
+        }
+    }
+}
+
+pub fn Envir.expand_term_comb(args_: V, head_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    ap_2(vm.g(Term.list_comb), head_, args_, mut vm)?
+}
+
+/// (Term.term -> (Basic_Term.typ * Term.term) option) -> Term.term -> Term.term
+pub fn Envir.expand_term(get_: V, mut vm: VM) -> V {
+    closure1(Envir.expand_term_expand_c, get_, mut vm)
+}
+
+pub const Envir.expand_term_defs_fn_c: u32 = 0x80200181
+pub const Envir.expand_term_defs_fn_f: V = V { r: 6954 }
+pub fn Envir.expand_term_defs_fn(x1: V, u: V, mut vm: VM) -> V {
+    let x = x1.a(0, vm)
+    let U = x1.a(1, vm)
+    tup2(x, tup2(U, u, mut vm), mut vm)
+}
+
+pub const Envir.expand_term_defs_get__c: u32 = 0x801005eb
+pub fn Envir.expand_term_defs_get_(dest: V, eqs: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(dest, eqs, t, mut vm)
+    let t2 = Basics.try_(dest, t, mut vm)?
+    if t2.ptr() {
+        let x = t2.a(0, vm).a(0, vm)
+        vm.sp = sf
+        AList.lookup(Prim.eq_string_f, eqs, x, mut vm)?
+    } else {
+        leave(NONE, sf, mut vm)
+    }
+}
+
+pub const Envir.expand_term_defs_c1: u32 = 0x801005ea
+/// (Term.term -> string * Basic_Term.typ) -> ((string * Basic_Term.typ) * Term.term) list -> Term.term -> Term.term
+pub fn Envir.expand_term_defs(dest: V, defs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(defs, dest, mut vm)
+    let eqs = List.map(Envir.expand_term_defs_fn_f, defs, mut vm)?
+    let t = closure2(Envir.expand_term_defs_get__c, dest, eqs, mut vm)
+    vm.sp = sf
+    Envir.expand_term(t, mut vm)
+}
+
+pub fn Init.envir_ML_899(mut vm: VM) {
+    vm.set_g(
+        Envir.init,
+        con3(Envir.Envir, vm.g(Table.at<Vartab>(Table.empty)), vm.g(Table.at<Vartab>(Table.empty)), num(-1), mut vm)
+    )
+    let t = Table.fold_table<Vartab>(Init.envir_ML_o_f, mut vm)
+    vm.set_g(Envir.insert_sorts, closure1(Init.envir_ML_o_2_c, t, mut vm))
+}
+

@@ -1,0 +1,1568 @@
+// Title:      Provers/splitter.ML
+//     Author:     Tobias Nipkow
+//     Copyright   1995  TU Munich
+//
+// Generic case-splitter, suitable for most logics.
+// Deals with equalities of the form ?P(f args) = ...
+// where "f args" must be a first-order term without duplicate variables.
+namespace isabelle
+
+pub const Init._K__97_c: u32 = 0x80100b93
+pub const Init._K__97_f: V = V { r: 8460 }
+pub fn Init._K__97(t: V, mut vm: VM) -> V {
+    vtrue
+}
+
+pub const Isabelle46032.ML_context: u32 = 3362
+
+pub const Isabelle46032.theory: u32 = 3363
+
+pub const Isabelle46032.theorya: u32 = 3364
+
+pub const Isabelle46032.theoryb: u32 = 3365
+
+pub const Isabelle46032.binding: u32 = 3366
+
+pub const Isabelle46032.position: u32 = 3367
+
+pub const Isabelle46032.positiona: u32 = 3368
+
+pub const Isabelle46032.positionb: u32 = 3369
+
+pub const Isabelle46032.bindinga: u32 = 3370
+
+pub fn Init._1770(mut vm: VM) needs { Os } fails { Ex } {
+    let sf = enter0(mut vm)
+    vm.set_g(
+        Isabelle46032.ML_context,
+        ap_1(
+            keep(Config.map_ctxt(vm.g(Context_Position.visible), Init._K__97_f, mut vm), sf + 0, mut vm),
+            Context.the_local_context(unit, mut vm)?,
+            mut vm
+        )?
+    )
+    vm.set_g(
+        Isabelle46032.theory,
+        if vm.g(Isabelle46032.ML_context).ptr() {
+            // "x == y ==> x = y"
+            // "[| P = Q; Q |] ==> P"
+            // "[| P | Q; P ==> R; Q ==> R |] ==> R"
+            // "[| P & Q; [| P; Q |] ==> R |] ==> R"
+            // "[| EX x. P x; !!x. P x ==> Q |] ==> Q"
+            // "[| ~ Q; P ==> Q |] ==> ~ P"
+            // "[| Q; ~ P ==> ~ Q |] ==> P"
+            // "~ ~ P ==> P"
+            // somewhat more internal functions
+            // first argument is a "cmap", returns a list of "split packs"
+            // the "real" interface, providing a number of tactics
+            // -------------------------------------------------------------------------
+            // mk_case_split_tac
+            // -------------------------------------------------------------------------
+            // ***********************************************************
+            //    Create lift-theorem "trlift" :
+            //
+            //    [| !!x. Q x == R x; P(%x. R x) == C |] ==> P (%x. Q x) == C
+            //
+            // ************************************************************
+            // (P == Q) ==> Q ==> P
+            // ***********************************************************************
+            //    Set up term for instantiation of P in the lift-theorem
+            //
+            //    t     : lefthand side of meta-equality in subgoal
+            //            the lift theorem is applied to (see select)
+            //    pos   : "path" leading to abstraction, coded as a list
+            //    T     : type of body of P(...)
+            // ************************************************************************
+            // ***********************************************************************
+            //    Set up term for instantiation of P in the split-theorem
+            //    P(...) == rhs
+            //
+            //    t     : lefthand side of meta-equality in subgoal
+            //            the split theorem is applied to (see select)
+            //    T     : type of body of P(...)
+            //    tt    : the term  Const(key,..) $ ...
+            // ************************************************************************
+            // add all loose bound variables in t to list is
+            // check if the innermost abstraction that needs to be removed
+            // has a body of type T; otherwise the expansion thm will fail later on
+            // ************************************************************************
+            //    Create a "split_pack".
+            //
+            //    thm   : the relevant split-theorem, i.e. P(...) == rhs , where P(...)
+            //            is of the form
+            //            P( Const(key,...) $ t_1 $ ... $ t_n )      (e.g. key = "if")
+            //    T     : type of P(...)
+            //    T'    : type of term to be scanned
+            //    n     : number of arguments expected by Const(key,...)
+            //    ts    : list of arguments actually found
+            //    apsns : list of tuples of the form (T,U,pos), one tuple for each
+            //            abstraction that is encountered on the way to the position where
+            //            Const(key, ...) $ ...  occurs, where
+            //            T   : type of the variable bound by the abstraction
+            //            U   : type of the abstraction's body
+            //            pos : "path" leading to the body of the abstraction
+            //    pos   : "path" leading to the position where Const(key, ...) $ ...  occurs.
+            //    TB    : type of  Const(key,...) $ t_1 $ ... $ t_n
+            //    t     : the term Const(key,...) $ t_1 $ ... $ t_n
+            //
+            //    A split pack is a tuple of the form
+            //    (thm, apsns, pos, TB, tt)
+            //    Note : apsns is reversed, so that the outermost quantifier's position
+            //           comes first ! If the terms in ts don't contain variables bound
+            //           by other than meta-quantifiers, apsns is empty, because no further
+            //           lifting is required before applying the split-theorem.
+            // *****************************************************************************
+            // ***************************************************************************
+            //    Recursively scans term for occurrences of Const(key,...) $ ...
+            //    Returns a list of "split-packs" (one for each occurrence of Const(key,...) )
+            //
+            //    cmap : association list of split-theorems that should be tried.
+            //           The elements have the format (key,(thm,T,n)) , where
+            //           key : the theorem's key constant ( Const(key,...) $ ... )
+            //           thm : the theorem itself
+            //           T   : type of P( Const(key,...) $ ... )
+            //           n   : number of arguments expected by Const(key,...)
+            //    Ts   : types of parameters
+            //    t    : the term to be scanned
+            // *****************************************************************************
+            // Simplified first-order matching;
+            // assumes that all Vars in the pattern are distinct;
+            // see Pure/pattern.ML for the full version;
+            // ***********************************************************
+            //    call split_posns with appropriate parameters
+            // ************************************************************
+            // ************************************************************
+            //    instantiate lift theorem
+            //
+            //    if t is of the form
+            //    ... ( Const(...,...) $ Abs( .... ) ) ...
+            //    then
+            //    P = %a.  ... ( Const(...,...) $ a ) ...
+            //    where a has type T --> U
+            //
+            //    Ts      : types of parameters
+            //    t       : lefthand side of meta-equality in subgoal
+            //              the split theorem is applied to (see cmap)
+            //    T,U,pos : see mk_split_pack
+            //    state   : current proof state
+            //    i       : no. of subgoal
+            // *************************************************************
+            // ************************************************************
+            //    instantiate split theorem
+            //
+            //    Ts    : types of parameters
+            //    t     : lefthand side of meta-equality in subgoal
+            //            the split theorem is applied to (see cmap)
+            //    tt    : the term  Const(key,..) $ ...
+            //    thm   : the split theorem
+            //    TB    : type of body of P(...)
+            //    state : current proof state
+            //    i     : number of subgoal
+            // *************************************************************
+            // ****************************************************************************
+            //    The split-tactic
+            //
+            //    splits : list of split-theorems to be tried
+            //    i      : number of subgoal the tactic should be applied to
+            // ****************************************************************************
+            // mk_case_split_tac
+            // ****************************************************************************
+            //    The split-tactic for premises
+            //
+            //    splits : list of split-theorems to be tried
+            // ***************************************************************************
+            // does not work properly if the split variable is bound by a quantifier
+            // * declare split rules *
+            // add_split / del_split
+            // attributes
+            // methods
+            let t = vm.g(Isabelle46032.ML_context).a(2, vm)
+            t
+        } else {
+            fail match_failure(L_context_606, mut vm)
+        }
+    )
+    let t3 = if vm.g(Isabelle46032.ML_context).ptr() {
+        let t2 = vm.g(Isabelle46032.ML_context).a(2, vm)
+        t2
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    vm.set_g(Isabelle46032.theorya, Context.get_theory(vfalse, t3, S_Pure, mut vm)?)
+    let t5 = if vm.g(Isabelle46032.ML_context).ptr() {
+        let t4 = vm.g(Isabelle46032.ML_context).a(2, vm)
+        t4
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    vm.set_g(Isabelle46032.theoryb, Context.get_theory(vfalse, t5, S_Pure, mut vm)?)
+    vm.set_g(
+        Isabelle46032.binding,
+        Binding.make(
+            S_split,
+            Position.make0(num(476), num(18168), num(18173), S_empty, S_src_Provers_splitter_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.set_g(
+        Isabelle46032.position,
+        Position.make0(num(482), num(18322), num(0), S_empty, S_src_Provers_splitter_ML, S_8, mut vm)
+    )
+    vm.set_g(
+        Isabelle46032.positiona,
+        Position.make0(num(483), num(18402), num(0), S_empty, S_src_Provers_splitter_ML, S_8, mut vm)
+    )
+    vm.set_g(
+        Isabelle46032.positionb,
+        Position.make0(num(484), num(18482), num(0), S_empty, S_src_Provers_splitter_ML, S_8, mut vm)
+    )
+    vm.set_g(
+        Isabelle46032.bindinga,
+        Binding.make(
+            S_split,
+            Position.make0(num(488), num(18531), num(18536), S_empty, S_src_Provers_splitter_ML, S_8, mut vm),
+            mut vm
+        )
+    )
+    vm.sp = sf
+}
+
+// signature SPLITTER_DATA =
+// sig
+//   val context       : Proof.context
+//   val mk_eq         : thm -> thm
+//   val meta_eq_to_iff: thm (* "x == y ==> x = y"                      *)
+//   val iffD          : thm (* "[| P = Q; Q |] ==> P"                  *)
+//   val disjE         : thm (* "[| P | Q; P ==> R; Q ==> R |] ==> R"   *)
+//   val conjE         : thm (* "[| P & Q; [| P; Q |] ==> R |] ==> R"   *)
+//   val exE           : thm (* "[| EX x. P x; !!x. P x ==> Q |] ==> Q" *)
+//   val contrapos     : thm (* "[| ~ Q; P ==> Q |] ==> ~ P"            *)
+//   val contrapos2    : thm (* "[| Q; ~ P ==> ~ Q |] ==> P"            *)
+//   val notnotD       : thm (* "~ ~ P ==> P"                           *)
+//   val safe_tac      : Proof.context -> tactic
+// end
+
+// signature SPLITTER =
+// sig
+//   (* somewhat more internal functions *)
+//   val cmap_of_split_thms: thm list -> (string * (typ * term * thm * typ * int) list) list
+//   val split_posns: (string * (typ * term * thm * typ * int) list) list ->
+//     theory -> typ list -> term -> (thm * (typ * typ * int list) list * int list * typ * term) list
+//     (* first argument is a "cmap", returns a list of "split packs" *)
+//   (* the "real" interface, providing a number of tactics *)
+//   val split_tac       : Proof.context -> thm list -> int -> tactic
+//   val split_inside_tac: Proof.context -> thm list -> int -> tactic
+//   val split_asm_tac   : Proof.context -> thm list -> int -> tactic
+//   val add_split: thm -> Proof.context -> Proof.context
+//   val add_split_bang: thm -> Proof.context -> Proof.context
+//   val del_split: thm -> Proof.context -> Proof.context
+//   val split_modifiers : Method.modifier parser list
+// end;
+
+pub trait Splitter.ARG {
+    fn base() -> u32;
+    fn code(i: u32) -> u32;
+    fn fun_(i: u32) -> V;
+    fn mk_eq(a: V, mut vm: VM) -> V fails { Ex };
+    fn mk_eq_direct() -> bool;
+    fn exE(mut vm: VM) -> V;
+    fn iffD(mut vm: VM) -> V;
+    fn conjE(mut vm: VM) -> V;
+    fn disjE(mut vm: VM) -> V;
+    fn mk_eq_v(mut vm: VM) -> V;
+    fn context(mut vm: VM) -> V;
+    fn notnotD(mut vm: VM) -> V;
+    fn safe_tac_v(mut vm: VM) -> V;
+    fn contrapos(mut vm: VM) -> V;
+    fn contrapos2(mut vm: VM) -> V;
+    fn meta_eq_to_iff(mut vm: VM) -> V;
+}
+@inline(always) @overflow(wrap) pub fn Splitter.at<K: Splitter.ARG>(i: u32) -> u32 { K.base() + i }
+@inline(always) pub fn Splitter.code<K: Splitter.ARG>(i: u32) -> u32 { K.code(i) }
+@inline(always) pub fn Splitter.fun_<K: Splitter.ARG>(i: u32) -> V { K.fun_(i) }
+@inline(always) pub fn Splitter.arg_mk_eq<K: Splitter.ARG>(a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if K.mk_eq_direct() { K.mk_eq(a, mut vm)? } else { ap_1(K.mk_eq_v(mut vm), a, mut vm)? }
+}
+
+pub const Splitter.const_not: u32 = 11
+
+pub const Splitter.const_or: u32 = 12
+
+pub const Splitter.const_Trueprop: u32 = 13
+
+/// Basic_Thm.thm -> (string * Basic_Term.typ) * bool
+pub fn Splitter.split_thm_info<K: Splitter.ARG>(thm: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Thm.concl_of(Splitter.arg_mk_eq<K>(thm, mut vm)?, mut vm)
+    if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.dollar)
+        && (t.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+        && str_eq(t.a(0, vm).a(0, vm).a(0, vm), S_Pure_eq, vm)
+        && (t.a(0, vm).a(0, vm).a(1, vm).tag(vm) == Term.Type)
+        && str_eq(t.a(0, vm).a(0, vm).a(1, vm).a(0, vm), S_fun, vm)
+        && t.a(0, vm).a(0, vm).a(1, vm).a(1, vm).ptr()
+        && t.a(0, vm).a(0, vm).a(1, vm).a(1, vm).a(1, vm).ptr()
+        && (t.a(0, vm).a(0, vm).a(1, vm).a(1, vm).a(1, vm).a(1, vm) == nil)
+        && (t.a(0, vm).a(1, vm).tag(vm) == Term.dollar)
+        && (t.a(0, vm).a(1, vm).a(0, vm).tag(vm) == Term.Var) {
+        let t2 = t.a(0, vm).a(1, vm).a(1, vm)
+        let c = t.a(1, vm)
+        let sf = enter2(c, t2, mut vm)
+        let t3 = Term.strip_comb(t2, mut vm)
+        if t3.a(0, vm).tag(vm) == Term.Const {
+            let p1 = t3.a(0, vm).a(0, vm)
+            let p2 = t3.a(0, vm).a(1, vm)
+            let p = tup2(p1, p2, mut vm)
+            let t4 = if (c.tag(vm) == Term.dollar) && (c.a(0, vm).tag(vm) == Term.Const) {
+                let s = c.a(0, vm).a(0, vm)
+                vbool(str_eq(s, vm.g(Splitter.at<K>(Splitter.const_not)), vm))
+            } else {
+                vfalse
+            }
+            leave(tup2(p, t4, mut vm), sf, mut vm)
+        } else {
+            vm.sp = sf
+            Exn.error(S_Wrong_format_for_split_rule, mut vm)?
+        }
+    } else {
+        Exn.error(S_Wrong_format_for_split_rule, mut vm)?
+    }
+}
+
+pub fn Splitter.cmap_of_split_thms_add_thm<K: Splitter.ARG>(thm: V, cmap: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Thm.concl_of(thm, mut vm)
+    if (t.tag(vm) == Term.dollar)
+        && (t.a(0, vm).tag(vm) == Term.dollar)
+        && (t.a(0, vm).a(1, vm).tag(vm) == Term.dollar) {
+        let t2 = t.a(0, vm).a(1, vm)
+        let lhs = t.a(0, vm).a(1, vm).a(1, vm)
+        let sf = enter4(cmap, lhs, t2, thm, mut vm)
+        let t3 = Term.strip_comb(lhs, mut vm)
+        if t3.a(0, vm).tag(vm) == Term.Const {
+            let a = keep(t3.a(0, vm).a(0, vm), sf + 4, mut vm)
+            let aT = keep(t3.a(0, vm).a(1, vm), sf + 5, mut vm)
+            let args2 = keep(t3.a(1, vm), sf + 6, mut vm)
+            let info = keep(
+                tup5(
+                    aT,
+                    lhs,
+                    thm,
+                    keep(Term.fastype_of_term(nil, t2, mut vm)?, sf + 7, mut vm),
+                    length(args2, mut vm),
+                    mut vm
+                ),
+                sf + 7,
+                mut vm
+            )
+            let t4 = AList.lookup(Prim.eq_string_f, cmap, a, mut vm)?
+            if t4.ptr() {
+                let infos = t4.a(0, vm)
+                let t5 = AList.update(Prim.eq_string_f, tup2(a, cons(info, infos, mut vm), mut vm), mut vm)
+                vm.sp = sf
+                ap_1(t5, cmap, mut vm)?
+            } else {
+                let t6 = tup2(a, cons(info, nil, mut vm), mut vm)
+                leave(cons(t6, cmap, mut vm), sf, mut vm)
+            }
+        } else {
+            vm.sp = sf
+            Exn.error(S_Wrong_format_for_split_rule, mut vm)?
+        }
+    } else {
+        Exn.error(S_Wrong_format_for_split_rule, mut vm)?
+    }
+}
+
+/// Basic_Thm.thm list -> (string * (Basic_Term.typ * Basic_Term.term * Thm.thm * Basic_Term.typ * int) list) list
+pub fn Splitter.cmap_of_split_thms<K: Splitter.ARG>(thms: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let splits = List.map(K.mk_eq_v(mut vm), thms, mut vm)?
+    Basics.fold(Splitter.fun_<K>(0), splits, nil, mut vm)?
+}
+
+pub fn Splitter.abss_o<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V {
+    con3(Term.Abs, S_empty, t, t2, mut vm)
+}
+
+/// Term.typ list -> Term.term -> Term.term
+pub fn Splitter.abss<K: Splitter.ARG>(x2: V, y: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.fold(Splitter.fun_<K>(2), x2, y, mut vm)?
+}
+
+pub fn Splitter.mk_case_split_tac_fn<K: Splitter.ARG>(prems: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Raw_Simplifier.rewrite_goals_tac(ctxt, prems, mut vm)
+    let sf = enter2(ctxt, t, mut vm)
+    let t2 = ap_1(Tactic.resolve_tac(ctxt, cons(vm.g(Drule.reflexive_thm), nil, mut vm), mut vm)?, num(1), mut vm)?
+    leave(closure2(Splitter.code<K>(12), t2, t, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.mk_case_split_tac_THEN<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t2, t3, mut vm)?
+    vm.sp = sf
+    Seq.maps(t, t4, mut vm)
+}
+
+pub fn Splitter.mk_case_split_tac_mk_cntxt<K: Splitter.ARG>(t: V, pos: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, pos, t, mut vm)
+    let t2 = Splitter.mk_case_split_tac_down<K>(List.revAppend(pos, nil, mut vm), t, mut vm)?
+    let u1 = t2.a(0, vm)
+    let u2 = t2.a(1, vm)
+    leave(tup2(con3(Term.Abs, S_empty, T, u1, mut vm), u2, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.mk_case_split_tac_down<K: Splitter.ARG>(x1: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x1 == nil {
+        tup2(con1(Term.Bound, num(0), mut vm), t, mut vm)
+    } else {
+        let p = x1.a(0, vm)
+        let ps = x1.a(1, vm)
+        let sf = enter3(p, ps, t, mut vm)
+        let t2 = Term.strip_comb(t, mut vm)
+        let h2 = keep(t2.a(0, vm), sf + 3, mut vm)
+        let ts = t2.a(1, vm)
+        let t3 = Library.chop(p, ts, mut vm)
+        if t3.a(1, vm).ptr() {
+            let ts1 = keep(t3.a(0, vm), sf + 4, mut vm)
+            let u = t3.a(1, vm).a(0, vm)
+            let ts2 = keep(t3.a(1, vm).a(1, vm), sf + 5, mut vm)
+            let t4 = Splitter.mk_case_split_tac_down<K>(ps, u, mut vm)?
+            let u1 = keep(t4.a(0, vm), sf + 6, mut vm)
+            let u2 = keep(t4.a(1, vm), sf + 7, mut vm)
+            let t7 = vm.g(Term.list_comb)
+            let t8 = keep(ap_1(Term.incr_bv(num(1), num(0), mut vm)?, h2, mut vm)?, sf + 8, mut vm)
+            let t6 = keep(List.map(Term.incr_bv(num(1), num(0), mut vm)?, ts1, mut vm)?, sf + 9, mut vm)
+            let t5 = List.map(Term.incr_bv(num(1), num(0), mut vm)?, ts2, mut vm)?
+            leave(tup2(ap_2(t7, t8, List.at(t6, cons(u1, t5, mut vm), mut vm), mut vm)?, u2, mut vm), sf, mut vm)
+        } else {
+            fail bind_failure(L_splitter_127, mut vm)
+        }
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_mk_cntxt_splitthm<K: Splitter.ARG>(t: V, tt: V, T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(T, t, tt, mut vm)
+    let t2 = Splitter.mk_case_split_tac_repl<K>(tt, num(0), t, mut vm)?
+    leave(con3(Term.Abs, S_empty, T, t2, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.mk_case_split_tac_repl<K: Splitter.ARG>(tt: V, lev: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(lev, t, tt, mut vm)
+    if Envir.aeconv(ap_1(Term.incr_bv(lev, num(0), mut vm)?, tt, mut vm)?, t, mut vm)? {
+        leave(con1(Term.Bound, lev, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.Abs {
+        let v2 = keep(t.a(0, vm), sf + 3, mut vm)
+        let T2 = keep(t.a(1, vm), sf + 4, mut vm)
+        let t2 = t.a(2, vm)
+        let t3 = Splitter.mk_case_split_tac_repl<K>(tt, Int.add(lev, num(1), mut vm), t2, mut vm)?
+        leave(con3(Term.Abs, v2, T2, t3, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.Bound {
+        let i = t.a(0, vm)
+        let t4 = if Int.ge(i, lev, vm) { Int.add(i, num(1), mut vm) } else { i }
+        leave(con1(Term.Bound, t4, mut vm), sf, mut vm)
+    } else if t.tag(vm) == Term.dollar {
+        let t1 = t.a(0, vm)
+        let t2_2 = keep(t.a(1, vm), sf + 3, mut vm)
+        let t5 = keep(Splitter.mk_case_split_tac_repl<K>(tt, lev, t1, mut vm)?, sf + 4, mut vm)
+        let t6 = Splitter.mk_case_split_tac_repl<K>(tt, lev, t2_2, mut vm)?
+        leave(con2(Term.dollar, t5, t6, mut vm), sf, mut vm)
+    } else {
+        leave(t, sf, mut vm)
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_add_lbnos<K: Splitter.ARG>(t: V, is_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Term.add_loose_bnos(t, num(0), is_, mut vm)?
+}
+
+pub fn Splitter.mk_case_split_tac_type_test<K: Splitter.ARG>(T: V, lbnos: V, apsns: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(T, apsns, lbnos, mut vm)
+    let t = Library.foldl1(LargeInt.min_f, lbnos, mut vm)?
+    let t2 = List.nth(apsns, t, mut vm)?
+    let U = t2.a(1, vm)
+    leave(equal(T, U, vm), sf, mut vm)
+}
+
+pub fn Splitter.mk_case_split_tac_mk_split_pack<K: Splitter.ARG>(thm: V, T: V, T_: V, n: V, ts: V, apsns: V, pos: V, TB: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter9(T, TB, T_, apsns, n, pos, t, thm, ts, mut vm)
+    let t2 = length(ts, mut vm)
+    if Int.gt(n, t2, vm) {
+        leave(nil, sf, mut vm)
+    } else {
+        let lev = keep(length(apsns, mut vm), sf + 9, mut vm)
+        let lbnos = Basics.fold(Splitter.fun_<K>(13), Library.take(n, ts, mut vm), nil, mut vm)?
+        let flbnos = keep(List.filter(closure1(Splitter.code<K>(15), lev, mut vm), lbnos, mut vm)?, sf + 10, mut vm)
+        let t3 = Int.sub(num(0), lev, mut vm)
+        let tt = keep(ap_1(Term.incr_bv(t3, num(0), mut vm)?, t, mut vm)?, sf + 11, mut vm)
+        if List.null(flbnos, mut vm) {
+            if equal(T, T_, vm) {
+                leave(cons(tup5(thm, nil, pos, TB, tt, mut vm), nil, mut vm), sf, mut vm)
+            } else {
+                leave(nil, sf, mut vm)
+            }
+        } else if Splitter.mk_case_split_tac_type_test<K>(T, flbnos, apsns, mut vm)? {
+            leave(cons(tup5(thm, List.revAppend(apsns, nil, mut vm), pos, TB, tt, mut vm), nil, mut vm), sf, mut vm)
+        } else {
+            leave(nil, sf, mut vm)
+        }
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_fn_2<K: Splitter.ARG>(lev: V, i: V, mut vm: VM) -> bool {
+    Int.lt(i, lev, vm)
+}
+
+pub fn Splitter.mk_case_split_tac_typ_match<K: Splitter.ARG>(MATCH: V, thy: V, tyenv: V, TU: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(MATCH, TU, thy, tyenv, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let t = Sign.tsig_of(thy, mut vm)?
+            Type.typ_match_match_(t, TU.a(0, vm), TU.a(1, vm), tyenv, mut vm)?
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == vm.g(Type.TYPE_MATCH) {
+                fail exn(MATCH, S_MATCH, unit, L_splitter_233, mut vm)
+            } else {
+                fail reraise(exn2)
+            }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Splitter.mk_case_split_tac_fomatch<K: Splitter.ARG>(MATCH: V, thy: V, args2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    let sf = enter3(MATCH, args2, thy, mut vm)
+    let h1 = vm.sp
+    leave(
+        try {
+            let _ = Splitter.mk_case_split_tac_mtch<K>(
+                MATCH,
+                thy,
+                vm.g(Table.at<Vartab>(Table.empty)),
+                args2.a(0, vm),
+                args2.a(1, vm),
+                args2.a(2, vm),
+                mut vm
+            )?
+            true
+        } catch { Ex { v } => {
+            vm.sp = h1
+            let exn2 = closed(v)
+            if exn2.a(0, vm) == MATCH { false } else { fail reraise(exn2) }
+        } },
+        sf,
+        mut vm
+    )
+}
+
+pub fn Splitter.mk_case_split_tac_mtch<K: Splitter.ARG>(MATCH: V, thy: V, tyinsts: V, Ts: V, x2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let tyinsts = tyinsts
+    let Ts = Ts
+    let x2 = x2
+    let t = t
+    loop {
+        if x2.tag(vm) == Term.Var {
+            let T = x2.a(1, vm)
+            let sf = enter6(MATCH, T, Ts, t, thy, tyinsts, mut vm)
+            let t2 = tup2(T, Term.fastype_of_term(Ts, t, mut vm)?, mut vm)
+            vm.sp = sf
+            return Splitter.mk_case_split_tac_typ_match<K>(MATCH, thy, tyinsts, t2, mut vm)?
+        } else if (x2.tag(vm) == Term.Free) && (t.tag(vm) == Term.Free) {
+            let a = x2.a(0, vm)
+            let T2 = x2.a(1, vm)
+            let b = t.a(0, vm)
+            let U = t.a(1, vm)
+            if str_eq(a, b, vm) {
+                return Splitter.mk_case_split_tac_typ_match<K>(MATCH, thy, tyinsts, tup2(T2, U, mut vm), mut vm)?
+            } else {
+                fail exn(MATCH, S_MATCH, unit, L_splitter_241, mut vm)
+            }
+        } else if (x2.tag(vm) == Term.Const) && (t.tag(vm) == Term.Const) {
+            let a2 = x2.a(0, vm)
+            let T3 = x2.a(1, vm)
+            let b2 = t.a(0, vm)
+            let U2 = t.a(1, vm)
+            if str_eq(a2, b2, vm) {
+                return Splitter.mk_case_split_tac_typ_match<K>(MATCH, thy, tyinsts, tup2(T3, U2, mut vm), mut vm)?
+            } else {
+                fail exn(MATCH, S_MATCH, unit, L_splitter_243, mut vm)
+            }
+        } else if (x2.tag(vm) == Term.Bound) && (t.tag(vm) == Term.Bound) {
+            let i = x2.a(0, vm)
+            let j = t.a(0, vm)
+            if Int.eq(i, j, vm) { return tyinsts } else { fail exn(MATCH, S_MATCH, unit, L_splitter_245, mut vm) }
+        } else if (x2.tag(vm) == Term.Abs) && (t.tag(vm) == Term.Abs) {
+            let T4 = x2.a(1, vm)
+            let t3 = x2.a(2, vm)
+            let U3 = t.a(1, vm)
+            let u = t.a(2, vm)
+            let sf = enter8(MATCH, T4, Ts, U3, t3, thy, tyinsts, u, mut vm)
+            tyinsts = Splitter.mk_case_split_tac_typ_match<K>(MATCH, thy, tyinsts, tup2(T4, U3, mut vm), mut vm)?
+            Ts = cons(U3, Ts, mut vm)
+            x2 = t3
+            t = u
+            vm.sp = sf
+            continue
+        } else if (x2.tag(vm) == Term.dollar) && (t.tag(vm) == Term.dollar) {
+            let f = x2.a(0, vm)
+            let t4 = x2.a(1, vm)
+            let g = t.a(0, vm)
+            let u2 = t.a(1, vm)
+            let sf = enter8(MATCH, Ts, f, g, t4, thy, tyinsts, u2, mut vm)
+            tyinsts = Splitter.mk_case_split_tac_mtch<K>(MATCH, thy, tyinsts, Ts, f, g, mut vm)?
+            x2 = t4
+            t = u2
+            vm.sp = sf
+            continue
+        } else {
+            fail exn(MATCH, S_MATCH, unit, L_splitter_250, mut vm)
+        }
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_split_posns<K: Splitter.ARG>(MATCH: V, cmap: V, thy: V, Ts: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter5(MATCH, Ts, cmap, t, thy, mut vm)
+    let T_ = Term.fastype_of_term(Ts, t, mut vm)?
+    vm.sp = sf
+    Splitter.mk_case_split_tac_posns<K>(thy, MATCH, T_, cmap, Ts, nil, nil, t, mut vm)?
+}
+
+pub fn Splitter.mk_case_split_tac_posns<K: Splitter.ARG>(thy: V, MATCH: V, T_: V, cmap: V, Ts: V, pos: V, apsns: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let Ts = Ts
+    let pos = pos
+    let apsns = apsns
+    let t = t
+    loop {
+        if t.tag(vm) == Term.Abs {
+            let T = t.a(1, vm)
+            let t2 = t.a(2, vm)
+            let t3 = cons(T, Ts, mut vm)
+            let sf = enter10(MATCH, T, T_, Ts, apsns, cmap, pos, t2, t3, thy, mut vm)
+            let U = Term.fastype_of_term(t3, t2, mut vm)?
+            let t5 = cons(T, Ts, mut vm)
+            let t6 = cons(num(0), pos, mut vm)
+            let t4 = tup3(T, U, pos, mut vm)
+            Ts = t5
+            let t7 = t6
+            apsns = cons(t4, apsns, mut vm)
+            t = t2
+            pos = t7
+            vm.sp = sf
+            continue
+        } else {
+            let sf = enter8(MATCH, T_, Ts, apsns, cmap, pos, t, thy, mut vm)
+            let t8 = Term.strip_comb(t, mut vm)
+            let h2 = keep(t8.a(0, vm), sf + 8, mut vm)
+            let ts = keep(t8.a(1, vm), sf + 9, mut vm)
+            let a = if h2.tag(vm) == Term.Const {
+                let c = h2.a(0, vm)
+                let cT = keep(h2.a(1, vm), sf + 10, mut vm)
+                Splitter.mk_case_split_tac_find<K>(
+                    h2,
+                    ts,
+                    thy,
+                    cT,
+                    MATCH,
+                    Ts,
+                    T_,
+                    apsns,
+                    pos,
+                    Basics.these(AList.lookup(Prim.eq_string_f, cmap, c, mut vm)?, mut vm),
+                    mut vm
+                )?
+            } else {
+                nil
+            }
+            let t9 = Basics.fold(
+                closure7(Splitter.code<K>(16), thy, MATCH, T_, cmap, Ts, pos, apsns, mut vm),
+                ts,
+                tup2(num(0), a, mut vm),
+                mut vm
+            )?
+            let t10 = t9.a(1, vm)
+            return leave(t10, sf, mut vm)
+        }
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_iter<K: Splitter.ARG>(thy: V, MATCH: V, T_: V, cmap: V, Ts: V, pos: V, apsns: V, t: V, i: V, a: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter10(MATCH, T_, Ts, a, apsns, cmap, i, pos, t, thy, mut vm)
+    leave(
+        tup2(
+            keep(Int.add(i, num(1), mut vm), sf + 10, mut vm),
+            List.at(
+                Splitter.mk_case_split_tac_posns<K>(thy, MATCH, T_, cmap, Ts, cons(i, pos, mut vm), apsns, t, mut vm)?,
+                a,
+                mut vm
+            ),
+            mut vm
+        ),
+        sf,
+        mut vm
+    )
+}
+
+pub fn Splitter.mk_case_split_tac_find<K: Splitter.ARG>(h2: V, ts: V, thy: V, cT: V, MATCH: V, Ts: V, T_: V, apsns: V, pos: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let x1 = x1
+    loop {
+        if x1 == nil {
+            return nil
+        } else {
+            let gcT = x1.a(0, vm).a(0, vm)
+            let pat = x1.a(0, vm).a(1, vm)
+            let thm = x1.a(0, vm).a(2, vm)
+            let T = x1.a(0, vm).a(3, vm)
+            let n = x1.a(0, vm).a(4, vm)
+            let tups = x1.a(1, vm)
+            let sf = enter15(MATCH, T, T_, Ts, apsns, cT, gcT, h2, n, pat, pos, thm, thy, ts, tups, mut vm)
+            let t2 = keep(ap_2(vm.g(Term.list_comb), h2, Library.take(n, ts, mut vm), mut vm)?, sf + 15, mut vm)
+            if Type.typ_instance(Sign.tsig_of(thy, mut vm)?, cT, gcT, mut vm)?
+                && Splitter.mk_case_split_tac_fomatch<K>(MATCH, thy, tup3(Ts, pat, t2, mut vm), mut vm)? {
+                let t = Term.type_of1(Ts, t2, mut vm)?
+                vm.sp = sf
+                return Splitter.mk_case_split_tac_mk_split_pack<K>(thm, T, T_, n, ts, apsns, pos, t, t2, mut vm)?
+            } else {
+                x1 = tups
+                vm.sp = sf
+                continue
+            }
+        }
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_shorter<K: Splitter.ARG>(order: V, x1: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let ps = x1.a(1, vm)
+    let pos = x1.a(2, vm)
+    let qs = x2.a(1, vm)
+    let qos = x2.a(2, vm)
+    let sf = enter5(order, pos, ps, qos, qs, mut vm)
+    let t = LargeInt.compare(keep(length(ps, mut vm), sf + 5, mut vm), length(qs, mut vm), mut vm)
+    if t == EQUAL {
+        let t2 = keep(length(pos, mut vm), sf + 5, mut vm)
+        let t3 = length(qos, mut vm)
+        vm.sp = sf
+        ap_2(order, t2, t3, mut vm)?
+    } else {
+        leave(t, sf, mut vm)
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_select<K: Splitter.ARG>(order: V, MATCH: V, thy: V, cmap: V, state: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter6(MATCH, cmap, i, order, state, thy, mut vm)
+    let t = Thm.cprem_of(state, i, mut vm)?
+    let t2 = keep(t.a(1, vm), sf + 6, mut vm)
+    let t3 = List.map(Splitter.fun_<K>(18), Logic.strip_params(t2, mut vm), mut vm)?
+    let Ts = keep(List.revAppend(t3, nil, mut vm), sf + 7, mut vm)
+    let t4 = Logic.strip_assums_concl(t2, mut vm)
+    if (t4.tag(vm) == Term.dollar) && (t4.a(0, vm).tag(vm) == Term.dollar) {
+        let t5 = keep(t4.a(0, vm).a(1, vm), sf + 8, mut vm)
+        let t6 = keep(closure1(Splitter.code<K>(19), order, mut vm), sf + 9, mut vm)
+        leave(
+            tup3(
+                Ts,
+                t5,
+                Library.mergesort_o(
+                    t6,
+                    false,
+                    Splitter.mk_case_split_tac_split_posns<K>(MATCH, cmap, thy, Ts, t5, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        fail bind_failure(L_splitter_292, mut vm)
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_sel<K: Splitter.ARG>(r: V, mut vm: VM) -> V {
+    r.a(1, vm)
+}
+
+pub fn Splitter.mk_case_split_tac_exported_split_posns<K: Splitter.ARG>(order: V, MATCH: V, cmap: V, thy: V, Ts: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = closure1(Splitter.code<K>(19), order, mut vm)
+    let sf = enter6(MATCH, Ts, cmap, t, t2, thy, mut vm)
+    let t3 = Splitter.mk_case_split_tac_split_posns<K>(MATCH, cmap, thy, Ts, t, mut vm)?
+    vm.sp = sf
+    Library.mergesort_o(t2, false, t3, mut vm)?
+}
+
+pub fn Splitter.mk_case_split_tac_inst_lift<K: Splitter.ARG>(abs_lift: V, trlift: V, ctxt: V, Ts: V, t: V, T: V, U: V, pos: V, state: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter10(T, Ts, U, abs_lift, ctxt, i, pos, state, t, trlift, mut vm)
+    let t2 = Splitter.mk_case_split_tac_mk_cntxt<K>(t, pos, Term.minus_minus_gt(T, U, mut vm), mut vm)?
+    let cntxt = keep(t2.a(0, vm), sf + 10, mut vm)
+    let u = keep(t2.a(1, vm), sf + 11, mut vm)
+    let trlift_ = keep(
+        Thm.lift_rule(
+            keep(Thm.cprem_of(state, i, mut vm)?, sf + 12, mut vm),
+            Thm.rename_boundvars(abs_lift, u, trlift, mut vm)?,
+            mut vm
+        )?,
+        sf + 12,
+        mut vm
+    )
+    let t3 = trlift_.a(1, vm)
+    let t4 = Logic.dest_equals(Logic.strip_assums_concl(t3.a(2, vm), mut vm), mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = Term.strip_comb(t5, mut vm)
+    if t6.a(0, vm).tag(vm) == Term.Var {
+        let P = keep(t6.a(0, vm).a(0, vm), sf + 13, mut vm)
+        let t8 = keep(
+            if ctxt.ptr() {
+                let t7 = ctxt.a(2, vm)
+                t7
+            } else {
+                fail match_failure(L_context_606, mut vm)
+            },
+            sf + 14,
+            mut vm
+        )
+        let t9 = cons(
+            tup2(P, Thm.global_cterm_of(t8, Splitter.abss<K>(Ts, cntxt, mut vm)?, mut vm)?, mut vm),
+            nil,
+            mut vm
+        )
+        vm.sp = sf
+        Drule.infer_instantiate(ctxt, t9, trlift_, mut vm)?
+    } else {
+        fail bind_failure(L_splitter_320, mut vm)
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_inst_split<K: Splitter.ARG>(ctxt: V, Ts: V, t: V, tt: V, thm: V, TB: V, state: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter8(TB, Ts, ctxt, i, state, t, thm, tt, mut vm)
+    let thm_ = keep(Thm.lift_rule(Thm.cprem_of(state, i, mut vm)?, thm, mut vm)?, sf + 8, mut vm)
+    let t2 = thm_.a(1, vm)
+    let t3 = Logic.dest_equals(Logic.strip_assums_concl(t2.a(2, vm), mut vm), mut vm)?
+    let t4 = t3.a(0, vm)
+    let t5 = Term.strip_comb(t4, mut vm)
+    if t5.a(0, vm).tag(vm) == Term.Var {
+        let P = keep(t5.a(0, vm).a(0, vm), sf + 9, mut vm)
+        let cntxt = Splitter.mk_case_split_tac_mk_cntxt_splitthm<K>(t, tt, TB, mut vm)?
+        let t7 = keep(
+            if ctxt.ptr() {
+                let t6 = ctxt.a(2, vm)
+                t6
+            } else {
+                fail match_failure(L_context_606, mut vm)
+            },
+            sf + 10,
+            mut vm
+        )
+        let t8 = cons(
+            tup2(P, Thm.global_cterm_of(t7, Splitter.abss<K>(Ts, cntxt, mut vm)?, mut vm)?, mut vm),
+            nil,
+            mut vm
+        )
+        vm.sp = sf
+        Drule.infer_instantiate(ctxt, t8, thm_, mut vm)?
+    } else {
+        fail bind_failure(L_splitter_342, mut vm)
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_split_tac<K: Splitter.ARG>(abs_lift: V, trlift: V, order: V, MATCH: V, meta_iffD: V, ctxt: V, splits: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if splits == nil {
+        Tactical.no_tac_f
+    } else {
+        let sf = enter8(MATCH, abs_lift, ctxt, i, meta_iffD, order, splits, trlift, mut vm)
+        let cmap = keep(Splitter.cmap_of_split_thms<K>(splits, mut vm)?, sf + 8, mut vm)
+        let t = keep(closure1(Search.has_fewer_prems_c1, i, mut vm), sf + 9, mut vm)
+        let t2 = ap_1(Tactic.resolve_tac(ctxt, cons(meta_iffD, nil, mut vm), mut vm)?, i, mut vm)?
+        leave(closure9(Splitter.code<K>(20), t, order, MATCH, ctxt, cmap, i, abs_lift, trlift, t2, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_lift_tac<K: Splitter.ARG>(ctxt: V, abs_lift: V, trlift: V, i: V, Ts: V, t: V, p: V, st: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter8(Ts, abs_lift, ctxt, i, p, st, t, trlift, mut vm)
+    let t2 = Tactic.compose_tac(
+        ctxt,
+        vfalse,
+        Splitter.mk_case_split_tac_inst_lift<K>(
+            abs_lift,
+            trlift,
+            ctxt,
+            Ts,
+            t,
+            p.a(0, vm),
+            p.a(1, vm),
+            p.a(2, vm),
+            st,
+            i,
+            mut vm
+        )?,
+        num(2),
+        i,
+        mut vm
+    )
+    vm.sp = sf
+    ap_1(t2, st, mut vm)?
+}
+
+pub fn Splitter.mk_case_split_tac_lift_split_tac<K: Splitter.ARG>(order: V, MATCH: V, ctxt: V, cmap: V, i: V, abs_lift: V, trlift: V, state: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter8(MATCH, abs_lift, cmap, ctxt, i, order, state, trlift, mut vm)
+    let t2 = if ctxt.ptr() {
+        let t = ctxt.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let t3 = Splitter.mk_case_split_tac_select<K>(order, MATCH, t2, cmap, state, i, mut vm)?
+    let Ts = t3.a(0, vm)
+    let t4 = t3.a(1, vm)
+    let splits = t3.a(2, vm)
+    if splits == nil {
+        leave(vm.g(Seq.empty), sf, mut vm)
+    } else {
+        let thm = splits.a(0, vm).a(0, vm)
+        let apsns = splits.a(0, vm).a(1, vm)
+        let TB = splits.a(0, vm).a(3, vm)
+        let tt = splits.a(0, vm).a(4, vm)
+        if apsns == nil {
+            let t5 = Tactic.compose_tac(
+                ctxt,
+                vfalse,
+                Splitter.mk_case_split_tac_inst_split<K>(ctxt, Ts, t4, tt, thm, TB, state, i, mut vm)?,
+                num(0),
+                i,
+                mut vm
+            )
+            vm.sp = sf
+            ap_1(t5, state, mut vm)?
+        } else {
+            let p = apsns.a(0, vm)
+            let t6 = list(
+                [
+                    keep(closure7(Splitter.code<K>(21), ctxt, abs_lift, trlift, i, Ts, t4, p, mut vm), sf + 8, mut vm),
+                    ap_1(
+                        Tactic.resolve_tac(ctxt, cons(vm.g(Drule.reflexive_thm), nil, mut vm), mut vm)?,
+                        Int.add(i, num(1), mut vm),
+                        mut vm
+                    )?,
+                    closure7(Splitter.code<K>(22), order, MATCH, ctxt, cmap, i, abs_lift, trlift, mut vm)
+                ],
+                mut vm
+            )
+            vm.sp = sf
+            Tactical.EVERY(t6, state, mut vm)?
+        }
+    }
+}
+
+pub fn Splitter.mk_case_split_tac_COND<K: Splitter.ARG>(t: V, order: V, MATCH: V, ctxt: V, cmap: V, i: V, abs_lift: V, trlift: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter10(MATCH, abs_lift, cmap, ctxt, i, order, t, t2, t3, trlift, mut vm)
+    if ap_1(t, t3, mut vm)?.b() {
+        leave(vm.g(Seq.empty), sf, mut vm)
+    } else {
+        let t4 = keep(
+            closure7(Splitter.code<K>(22), order, MATCH, ctxt, cmap, i, abs_lift, trlift, mut vm),
+            sf + 10,
+            mut vm
+        )
+        let t5 = ap_1(t2, t3, mut vm)?
+        vm.sp = sf
+        Seq.maps(t4, t5, mut vm)
+    }
+}
+
+/// (int * int -> order) -> (Proof.context -> Basic_Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq) * ((string * (Basic_Term.typ * Basic_Term.term * Basic_Thm.thm * Basic_Term.typ * int) list) list -> Basic_Context.theory -> Basic_Term.typ list -> Basic_Term.term -> (Basic_Thm.thm * (Basic_Term.typ * Basic_Term.typ * int list) list * int list * Basic_Term.typ * Basic_Term.term) list)
+pub fn Splitter.mk_case_split_tac<K: Splitter.ARG>(order: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(order, mut vm)
+    let meta_iffD = keep(Thm.RS(K.meta_eq_to_iff(mut vm), K.iffD(mut vm), mut vm)?, sf + 1, mut vm)
+    let lift = Goal.prove_global(
+        vm.g(Isabelle46032.theory),
+        keep(list([S_P, S_Q_2, S_R_2], mut vm), sf + 2, mut vm),
+        keep(
+            cons(
+                ap_1(
+                    Syntax.read_prop(Context.Proof_Context.init_global(vm.g(Isabelle46032.theorya), mut vm)?, mut vm),
+                    S_x_b_Q_x_R_x_c,
+                    mut vm
+                )?,
+                nil,
+                mut vm
+            ),
+            sf + 3,
+            mut vm
+        ),
+        ap_1(
+            Syntax.read_prop(Context.Proof_Context.init_global(vm.g(Isabelle46032.theoryb), mut vm)?, mut vm),
+            S_P_x_Q_x_P_x_R_x,
+            mut vm
+        )?,
+        Splitter.fun_<K>(4),
+        mut vm
+    )?
+    let t = lift.a(1, vm)
+    let t2 = t.a(2, vm)
+    if (t2.tag(vm) == Term.dollar)
+        && (t2.a(0, vm).tag(vm) == Term.dollar)
+        && (t2.a(1, vm).tag(vm) == Term.dollar)
+        && (t2.a(1, vm).a(0, vm).tag(vm) == Term.dollar)
+        && (t2.a(1, vm).a(0, vm).a(1, vm).tag(vm) == Term.dollar) {
+        let abs_lift = keep(t2.a(1, vm).a(0, vm).a(1, vm).a(1, vm), sf + 2, mut vm)
+        let trlift = Thm.RS(lift, vm.g(Drule.transitive_thm), mut vm)?
+        let MATCH = new_exn(mut vm)
+        leave(
+            tup2(
+                closure5(Splitter.code<K>(5), abs_lift, trlift, order, MATCH, meta_iffD, mut vm),
+                closure2(Splitter.code<K>(8), order, MATCH, mut vm),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        fail bind_failure(L_splitter_107, mut vm)
+    }
+}
+
+pub const Splitter.split_tac: u32 = 14
+pub const Splitter.split_posns: u32 = 15
+
+pub fn Splitter.init_o<K: Splitter.ARG>(t: V, mut vm: VM) -> V {
+    Library.rev_order(LargeInt.compare(t.a(0, vm), t.a(1, vm), mut vm), mut vm)
+}
+
+pub const Splitter.split_inside_tac: u32 = 16
+
+pub fn Splitter.split_asm_tac_K_<K: Splitter.ARG>(t: V, mut vm: VM) -> V {
+    Tactical.no_tac_f
+}
+
+pub fn Splitter.split_asm_tac_o<K: Splitter.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Splitter.split_thm_info<K>(t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t3.a(0, vm)
+    t4
+}
+
+pub fn Splitter.split_asm_tac_tac<K: Splitter.ARG>(cname_list: V, ctxt: V, splits: V, t: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = closure2(Library.member_c2, Prim.eq_string_f, cname_list, mut vm)
+    let t3 = Term.exists_subterm(closure1(Splitter.code<K>(27), t2, mut vm), mut vm)
+    let sf = enter5(ctxt, i, splits, t, t3, mut vm)
+    let n = Library.find_index_find(t3, num(0), Logic.strip_assums_hyp(t, mut vm)?, mut vm)?
+    if Int.lt(n, num(0), vm) {
+        leave(Tactical.no_tac_f, sf, mut vm)
+    } else {
+        let t4 = Tactical.EVERY_(
+            list(
+                [
+                    keep(closure1(Tactic.rotate_tac_c1, n, mut vm), sf + 5, mut vm),
+                    keep(Tactic.eresolve_tac(ctxt, cons(K.contrapos2(mut vm), nil, mut vm), mut vm)?, sf + 6, mut vm),
+                    keep(ap_1_1(vm.g(Splitter.at<K>(Splitter.split_tac)), ctxt, splits, mut vm)?, sf + 7, mut vm),
+                    keep(closure1(Tactic.rotate_tac_c1, num(-1), mut vm), sf + 8, mut vm),
+                    Tactic.eresolve_tac(ctxt, cons(K.contrapos(mut vm), nil, mut vm), mut vm)?,
+                    closure1(Tactic.rotate_tac_c1, num(-1), mut vm),
+                    closure1(Splitter.code<K>(28), ctxt, mut vm)
+                ],
+                mut vm
+            ),
+            i,
+            mut vm
+        )?
+        leave(closure1(Splitter.code<K>(30), t4, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Splitter.split_asm_tac_fn<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if t2.tag(vm) == Term.Const {
+        let t3 = t2.a(0, vm)
+        let t4 = t2.a(1, vm)
+        let t5 = tup2(t3, t4, mut vm)
+        ap_1(t, t5.a(0, vm), mut vm)?.b()
+    } else {
+        false
+    }
+}
+
+pub fn Splitter.split_asm_tac_first_prem_is_disj<K: Splitter.ARG>(x1: V, mut vm: VM) -> bool {
+    let x1 = x1
+    loop {
+        if (x1.tag(vm) == Term.dollar)
+            && (x1.a(0, vm).tag(vm) == Term.dollar)
+            && (x1.a(0, vm).a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x1.a(0, vm).a(0, vm).a(0, vm), S_Pure_imp, vm)
+            && (x1.a(0, vm).a(1, vm).tag(vm) == Term.dollar)
+            && (x1.a(0, vm).a(1, vm).a(0, vm).tag(vm) == Term.Const)
+            && (x1.a(0, vm).a(1, vm).a(1, vm).tag(vm) == Term.dollar)
+            && (x1.a(0, vm).a(1, vm).a(1, vm).a(0, vm).tag(vm) == Term.dollar)
+            && (x1.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(0, vm).tag(vm) == Term.Const) {
+            let c = x1.a(0, vm).a(1, vm).a(0, vm).a(0, vm)
+            let s = x1.a(0, vm).a(1, vm).a(1, vm).a(0, vm).a(0, vm).a(0, vm)
+            return str_eq(c, vm.g(Splitter.at<K>(Splitter.const_Trueprop)), vm)
+                && str_eq(s, vm.g(Splitter.at<K>(Splitter.const_or)), vm)
+        } else if (x1.tag(vm) == Term.dollar)
+            && (x1.a(0, vm).tag(vm) == Term.Const)
+            && str_eq(x1.a(0, vm).a(0, vm), S_Pure_all, vm)
+            && (x1.a(1, vm).tag(vm) == Term.Abs) {
+            let t = x1.a(1, vm).a(2, vm)
+            x1 = t
+            continue
+        } else {
+            return false
+        }
+    }
+}
+
+pub fn Splitter.split_asm_tac_flat_prems_tac<K: Splitter.ARG>(ctxt: V, i: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure1(Splitter.code<K>(31), ctxt, mut vm), i, t, mut vm)?
+}
+
+pub fn Splitter.split_asm_tac_fn_2<K: Splitter.ARG>(ctxt: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    let t4 = if Splitter.split_asm_tac_first_prem_is_disj<K>(t3, mut vm) {
+        let sf = enter2(ctxt, t2, mut vm)
+        leave(
+            closure1(
+                Tactical.EVERY_c1,
+                list(
+                    [
+                        ap_1(Tactic.eresolve_tac(ctxt, cons(K.disjE(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?,
+                        Tactic.rotate_tac(num(-1), t2, mut vm),
+                        Tactic.rotate_tac(num(-1), Int.add(t2, num(1), mut vm), mut vm),
+                        closure2(Splitter.code<K>(29), ctxt, Int.add(t2, num(1), mut vm), mut vm)
+                    ],
+                    mut vm
+                ),
+                mut vm
+            ),
+            sf,
+            mut vm
+        )
+    } else {
+        Tactical.all_tac_f
+    }
+    let sf = enter3(ctxt, t2, t4, mut vm)
+    let t5 = keep(
+        Tactical.REPEAT(
+            ap_1(Tactic.eresolve_tac(ctxt, list([K.conjE(mut vm), K.exE(mut vm)], mut vm), mut vm)?, t2, mut vm)?,
+            mut vm
+        ),
+        sf + 3,
+        mut vm
+    )
+    let t6 = Tactical.REPEAT(
+        ap_1(Tactic.dresolve_tac(ctxt, cons(K.notnotD(mut vm), nil, mut vm), mut vm)?, t2, mut vm)?,
+        mut vm
+    )
+    leave(closure3(Splitter.code<K>(32), t6, t5, t4, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.split_asm_tac_THEN<K: Splitter.ARG>(t: V, t2: V, t3: V, t4: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter4(t, t2, t3, t4, mut vm)
+    let t5 = Seq.maps(t2, ap_1(t3, t4, mut vm)?, mut vm)
+    vm.sp = sf
+    Seq.maps(t, t5, mut vm)
+}
+
+pub fn Splitter.split_asm_tac_DETERM<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
+    if t3 == NONE {
+        vm.g(Seq.empty)
+    } else {
+        let t4 = t3.a(0, vm).a(0, vm)
+        Seq.cons_(t4, vm.g(Seq.empty), mut vm)
+    }
+}
+
+pub fn Splitter.split_asm_tac_SUBGOAL<K: Splitter.ARG>(cname_list: V, ctxt: V, splits: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Tactical.CSUBGOAL(closure3(Splitter.code<K>(33), cname_list, ctxt, splits, mut vm), t, t2, mut vm)?
+}
+
+pub fn Splitter.split_asm_tac_fn_3<K: Splitter.ARG>(cname_list: V, ctxt: V, splits: V, t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = t.a(1, vm)
+    Splitter.split_asm_tac_tac<K>(cname_list, ctxt, splits, t3, t2, mut vm)?
+}
+
+/// Proof.context -> Basic_Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Splitter.split_asm_tac<K: Splitter.ARG>(ctxt: V, splits: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if splits == nil {
+        Splitter.fun_<K>(23)
+    } else {
+        let sf = enter2(ctxt, splits, mut vm)
+        let cname_list = List.map(Splitter.fun_<K>(24), splits, mut vm)?
+        leave(closure3(Splitter.code<K>(25), cname_list, ctxt, splits, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Splitter.gen_split_tac_K_<K: Splitter.ARG>(t: V, mut vm: VM) -> V {
+    Tactical.no_tac_f
+}
+
+pub fn Splitter.gen_split_tac_ORELSE_<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = keep(ap_1(t, t3, mut vm)?, sf + 3, mut vm)
+    let t5 = ap_1(t2, t3, mut vm)?
+    leave(closure2(Splitter.code<K>(38), t4, t5, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.gen_split_tac_ORELSE<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = Seq.pull(ap_1(t, t3, mut vm)?, mut vm)?
+    if t4 == NONE {
+        vm.sp = sf
+        ap_1(t2, t3, mut vm)?
+    } else {
+        leave(con1(Seq.Seq, closure1(Splitter.code<K>(39), t4, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub fn Splitter.gen_split_tac_fn<K: Splitter.ARG>(t: V, mut vm: VM) -> V {
+    t
+}
+
+/// Proof.context -> Basic_Thm.thm list -> int -> Basic_Thm.thm -> Basic_Thm.thm Seq.seq
+pub fn Splitter.gen_split_tac<K: Splitter.ARG>(ctxt: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if x2 == nil {
+        Splitter.fun_<K>(34)
+    } else {
+        let split = x2.a(0, vm)
+        let splits = x2.a(1, vm)
+        let sf = enter3(ctxt, split, splits, mut vm)
+        let t = Splitter.split_thm_info<K>(split, mut vm)?
+        let asm = t.a(1, vm)
+        let t2 = if asm.b() { Splitter.fun_<K>(35) } else { vm.g(Splitter.at<K>(Splitter.split_tac)) }
+        let t3 = keep(ap_1_1(t2, ctxt, cons(split, nil, mut vm), mut vm)?, sf + 3, mut vm)
+        let t4 = Splitter.gen_split_tac<K>(ctxt, splits, mut vm)?
+        leave(closure2(Splitter.code<K>(37), t3, t4, mut vm), sf, mut vm)
+    }
+}
+
+/// Basic_Term.typ -> string
+pub fn Splitter.string_of_typ<K: Splitter.ARG>(T: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if Term.is_Type(T, mut vm) {
+        let sf = enter1(T, mut vm)
+        let t = Term.dest_Type_args(T, mut vm)?
+        let t3 = if t == nil {
+            S_empty
+        } else {
+            let t2 = List.map(Splitter.fun_<K>(40), t, mut vm)?
+            Library.enclose(S_28, S_29, String_.concatWith(S_2C20, t2, mut vm)?, mut vm)?
+        }
+        let t4 = Term.dest_Type_name(T, mut vm)?
+        vm.sp = sf
+        hat(t3, t4, mut vm)?
+    } else {
+        S_5F
+    }
+}
+
+/// string * Basic_Term.typ -> bool -> string
+pub fn Splitter.split_name<K: Splitter.ARG>(name: V, T: V, asm: bool, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(T, name, mut vm)
+    let t = if asm { S_asm_2 } else { S_empty }
+    let t2 = keep(hat(hat(hat(S_split_2, t, mut vm)?, name, mut vm)?, S_203A3A20, mut vm)?, sf + 2, mut vm)
+    let t3 = Splitter.string_of_typ<K>(T, mut vm)?
+    vm.sp = sf
+    hat(t2, t3, mut vm)?
+}
+
+pub fn Splitter.gen_add_split_tac<K: Splitter.ARG>(split0: V, asm: V, bang2: bool, ctxt_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt_, split0, mut vm)
+    let t2 = if ctxt_.ptr() {
+        let t = ctxt_.a(2, vm)
+        t
+    } else {
+        fail match_failure(L_context_606, mut vm)
+    }
+    let split_ = Thm.transfer(t2, split0, mut vm)?
+    if asm.b() {
+        let t3 = cons(split_, nil, mut vm)
+        vm.sp = sf
+        Splitter.split_asm_tac<K>(ctxt_, t3, mut vm)?
+    } else if bang2 {
+        let t5 = keep(
+            ap_1_1(vm.g(Splitter.at<K>(Splitter.split_tac)), ctxt_, cons(split_, nil, mut vm), mut vm)?,
+            sf + 2,
+            mut vm
+        )
+        let t4 = closure1(Goal.SELECT_GOAL_c1, ap_1(K.safe_tac_v(mut vm), ctxt_, mut vm)?, mut vm)
+        leave(closure2(Tactical.THEN_ALL_NEW_c1, t5, closure1(Splitter.code<K>(42), t4, mut vm), mut vm), sf, mut vm)
+    } else {
+        let t6 = vm.g(Splitter.at<K>(Splitter.split_tac))
+        let t7 = cons(split_, nil, mut vm)
+        vm.sp = sf
+        ap_1_1(t6, ctxt_, t7, mut vm)?
+    }
+}
+
+pub fn Splitter.gen_add_split_o<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    closure1(Splitter.code<K>(43), t3, mut vm)
+}
+
+pub fn Splitter.gen_add_split_TRY<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = Seq.pull(ap_1(t, t2, mut vm)?, mut vm)?
+    if t3 == NONE {
+        let t4 = vm.g(Seq.empty)
+        vm.sp = sf
+        Seq.cons_(t2, t4, mut vm)
+    } else {
+        leave(con1(Seq.Seq, closure1(Splitter.code<K>(44), t3, mut vm), mut vm), sf, mut vm)
+    }
+}
+
+pub fn Splitter.gen_add_split_fn<K: Splitter.ARG>(t: V, mut vm: VM) -> V {
+    t
+}
+
+/// bool -> Basic_Thm.thm -> Proof.context -> Proof.context
+pub fn Splitter.gen_add_split<K: Splitter.ARG>(bang2: bool, split: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, split, mut vm)
+    let t = Splitter.split_thm_info<K>(split, mut vm)?
+    let name = keep(t.a(0, vm), sf + 2, mut vm)
+    let asm = t.a(1, vm)
+    let split0 = keep(Thm.trim_context(split, mut vm)?, sf + 3, mut vm)
+    let t2 = tup2(
+        Splitter.split_name<K>(name.a(0, vm), name.a(1, vm), asm.b(), mut vm)?,
+        closure3(Splitter.code<K>(41), split0, asm, vbool(bang2), mut vm),
+        mut vm
+    )
+    vm.sp = sf
+    Raw_Simplifier.addloop(ctxt, t2, mut vm)?
+}
+
+/// Basic_Thm.thm -> Proof.context -> Proof.context
+pub fn Splitter.del_split<K: Splitter.ARG>(split: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(ctxt, split, mut vm)
+    let t = Splitter.split_thm_info<K>(split, mut vm)?
+    let name = t.a(0, vm)
+    let asm = t.a(1, vm)
+    let t2 = Splitter.split_name<K>(name.a(0, vm), name.a(1, vm), asm.b(), mut vm)?
+    vm.sp = sf
+    Raw_Simplifier.delloop(ctxt, t2, mut vm)?
+}
+
+pub const Splitter.splitN: u32 = 17
+
+pub fn Splitter.split_add_attrib<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t5 = if Thm.is_free_dummy(t3, mut vm)? {
+        NONE
+    } else {
+        let t4 = ap_1(Raw_Simplifier.map_ss(ap_1(t, t3, mut vm)?, mut vm), t2, mut vm)?
+        some(t4, mut vm)
+    }
+    leave(tup2(t5, NONE, mut vm), sf, mut vm)
+}
+
+/// bool -> Context.generic * Basic_Thm.thm -> Context.generic option * Basic_Thm.thm option
+pub fn Splitter.split_add<K: Splitter.ARG>(bang2: bool, mut vm: VM) -> V {
+    let t = closure1(Splitter.code<K>(45), vbool(bang2), mut vm)
+    closure1(Splitter.code<K>(47), t, mut vm)
+}
+
+/// Context.generic * Basic_Thm.thm -> Context.generic option * Basic_Thm.thm option
+pub fn Splitter.split_del<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t4 = if Thm.is_free_dummy(t2, mut vm)? {
+        NONE
+    } else {
+        let t3 = ap_1(Raw_Simplifier.map_ss(closure1(Splitter.code<K>(48), t2, mut vm), mut vm), t, mut vm)?
+        some(t3, mut vm)
+    }
+    leave(tup2(t4, NONE, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.init_gt_gt<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(t, t2, mut vm)
+    let t3 = ap_1(vm.g(Args.bang), t2, mut vm)?
+    let t4 = t3.a(1, vm)
+    leave(tup2(t, t4, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.init_gt_gt_2<K: Splitter.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Args.del), t, mut vm)?
+    let t3 = t2.a(1, vm)
+    tup2(Splitter.fun_<K>(49), t3, mut vm)
+}
+
+pub fn Splitter.init_succeed<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V {
+    tup2(t, t2, mut vm)
+}
+
+pub fn Splitter.init_lift<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(0, vm)
+    let t6 = t4.a(1, vm)
+    leave(tup2(t5, tup2(t2, t6, mut vm), mut vm), sf, mut vm)
+}
+
+pub const Splitter.add_del: u32 = 18
+
+pub fn Splitter.init_gt_gt_3<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(1, vm)
+    leave(tup2(t2, t5, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.init_gt_gt_4<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(1, vm)
+    leave(tup2(t2, t5, mut vm), sf, mut vm)
+}
+
+pub fn Splitter.init_gt_gt_5<K: Splitter.ARG>(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter3(t, t2, t3, mut vm)
+    let t4 = ap_1(t, t3, mut vm)?
+    let t5 = t4.a(1, vm)
+    leave(tup2(t2, t5, mut vm), sf, mut vm)
+}
+
+pub const Splitter.split_modifiers: u32 = 19
+
+pub fn Splitter.init_gt_gt_6<K: Splitter.ARG>(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = ap_1(vm.g(Attrib.thms), t, mut vm)?
+    let t3 = t2.a(0, vm)
+    let t4 = t2.a(1, vm)
+    tup2(closure1(Splitter.code<K>(50), t3, mut vm), t4, mut vm)
+}
+
+pub fn Splitter.init_fn<K: Splitter.ARG>(t: V, ctxt: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t2 = Splitter.gen_split_tac<K>(ctxt, t, mut vm)?
+    closure1(Splitter.code<K>(51), t2, mut vm)
+}
+
+pub fn Splitter.init_Method.SIMPLE_METHOD__<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Method.SIMPLE_METHOD__(Tactical.HEADGOAL_f, closure1(Splitter.code<K>(52), t, mut vm), t2, mut vm)?
+}
+
+pub fn Splitter.init_o_2<K: Splitter.ARG>(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    closure1(Tactical.CHANGED_PROP_c1, ap_1(t, t2, mut vm)?, mut vm)
+}
+
+pub fn Splitter.init<K: Splitter.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    let t = Object_Logic.drop_judgment(K.context(mut vm), mut vm)?
+    let r = Logic.dest_implies(K.notnotD(mut vm).a(1, vm).a(2, vm), mut vm)?
+    let t2 = ap_1(t, r.a(0, vm), mut vm)?
+    if (t2.tag(vm) == Term.dollar) && (t2.a(0, vm).tag(vm) == Term.Const) {
+        let const_not = t2.a(0, vm).a(0, vm)
+        vm.set_g(Splitter.at<K>(Splitter.const_not), const_not)
+    } else {
+        fail bind_failure(L_splitter_45, mut vm)
+    }
+    let t3 = Object_Logic.drop_judgment(K.context(mut vm), mut vm)?
+    let r2 = Logic.dest_implies(K.disjE(mut vm).a(1, vm).a(2, vm), mut vm)?
+    let t4 = ap_1(t3, r2.a(0, vm), mut vm)?
+    if (t4.tag(vm) == Term.dollar)
+        && (t4.a(0, vm).tag(vm) == Term.dollar)
+        && (t4.a(0, vm).a(0, vm).tag(vm) == Term.Const) {
+        let const_or = t4.a(0, vm).a(0, vm).a(0, vm)
+        vm.set_g(Splitter.at<K>(Splitter.const_or), const_or)
+    } else {
+        fail bind_failure(L_splitter_49, mut vm)
+    }
+    vm.set_g(Splitter.at<K>(Splitter.const_Trueprop), Object_Logic.judgment_name(K.context(mut vm), mut vm)?)
+    let t5 = Splitter.mk_case_split_tac<K>(LargeInt.compare_f, mut vm)?
+    let split_tac = t5.a(0, vm)
+    let split_posns = t5.a(1, vm)
+    vm.set_g(Splitter.at<K>(Splitter.split_tac), split_tac)
+    vm.set_g(Splitter.at<K>(Splitter.split_posns), split_posns)
+    let split_inside_tac = Splitter.mk_case_split_tac<K>(Splitter.fun_<K>(53), mut vm)?.a(0, vm)
+    vm.set_g(Splitter.at<K>(Splitter.split_inside_tac), split_inside_tac)
+    vm.set_g(Splitter.at<K>(Splitter.splitN), S_split)
+    let t6 = Splitter.split_add<K>(true, mut vm)
+    let t8 = closure1(Splitter.code<K>(54), t6, mut vm)
+    let t7 = Splitter.split_add<K>(false, mut vm)
+    let t9 = closure2(
+        Scan.bar_bar_c1,
+        t8,
+        closure2(Scan.bar_bar_c1, Splitter.fun_<K>(55), closure1(Splitter.code<K>(56), t7, mut vm), mut vm),
+        mut vm
+    )
+    vm.set_g(Splitter.at<K>(Splitter.add_del), closure1(Splitter.code<K>(57), t9, mut vm))
+    let t10 = vm.g(Context.generic_context_var)
+    let sf = enter0(mut vm)
+    Thread_Data.put(
+        t10,
+        some(
+            con1(
+                Context.Theory,
+                ap_1(
+                    keep(
+                        Attrib.setup(
+                            vm.g(Isabelle46032.binding),
+                            vm.g(Splitter.at<K>(Splitter.add_del)),
+                            S_declare_case_split_rule,
+                            mut vm
+                        ),
+                        sf + 0,
+                        mut vm
+                    ),
+                    Context.the_theory(Context.the_generic_context(mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    let t11 = closure2(
+        Scan.minus_minus_c1,
+        Args.dollar_dollar_dollar(vm.g(Splitter.at<K>(Splitter.splitN)), mut vm),
+        vm.g(Args.colon),
+        mut vm
+    )
+    let t12 = tup3(vm.g(Isabelle46032.position), Library.I_f, Splitter.split_add<K>(false, mut vm), mut vm)
+    let t15 = closure2(Splitter.code<K>(58), t11, t12, mut vm)
+    let t13 = closure2(
+        Scan.minus_minus_c1,
+        Args.dollar_dollar_dollar(vm.g(Splitter.at<K>(Splitter.splitN)), mut vm),
+        vm.g(Args.bang_colon),
+        mut vm
+    )
+    let t14 = tup3(vm.g(Isabelle46032.positiona), Library.I_f, Splitter.split_add<K>(true, mut vm), mut vm)
+    let t18 = closure2(Splitter.code<K>(59), t13, t14, mut vm)
+    let t16 = closure2(
+        Scan.minus_minus_c1,
+        closure2(
+            Scan.minus_minus_c1,
+            Args.dollar_dollar_dollar(vm.g(Splitter.at<K>(Splitter.splitN)), mut vm),
+            vm.g(Args.del),
+            mut vm
+        ),
+        vm.g(Args.colon),
+        mut vm
+    )
+    let t17 = tup3(vm.g(Isabelle46032.positionb), Library.I_f, Splitter.fun_<K>(49), mut vm)
+    vm.set_g(
+        Splitter.at<K>(Splitter.split_modifiers),
+        list([t15, t18, closure2(Splitter.code<K>(60), t16, t17, mut vm)], mut vm)
+    )
+    Thread_Data.put(
+        vm.g(Context.generic_context_var),
+        some(
+            con1(
+                Context.Theory,
+                ap_1(
+                    keep(
+                        Method.setup(
+                            vm.g(Isabelle46032.bindinga),
+                            Splitter.fun_<K>(61),
+                            S_apply_case_split_rule,
+                            mut vm
+                        ),
+                        sf + 0,
+                        mut vm
+                    ),
+                    Context.the_theory(Context.the_generic_context(mut vm)?, mut vm)?,
+                    mut vm
+                )?,
+                mut vm
+            ),
+            mut vm
+        ),
+        mut vm
+    )?
+    vm.sp = sf
+}
+

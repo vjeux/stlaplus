@@ -1,0 +1,626 @@
+// Title:      Pure/General/long_name.ML
+//     Author:     Makarius
+//
+// Long names.
+namespace isabelle
+
+// signature LONG_NAME =
+// sig
+//   val separator: string
+//   val append: string -> string -> string
+//   val qualify: string -> string -> string
+//   val is_qualified: string -> bool
+//   val qualifier: string -> string
+//   val base_name: string -> string
+//   val map_base_name: (string -> string) -> string -> string
+//   val count: string -> int
+//   val hidden: string -> string
+//   val is_hidden: string -> bool
+//   val dest_hidden: string -> string option
+//   val localN: string
+//   val dest_local: string -> string option
+//   val implode: string list -> string
+//   val explode: string -> string list
+//   type chunks
+//   val count_chunks: chunks -> int
+//   val size_chunks: chunks -> int
+//   val empty_chunks: chunks
+//   val is_empty_chunks: chunks -> bool
+//   val base_chunks: string -> chunks
+//   val suppress_chunks: int -> bool list -> string -> chunks
+//   val make_chunks: string -> chunks
+//   val explode_chunks: chunks -> string list
+//   val implode_chunks: chunks -> string
+//   val compare_chunks: chunks ord
+//   val eq_chunks: chunks * chunks -> bool
+//   structure Chunks: CHANGE_TABLE
+// end;
+
+pub const Long_Name.separator: u32 = 1370
+
+pub const Long_Name.separator_char: u32 = 1371
+
+// long names separated by "."
+pub const Long_Name.append_c1: u32 = 0x80101291
+/// string -> string -> string
+pub fn Long_Name.append(name1: V, name2: V, mut vm: VM) -> V fails { Ex } {
+    if str_eq(name2, S_empty, vm) {
+        name1
+    } else if str_eq(name1, S_empty, vm) {
+        name2
+    } else {
+        hat(hat(name1, vm.g(Long_Name.separator), mut vm)?, name2, mut vm)?
+    }
+}
+
+/// string -> string -> string
+pub fn Long_Name.qualify(qual: V, name: V, mut vm: VM) -> V fails { Ex } {
+    if str_eq(qual, S_empty, vm) || str_eq(name, S_empty, vm) {
+        name
+    } else {
+        hat(hat(qual, vm.g(Long_Name.separator), mut vm)?, name, mut vm)?
+    }
+}
+
+pub fn Long_Name.last_separator_last(name: V, i: V, mut vm: VM) -> V fails { Ex } {
+    let i = i
+    loop {
+        poll2(name, i, mut vm)
+        if Int.lt(i, num(0), vm) || (String_.sub(name, i, mut vm)? == vm.g(Long_Name.separator_char)) {
+            return i
+        } else {
+            i = Int.sub(i, num(1), mut vm)
+            continue
+        }
+    }
+}
+
+/// String.string -> int
+pub fn Long_Name.last_separator(name: V, mut vm: VM) -> V fails { Ex } {
+    let t = load_untagged(name, word(0), vm)
+    Long_Name.last_separator_last(name, Int.sub(t, num(1), mut vm), mut vm)?
+}
+
+/// String.string -> bool
+pub fn Long_Name.is_qualified(name: V, mut vm: VM) -> bool fails { Ex } {
+    let t = Long_Name.last_separator(name, mut vm)?
+    Int.ge(t, num(0), vm)
+}
+
+/// String.string -> string
+pub fn Long_Name.qualifier(name: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter1(name, mut vm)
+    let i = Long_Name.last_separator(name, mut vm)?
+    if Int.lt(i, num(0), vm) {
+        leave(S_empty, sf, mut vm)
+    } else {
+        vm.sp = sf
+        String_.substring_2(name, num(0), i, mut vm)?
+    }
+}
+
+/// String.string -> String.string
+pub fn Long_Name.base_name(name: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter1(name, mut vm)
+    let i = Long_Name.last_separator(name, mut vm)?
+    let j = Int.add(i, num(1), mut vm)
+    if Int.lt(i, num(0), vm) {
+        leave(name, sf, mut vm)
+    } else {
+        let t = load_untagged(name, word(0), vm)
+        let t2 = Int.sub(t, j, mut vm)
+        vm.sp = sf
+        String_.substring_2(name, j, t2, mut vm)?
+    }
+}
+
+pub const Long_Name.count_fn_c: u32 = 0x80101294
+pub const Long_Name.count_fn_f: V = V { r: 10586 }
+pub fn Long_Name.count_fn(c: V, mut vm: VM) -> V {
+    let t = vbool(c == vm.g(Long_Name.separator_char))
+    closure1(Long_Name.count_quest_c, t, mut vm)
+}
+
+pub const Long_Name.count_quest_c: u32 = 0x80101295
+pub fn Long_Name.count_quest(t: V, t2: V, mut vm: VM) -> V {
+    if t.b() { Int.add(num(1), t2, mut vm) } else { t2 }
+}
+
+/// string -> int
+pub fn Long_Name.count(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if str_eq(name, S_empty, vm) { num(0) } else { String_.fold(Long_Name.count_fn_f, name, num(1), mut vm)? }
+}
+
+pub const Long_Name.hidden_prefix: u32 = 1372
+
+/// string -> string option
+pub fn Long_Name.dest_hidden(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.try_(closure1(Library.unprefix_c1, vm.g(Long_Name.hidden_prefix), mut vm), x, mut vm)?
+}
+
+pub const Long_Name.localN: u32 = 1373
+
+/// string -> string option
+pub fn Long_Name.dest_local(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    Basics.try_(closure1(Library.unprefix_c1, S_local_2, mut vm), x, mut vm)?
+}
+
+// compact representation of chunks
+/// string -> string -> 'a
+pub fn Long_Name.failure(string: V, msg: V, mut vm: VM) -> V fails { Ex } {
+    let t = hat(
+        hat(
+            hat(S_Malformed_qualified_name, Library.enclose(S_22, S_22, string, mut vm)?, mut vm)?,
+            S_3A0A2020,
+            mut vm
+        )?,
+        msg,
+        mut vm
+    )?
+    fail raise_(exn_value(num(2), S_Fail, t, mut vm), L_long_name_95, mut vm)
+}
+
+pub const Long_Name.range_limit: u32 = 1374
+
+/// string -> int -> int -> int
+pub fn Long_Name.range(string: V, index: V, len: V, mut vm: VM) -> V fails { Ex } {
+    if Int.lt(len, vm.g(Long_Name.range_limit), vm) {
+        let t = Int.mul(index, vm.g(Long_Name.range_limit), mut vm)
+        Int.add(t, len, mut vm)
+    } else {
+        let sf = enter1(string, mut vm)
+        let t2 = hat(S_chunk_length_beyond, Library.string_of_int(vm.g(Long_Name.range_limit), mut vm)?, mut vm)?
+        vm.sp = sf
+        Long_Name.failure(string, t2, mut vm)?
+    }
+}
+
+pub const Long_Name.range_string_c1: u32 = 0x80101298
+/// String.string -> int -> String.string
+pub fn Long_Name.range_string(s: V, r: V, mut vm: VM) -> V fails { Ex } {
+    String_.substring_2(
+        s,
+        LargeInt.div(r, vm.g(Long_Name.range_limit), mut vm)?,
+        LargeInt.mod(r, vm.g(Long_Name.range_limit), mut vm)?,
+        mut vm
+    )?
+}
+
+// abstype chunks = Chunks of {range0: int, ranges: int list (*reverse*), string: string}
+// with
+//
+// val empty_chunks = Chunks {range0 = 0, ranges = [], string = ""};
+//
+// fun is_empty_chunks (Chunks {range0, ranges, ...}) =
+//   range0 = 0 andalso null ranges;
+//
+// fun count_chunks (chunks as Chunks {ranges, ...}) =
+//   if is_empty_chunks chunks then 0
+//   else length ranges + 1;
+//
+// fun size_chunks (chunks as Chunks {range0, ranges, ...}) =
+//   if is_empty_chunks chunks then 0
+//   else fold (fn r => fn n => n + range_length r + 1) ranges (range_length range0);
+//
+// fun base_chunks name =
+//   let
+//     val i = last_separator name;
+//     val j = i + 1;
+//   in
+//     if i < 0 then empty_chunks
+//     else Chunks {range0 = range name j (size name - j), ranges = [], string = name}
+//   end;
+//
+// fun suppress_chunks suppress1 suppress2 string =
+//   let
+//     val n = size string;
+//
+//     fun suppr_chunks suppr1 suppr2 i j rs =
+//       let
+//         val string_end = i >= n;
+//         val chunk_end = string_end orelse String.nth string i = separator_char;
+//
+//         val suppr =
+//           if suppr1 > 0 then true
+//           else if suppr1 < 0 then false
+//           else if null suppr2 then false
+//           else hd suppr2;
+//         val suppr1' =
+//           if chunk_end andalso suppr1 > 0 then suppr1 - 1
+//           else if chunk_end andalso suppr1 < 0 then suppr1 + 1
+//           else suppr1;
+//         val suppr2' =
+//           if chunk_end andalso suppr1 = 0 andalso not (null suppr2)
+//           then tl suppr2 else suppr2;
+//
+//         val i' = i + 1;
+//         val j' = if chunk_end then i' else j;
+//         val rs' = if chunk_end andalso not suppr then range string j (i - j) :: rs else rs;
+//       in
+//         if not string_end then suppr_chunks suppr1' suppr2' i' j' rs'
+//         else if not (suppr1' = 0 andalso null suppr2') then
+//           failure string ("cannot suppress chunks beyond " ^ string_of_int (length rs'))
+//         else
+//           (case rs' of
+//             [] => empty_chunks
+//           | r0 :: rest => Chunks {range0 = r0, ranges = rest, string = string})
+//       end;
+//   in suppr_chunks suppress1 suppress2 0 0 [] end;
+//
+// val make_chunks = suppress_chunks 0 [];
+//
+// fun explode_chunks (chunks as Chunks {range0, ranges, string}) =
+//   if is_empty_chunks chunks then []
+//   else fold (cons o range_string string) ranges [range_string string range0];
+//
+// fun implode_chunks (chunks as Chunks {range0, ranges, string}) =
+//   if size_chunks chunks = size string then string
+//   else if null ranges then range_string string range0
+//   else implode (explode_chunks chunks);
+//
+// val compare_chunks = pointer_eq_ord (fn (chunks1, chunks2) =>
+//   let
+//     val Chunks {range0 = range01, ranges = ranges1, string = string1} = chunks1;
+//     val Chunks {range0 = range02, ranges = ranges2, string = string2} = chunks2;
+//     val count1 = count_chunks chunks1;
+//     val count2 = count_chunks chunks2;
+//
+//     val range_length_ord = int_ord o apply2 range_length;
+//     fun range_substring_ord arg =
+//       let
+//         val (i, j) = apply2 range_index arg;
+//         val (m, n) = apply2 range_length arg;
+//
+//         fun substring_ord k =
+//           if k < n then
+//             (case Char.compare (String.nth string1 (i + k), String.nth string2 (j + k)) of
+//               EQUAL => substring_ord (k + 1)
+//             | ord => ord)
+//           else EQUAL;
+//       in (case int_ord (m, n) of EQUAL => substring_ord 0 | ord => ord) end;
+//   in
+//     if count1 = 0 andalso count2 = 0 then EQUAL
+//     else
+//       (case int_ord (count1, count2) of
+//         EQUAL =>
+//           (case range_length_ord (range01, range02) of
+//             EQUAL =>
+//               (case dict_ord range_length_ord (ranges1, ranges2) of
+//                 EQUAL =>
+//                   (case range_substring_ord (range01, range02) of
+//                     EQUAL => dict_ord range_substring_ord (ranges1, ranges2)
+//                   | ord => ord)
+//               | ord => ord)
+//           | ord => ord)
+//       | ord => ord)
+//   end);
+//
+// val eq_chunks = is_equal o compare_chunks;
+//
+// end;
+pub const Long_Name.Chunks: u32 = 0
+
+pub const Long_Name.empty_chunks: u32 = 1375
+
+/// chunks -> bool
+pub fn Long_Name.is_empty_chunks(x1: V, mut vm: VM) -> bool {
+    let range0 = x1.a(0, vm)
+    let ranges = x1.a(1, vm)
+    (range0 == num(0)) && List.null(ranges, mut vm)
+}
+
+/// chunks -> int
+pub fn Long_Name.count_chunks(chunks: V, mut vm: VM) -> V {
+    let ranges = chunks.a(1, vm)
+    if Long_Name.is_empty_chunks(chunks, mut vm) {
+        num(0)
+    } else {
+        let t = length(ranges, mut vm)
+        Int.add(t, num(1), mut vm)
+    }
+}
+
+pub const Long_Name.size_chunks_fn_c: u32 = 0x80a001cb
+pub const Long_Name.size_chunks_fn_f: V = V { r: 10590 }
+pub const Long_Name.size_chunks_fn_c1: u32 = 0x80101299
+pub fn Long_Name.size_chunks_fn(r: V, n: V, mut vm: VM) -> V fails { Ex } {
+    let t = LargeInt.mod(r, vm.g(Long_Name.range_limit), mut vm)?
+    let t2 = Int.add(n, t, mut vm)
+    Int.add(t2, num(1), mut vm)
+}
+
+/// chunks -> int
+pub fn Long_Name.size_chunks(chunks: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let range0 = chunks.a(0, vm)
+    let ranges = chunks.a(1, vm)
+    if Long_Name.is_empty_chunks(chunks, mut vm) {
+        num(0)
+    } else {
+        Basics.fold(
+            Long_Name.size_chunks_fn_f,
+            ranges,
+            LargeInt.mod(range0, vm.g(Long_Name.range_limit), mut vm)?,
+            mut vm
+        )?
+    }
+}
+
+/// String.string -> chunks
+pub fn Long_Name.base_chunks(name: V, mut vm: VM) -> V fails { Ex } {
+    let sf = enter1(name, mut vm)
+    let i = Long_Name.last_separator(name, mut vm)?
+    let j = Int.add(i, num(1), mut vm)
+    if Int.lt(i, num(0), vm) {
+        leave(vm.g(Long_Name.empty_chunks), sf, mut vm)
+    } else {
+        let t = load_untagged(name, word(0), vm)
+        let t2 = Long_Name.range(name, j, Int.sub(t, j, mut vm), mut vm)?
+        leave(con3(Long_Name.Chunks, t2, nil, name, mut vm), sf, mut vm)
+    }
+}
+
+pub fn Long_Name.suppress_chunks_suppr_chunks(n: V, string: V, suppr1: V, suppr2: V, i: V, j: V, rs: V, mut vm: VM) -> V fails { Ex } {
+    let suppr1 = suppr1
+    let suppr2 = suppr2
+    let i = i
+    let j = j
+    let rs = rs
+    loop {
+        poll7(n, string, suppr1, suppr2, i, j, rs, mut vm)
+        let string_end = Int.ge(i, n, vm)
+        let chunk_end = string_end || (String_.sub(string, i, mut vm)? == vm.g(Long_Name.separator_char))
+        let suppr = if Int.gt(suppr1, num(0), vm) {
+            true
+        } else if Int.lt(suppr1, num(0), vm) {
+            false
+        } else if List.null(suppr2, mut vm) {
+            false
+        } else {
+            List.hd(suppr2, mut vm)?.b()
+        }
+        let suppr1_ = if chunk_end && Int.gt(suppr1, num(0), vm) {
+            Int.sub(suppr1, num(1), mut vm)
+        } else if chunk_end && Int.lt(suppr1, num(0), vm) {
+            Int.add(suppr1, num(1), mut vm)
+        } else {
+            suppr1
+        }
+        let suppr2_ = if chunk_end && (suppr1 == num(0)) && !List.null(suppr2, mut vm) {
+            List.tl(suppr2, mut vm)?
+        } else {
+            suppr2
+        }
+        let i_ = Int.add(i, num(1), mut vm)
+        let j_ = if chunk_end { i_ } else { j }
+        let rs_ = if chunk_end && !suppr {
+            let sf = enter9(i, i_, j, j_, n, rs, string, suppr1_, suppr2_, mut vm)
+            let t = Long_Name.range(string, j, Int.sub(i, j, mut vm), mut vm)?
+            leave(cons(t, rs, mut vm), sf, mut vm)
+        } else {
+            rs
+        }
+        if !string_end {
+            suppr1 = suppr1_
+            suppr2 = suppr2_
+            i = i_
+            j = j_
+            rs = rs_
+            continue
+        } else if !((suppr1_ == num(0)) && List.null(suppr2_, mut vm)) {
+            let sf = enter2(rs_, string, mut vm)
+            let t2 = hat(S_cannot_suppress_chunks_beyond, Library.string_of_int(length(rs_, mut vm), mut vm)?, mut vm)?
+            vm.sp = sf
+            return Long_Name.failure(string, t2, mut vm)?
+        } else if rs_ == nil {
+            return vm.g(Long_Name.empty_chunks)
+        } else {
+            let r0 = rs_.a(0, vm)
+            let rest = rs_.a(1, vm)
+            return con3(Long_Name.Chunks, r0, rest, string, mut vm)
+        }
+    }
+}
+
+/// int -> bool list -> string -> chunks
+pub fn Long_Name.suppress_chunks(suppress1: V, suppress2: V, string: V, mut vm: VM) -> V fails { Ex } {
+    let n = load_untagged(string, word(0), vm)
+    Long_Name.suppress_chunks_suppr_chunks(n, string, suppress1, suppress2, num(0), num(0), nil, mut vm)?
+}
+
+pub const Long_Name.explode_chunks_o_c: u32 = 0x80101297
+pub fn Long_Name.explode_chunks_o(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t3 = ap_1(t, t2, mut vm)?
+    closure1(Long_Name.explode_chunks_cons__c, t3, mut vm)
+}
+
+pub const Long_Name.explode_chunks_cons__c: u32 = 0x80101296
+pub fn Long_Name.explode_chunks_cons_(t: V, t2: V, mut vm: VM) -> V {
+    cons(t, t2, mut vm)
+}
+
+/// chunks -> String.string list
+pub fn Long_Name.explode_chunks(chunks: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let range0 = chunks.a(0, vm)
+    let ranges = chunks.a(1, vm)
+    let string = chunks.a(2, vm)
+    if Long_Name.is_empty_chunks(chunks, mut vm) {
+        nil
+    } else {
+        let t = closure1(Long_Name.range_string_c1, string, mut vm)
+        Basics.fold(
+            closure1(Long_Name.explode_chunks_o_c, t, mut vm),
+            ranges,
+            cons(Long_Name.range_string(string, range0, mut vm)?, nil, mut vm),
+            mut vm
+        )?
+    }
+}
+
+/// chunks -> string
+pub fn Long_Name.implode_chunks(chunks: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let range0 = chunks.a(0, vm)
+    let ranges = chunks.a(1, vm)
+    let string = chunks.a(2, vm)
+    let sf = enter4(chunks, range0, ranges, string, mut vm)
+    if Int.eq(Long_Name.size_chunks(chunks, mut vm)?, load_untagged(string, word(0), vm), vm) {
+        leave(string, sf, mut vm)
+    } else if List.null(ranges, mut vm) {
+        vm.sp = sf
+        Long_Name.range_string(string, range0, mut vm)?
+    } else {
+        let t = Long_Name.explode_chunks(chunks, mut vm)?
+        let t2 = vm.g(Long_Name.separator)
+        vm.sp = sf
+        String_.concatWith(t2, t, mut vm)?
+    }
+}
+
+pub const Long_Name.compare_chunks_range_length_ord_c: u32 = 0x80101292
+pub const Long_Name.compare_chunks_range_length_ord_f: V = V { r: 10584 }
+pub fn Long_Name.compare_chunks_range_length_ord(t: V, mut vm: VM) -> V fails { Ex } {
+    let t2 = t.a(0, vm)
+    let t3 = t.a(1, vm)
+    let t4 = tup2(
+        LargeInt.mod(t2, vm.g(Long_Name.range_limit), mut vm)?,
+        LargeInt.mod(t3, vm.g(Long_Name.range_limit), mut vm)?,
+        mut vm
+    )
+    LargeInt.compare(t4.a(0, vm), t4.a(1, vm), mut vm)
+}
+
+pub const Long_Name.compare_chunks_range_substring_ord_c: u32 = 0x80101293
+pub fn Long_Name.compare_chunks_range_substring_ord(string1: V, string2: V, arg: V, mut vm: VM) -> V fails { Ex } {
+    let t = arg.a(0, vm)
+    let t2 = arg.a(1, vm)
+    let t3 = LargeInt.div(t, vm.g(Long_Name.range_limit), mut vm)?
+    let t4 = LargeInt.div(t2, vm.g(Long_Name.range_limit), mut vm)?
+    let t5 = arg.a(0, vm)
+    let t6 = arg.a(1, vm)
+    let t7 = LargeInt.mod(t5, vm.g(Long_Name.range_limit), mut vm)?
+    let t8 = LargeInt.mod(t6, vm.g(Long_Name.range_limit), mut vm)?
+    let t9 = LargeInt.compare(t7, t8, mut vm)
+    if t9 == EQUAL { Long_Name.compare_chunks_substring_ord(t8, t3, string1, t4, string2, num(0), mut vm)? } else { t9 }
+}
+
+pub fn Long_Name.compare_chunks_substring_ord(t: V, t2: V, string1: V, t3: V, string2: V, k: V, mut vm: VM) -> V fails { Ex } {
+    let k = k
+    loop {
+        poll6(t, t2, string1, t3, string2, k, mut vm)
+        if Int.lt(k, t, vm) {
+            let t4 = Int.add(t2, k, mut vm)
+            let t6 = String_.sub(string1, t4, mut vm)?
+            let t5 = Int.add(t3, k, mut vm)
+            let t7 = Char.compare(t6, String_.sub(string2, t5, mut vm)?, mut vm)
+            if t7 == EQUAL {
+                k = Int.add(k, num(1), mut vm)
+                continue
+            } else {
+                return t7
+            }
+        } else {
+            return EQUAL
+        }
+    }
+}
+
+pub const Long_Name.compare_chunks_c: u32 = 0x8020039c
+pub const Long_Name.compare_chunks_f: V = V { r: 10582 }
+/// chunks * chunks -> order
+pub fn Long_Name.compare_chunks(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if t == t2 {
+        EQUAL
+    } else {
+        let range01 = t.a(0, vm)
+        let ranges1 = t.a(1, vm)
+        let string1 = t.a(2, vm)
+        let range02 = t2.a(0, vm)
+        let ranges2 = t2.a(1, vm)
+        let string2 = t2.a(2, vm)
+        let sf = enter8(range01, range02, ranges1, ranges2, string1, string2, t, t2, mut vm)
+        let count1 = keep(Long_Name.count_chunks(t, mut vm), sf + 8, mut vm)
+        let count2 = Long_Name.count_chunks(t2, mut vm)
+        if (count1 == num(0)) && (count2 == num(0)) {
+            leave(EQUAL, sf, mut vm)
+        } else {
+            let t3 = LargeInt.compare(count1, count2, mut vm)
+            if t3 == EQUAL {
+                let t4 = Long_Name.compare_chunks_range_length_ord(tup2(range01, range02, mut vm), mut vm)?
+                if t4 == EQUAL {
+                    let t5 = Library.dict_ord(Long_Name.compare_chunks_range_length_ord_f, ranges1, ranges2, mut vm)?
+                    if t5 == EQUAL {
+                        let t6 = Long_Name.compare_chunks_range_substring_ord(
+                            string1,
+                            string2,
+                            tup2(range01, range02, mut vm),
+                            mut vm
+                        )?
+                        if t6 == EQUAL {
+                            let t7 = closure2(Long_Name.compare_chunks_range_substring_ord_c, string1, string2, mut vm)
+                            vm.sp = sf
+                            Library.dict_ord(t7, ranges1, ranges2, mut vm)?
+                        } else {
+                            leave(t6, sf, mut vm)
+                        }
+                    } else {
+                        leave(t5, sf, mut vm)
+                    }
+                } else {
+                    leave(t4, sf, mut vm)
+                }
+            } else {
+                leave(t3, sf, mut vm)
+            }
+        }
+    }
+}
+
+pub const Long_Name.eq_chunks_c: u32 = 0x8020039d
+pub const Long_Name.eq_chunks_f: V = V { r: 10588 }
+/// chunks * chunks -> bool
+pub fn Long_Name.eq_chunks(t1: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let t = Long_Name.compare_chunks(t1, t2, mut vm)?
+    vbool(t == EQUAL)
+}
+
+// structure Chunks = Change_Table(type key = chunks val ord = compare_chunks);
+
+pub struct Long_Name.Chunks_2 {}
+impl Change_Table.ARG for Long_Name.Chunks_2 {
+    fn base() -> u32 { 4240 }
+    fn code(i: u32) -> u32 { match i { 0 => 0x801001f4, 1 => 0x801001f6, 2 => 0x80a0003a, 3 => 0x801001f9, 6 => 0x80a0003c, 7 => 0x801001fd, 11 => 0x801001fa, 13 => 0x801001fe, 14 => 0x80100200, 20 => 0x80101e8c, 27 => 0x80101ee3, 29 => 0x80101f35, 32 => 0x80101f00, 38 => 0x81000079, 39 => 0x80101eac, 40 => 0x80101eb9, 43 => 0x80101eda, 45 => 0x80101f17, 46 => 0x80101f14, 47 => 0x80101f1c, 48 => 0x80101f1f, 64 => 0x80101ed7, 65 => 0x80101f1a, 77 => 0x802005f6, 78 => 0x80200621, 79 => 0x80a00296, 80 => 0x80101b18, 81 => 0x80a00282, 82 => 0x80101b04, 88 => 0x80101b4d, 89 => 0x80101b2c, 90 => 0x80200566, 91 => 0x80a002ad, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 27 => 14050, 43 => 14032, 77 => 13860, 78 => 13946, 90 => 12944, 91 => 12992, _ => 0 } } }
+    fn ord(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+        let _ = panic("not used")
+        unit
+    }
+    fn ord_direct() -> bool { false }
+    fn ord_v(mut vm: VM) -> V {
+        Long_Name.compare_chunks_f
+    }
+}
+
+pub fn Init.long_name_ML_680(mut vm: VM) fails { Ex } {
+    vm.set_g(Long_Name.separator, S_2E)
+    vm.set_g(Long_Name.separator_char, String_.sub(vm.g(Long_Name.separator), num(0), mut vm)?)
+    vm.set_g(Long_Name.hidden_prefix, S_3F3F2E)
+    vm.set_g(Long_Name.localN, S_local)
+    vm.set_g(Long_Name.range_limit, num(32768))
+    if ML_Heap.sizeof1(
+        Int.mul(vm.g(Long_Name.range_limit), Int.sub(vm.g(Long_Name.range_limit), num(1), mut vm), mut vm),
+        mut vm
+    )
+        == num(0) {
+        ()
+    } else {
+        fail exn(
+            num(2),
+            S_Fail,
+            hat(S_Bad_Long_Name_range_limit_for_ML, vm.g(ML_System.platform), mut vm)?,
+            L_long_name_101,
+            mut vm
+        )
+    }
+    vm.set_g(Long_Name.empty_chunks, con3(Long_Name.Chunks, num(0), nil, S_empty, mut vm))
+    Change_Table.init<Long_Name.Chunks_2>(mut vm)
+}
+

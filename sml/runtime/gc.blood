@@ -61,8 +61,9 @@ pub struct Gc {
     /// Lines that were in use after the last collection of everything, and whether the next one is of that kind.
     pub kept: u32
     pub all: bool
-    /// The smallest gap that is used, in lines.
+    /// The smallest gap that is used, in lines, and whether the next collection looks for long ones only.
     pub gap: u32
+    pub wide: bool
 }
 
 /// A collection comes after 64 MiB.
@@ -74,7 +75,7 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
         wanted: false, first: 0, top: 0, max: max,
         blocks: std.Vec.zeroed_atomic_u32(n), lines: std.Vec.zeroed_atomic_u32(n * 8), marks: std.Vec.zeroed_atomic_u32(n * 256),
         part: Vec.new(), free: Vec.new(), line: 0, line_end: 0, big: 0, big_end: 0,
-        spent: 0, budget: START_BUDGET, rounds: 0, stress: stress, count: 0, stop: 0, trap: 0, log: Vec.new(), kept: 0, all: true, gap: 8
+        spent: 0, budget: START_BUDGET, rounds: 0, stress: stress, count: 0, stop: 0, trap: 0, log: Vec.new(), kept: 0, all: true, gap: 8, wide: true
     }
 }
 
@@ -122,6 +123,7 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
             vm.gc.line = l
             // Small gaps cost more time than they are worth.
             if l - from_ < vm.gc.gap { continue }
+            vm.spend(l - from_)
             vm.hp = from_ * LINE
             vm.hl = l * LINE
             return ()
@@ -129,10 +131,6 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
         vm.gc.line = l
         if vm.gc.part.len() == 0 { break }
         let b = vm.gc.part.try_pop() ?? 0
-        let used: u32 = 0
-        let k: u32 = 0
-        while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
-        vm.spend(BLOCK / LINE - used)
         vm.gc.line = b * (BLOCK / LINE)
         vm.gc.line_end = vm.gc.line + BLOCK / LINE
     }
@@ -192,7 +190,7 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
 // ---------------------------------------------------------------- collection
 
 @cold pub fn VM.collect(mut vm: VM) {
-    if vm.gc.stop != 0 && vm.gc.rounds == vm.gc.stop { let _ = panic("this collection") }
+    if vm.gc.stop != 0 && vm.gc.rounds == vm.gc.stop { vm.show_state() }
     vm.mark()
     vm.sweep()
     vm.gc.rounds += 1
@@ -205,6 +203,17 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
     vm.gc.line_end = 0
     vm.gc.big = 0
     vm.gc.big_end = 0
+}
+
+/// A trap whose text has the state of the memory in it, as an index: blocks, and percent of them that are free, that are partly
+/// used, that belong to large objects.
+@cold @overflow(wrap) fn VM.show_state(vm: VM) {
+    let n = (vm.gc.top - vm.gc.first).to_u64()
+    let large: u64 = 0
+    let b = vm.gc.first
+    while b < vm.gc.top { if at(vm.gc.blocks, b) >= B_LARGE { large += 1 }; b += 1 }
+    let i = ((n * 1000 + vm.gc.free.len() * 100 / n) * 1000 + vm.gc.part.len() * 100 / n) * 1000 + large * 100 / n
+    vm.mem[i].set(0)
 }
 
 /// Something wrote a reference into an object.
@@ -271,20 +280,35 @@ fn VM.log_object(mut vm: VM, o: u32) { vm.st(o, vm.ld(o) | F_LOGGED); vm.gc.log.
 @overflow(wrap) fn VM.sweep(mut vm: VM) {
     vm.gc.part.clear()
     vm.gc.free.clear()
-    // With much memory in use every gap counts. Otherwise only blocks are filled up that are mostly empty.
-    let tight = vm.gc.top > vm.gc.max / 2
-    vm.gc.gap = if tight { 1 } else { 8 }
-    let most = if tight { BLOCK / LINE - 1 } else { BLOCK / LINE / 4 }
+    // Only blocks with long gaps are filled up, unless that has led to much more memory than what is alive.
+    vm.gc.gap = if vm.gc.wide { 8 } else { 1 }
+    let least = if vm.gc.wide { BLOCK / LINE / 4 } else { 8 }
     let alive: u32 = 0
     let b = vm.gc.first
     while b < vm.gc.top {
         let s = at(vm.gc.blocks, b)
         if s == B_SMALL || s == B_FREE {
             let used: u32 = 0
+            let room: u32 = 0
             let k: u32 = 0
-            while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
+            while k < 8 {
+                let w = at(vm.gc.lines, b * 8 + k)
+                used += std.u32.popcount(w)
+                let free = ~w
+                if vm.gc.wide {
+                    // The starts of eight free lines in a row, and from them all lines of such gaps.
+                    free = free & (free >> 1)
+                    free = free & (free >> 2)
+                    free = free & (free >> 4)
+                    free = free | (free << 1)
+                    free = free | (free << 2)
+                    free = free | (free << 4)
+                }
+                room += std.u32.popcount(free)
+                k += 1
+            }
             alive += used
-            if used == 0 { set_at(vm.gc.blocks, b, B_FREE); vm.gc.free.push(b) } else if used <= most { vm.gc.part.push(b) }
+            if used == 0 { set_at(vm.gc.blocks, b, B_FREE); vm.gc.free.push(b) } else if room >= least { vm.gc.part.push(b) }
             if vm.gc.stress != 0 { vm.poison(b) }
         } else if s == B_LARGE {
             let o = b * BLOCK
@@ -304,6 +328,8 @@ fn VM.log_object(mut vm: VM, o: u32) { vm.st(o, vm.ld(o) | F_LOGGED); vm.gc.log.
     // Old objects that nothing needs any more are only found when everything is looked at.
     vm.gc.all = alive - vm.gc.kept > vm.gc.kept + START_BUDGET || alive > room / 2 || vm.gc.stress != 0 && (vm.gc.stress % 2 == 1 || vm.gc.rounds % 3 == 0)
     vm.gc.budget = std.num.min<u32>(START_BUDGET, std.num.max<u32>((room - alive) / 2, 256))
+    let have = vm.gc.top - vm.gc.first
+    vm.gc.wide = have < vm.gc.max / 2 && have < 3 * (alive / (BLOCK / LINE)) + 4 * START_BUDGET / (BLOCK / LINE)
 }
 /// Overwrites the free lines of a block, so that a use of a lost object shows, and with it the number of the collection.
 @overflow(wrap) fn VM.poison(vm: VM, b: u32) {
