@@ -1,0 +1,1011 @@
+package stla;
+
+import com.sun.tools.javac.code.*;
+import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.tree.*;
+import com.sun.tools.javac.tree.JCTree.*;
+import java.util.*;
+import java.util.function.*;
+import stla.Model.*;
+
+/** Expressions of one method: Java's evaluation order, conversions, checks and collector roots. */
+abstract class Emit {
+  final Model w;
+  final Build b;
+  final Cls c;
+  final Meth m;
+  final Front f;
+  final boolean frame; // the method can reach the collector, so references go to the shadow stack
+  int fx;
+  int slots, maxSlots, temps;
+  boolean needsBase; // uses `sf`
+  final Set<Meth> callees = new HashSet<>();
+  final Map<Symbol, String> names = new HashMap<>();
+  final Map<Symbol, Integer> slotOf = new HashMap<>();
+  final Set<Symbol> assigned = new HashSet<>();
+  final Set<Symbol> nonNull = new HashSet<>();
+  final Set<Symbol> params = new HashSet<>();
+  /** Counts places where the collector can run and places that can throw, in evaluation order. */
+  int gcSeq, thrSeq;
+  final Map<Symbol, Integer> defSeq = new HashMap<>();
+  final Set<Symbol> loopReads = new HashSet<>();
+  boolean arith;
+
+  Emit(Build b, Cls c, Meth m) {
+    this.b = b; this.w = b.w; this.c = c; this.m = m; this.f = c.unit.front;
+    frame = (m.fx & Model.GC) != 0;
+  }
+
+  /** Code of an expression and what is known about its value. */
+  static final class X {
+    String s; final String ty;
+    boolean atom = true;  // needs no parentheses
+    boolean gc;           // the collector can run while it is evaluated
+    boolean root;         // the value stays reachable without our help
+    boolean nn;           // never null
+    boolean pure;         // no side effects, cannot fail
+    Set<Symbol> reads = Set.of(), writes = Set.of();
+    Object k;             // the value, if it is a literal
+    boolean named;        // written as the name of a constant
+    X(String s, String ty) { this.s = s; this.ty = ty; }
+    X with(X... from) {
+      pure = true;
+      for (X x : from) {
+        gc |= x.gc; pure &= x.pure;
+        reads = union(reads, x.reads); writes = union(writes, x.writes);
+      }
+      return this;
+    }
+    X impure() { pure = false; return this; }
+    X loose() { atom = false; return this; }
+    X rooted(boolean r) { root = r; return this; }
+    X nonNull(boolean n) { nn = n; return this; }
+    X collects(boolean g) { gc |= g; return this; }
+    String p() { return atom ? s : "(" + s + ")"; }
+    static Set<Symbol> union(Set<Symbol> a, Set<Symbol> b) {
+      if (b.isEmpty()) return a;
+      if (a.isEmpty()) return b;
+      Set<Symbol> r = new HashSet<>(a); r.addAll(b); return r;
+    }
+  }
+
+  IllegalStateException bug(JCTree t, String why) {
+    return new IllegalStateException(c.flat + "." + m.jname + ": " + why + ": " + (t == null ? "" : t.getClass().getSimpleName() + " " + t.toString().lines().findFirst().orElse("")));
+  }
+
+  // ---------------------------------------------------------------- types
+
+  String ty(JCExpression e) { return Model.desc(f, e.type); }
+
+  String bty(String ty) {
+    switch (ty.charAt(0)) {
+      case 'I': return "i32"; case 'J': return "i64"; case 'Z': return "bool"; case 'C': return "u16"; case 'B': return "i8";
+      case 'S': return "i16"; case 'F': return "f32"; case 'D': return "f64"; case 'V': return "()";
+      case 'N': return "Object";
+      case '[':
+        switch (ty.charAt(1)) {
+          case 'I': return "IntArr"; case 'J': return "LongArr"; case 'Z': return "BoolArr"; case 'C': return "CharArr"; case 'B': return "ByteArr";
+          case 'S': return "ShortArr"; case 'F': return "FloatArr"; case 'D': return "DoubleArr"; default: return "Arr";
+        }
+      default: return clsOf(ty).name;
+    }
+  }
+
+  Cls clsOf(String ty) {
+    Cls k = w.byDesc(ty);
+    if (k == null) throw new IllegalStateException("unknown class " + ty + " in " + m);
+    return k;
+  }
+
+  String zero(String ty) {
+    switch (ty.charAt(0)) {
+      case 'Z': return "false"; case 'F': case 'D': return "0.0"; case 'V': return "()";
+      case 'I': case 'J': case 'C': case 'B': case 'S': return "0";
+      default: return bty(ty) + ".null";
+    }
+  }
+
+  /** The number that names an array's element type at run time. */
+  String elemCode(String ty) {
+    int dims = 0;
+    while (ty.charAt(0) == '[' && Model.isRef(ty.substring(1))) { dims++; ty = ty.substring(1); }
+    if (ty.length() == 1) return String.valueOf(PRIMITIVES + "IJBCSZDFV".indexOf(ty.charAt(0)));
+    String base = ty.charAt(0) == '[' ? String.valueOf("IJBCSZDF".indexOf(ty.charAt(1)) + 1) : "C_" + clsOf(ty).name;
+    return dims == 0 ? base : base + " + " + (dims << 16);
+  }
+
+  /** The same reference seen as another type. */
+  X as(X x, String to) {
+    if (x.ty.equals(to) || !Model.isRef(to)) return x;
+    String from = bty(x.ty), t = bty(to);
+    X r = new X(from.equals(t) && !x.ty.equals("N") ? x.s : x.s.endsWith(".null") && x.ty.equals("N") ? t + ".null" : t + " { r: " + x.p() + ".r }", to);
+    r.atom = from.equals(t) ? x.atom : true;
+    r.gc = x.gc; r.root = x.root; r.nn = x.nn; r.pure = x.pure; r.reads = x.reads; r.writes = x.writes;
+    return r;
+  }
+
+  X conv(X x, String to) {
+    String a = x.ty;
+    if (Model.isRef(to)) return as(x, to);
+    if (a.equals(to) || to.equals("V")) return x;
+    if (x.k != null && !x.named) return constant(Build.coerceConst(x.k, to), to);
+    String s = x.p();
+    switch (to) {
+      case "I": s = a.equals("J") || a.equals("D") || a.equals("F") || a.equals("C") || a.equals("B") || a.equals("S") ? s + ".to_i32()" : null; break;
+      case "J": s = s + ".to_i64()"; break;
+      case "D": s = s + ".to_f64()"; break;
+      case "F": s = s + ".to_f32()"; break;
+      case "B": s = (a.equals("D") || a.equals("F") ? s + ".to_i32()" : s) + ".to_i8()"; break;
+      case "S": s = (a.equals("D") || a.equals("F") ? s + ".to_i32()" : s) + ".to_i16()"; break;
+      case "C": s = (a.equals("D") || a.equals("F") ? s + ".to_i32()" : s) + ".to_u16()"; break;
+      default: s = null;
+    }
+    if (s == null) throw new IllegalStateException("conversion " + a + " to " + to + " in " + m);
+    X r = new X(s, to).with(x);
+    r.pure = x.pure;
+    return r;
+  }
+
+  // ---------------------------------------------------------------- slots and temporaries
+
+  int slot() { int s = slots++; if (slots > maxSlots) maxSlots = slots; needsBase = true; return s; }
+  String at(int slot) { return slot == 0 ? "sf" : "sf + " + slot; }
+  String temp() { return "t" + (++temps); }
+
+  X keep(X x) {
+    if (!frame || !Model.isRef(x.ty) || x.root) return x;
+    fx |= Model.VM;
+    X r = new X(x.p() + ".keep(" + at(slot()) + ", vm)", x.ty).with(x);
+    r.root = true; r.nn = x.nn; r.pure = x.pure;
+    return r;
+  }
+
+  /** Operands evaluated left to right. A value that must outlive a later one, or the call itself, is kept. */
+  static final class Seq { String pre = ""; List<X> xs; }
+
+  Seq seq(List<X> in, boolean calleeGc) {
+    Seq q = new Seq();
+    q.xs = new ArrayList<>(in);
+    // A later operand that changes a local an earlier one reads: evaluate the earlier ones into temporaries.
+    boolean clash = false;
+    Set<Symbol> writes = new HashSet<>();
+    for (int i = in.size() - 1; i >= 0; i--) {
+      X x = in.get(i);
+      boolean overwritten = false;
+      for (Symbol s : x.reads) overwritten |= writes.contains(s);
+      if (overwritten) { clash = true; x.root = false; }
+      writes.addAll(x.writes);
+    }
+    boolean later = calleeGc;
+    for (int i = in.size() - 1; i >= 0; i--) {
+      if (later) q.xs.set(i, keep(q.xs.get(i)));
+      later |= in.get(i).gc;
+    }
+    if (clash) hoist(q);
+    return q;
+  }
+
+  void hoist(Seq q) {
+    StringBuilder p = new StringBuilder();
+    for (int i = 0; i < q.xs.size(); i++) {
+      X x = q.xs.get(i);
+      if (x.pure && x.reads.isEmpty()) continue;
+      String t = temp();
+      p.append("let ").append(t).append(": ").append(bty(x.ty)).append(" = ").append(x.s).append("; ");
+      X y = new X(t, x.ty); y.root = x.root; y.nn = x.nn; y.pure = true;
+      q.xs.set(i, y);
+    }
+    q.pre += p;
+  }
+
+  X block(String pre, X x) {
+    if (pre.isEmpty()) return x;
+    x.s = "{ " + pre + x.s + " }";
+    x.atom = false;
+    return x;
+  }
+
+  static String list(List<X> xs) { StringBuilder r = new StringBuilder(); for (X x : xs) { if (r.length() > 0) r.append(", "); r.append(x.s); } return r.toString(); }
+
+  // ---------------------------------------------------------------- literals
+
+  static String str(String s) {
+    StringBuilder r = new StringBuilder("\"");
+    for (char ch : s.toCharArray()) {
+      if (ch == '"' || ch == '\\') r.append('\\').append(ch);
+      else if (ch == '\n') r.append("\\n"); else if (ch == '\r') r.append("\\r"); else if (ch == '\t') r.append("\\t");
+      else if (ch < 32) r.append(' ');
+      else r.append(ch);
+    }
+    return r.append('"').toString();
+  }
+
+  X constant(Object k, String ty) {
+    X r;
+    if (k instanceof String) { r = new X(b.litName((String) k), "Ljava.lang.String;"); r.root = r.nn = r.pure = true; r.k = k; return r; }
+    r = new X(constText(k, ty), ty);
+    r.pure = true;
+    r.k = k;
+    r.atom = !r.s.startsWith("-");
+    return r;
+  }
+
+  static String constText(Object k, String ty) {
+    switch (ty.charAt(0)) {
+      case 'Z': return k instanceof Boolean ? k.toString() : ((Number) k).intValue() != 0 ? "true" : "false";
+      case 'D': case 'F': {
+        double d = k instanceof Character ? (Character) k : ((Number) k).doubleValue();
+        boolean fl = ty.equals("F");
+        if (Double.isNaN(d)) return fl ? "F32_NAN" : "F64_NAN";
+        if (Double.isInfinite(d)) return (d < 0 ? "-" : "") + (fl ? "F32_INF" : "F64_INF");
+        String s = fl ? Float.toString((float) d) : Double.toString(d);
+        return s.toLowerCase(Locale.ROOT) + (fl ? "f32" : "f64");
+      }
+      case 'J': { long v = k instanceof Character ? (Character) k : ((Number) k).longValue(); return v == Long.MIN_VALUE ? "I64_MIN" : v + "i64"; }
+      default: {
+        long v = k instanceof Character ? (Character) k : k instanceof Boolean ? ((Boolean) k ? 1 : 0) : ((Number) k).longValue();
+        if (ty.equals("C")) { v &= 0xffff; return v >= 32 && v < 127 ? "'" + (v == '\'' || v == '\\' ? "\\" : "") + (char) v + "'" : v == '\n' ? "'\\n'" : v == '\t' ? "'\\t'" : v == '\r' ? "'\\r'" : v + "u16"; }
+        if (ty.equals("I") && v == Integer.MIN_VALUE) return "I32_MIN";
+        return Long.toString(v);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- expressions
+
+  X ex(JCExpression e, String to) {
+    X x = ex(e);
+    return Model.isRef(to) ? as(x, to) : conv(x, to);
+  }
+
+  X ex(JCExpression e) {
+    if (e instanceof JCParens) return ex(((JCParens) e).expr);
+    Object k = e.type == null ? null : e.type.constValue();
+    if (k != null && !(e instanceof JCIdent) && !(e instanceof JCFieldAccess) && !(e instanceof JCLiteral)) return constant(k, ty(e));
+    if (e instanceof JCLiteral) {
+      JCLiteral l = (JCLiteral) e;
+      if (l.typetag == TypeTag.BOT) { X r = new X("Object.null", "N"); r.root = r.pure = true; return r; }
+      X r = constant(l.getValue(), ty(e));
+      VarSymbol n = c.unit.constants.get(e.pos);
+      if (n != null && Model.desc(f, n.type).equals(r.ty) && sameConst(n.getConstValue(), r.k)) {
+        Fld v = fld(n);
+        if (v.constant != null && v.isStatic) { r.s = v.cls.name + "." + v.name; r.named = r.atom = true; }
+      }
+      return r;
+    }
+    if (e instanceof JCIdent) return ident((JCIdent) e);
+    if (e instanceof JCFieldAccess) return select((JCFieldAccess) e);
+    if (e instanceof JCMethodInvocation) return apply((JCMethodInvocation) e);
+    if (e instanceof JCNewClass) return newClass((JCNewClass) e);
+    if (e instanceof JCNewArray) return newArray((JCNewArray) e);
+    if (e instanceof JCArrayAccess) return index((JCArrayAccess) e);
+    if (e instanceof JCAssign) return assign((JCAssign) e, true);
+    if (e instanceof JCAssignOp) return assignOp((JCAssignOp) e, true);
+    if (e instanceof JCUnary) return unary((JCUnary) e, true);
+    if (e instanceof JCBinary) return binary((JCBinary) e);
+    if (e instanceof JCConditional) return conditional((JCConditional) e);
+    if (e instanceof JCTypeCast) return cast((JCTypeCast) e);
+    if (e instanceof JCInstanceOf) return instanceOf((JCInstanceOf) e);
+    if (e instanceof LetExpr) return let((LetExpr) e);
+    throw bug(e, "expression");
+  }
+
+  static boolean sameConst(Object a, Object b) {
+    if (a instanceof String || b instanceof String) return a.equals(b);
+    return Build.coerceConst(a, "D") instanceof Boolean ? a.equals(b) : Build.coerceConst(a, "D").equals(b instanceof Boolean ? ((Boolean) b ? 1.0 : 0.0) : Build.coerceConst(b, "D"));
+  }
+
+  X thisX() { X r = new X("this", "L" + c.flat + ";"); r.root = r.nn = r.pure = true; return r; }
+
+  X local(Symbol s) {
+    String n = names.get(s);
+    if (n == null) throw bug(null, "local " + s);
+    X r = new X(n, Model.desc(f, s.type));
+    boolean arg = params.contains(s) && !assigned.contains(s);
+    r.root = slotOf.containsKey(s) || arg;
+    if (!arg && Model.isRef(r.ty)) { loopReads.add(s); if (gcSeq > defSeq.getOrDefault(s, 0)) m.slotted.add(s); }
+    r.nn = nonNull.contains(s);
+    r.pure = true;
+    r.reads = Set.of(s);
+    return r;
+  }
+
+  static boolean isField(Symbol s) { return s.kind == Kinds.Kind.VAR && s.owner.kind == Kinds.Kind.TYP; }
+
+  X ident(JCIdent e) {
+    if (e.name == f.names._this) return thisX();
+    if (e.name == f.names._super) return as(thisX(), "L" + c.sup.flat + ";");
+    if (!(e.sym instanceof VarSymbol)) throw bug(e, "identifier");
+    if (!isField(e.sym)) return local(e.sym);
+    return e.sym.isStatic() ? staticGet(e.sym) : fieldGet(thisX(), e.sym);
+  }
+
+  X select(JCFieldAccess e) {
+    if (e.name == f.names._class) return classLiteral(Model.desc(f, e.selected.type));
+    if (e.sym == f.syms.lengthVar) {
+      X a = ex(e.selected);
+      fx |= Model.VM;
+      thrPoint();
+      return new X(a.p() + ".len(vm)?", "I").with(a).impure();
+    }
+    if (e.name == f.names._this || e.name == f.names._super) return as(thisX(), Model.desc(f, e.type));
+    if (!(e.sym instanceof VarSymbol)) throw bug(e, "selection");
+    if (e.sym.isStatic()) return block(base(e.selected), staticGet(e.sym));
+    return fieldGet(ex(e.selected), e.sym);
+  }
+
+  /** Numbers of the classes of the primitive types and void. */
+  static final int PRIMITIVES = 16;
+
+  X classLiteral(String ty) {
+    boolean arr = ty.charAt(0) == '[';
+    X r = new X(arr ? "classOfArray(" + elemCode(ty.substring(1)) + ", vm, mut th)?" : "classOf(" + (ty.length() == 1 ? String.valueOf(PRIMITIVES + "IJBCSZDFV".indexOf(ty.charAt(0))) : "C_" + clsOf(ty).name) + ")", "Ljava.lang.Class;");
+    if (arr) { gcPoint(); r.gc = true; } else r.root = r.pure = true;
+    r.nn = true;
+    return r;
+  }
+
+  Fld fld(Symbol s) {
+    Cls o = w.cls(f, (ClassSymbol) s.owner);
+    Fld v = o.fieldByName.get(s.name.toString());
+    if (v == null) {
+      w.miss(o.flat + "." + s.name, c.flat);
+      synchronized (o) {
+        v = o.fieldByName.get(s.name.toString());
+        if (v == null) {
+          v = new Fld(); v.cls = o; v.jname = s.name.toString(); v.ty = Model.desc(f, s.type); v.isStatic = s.isStatic();
+          v.constant = ((VarSymbol) s).getConstValue(); v.name = Build.ident(v.jname) + (v.constant != null ? "" : "_");
+          o.fieldByName.put(v.jname, v);
+        }
+      }
+    }
+    return v;
+  }
+
+  /** `vm`, after running the class's static initializer if that can still be due. */
+  String init(Cls o, X r) {
+    fx |= Model.VM;
+    if (!due(o)) return "vm";
+    o = o.starter;
+    o.initUsed = true;
+    callees.add(o.clinit);
+    fx |= o.clinit.fx | Model.IO;
+    gcPoint();
+    r.gc = true; r.pure = false;
+    return o.name + ".on(vm, mut th)?";
+  }
+
+  /** Whether the class may still have to be initialized when this method runs. */
+  boolean due(Cls o) { Cls s = o.starter; return s != null && !s.eager && !(c.isSubOf(s) && !s.iface) && s != c; }
+
+  /** Here the collector can run, and an exception can come out. */
+  void gcPoint() { gcSeq++; thrPoint(); fx |= Model.VM | Model.TH | Model.THR | Model.GC; }
+  void thrPoint() { thrSeq++; fx |= Model.THR; }
+
+  /** Code that has to run before a static member is used through an expression that is not a type name. */
+  String base(JCExpression sel) {
+    Symbol s = TreeInfo.symbol(sel);
+    if (s != null && (s.kind == Kinds.Kind.TYP || s.kind == Kinds.Kind.PCK)) return "";
+    X x = ex(sel);
+    return x.pure ? "" : "let _ = " + x.s + "; ";
+  }
+
+  X staticGet(Symbol s) {
+    Fld v = fld(s);
+    if (Build.isAssertFlag(v)) { fx |= Model.VM; X r = new X("vm.noAssert", "Z"); r.pure = true; return r; }
+    if (v.constant != null) {
+      X r = new X(v.cls.name + "." + v.name, v.ty);
+      r.root = r.pure = true; r.nn = v.constant instanceof String;
+      r.k = v.constant; r.named = true;
+      return r;
+    }
+    X r = new X("", v.ty);
+    r.pure = true;
+    r.root = v.fin || v.neverReassigned;
+    r.s = v.cls.name + "." + v.name + "(" + init(v.cls, r) + ")";
+    return r;
+  }
+
+  X checked(X r) {
+    if (r.nn) return r;
+    thrPoint();
+    X y = new X(r.p() + ".nn()?", r.ty).with(r).impure();
+    y.root = r.root; y.nn = true;
+    return y;
+  }
+
+  X fieldGet(X obj, Symbol s) {
+    Fld v = fld(s);
+    X o = checked(as(obj, "L" + v.cls.flat + ";"));
+    fx |= Model.VM;
+    X r = new X(o.p() + "." + v.name + "(vm)", v.ty).with(o);
+    r.pure = o.pure;
+    r.root = o.root && (v.fin || v.neverReassigned) && !m.ctor;
+    r.nn = v.jname.startsWith("this$");
+    return r;
+  }
+
+  X elem(X a, String i, X idx) {
+    fx |= Model.VM;
+    thrPoint();
+    String t = a.ty.substring(1);
+    X r = new X(Model.isRef(t) ? bty(t) + " { r: " + a.p() + ".at(" + i + ", vm)? }" : a.p() + ".at(" + i + ", vm)?", t).with(a, idx).impure();
+    return r;
+  }
+
+  X index(JCArrayAccess e) {
+    Seq q = seq(List.of(ex(e.indexed), ex(e.index, "I")), false);
+    return block(q.pre, elem(q.xs.get(0), q.xs.get(1).s, q.xs.get(1)));
+  }
+
+  X conditional(JCConditional e) {
+    String t = ty(e);
+    X c0 = ex(e.cond, "Z"), a = ex(e.truepart, t), z = ex(e.falsepart, t);
+    if (t.equals("I") && a.k != null && z.k != null && !a.named && a.s.matches("-?[0-9]+")) a.s += "i32";
+    X r = new X("if " + (c0.s.indexOf('{') >= 0 ? "(" + c0.s + ")" : c0.s) + " { " + a.s + " } else { " + z.s + " }", t).with(c0, a, z).loose();
+    r.root = a.root && z.root;
+    r.nn = a.nn && z.nn;
+    return r;
+  }
+
+  X cast(JCTypeCast e) {
+    String t = ty(e);
+    X x = ex(e.expr);
+    if (!Model.isRef(t)) return conv(x, t);
+    if (x.ty.equals("N") || x.ty.equals(t)) return as(x, t);
+    if (x.ty.charAt(0) == 'L' && t.charAt(0) == 'L' && clsOf(x.ty).isSubOf(clsOf(t))) return as(x, t);
+    if (x.ty.charAt(0) == '[' && t.equals("Ljava.lang.Object;")) return as(x, t);
+    fx |= Model.VM;
+    thrPoint();
+    String code = t.charAt(0) == '[' ? bty(t) + ".cast(" + x.p() + ".r, " + (bty(t).equals("Arr") ? elemCode(t.substring(1)) + ", " : "") + "vm)?" : bty(t) + ".cast(" + x.p() + ".r, vm)?";
+    X r = new X(code, t).with(x).impure();
+    r.root = x.root; r.nn = x.nn;
+    return r;
+  }
+
+  X instanceOf(JCInstanceOf e) {
+    String t = Model.desc(f, e.pattern.type);
+    X x = ex(e.expr);
+    fx |= Model.VM;
+    X r = new X(bty(t) + ".is(" + x.p() + ".r, " + (bty(t).equals("Arr") ? elemCode(t.substring(1)) + ", " : "") + "vm)", "Z").with(x);
+    r.pure = x.pure;
+    return r;
+  }
+
+  // ---------------------------------------------------------------- operators
+
+  static String numeric(String a, String z) {
+    if (a.equals("D") || z.equals("D")) return "D";
+    if (a.equals("F") || z.equals("F")) return "F";
+    if (a.equals("J") || z.equals("J")) return "J";
+    return "I";
+  }
+
+  static final Map<JCTree.Tag, String> OPS = Map.ofEntries(Map.entry(JCTree.Tag.PLUS, "+"), Map.entry(JCTree.Tag.MINUS, "-"), Map.entry(JCTree.Tag.MUL, "*"),
+      Map.entry(JCTree.Tag.DIV, "/"), Map.entry(JCTree.Tag.MOD, "%"), Map.entry(JCTree.Tag.BITAND, "&"), Map.entry(JCTree.Tag.BITOR, "|"), Map.entry(JCTree.Tag.BITXOR, "^"),
+      Map.entry(JCTree.Tag.SL, "<<"), Map.entry(JCTree.Tag.SR, ">>"), Map.entry(JCTree.Tag.USR, ">>>"), Map.entry(JCTree.Tag.EQ, "=="), Map.entry(JCTree.Tag.NE, "!="),
+      Map.entry(JCTree.Tag.LT, "<"), Map.entry(JCTree.Tag.GT, ">"), Map.entry(JCTree.Tag.LE, "<="), Map.entry(JCTree.Tag.GE, ">="), Map.entry(JCTree.Tag.AND, "&&"), Map.entry(JCTree.Tag.OR, "||"));
+
+  X binary(JCBinary e) {
+    String op = OPS.get(e.getTag());
+    if (ty(e).equals("Ljava.lang.String;")) return concat(e);
+    if (op.equals("&&") || op.equals("||")) {
+      X a = ex(e.lhs, "Z"), z = ex(e.rhs, "Z");
+      return new X(a.p() + " " + op + " " + z.p(), "Z").with(a, z).loose();
+    }
+    return operate(op, ex(e.lhs), ex(e.rhs), ty(e), e.rhs.type.constValue());
+  }
+
+  X operate(String op, X a, X z, String result, Object rhsConst) {
+    if (Model.isRef(a.ty) && Model.isRef(z.ty)) {
+      Seq q = seq(List.of(a, z), false);
+      a = q.xs.get(0); z = q.xs.get(1);
+      boolean n = z.s.equals("Object.null"), l = a.s.equals("Object.null");
+      return block(q.pre, new X((l ? "0" : a.p() + ".r") + " " + op + " " + (n ? "0" : z.p() + ".r"), "Z").with(a, z).loose());
+    }
+    boolean shift = op.equals("<<") || op.equals(">>") || op.equals(">>>"), bool = a.ty.equals("Z");
+    String t = bool ? "Z" : shift ? numeric(a.ty, "I") : numeric(a.ty, z.ty);
+    boolean cmp = op.equals("==") || op.equals("!=") || op.equals("<") || op.equals(">") || op.equals("<=") || op.equals(">=");
+    if (cmp && !bool) t = narrow(a, z, t);
+    if (!cmp && !bool) arith = true;
+    a = conv(a, t);
+    z = bool ? z : shift ? conv(conv(z, numeric(z.ty, "I")), t) : conv(z, t);
+    Seq q = seq(List.of(a, z), false);
+    a = q.xs.get(0); z = q.xs.get(1);
+    String s;
+    boolean atom = false, fails = false;
+    if (bool && (op.equals("&") || op.equals("|") || op.equals("^"))) {
+      if (op.equals("^")) s = a.p() + " != " + z.p();
+      else { s = (op.equals("&") ? "band(" : "bor(") + a.s + ", " + z.s + ")"; atom = true; }
+    } else if (op.equals(">>>")) {
+      String u = t.equals("J") ? "u64" : "u32", i = t.equals("J") ? "i64" : "i32";
+      s = "(" + suffixed(a, i) + ".to_" + u + "() >> " + suffixed(z, i) + ".to_" + u + "()).to_" + i + "()";
+      atom = true;
+    } else if ((op.equals("/") || op.equals("%")) && (t.equals("I") || t.equals("J"))) {
+      long k = rhsConst instanceof Number ? ((Number) rhsConst).longValue() : rhsConst instanceof Character ? (Character) rhsConst : 0;
+      if (k != 0 && k != -1) s = a.p() + " " + op + " " + z.p();
+      else { s = (t.equals("J") ? "l" : "i") + (op.equals("/") ? "div(" : "rem(") + a.s + ", " + z.s + ")?"; atom = fails = true; thrPoint(); }
+    } else if (op.equals("%")) { s = (t.equals("D") ? "drem(" : "frem(") + a.s + ", " + z.s + ")"; atom = true; }
+    else {
+      s = a.p() + " " + op + " " + z.p();
+    }
+    X r = new X(s, cmp || bool ? "Z" : t).with(a, z);
+    r.atom = atom;
+    if (fails) r.pure = false;
+    return block(q.pre, r);
+  }
+
+  /** Comparing two chars, or a char with a constant that fits, needs no conversion to int. */
+  static String narrow(X a, X z, String t) {
+    if (a.ty.equals(z.ty)) return a.ty;
+    for (int i = 0; i < 2; i++) {
+      X v = i == 0 ? a : z, k = i == 0 ? z : a;
+      if (k.k == null || "BSC".indexOf(v.ty.charAt(0)) < 0 || "IBSC".indexOf(k.ty.charAt(0)) < 0) continue;
+      long l = ((Number) Build.coerceConst(k.k, "J")).longValue();
+      if (v.ty.equals("B") ? l == (byte) l : v.ty.equals("S") ? l == (short) l : l == (char) l) return v.ty;
+    }
+    return t;
+  }
+
+  static String suffixed(X x, String suffix) { return x.s.matches("-?[0-9]+") ? x.s.startsWith("-") ? "(" + x.s + suffix + ")" : x.s + suffix : x.p(); }
+
+  /** String concatenation. Every operand becomes a string before the next one is evaluated. */
+  X concat(JCBinary e) {
+    List<JCExpression> parts = new ArrayList<>();
+    flatten(e, parts);
+    List<X> xs = new ArrayList<>();
+    for (JCExpression p : parts) xs.add(toStr(ex(p)));
+    return cat(xs);
+  }
+
+  void flatten(JCExpression e, List<JCExpression> out) {
+    e = TreeInfo.skipParens(e);
+    if (e instanceof JCBinary && e.getTag() == JCTree.Tag.PLUS && e.type.constValue() == null && ty(e).equals("Ljava.lang.String;")) {
+      flatten(((JCBinary) e).lhs, out);
+      JCExpression r = ((JCBinary) e).rhs;
+      if (ty(r).equals("Ljava.lang.String;")) flatten(r, out); else out.add(r);
+    } else out.add(e);
+  }
+
+  X cat(List<X> xs) {
+    while (xs.size() > 8) {
+      List<X> head = new ArrayList<>(xs.subList(0, 8)), tail = xs.subList(8, xs.size());
+      List<X> n = new ArrayList<>();
+      n.add(cat(head));
+      n.addAll(tail);
+      xs = n;
+    }
+    Seq q = seq(xs, true);
+    gcPoint();
+    X r = new X("cat" + xs.size() + "(" + list(q.xs) + ", vm, mut th)?", "Ljava.lang.String;").with(q.xs.toArray(new X[0])).impure();
+    r.gc = r.nn = true;
+    return block(q.pre, r);
+  }
+
+  X toStr(X x) {
+    String t = x.ty;
+    if (t.equals("Ljava.lang.String;")) return x;
+    if (t.equals("N")) { return constant("null", t); }
+    String fn, arg;
+    switch (t.charAt(0)) {
+      case 'I': case 'B': case 'S': fn = "valueOf_int"; arg = "I"; break;
+      case 'J': fn = "valueOf_long"; arg = "J"; break;
+      case 'C': fn = "valueOf_char"; arg = "C"; break;
+      case 'Z': fn = "valueOf_boolean"; arg = "Z"; break;
+      case 'F': fn = "valueOf_float"; arg = "F"; break;
+      case 'D': fn = "valueOf_double"; arg = "D"; break;
+      default: fn = "valueOf_Object"; arg = "Ljava.lang.Object;";
+    }
+    Cls s = w.classes.get("java.lang.String");
+    Meth v = s.meths.get(Model.key("valueOf", List.of(arg), "Ljava.lang.String;"));
+    if (v == null) { w.miss("java.lang.String." + fn, c.flat); v = s.meths.values().iterator().next(); }
+    X r = call(v, null, List.of(conv(x, arg)));
+    r.nn = !arg.startsWith("L"); // toString can return null
+    return r;
+  }
+
+  X unary(JCUnary e, boolean value) {
+    JCTree.Tag t = e.getTag();
+    if (t == JCTree.Tag.NULLCHK) return checked(ex(e.arg));
+    if (t.isIncOrDecUnaryOp()) return incDec(e, value);
+    X a = t == JCTree.Tag.NOT ? ex(e.arg, "Z") : ex(e.arg, ty(e));
+    String op = t == JCTree.Tag.NOT ? "!" : t == JCTree.Tag.NEG ? "-" : t == JCTree.Tag.COMPL ? "~" : "";
+    if (op.equals("-")) arith = true;
+    X r = new X(op + a.p(), a.ty).with(a);
+    r.pure = a.pure;
+    r.atom = !op.equals("-");
+    return r;
+  }
+
+  // ---------------------------------------------------------------- assignment
+
+  /** A place that can be read and written; `pre` has the temporaries its parts are held in. */
+  final class Place {
+    String pre = "";
+    X load;
+    Function<X, String> store;
+    String ty;
+    Set<Symbol> writes = Set.of();
+    boolean gc, storeFails;
+    Set<Symbol> reads = Set.of();
+  }
+
+  String holdIn(Place p, X x) {
+    String t = temp();
+    p.pre += "let " + t + ": " + bty(x.ty) + " = " + x.s + "; ";
+    return t;
+  }
+
+  Place place(JCExpression e, boolean twice, X value) {
+    e = TreeInfo.skipParens(e);
+    Place p = new Place();
+    boolean valueGc = value != null && value.gc, valuePure = value == null || value.pure;
+    if (e instanceof JCArrayAccess) {
+      JCArrayAccess a = (JCArrayAccess) e;
+      X arr = ex(a.indexed), idx = ex(a.index, "I");
+      p.gc = arr.gc || idx.gc;
+      p.reads = X.union(arr.reads, idx.reads);
+      p.writes = X.union(arr.writes, idx.writes);
+      if (idx.gc || valueGc) arr = keep(arr);
+      boolean clash = false;
+      for (Symbol s : idx.writes) clash |= arr.reads.contains(s);
+      if (value != null) for (Symbol s : value.writes) clash |= p.reads.contains(s);
+      if (clash || twice && !(arr.s.matches("\\w+"))) { X y = new X(holdIn(p, arr), arr.ty); y.root = arr.root; y.pure = true; arr = y; }
+      if (clash || twice && !(idx.s.matches("\\w+"))) { X y = new X(holdIn(p, idx), "I"); y.pure = true; idx = y; }
+      X fa = arr, fi = idx;
+      p.ty = arr.ty.substring(1);
+      p.load = elem(arr, idx.s, idx);
+      p.storeFails = true;
+      p.store = v -> fa.p() + ".set(" + fi.s + ", " + (Model.isRef(p.ty) ? v.p() + ".r" : v.s) + ", vm)?";
+      return p;
+    }
+    Symbol s = TreeInfo.symbol(e);
+    if (!isField(s)) {
+      p.load = local(s);
+      p.ty = p.load.ty;
+      p.writes = Set.of(s);
+      Integer k = slotOf.get(s);
+      String n = names.get(s);
+      p.store = v -> n + " = " + (k == null ? v.s : v.p() + ".keep(" + at(k) + ", vm)");
+      if (k != null) { fx |= Model.VM; needsBase = true; }
+      return p;
+    }
+    Fld v = fld(s);
+    p.ty = v.ty;
+    if (v.isStatic) {
+      if (e instanceof JCFieldAccess) p.pre += base(((JCFieldAccess) e).selected);
+      X r = new X("", v.ty);
+      String on = init(v.cls, r);
+      p.gc = r.gc;
+      if (!on.equals("vm") && (twice || !valuePure)) { p.pre += "let _ = " + on + "; "; on = "vm"; }
+      String vmArg = on;
+      p.load = staticGet(s);
+      p.store = x -> v.cls.name + "." + v.name + "set(" + x.s + ", " + vmArg + ")";
+      return p;
+    }
+    X o = e instanceof JCFieldAccess ? ex(((JCFieldAccess) e).selected) : thisX();
+    p.gc = o.gc;
+    p.reads = o.reads;
+    p.writes = o.writes;
+    o = as(o, "L" + v.cls.flat + ";");
+    if (valueGc) o = keep(o);
+    boolean clash = false;
+    if (value != null) for (Symbol x : value.writes) clash |= o.reads.contains(x);
+    if (clash || !o.nn && !valuePure || twice && !o.s.matches("\\w+")) { X y = new X(holdIn(p, o), o.ty); y.root = o.root; y.nn = o.nn; y.pure = true; o = y; }
+    X fo = o;
+    p.load = fieldGet(fo, s);
+    fx |= Model.VM;
+    if (!fo.nn) p.storeFails = true;
+    p.store = x -> checked(fo).p() + "." + v.name + "set(" + x.s + ", vm)";
+    return p;
+  }
+
+  X assign(JCAssign e, boolean value) {
+    String t = ty(e.lhs);
+    X v = ex(e.rhs, t);
+    Place p = place(e.lhs, false, v);
+    X r = new X("", t);
+    r.gc = p.gc || v.gc;
+    r.reads = X.union(p.reads, v.reads);
+    r.writes = X.union(p.writes, v.writes);
+    if (!value) {
+      // `obj.f = v`: the null check comes after v.
+      if (!p.pre.isEmpty() && p.storeFails && !v.pure) { String tmp = holdIn(p, v); X y = new X(tmp, t); r.s = p.pre + p.store.apply(y); }
+      else r.s = p.pre + p.store.apply(v);
+      return r;
+    }
+    boolean local = !isField(symbolOr(e.lhs)) && !(TreeInfo.skipParens(e.lhs) instanceof JCArrayAccess);
+    if (local) {
+      r.s = "{ " + p.pre + p.store.apply(v) + "; " + p.load.s + " }";
+      r.root = p.load.root;
+    } else {
+      X kept = v.pure && v.reads.isEmpty() ? v : null;
+      String tmp = kept != null ? v.s : holdIn(p, v);
+      r.s = "{ " + p.pre + p.store.apply(new X(tmp, t)) + "; " + tmp + " }";
+      r.root = v.root;
+    }
+    r.nn = v.nn;
+    r.atom = false;
+    return r;
+  }
+
+  Symbol symbolOr(JCExpression e) {
+    e = TreeInfo.skipParens(e);
+    Symbol s = e instanceof JCArrayAccess ? null : TreeInfo.symbol(e);
+    return s == null ? f.syms.lengthVar : s;
+  }
+
+  X assignOp(JCAssignOp e, boolean value) {
+    String op = OPS.get(e.getTag().noAssignOp());
+    String t = ty(e.lhs);
+    X rhs = ex(e.rhs);
+    boolean str = t.equals("Ljava.lang.String;");
+    if (str) rhs = toStr(rhs);
+    Place p = place(e.lhs, true, rhs);
+    X now;
+    if (str) now = cat(new ArrayList<>(List.of(p.load, rhs)));
+    else {
+      X l = p.load;
+      // The old value is read before the right side runs.
+      if (!rhs.pure && !(l.pure && l.reads.isEmpty())) {
+        boolean changes = l.reads.isEmpty();
+        for (Symbol s : rhs.writes) changes |= l.reads.contains(s);
+        if (changes) { X y = new X(holdIn(p, l), l.ty); y.pure = true; l = y; }
+      }
+      now = conv(operate(op, l, rhs, t, e.rhs.type.constValue()), t);
+    }
+    return finish(p, now, null, t, rhs, value);
+  }
+
+  X incDec(JCUnary e, boolean value) {
+    JCTree.Tag tag = e.getTag();
+    String t = ty(e.arg);
+    Place p = place(e.arg, true, null);
+    boolean post = tag == JCTree.Tag.POSTINC || tag == JCTree.Tag.POSTDEC;
+    String op = tag == JCTree.Tag.POSTINC || tag == JCTree.Tag.PREINC ? "+" : "-";
+    X l = p.load;
+    String old = null;
+    if (value && post) { old = holdIn(p, l); X y = new X(old, t); y.pure = true; l = y; }
+    X one = new X(t.equals("J") ? "1i64" : t.equals("D") || t.equals("F") ? "1.0" : "1", numeric(t, "I"));
+    one.pure = true;
+    X now = conv(operate(op, l, one, t, 1), t);
+    return finish(p, now, old, t, one, value);
+  }
+
+  X finish(Place p, X now, String old, String t, X rhs, boolean value) {
+    X r = new X("", t);
+    r.gc = p.gc || rhs.gc || now.gc;
+    r.reads = X.union(p.reads, X.union(rhs.reads, p.load.reads));
+    r.writes = X.union(p.writes, rhs.writes);
+    if (!value) { r.s = p.pre + p.store.apply(now); return r; }
+    r.atom = false;
+    if (old != null) { r.s = "{ " + p.pre + p.store.apply(now) + "; " + old + " }"; return r; }
+    String tmp = holdIn(p, now);
+    r.s = "{ " + p.pre + p.store.apply(new X(tmp, t)) + "; " + tmp + " }";
+    return r;
+  }
+
+  X let(LetExpr e) {
+    StringBuilder pre = new StringBuilder();
+    X all = new X("", ty((JCExpression) e.expr));
+    for (JCStatement s : e.defs) {
+      if (s instanceof JCVariableDecl) {
+        JCVariableDecl d = (JCVariableDecl) s;
+        X i = ex(d.init, Model.desc(f, d.sym.type));
+        declareLocal(d.sym);
+        pre.append(letLine(d.sym, i)).append("; ");
+        all.with(i);
+      } else if (s instanceof JCExpressionStatement) { X i = discard(((JCExpressionStatement) s).expr); pre.append(i.s).append("; "); all.with(i); }
+      else throw bug(s, "let");
+    }
+    X v = ex((JCExpression) e.expr);
+    X r = new X("{ " + pre + v.s + " }", v.ty).with(v, all).impure().loose();
+    r.root = v.root;
+    return r;
+  }
+
+  abstract void declareLocal(Symbol s);
+  abstract String letLine(Symbol s, X init);
+
+  /** A condition: Blood wants parentheses around one that has braces in it. */
+  String cond(JCExpression e) {
+    X x = ex(e, "Z");
+    return x.s.indexOf('{') >= 0 ? "(" + x.s + ")" : x.s;
+  }
+
+  /** An expression whose value nobody wants, as a statement. */
+  X discard(JCExpression e) {
+    e = TreeInfo.skipParens(e);
+    if (e instanceof JCAssign) return assign((JCAssign) e, false);
+    if (e instanceof JCAssignOp) return assignOp((JCAssignOp) e, false);
+    if (e instanceof JCUnary && e.getTag().isIncOrDecUnaryOp()) return incDec((JCUnary) e, false);
+    X x = ex(e);
+    if (!x.ty.equals("V")) { X r = new X("let _ = " + x.s, "V").with(x); return r; }
+    return x;
+  }
+
+  // ---------------------------------------------------------------- calls
+
+  X apply(JCMethodInvocation e) {
+    Symbol sym = TreeInfo.symbol(e.meth);
+    if (sym instanceof DynamicMethodSymbol) return lambda(e);
+    MethodSymbol s = (MethodSymbol) sym;
+    JCExpression meth = TreeInfo.skipParens(e.meth);
+    Type x = s.externalType(f.types);
+    List<String> ps = Model.descs(f, x.getParameterTypes());
+    String ret = Model.desc(f, x.getReturnType());
+    X recv = null;
+    boolean direct = false;
+    if (!s.isStatic()) {
+      if (meth instanceof JCFieldAccess) {
+        JCExpression sel = ((JCFieldAccess) meth).selected;
+        recv = ex(sel);
+        direct = TreeInfo.name(sel) == f.names._super;
+      } else recv = thisX();
+    }
+    List<X> args = new ArrayList<>();
+    int i = 0;
+    for (JCExpression a : e.args) args.add(ex(a, i < ps.size() ? ps.get(i++) : ty(a)));
+    if (s.owner == f.syms.arrayClass || recv != null && recv.ty.charAt(0) == '[' && s.name.contentEquals("clone")) {
+      X k = keep(recv);
+      gcPoint();
+      X r = new X(k.p() + ".clone_(vm, mut th)?", recv.ty).with(k).impure();
+      r.gc = r.nn = true;
+      return as(r, ret);
+    }
+    if (s.isConstructor()) {
+      Cls o = w.cls(f, (ClassSymbol) s.owner);
+      if (o.flat.equals("java.lang.Object")) return new X("()", "V");
+      Meth k = lookup(o, s.name.toString(), ps, ret, e);
+      return call(k, as(thisX(), "L" + o.flat + ";"), args);
+    }
+    Cls o = w.cls(f, (ClassSymbol) s.owner);
+    Meth k = lookup(o, s.name.toString(), ps, ret, e);
+    if (recv != null && !direct) return invoke(k, recv, args);
+    if (s.isStatic() && meth instanceof JCFieldAccess) return block(base(((JCFieldAccess) meth).selected), call(k, recv, args));
+    return call(k, recv, args);
+  }
+
+  Meth lookup(Cls o, String name, List<String> ps, String ret, JCTree at) {
+    String key = Model.key(name, ps, ret);
+    Meth k = w.find(o, key);
+    if (k != null) return k;
+    w.miss(o.flat + "." + key, c.flat);
+    synchronized (o) {
+      k = o.meths.get(key);
+      if (k == null) {
+        k = new Meth();
+        k.cls = o; k.jname = name; k.params = ps; k.ret = ret; k.desc = key.substring(name.length());
+        k.nat = true; k.isStatic = true; k.fx = Model.VM | Model.TH | Model.THR;
+        k.name = Build.unique(o, Build.ident(name.equals("<init>") ? "init" : name));
+        o.meths.put(key, k);
+      }
+    }
+    return k;
+  }
+
+  /** A virtual call. One possible body: call it; several: go through the function that chooses. */
+  X invoke(Meth k, X recv, List<X> args) {
+    if (k.isStatic || k.ctor) return call(k, recv, args);
+    Dispatch d = b.dispatch(k);
+    if (d == null) return call(k, recv, args);
+    if (d.targets.size() == 1) return call(d.targets.keySet().iterator().next(), recv, args);
+    return callAs(k.cls.name + "." + d.name, k, d.fx | Model.VM | Model.THR, as(recv, "L" + k.cls.flat + ";"), args, true, d.targets.keySet());
+  }
+
+  X call(Meth k, X recv, List<X> args) {
+    if (k.ctor) return callAs(k.cls.name + "." + k.name, k, k.fx, recv, args, true, List.of(k));
+    if (k.isStatic) return callAs(k.cls.name + "." + k.name, k, k.fx, null, args, true, List.of(k));
+    return callAs(k.cls.name + "." + k.name, k, k.fx, as(recv, "L" + k.cls.flat + ";"), args, recv.nn, List.of(k));
+  }
+
+  /** `checks`: the receiver needs no null check here. */
+  X callAs(String fn, Meth k, int kfx, X recv, List<X> args, boolean checks, Collection<Meth> to) {
+    callees.addAll(to);
+    fx |= kfx;
+    List<X> all = new ArrayList<>();
+    if (recv != null) all.add(recv);
+    all.addAll(args);
+    // A static method starts its class after its arguments were evaluated.
+    boolean start = k.isStatic && !k.ctor && k.decl != null && due(k.cls);
+    Seq q = seq(all, (kfx & Model.GC) != 0 || start);
+    String on = "vm";
+    if (start) {
+      on = init(k.cls, new X("", "V"));
+      if ((kfx & Model.VM) == 0) {
+        boolean pure = true;
+        for (X a : args) pure &= a.pure;
+        if (!pure && q.pre.isEmpty()) hoist(q);
+        q.pre += "let _ = " + on + "; ";
+      }
+    }
+    if (recv != null && !checks) {
+      boolean plain = true;
+      for (X a : args) plain &= a.pure;
+      // Java evaluates the arguments before it looks at the receiver.
+      if (!plain && q.pre.isEmpty()) hoist(q);
+      q.xs.set(0, checked(q.xs.get(0)));
+    }
+    StringBuilder s = new StringBuilder(fn).append('(').append(list(q.xs));
+    String sep = q.xs.isEmpty() ? "" : ", ";
+    if ((kfx & Model.VM) != 0) { s.append(sep).append(on); sep = ", "; }
+    if ((kfx & Model.TH) != 0) s.append(sep).append("mut th");
+    s.append(')');
+    if ((kfx & Model.THR) != 0) s.append('?');
+    X r = new X(s.toString(), k.ret).with(q.xs.toArray(new X[0])).impure();
+    r.gc |= (kfx & Model.GC) != 0 || start;
+    if ((kfx & Model.GC) != 0) gcPoint();
+    if ((kfx & Model.THR) != 0) thrPoint();
+    return block(q.pre, r);
+  }
+
+  X newClass(JCNewClass e) {
+    MethodSymbol s = (MethodSymbol) e.constructor;
+    Cls o = w.cls(f, (ClassSymbol) s.owner);
+    List<String> ps = Model.descs(f, s.externalType(f.types).getParameterTypes());
+    List<X> args = new ArrayList<>();
+    int i = 0;
+    for (JCExpression a : e.args) args.add(ex(a, i < ps.size() ? ps.get(i++) : ty(a)));
+    Meth k = lookup(o, "<init>", ps, "V", e);
+    return construct(o, k, args);
+  }
+
+  X construct(Cls o, Meth k, List<X> args) {
+    X on = new X("", "V");
+    String init = init(o, on);
+    int kfx = k.fx | Model.VM | Model.TH | Model.THR | Model.GC;
+    X r = callAs(o.name + "." + k.name.replaceFirst("^init", "new"), k, kfx, null, args, true, List.of(k));
+    X y = new X(r.s, "L" + o.flat + ";").with(r).impure();
+    y.atom = r.atom;
+    y.gc = y.nn = true;
+    return init.equals("vm") ? y : block("let _ = " + init + "; ", y);
+  }
+
+  X lambda(JCMethodInvocation e) {
+    Cls k = w.lambdas.get(e);
+    List<X> args = new ArrayList<>();
+    int i = 0;
+    for (JCExpression a : e.args) args.add(ex(a, k.lambda.captured.get(i++)));
+    Seq q = seq(args, true);
+    gcPoint();
+    X r = new X(k.name + ".new(" + list(q.xs) + (q.xs.isEmpty() ? "" : ", ") + "vm, mut th)?", "L" + k.flat + ";").with(q.xs.toArray(new X[0])).impure();
+    r.gc = r.nn = true;
+    return as(block(q.pre, r), ty(e));
+  }
+
+  // ---------------------------------------------------------------- arrays
+
+  X newArray(JCNewArray e) {
+    String t = ty(e), el = t.substring(1);
+    boolean ref = Model.isRef(el);
+    X r;
+    if (e.elems != null) {
+      List<X> xs = new ArrayList<>();
+      for (JCExpression a : e.elems) xs.add(ex(a, el));
+      Seq q = seq(xs, true);
+      StringBuilder s = new StringBuilder(bty(t)).append(xs.isEmpty() ? ".new(0" : ".from([");
+      if (!xs.isEmpty()) { for (int i = 0; i < q.xs.size(); i++) { X x = q.xs.get(i); s.append(i == 0 ? "" : ", ").append(ref ? x.p() + ".r" : x.s); } s.append(']'); }
+      s.append(ref ? ", " + elemCode(el) : "").append(", vm, mut th)?");
+      r = block(q.pre, new X(s.toString(), t).with(q.xs.toArray(new X[0])).impure());
+    } else if (e.dims.size() == 1) {
+      X n = ex(e.dims.head, "I");
+      r = new X(bty(t) + ".new(" + n.s + (ref ? ", " + elemCode(el) : "") + ", vm, mut th)?", t).with(n).impure();
+    } else {
+      List<X> ns = new ArrayList<>();
+      for (JCExpression d : e.dims) ns.add(ex(d, "I"));
+      Seq q = seq(ns, false);
+      StringBuilder s = new StringBuilder("newMulti([");
+      for (int i = 0; i < ns.size(); i++) s.append(i == 0 ? "" : ", ").append(q.xs.get(i).s);
+      String leaf = t;
+      for (int i = 0; i < ns.size(); i++) leaf = leaf.substring(1);
+      s.append("], ").append(elemCode(el)).append(", ").append(leafKind(leaf)).append(", vm, mut th)?");
+      r = block(q.pre, new X(s.toString(), t).with(q.xs.toArray(new X[0])).impure());
+    }
+    gcPoint();
+    r.gc = r.nn = true;
+    return r;
+  }
+
+  /** Class number of the innermost arrays of a multi-dimensional one: 1..8 for primitives, 9 for references. */
+  static int leafKind(String ty) { int i = "IJBCSZDF".indexOf(ty.charAt(0)); return i < 0 ? 9 : i + 1; }
+}

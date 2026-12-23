@@ -1,0 +1,509 @@
+package stla;
+
+import com.sun.tools.javac.code.*;
+import com.sun.tools.javac.code.Symbol.*;
+import com.sun.tools.javac.tree.*;
+import com.sun.tools.javac.tree.JCTree.*;
+import java.util.*;
+import stla.Model.*;
+
+/** Fills the model from javac's trees: hierarchy, members, names, class numbers and object layouts. */
+final class Build {
+  final Model w = new Model();
+  final List<Front> fronts;
+  final LinkedHashMap<String, Integer> literals = new LinkedHashMap<>();
+  /** Bump when the runtime's fixed addresses change: words 0..15 stay zero. */
+  static final int STATICS = 16;
+  int staticEnd;
+  int classCount;
+
+  Build(List<Front> fronts) { this.fronts = fronts; }
+
+  Model run() {
+    for (Front f : fronts) for (Front.Unit u : f.units) for (JCClassDecl d : u.classes) declare(u, d);
+    for (Front f : fronts) for (Front.Unit u : f.units) for (JCClassDecl d : u.classes) hierarchy(u, w.classes.get(d.sym.flatname.toString()));
+    for (Cls c : List.copyOf(w.classes.values())) if (c.decl != null) members(c);
+    for (Cls c : List.copyOf(w.classes.values())) if (c.decl != null) scan(c);
+    for (Cls c : List.copyOf(w.classes.values())) for (Cls s : supers(c)) s.subs.add(c);
+    starters();
+    names();
+    number();
+    layout();
+    nameLiterals();
+    lambdaTargets();
+    return w;
+  }
+
+  static List<Cls> supers(Cls c) { List<Cls> r = new ArrayList<>(c.ifs); if (c.sup != null) r.add(0, c.sup); return r; }
+
+  void declare(Front.Unit u, JCClassDecl d) {
+    Cls c = new Cls();
+    c.flat = d.sym.flatname.toString();
+    c.decl = d;
+    c.unit = u;
+    c.library = u.library;
+    c.declared = true;
+    c.flags = d.sym.flags();
+    c.iface = (c.flags & Flags.INTERFACE) != 0;
+    c.abs = (c.flags & Flags.ABSTRACT) != 0;
+    c.isEnum = (c.flags & Flags.ENUM) != 0;
+    if (w.classes.put(c.flat, c) != null) throw new IllegalStateException("two classes " + c.flat);
+  }
+
+  void hierarchy(Front.Unit u, Cls c) {
+    Front f = u.front;
+    Type s = c.decl.sym.getSuperclass();
+    if (s.hasTag(TypeTag.CLASS)) c.sup = w.cls(f, (ClassSymbol) s.tsym);
+    else if (!c.flat.equals("java.lang.Object")) c.sup = w.cls(f, (ClassSymbol) f.syms.objectType.tsym);
+    for (Type i : c.decl.sym.getInterfaces()) c.ifs.add(w.cls(f, (ClassSymbol) i.tsym));
+  }
+
+  void members(Cls c) {
+    Front f = c.unit.front;
+    boolean needsClinit = false;
+    for (JCTree t : c.decl.defs) {
+      if (t instanceof JCMethodDecl) {
+        JCMethodDecl d = (JCMethodDecl) t;
+        Meth m = new Meth();
+        m.cls = c;
+        m.decl = d;
+        m.jname = d.name.toString();
+        m.flags = d.sym.flags();
+        m.isStatic = d.sym.isStatic();
+        m.ctor = m.jname.equals("<init>");
+        m.nat = (m.flags & Flags.NATIVE) != 0;
+        m.params = new ArrayList<>();
+        for (JCVariableDecl p : d.params) m.params.add(Model.desc(f, p.sym.type));
+        m.ret = Model.desc(f, d.sym.externalType(f.types).getReturnType());
+        m.desc = "(" + String.join("", m.params) + ")" + m.ret;
+        if (m.nat) m.fx = nativeEffects(m);
+        if (c.meths.put(m.jname + m.desc, m) != null) throw new IllegalStateException("two methods " + m);
+      } else if (t instanceof JCVariableDecl) {
+        JCVariableDecl d = (JCVariableDecl) t;
+        Fld v = new Fld();
+        v.cls = c;
+        v.decl = d;
+        v.jname = d.name.toString();
+        v.ty = Model.desc(f, d.sym.type);
+        v.isStatic = d.sym.isStatic();
+        v.fin = (d.sym.flags() & Flags.FINAL) != 0;
+        v.vol = (d.sym.flags() & Flags.VOLATILE) != 0;
+        v.constant = d.sym.getConstValue();
+        c.fields.add(v);
+        c.fieldByName.put(v.jname, v);
+        if (v.isStatic && d.init != null && !isAssertFlag(v) && v.constant == null) {
+          // A constant initializer goes to the static image; anything else has to run.
+          Object k = d.init.type == null ? null : d.init.type.constValue();
+          if (d.init instanceof JCLiteral && ((JCLiteral) d.init).typetag == TypeTag.BOT) v.image = 0;
+          else if (k != null && !Model.isRef(v.ty) && !needsClinit) v.image = coerceConst(k, v.ty);
+          else needsClinit = true;
+        }
+      } else if (t instanceof JCBlock) {
+        if ((((JCBlock) t).flags & Flags.STATIC) != 0 && !((JCBlock) t).stats.isEmpty()) needsClinit = true;
+      }
+    }
+    if (needsClinit) c.clinit = clinit(c);
+  }
+
+  /** Java initializes the superclass first, and those superinterfaces that have default methods. */
+  void starters() { for (Cls c : List.copyOf(w.classes.values())) starter(c, new HashSet<>()); }
+
+  final Set<Cls> started = new HashSet<>();
+
+  Cls starter(Cls c, Set<Cls> seen) {
+    if (c.clinit != null || c.iface) { started.add(c); return c.starter = c.clinit != null ? c : null; }
+    if (!started.add(c)) return c.starter;
+    Set<Cls> up = new LinkedHashSet<>();
+    if (c.sup != null) up.add(starter(c.sup, seen));
+    up.addAll(defaults(c));
+    up.remove(null);
+    if (up.size() > 1) c.clinit = clinit(c);
+    return c.starter = up.size() == 1 ? up.iterator().next() : c.clinit != null ? c : null;
+  }
+
+  /** Superinterfaces of a class with an initializer and default methods. */
+  static Set<Cls> defaults(Cls c) {
+    Set<Cls> r = new LinkedHashSet<>();
+    for (Cls i : c.ifs) {
+      r.addAll(defaults(i));
+      boolean dflt = false;
+      for (Meth m : i.meths.values()) dflt |= !m.isStatic && !m.isAbstract();
+      if (dflt && i.clinit != null) r.add(i);
+    }
+    return r;
+  }
+
+  static Meth clinit(Cls c) {
+    Meth m = new Meth();
+    m.cls = c;
+    m.jname = "<clinit>";
+    m.params = List.of();
+    m.ret = "V";
+    m.desc = "()V";
+    m.isStatic = true;
+    m.flags = Flags.STATIC | Flags.PRIVATE;
+    return m;
+  }
+
+  static boolean isAssertFlag(Fld v) { return v.jname.equals("$assertionsDisabled"); }
+
+  /** A constant converted the way Java converts it. javac keeps chars and booleans as Integer in types. */
+  static Object coerceConst(Object k, String to) {
+    if (k instanceof Boolean) return k;
+    Number n = k instanceof Character ? Integer.valueOf((Character) k) : (Number) k;
+    switch (to) {
+      case "D": return n.doubleValue();
+      case "F": return n.floatValue();
+      case "J": return n.longValue();
+      case "I": return n.intValue();
+      case "S": return (int) (short) n.intValue();
+      case "B": return (int) (byte) n.intValue();
+      case "C": return (int) (char) n.intValue();
+      case "Z": return n;
+      default: throw new IllegalStateException("constant " + k + " to " + to);
+    }
+  }
+
+  /** `@Fx("vm th io thr gc")` on a native method says what its Blood code uses. */
+  int nativeEffects(Meth m) {
+    for (JCAnnotation a : m.decl.mods.annotations) {
+      if (!a.annotationType.type.tsym.getSimpleName().contentEquals("Fx")) continue;
+      JCExpression e = a.args.head;
+      if (e instanceof JCAssign) e = ((JCAssign) e).rhs;
+      int fx = 0;
+      for (String s : e.type.constValue() == null ? ((String) ((JCLiteral) e).getValue()).split(" ") : ((String) e.type.constValue()).split(" ")) {
+        switch (s) {
+          case "": break;
+          case "vm": fx |= Model.VM; break;
+          case "th": fx |= Model.TH; break;
+          case "io": fx |= Model.IO; break;
+          case "thr": fx |= Model.THR; break;
+          case "gc": fx |= Model.GC | Model.VM | Model.TH | Model.THR; break;
+          default: throw new IllegalStateException("effect " + s + " in " + m);
+        }
+      }
+      return fx;
+    }
+    return Model.VM | Model.TH | Model.IO | Model.THR | Model.GC;
+  }
+
+  /** Finds string literals, lambdas and fields that change after construction. */
+  void scan(Cls c) {
+    Front f = c.unit.front;
+    new TreeScanner() {
+      JCMethodDecl in;
+      int lambdaCount;
+      @Override public void visitMethodDef(JCMethodDecl t) { JCMethodDecl old = in; in = t; super.visitMethodDef(t); in = old; }
+      @Override public void visitLiteral(JCLiteral t) { if (t.value instanceof String) lit((String) t.value); }
+      @Override public void scan(JCTree t) {
+        if (t instanceof JCExpression && ((JCExpression) t).type != null && ((JCExpression) t).type.constValue() instanceof String) lit((String) ((JCExpression) t).type.constValue());
+        super.scan(t);
+      }
+      void assigned(JCExpression lhs) {
+        lhs = TreeInfo.skipParens(lhs);
+        Symbol s = TreeInfo.symbol(lhs);
+        if (!(s instanceof VarSymbol) || !(s.owner instanceof ClassSymbol) || lhs instanceof JCArrayAccess) return;
+        Cls o = w.classes.get(s.owner.flatName().toString());
+        Fld v = o == null ? null : o.fieldByName.get(s.name.toString());
+        if (v == null) return;
+        boolean ownObject = lhs instanceof JCIdent || (lhs instanceof JCFieldAccess && ((JCFieldAccess) lhs).selected.toString().equals("this"));
+        boolean init = o == c && (v.isStatic ? in == null : ownObject && (in == null || in.name.contentEquals("<init>")));
+        if (!init) v.neverReassigned = false;
+      }
+      @Override public void visitAssign(JCAssign t) { assigned(t.lhs); super.visitAssign(t); }
+      @Override public void visitAssignop(JCAssignOp t) { assigned(t.lhs); super.visitAssignop(t); }
+      @Override public void visitUnary(JCUnary t) { if (t.getTag().isIncOrDecUnaryOp()) assigned(t.arg); super.visitUnary(t); }
+      @Override public void visitApply(JCMethodInvocation t) {
+        super.visitApply(t);
+        if (TreeInfo.symbol(t.meth) instanceof DynamicMethodSymbol) lambda(c, f, t, ++lambdaCount);
+      }
+    }.scan(c.decl);
+    for (Fld v : c.fields) if (v.constant instanceof String) lit((String) v.constant);
+  }
+
+  int lit(String s) { return literals.computeIfAbsent(s, k -> literals.size()); }
+
+  final Map<String, String> litNames = new HashMap<>();
+  String litName(String s) {
+    String n = litNames.get(s);
+    if (n == null) throw new IllegalStateException("string not collected: " + s);
+    return n;
+  }
+
+  /** Names of string constants show the start of the text. */
+  void nameLiterals() {
+    lit("null");
+    Set<String> taken = new HashSet<>();
+    for (Map.Entry<String, Integer> e : literals.entrySet()) {
+      StringBuilder b = new StringBuilder("S");
+      boolean gap = true;
+      for (char c : e.getKey().toCharArray()) {
+        boolean word = c < 128 && Character.isLetterOrDigit(c);
+        if (word) { if (gap) b.append('_'); b.append(c); }
+        gap = !word;
+        if (b.length() >= 40) break;
+      }
+      String n = b.toString();
+      if (n.length() == 1 || !taken.add(n)) { n += "_" + e.getValue(); taken.add(n); }
+      litNames.put(e.getKey(), n);
+    }
+  }
+
+  void lambda(Cls owner, Front f, JCMethodInvocation t, int n) {
+    DynamicMethodSymbol d = (DynamicMethodSymbol) TreeInfo.symbol(t.meth);
+    Cls c = new Cls();
+    c.flat = owner.flat + "$$Lambda$" + n;
+    c.unit = owner.unit;
+    c.library = owner.library;
+    c.declared = true;
+    c.flags = Flags.FINAL | Flags.SYNTHETIC;
+    c.sup = w.cls(f, (ClassSymbol) f.syms.objectType.tsym);
+    Type it = f.types.erasure(d.type.getReturnType());
+    c.ifs.add(w.cls(f, (ClassSymbol) it.tsym));
+    Lambda l = new Lambda();
+    l.site = t;
+    l.owner = owner;
+    l.captured = Model.descs(f, d.type.getParameterTypes());
+    Type sam = (Type) d.staticArgs[0], inst = (Type) d.staticArgs[2];
+    l.samParams = Model.descs(f, sam.getParameterTypes());
+    l.samRet = Model.desc(f, sam.getReturnType());
+    l.instParams = Model.descs(f, inst.getParameterTypes());
+    l.instRet = Model.desc(f, inst.getReturnType());
+    MethodHandleSymbol h = (MethodHandleSymbol) d.staticArgs[1];
+    l.refKind = h.referenceKind();
+    c.lambda = l;
+    for (int i = 0; i < l.captured.size(); i++) {
+      Fld v = new Fld();
+      v.cls = c; v.jname = "c" + i; v.ty = l.captured.get(i); v.fin = true;
+      c.fields.add(v);
+      c.fieldByName.put(v.jname, v);
+    }
+    Meth m = new Meth();
+    m.cls = c; m.jname = d.name.toString(); m.params = l.samParams; m.ret = l.samRet;
+    m.desc = "(" + String.join("", m.params) + ")" + m.ret;
+    c.meths.put(m.jname + m.desc, m);
+    synchronized (w.classes) { w.classes.put(c.flat, c); }
+    w.lambdas.put(t, c);
+  }
+
+  /** Connects every lambda to the method it runs. Needs all members. */
+  void lambdaTargets() {
+    for (Map.Entry<JCMethodInvocation, Cls> e : w.lambdas.entrySet()) {
+      Lambda l = e.getValue().lambda;
+      Front f = l.owner.unit.front;
+      DynamicMethodSymbol d = (DynamicMethodSymbol) TreeInfo.symbol(l.site.meth);
+      MethodSymbol s = (MethodSymbol) ((MethodHandleSymbol) d.staticArgs[1]).baseSymbol();
+      Type x = s.externalType(f.types);
+      Cls o = w.cls(f, (ClassSymbol) s.owner);
+      l.implOwner = o;
+      l.impl = w.find(o, Model.key(s.name.toString(), Model.descs(f, x.getParameterTypes()), Model.desc(f, x.getReturnType())));
+      if (l.impl == null) w.miss(o.flat + "." + s.name + x, l.owner.flat);
+    }
+  }
+
+  // ---------------------------------------------------------------- names
+
+  static final Set<String> KEYWORDS = Set.of(("namespace priv fn struct enum const test requires ensures view mut move let if else match loop for recur continue while "
+      + "return break region self true false assert fail try provide scope fork all race quote race_ok with_timeout dyn buf simd is as in where from needs fails catch "
+      + "extern service layer bundle default trait impl type linear defer copy clone errdefer shareable pub prop main vm th sf jmp Self").split(" "));
+
+  static String ident(String s) {
+    s = s.replace('$', '_');
+    if (s.isEmpty() || s.equals("_")) return "u_" + s;
+    if (Character.isDigit(s.charAt(0))) return "n" + s;
+    return KEYWORDS.contains(s) ? s + "_" : s;
+  }
+
+  static String local(String s) {
+    s = ident(s);
+    return Character.isUpperCase(s.charAt(0)) || s.charAt(0) == '_' ? "v_" + s : s;
+  }
+
+  static String simple(String flat) { return flat.substring(flat.lastIndexOf('.') + 1); }
+
+  void names() {
+    Map<String, List<Cls>> by = new LinkedHashMap<>();
+    for (Cls c : w.classes.values()) {
+      if (c.lambda != null) continue;
+      by.computeIfAbsent(simple(c.flat).replace('$', '_'), k -> new ArrayList<>()).add(c);
+    }
+    Set<String> taken = new HashSet<>();
+    for (Map.Entry<String, List<Cls>> e : by.entrySet()) {
+      for (Cls c : e.getValue()) {
+        String n = c.flat.equals("java.lang.String") ? "Str" : e.getKey(); // Blood reserves the name String
+        boolean clash = e.getValue().size() > 1;
+        if (clash) {
+          String pkg = c.flat.substring(0, c.flat.lastIndexOf('.'));
+          n += c.library ? "_java" : "_" + pkg.substring(pkg.lastIndexOf('.') + 1);
+        }
+        while (!taken.add(n)) n += "_";
+        c.name = n;
+      }
+    }
+    for (Cls c : w.classes.values()) {
+      if (c.lambda == null) continue;
+      c.name = c.lambda.owner.name + "_L" + c.flat.substring(c.flat.lastIndexOf('$') + 1);
+    }
+    for (Cls c : w.classes.values()) memberNames(c);
+  }
+
+  static String tyName(Model w, String ty) {
+    switch (ty.charAt(0)) {
+      case 'I': return "int"; case 'J': return "long"; case 'Z': return "boolean"; case 'C': return "char"; case 'B': return "byte";
+      case 'S': return "short"; case 'F': return "float"; case 'D': return "double"; case 'V': return "void";
+      case '[': return tyName(w, ty.substring(1)) + "s";
+      default: { Cls c = w.byDesc(ty); return c == null ? simple(ty.substring(1, ty.length() - 1)).replace('$', '_') : c.name; }
+    }
+  }
+
+  void memberNames(Cls c) {
+    for (String r : new String[] {"null", "nn", "keep", "is", "cast", "on", "start", "enter", "exit", "new"}) c.used.add(r);
+    Map<String, Integer> count = new HashMap<>();
+    for (Meth m : c.meths.values()) count.merge(m.jname, 1, Integer::sum);
+    for (Meth m : c.meths.values()) {
+      String base = m.ctor ? "init" : ident(m.jname);
+      if (count.get(m.jname) > 1 && !m.params.isEmpty()) {
+        StringBuilder b = new StringBuilder(base);
+        for (String p : m.params) b.append('_').append(tyName(w, p));
+        base = b.toString();
+      }
+      m.name = unique(c, base);
+    }
+    if (c.clinit != null) c.clinit.name = unique(c, "clinit");
+    for (Fld v : c.fields) {
+      if (v.constant != null && v.isStatic) v.name = unique(c, ident(v.jname));
+      else { v.name = unique(c, ident(v.jname) + "_"); c.used.add(v.name + "set"); }
+    }
+  }
+
+  static String unique(Cls c, String n) { while (!c.used.add(n)) n += "_"; return n; }
+
+  // ---------------------------------------------------------------- numbers and layouts
+
+  /** Classes are numbered in preorder, so a class and its subclasses are a range. 1..9 are arrays, 16..24 primitive types. */
+  void number() {
+    int[] next = {32};
+    Cls object = w.classes.get("java.lang.Object");
+    if (object == null) throw new IllegalStateException("no java.lang.Object");
+    number(object, next);
+    for (Cls c : w.classes.values()) if (c.id == 0) { c.id = c.last = next[0]++; }
+    classCount = next[0];
+  }
+
+  void number(Cls c, int[] next) {
+    if (c.iface) return;
+    c.id = next[0]++;
+    List<Cls> subs = new ArrayList<>(c.subs);
+    subs.sort(Comparator.comparing(s -> s.flat));
+    for (Cls s : subs) if (s.sup == c) number(s, next);
+    c.last = next[0] - 1;
+  }
+
+  void layout() {
+    int at = STATICS;
+    for (Cls c : w.classes.values()) {
+      if (c.clinit != null) c.initFlag = at++;
+      for (Fld v : c.fields) {
+        if (!v.isStatic || v.constant != null || isAssertFlag(v)) continue;
+        v.off = at;
+        at += Model.wide(v.ty) ? 2 : 1;
+      }
+    }
+    staticEnd = at;
+    for (Cls c : w.classes.values()) size(c);
+  }
+
+  // ---------------------------------------------------------------- virtual calls
+
+  /** The bodies a call of this method can reach, or null if it can only be this one. */
+  Dispatch dispatch(Meth k) {
+    if (k.dispatchDone) return k.dispatch;
+    synchronized (w) {
+      if (k.dispatchDone) return k.dispatch;
+      if (!k.isStatic && !k.ctor && (k.flags & (Flags.PRIVATE | Flags.FINAL)) == 0 && (k.cls.flags & Flags.FINAL) == 0 && !k.cls.missing) {
+        Dispatch d = new Dispatch();
+        d.decl = k;
+        d.name = k.name + "_v";
+        String key = k.jname + k.desc;
+        Set<Cls> subs = new LinkedHashSet<>();
+        w.allSubs(k.cls, subs);
+        List<Cls> l = new ArrayList<>(subs);
+        l.sort(Comparator.comparingInt(c -> c.id));
+        for (Cls s : l) {
+          if (s.abs || s.iface || s.missing) continue;
+          Meth t = w.resolve(s, key);
+          if (t != null) d.targets.computeIfAbsent(t, x -> new ArrayList<>()).add(s);
+        }
+        if (d.targets.size() != 1 || !d.targets.containsKey(k)) k.dispatch = d;
+      }
+      k.dispatchDone = true;
+      return k.dispatch;
+    }
+  }
+
+  /** Methods that can call themselves get a frame, so that endless recursion ends in StackOverflowError. */
+  boolean recursion(List<Meth> all) {
+    Map<Meth, int[]> state = new HashMap<>(); // index, low link, on stack
+    Deque<Meth> stack = new ArrayDeque<>();
+    int[] next = {1};
+    boolean changed = false;
+    for (Meth root : all) {
+      if (state.containsKey(root)) continue;
+      Deque<Object[]> work = new ArrayDeque<>(); // method, iterator over callees
+      push(root, state, stack, work, next);
+      while (!work.isEmpty()) {
+        Object[] top = work.peek();
+        Meth m = (Meth) top[0];
+        int[] me = state.get(m);
+        @SuppressWarnings("unchecked") Iterator<Meth> it = (Iterator<Meth>) top[1];
+        if (it.hasNext()) {
+          Meth k = it.next();
+          int[] o = state.get(k);
+          if (o == null) push(k, state, stack, work, next);
+          else if (o[2] == 1) me[1] = Math.min(me[1], o[0]);
+          continue;
+        }
+        work.pop();
+        if (!work.isEmpty()) { int[] up = state.get((Meth) work.peek()[0]); up[1] = Math.min(up[1], me[1]); }
+        if (me[1] != me[0]) continue;
+        boolean cycle = stack.peek() != m || m.callees.contains(m);
+        Meth k;
+        do {
+          k = stack.pop();
+          state.get(k)[2] = 0;
+          if (cycle && !k.recursive && !k.nat) { k.recursive = true; k.fx |= Model.GC | Model.VM | Model.TH | Model.THR; changed = true; }
+        } while (k != m);
+      }
+    }
+    return changed;
+  }
+
+  private static void push(Meth m, Map<Meth, int[]> state, Deque<Meth> stack, Deque<Object[]> work, int[] next) {
+    state.put(m, new int[] {next[0], next[0]++, 1});
+    stack.push(m);
+    work.push(new Object[] {m, List.copyOf(m.callees).iterator()});
+  }
+
+  /** A virtual call uses whatever one of its targets uses. */
+  boolean dispatchEffects() {
+    boolean changed = false;
+    for (Cls c : w.classes.values()) for (Meth m : c.meths.values()) {
+      if (m.dispatch == null) continue;
+      int fx = m.dispatch.fx | Model.VM | Model.THR;
+      for (Meth t : m.dispatch.targets.keySet()) fx |= t.fx;
+      if (fx != m.dispatch.fx) { m.dispatch.fx = fx; changed = true; }
+    }
+    return changed;
+  }
+
+  int size(Cls c) {
+    if (c.words != 0) return c.words;
+    int n = c.sup == null ? 1 : size(c.sup);
+    for (Fld v : c.fields) {
+      if (v.isStatic) continue;
+      v.off = n;
+      n += Model.wide(v.ty) ? 2 : 1;
+    }
+    return c.words = n;
+  }
+}

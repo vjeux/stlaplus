@@ -1,0 +1,85 @@
+package stla;
+
+import java.nio.file.*;
+import java.util.*;
+import java.util.stream.*;
+import stla.Model.*;
+
+/**
+ * Translates Java sources to Blood: `Main --lib DIR --src DIR... --cp JARS --out DIR --reflect PREFIXES`.
+ * OUT/runtime has the part that is written by hand; `--reflect` names the classes whose members programs look up.
+ */
+public final class Main {
+  public static void main(String[] a) throws Exception {
+    List<Path> src = new ArrayList<>(), lib = new ArrayList<>();
+    String cp = "";
+    Path out = null;
+    List<String> reflect = new ArrayList<>();
+    for (int i = 0; i < a.length; i += 2) {
+      switch (a[i]) {
+        case "--lib": lib.add(Paths.get(a[i + 1])); break;
+        case "--src": src.add(Paths.get(a[i + 1])); break;
+        case "--cp": cp = a[i + 1]; break;
+        case "--out": out = Paths.get(a[i + 1]); break;
+        case "--reflect": reflect.addAll(Arrays.asList(a[i + 1].split(","))); break;
+        default: throw new IllegalArgumentException(a[i]);
+      }
+    }
+    long t = System.nanoTime();
+    List<Front> fronts = new ArrayList<>();
+    for (Path l : lib) fronts.add(new Front(List.of(l), true, List.of("--patch-module", "java.base=" + l, "-proc:none", "-nowarn", "-g", "-XDrawDiagnostics")));
+    if (!src.isEmpty()) fronts.add(new Front(src, false, List.of("-cp", cp, "-sourcepath", "/nonexistent", "-proc:none", "-nowarn", "-g", "-source", "11")));
+    for (Front f : fronts) if (f.errors > 0) { System.err.println(f.errors + " errors"); System.exit(1); }
+    t = lap("javac", t);
+    Build b = new Build(fronts);
+    Model w = b.run();
+    t = lap("model of " + w.classes.size() + " classes", t);
+    List<Meth> all = new ArrayList<>();
+    for (Cls c : w.classes.values()) {
+      if (c.clinit != null) all.add(c.clinit);
+      for (Meth m : c.meths.values()) if (c.lambda != null || m.decl != null && m.decl.body != null) all.add(m);
+    }
+    int pass = 0;
+    List<String> bugs = Collections.synchronizedList(new ArrayList<>());
+    for (boolean changed = true; changed; pass++) {
+      changed = false;
+      bugs.clear();
+      // javac completes symbols on first use, so only one thread may run the first round.
+      Stream<Meth> s = pass == 0 ? all.stream() : all.parallelStream();
+      List<Boolean> grew = s.map(m -> {
+        int fx = m.fx, slotted = m.slotted.size();
+        try {
+          Body e = new Body(b, m.cls, m);
+          m.body = e.emit();
+          m.fx |= e.fx;
+          m.callees.clear();
+          m.callees.addAll(e.callees);
+        } catch (RuntimeException x) { bugs.add(m + ": " + x + (x instanceof IllegalStateException ? "" : " " + x.getStackTrace()[0])); m.body = null; }
+        return m.fx != fx || m.slotted.size() != slotted;
+      }).collect(Collectors.toList());
+      for (boolean g : grew) changed |= g;
+      changed |= b.recursion(all);
+      changed |= b.dispatchEffects();
+      if (pass > 200) throw new IllegalStateException("effects do not settle");
+    }
+    t = lap(all.size() + " methods in " + pass + " rounds", t);
+    for (String s : new TreeSet<>(bugs)) System.err.println("BUG " + s);
+    if (!bugs.isEmpty()) System.err.println(bugs.size() + " methods failed");
+    if (!w.missing.isEmpty()) {
+      StringBuilder s = new StringBuilder();
+      for (Map.Entry<String, Integer> e : w.missing.entrySet()) s.append(e.getValue()).append('\t').append(e.getKey()).append('\t').append(w.missingAt.get(e.getKey())).append('\n');
+      Files.createDirectories(out);
+      Files.writeString(out.resolve("missing.txt"), s.toString());
+      System.err.println(w.missing.size() + " library members missing, see missing.txt");
+    }
+    new Out(b, out, reflect).write();
+    lap("output", t);
+    if (!bugs.isEmpty()) System.exit(1);
+  }
+
+  static long lap(String what, long t) {
+    long n = System.nanoTime();
+    System.err.printf("%-40s %5d ms%n", what, (n - t) / 1000000);
+    return n;
+  }
+}

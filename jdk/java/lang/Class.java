@@ -1,0 +1,108 @@
+package java.lang;
+
+import java.lang.reflect.*;
+
+public final class Class<T> implements java.io.Serializable {
+  private int id;            // class number; for an array the number of the element class with its dimensions
+  private boolean array;
+  private String name;
+
+  /** Only for arrays: the other class objects are there from the start. */
+  Class(int elem) { id = elem; array = true; }
+
+  @Fx("") static native Class<?> primitive(int i);
+  @Fx("") private static native Class<?> of(int id);
+  @Fx("vm") private static native int superId(int id);
+  @Fx("vm") private static native int flags(int id);
+  @Fx("vm") private static native boolean below(int a, int b);
+  @Fx("vm") private static native boolean elemBelow(int a, int b);
+  @Fx("gc") private static native int find(String name);
+  int id() { return id; }
+
+  public String getName() {
+    if (name == null) name = array ? "[" + code(getComponentType()) : isPrimitive() ? "int long byte char short boolean double float void".split(" ")[id - 16] : Native.className(id);
+    return name;
+  }
+  private static String code(Class<?> c) {
+    if (c.array) return c.getName();
+    return c.isPrimitive() ? "" + "IJBCSZDFV".charAt(c.id - 16) : "L" + c.getName() + ";";
+  }
+  public String getTypeName() { return array ? getComponentType().getTypeName() + "[]" : getName(); }
+  public String getCanonicalName() { return array ? getComponentType().getCanonicalName() + "[]" : getName().replace('$', '.'); }
+  public String getSimpleName() {
+    if (array) return getComponentType().getSimpleName() + "[]";
+    String s = getName();
+    s = s.substring(s.lastIndexOf('.') + 1);
+    int i = s.lastIndexOf('$') + 1;
+    if (i > 0 && s.contains("$$Lambda")) return s;
+    if (i > 0) while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+    return s.substring(i);
+  }
+  public String toString() { return (isInterface() ? "interface " : isPrimitive() ? "" : "class ") + getName(); }
+  public Package getPackage() { return new Package(getPackageName()); }
+  public String getPackageName() { String s = getName(); int i = s.lastIndexOf('.'); return i < 0 ? "" : s.substring(0, i); }
+
+  public boolean isArray() { return array; }
+  public boolean isPrimitive() { return !array && id < 32; }
+  public boolean isInterface() { return !array && (flags(id) & 1) != 0; }
+  public boolean isEnum() { return !array && (flags(id) & 4) != 0; }
+  public int getModifiers() { return 1 | ((flags(id) & 2) != 0 ? 0x400 : 0) | ((flags(id) & 1) != 0 ? 0x200 : 0); }
+  public Class<?> getComponentType() {
+    if (!array) return null;
+    if (id > 0xffff) return Native.arrayClass(id - 0x10000);
+    return id <= 9 ? Native.arrayClass(id + 15) : of(id);
+  }
+  public Class<? super T> getSuperclass() {
+    if (array) { Class<?> o = Object.class; @SuppressWarnings("unchecked") Class<? super T> r = (Class<? super T>) o; return r; }
+    int s = superId(id);
+    @SuppressWarnings("unchecked") Class<? super T> r = s == 0 || isInterface() ? null : (Class<? super T>) of(s);
+    return r;
+  }
+  public boolean isAssignableFrom(Class<?> o) {
+    if (this == o) return true;
+    if (o.array) return array ? elemBelow(o.id, id) : below(9, id);
+    return !array && !isPrimitive() && !o.isPrimitive() && below(o.id, id);
+  }
+  public boolean isInstance(Object o) { return o != null && isAssignableFrom(o.getClass()); }
+  @SuppressWarnings("unchecked") public T cast(Object o) {
+    if (o != null && !isInstance(o)) throw new ClassCastException("Cannot cast " + o.getClass().getName() + " to " + getName());
+    return (T) o;
+  }
+  @SuppressWarnings("unchecked") public <U> Class<? extends U> asSubclass(Class<U> c) {
+    if (c.isAssignableFrom(this)) return (Class<? extends U>) this;
+    throw new ClassCastException(toString());
+  }
+  @SuppressWarnings("unchecked") public T[] getEnumConstants() { return isEnum() ? (T[]) Reflection.enumConstants(id) : null; }
+  public boolean desiredAssertionStatus() { return Reflection.assertions(); }
+
+  public static Class<?> forName(String name) throws ClassNotFoundException {
+    int id = find(name);
+    if (id == 0) throw new ClassNotFoundException(name);
+    Reflection.start(id);
+    return of(id);
+  }
+  public ClassLoader getClassLoader() { return isPrimitive() || getName().startsWith("java.") ? null : ClassLoader.getSystemClassLoader(); }
+  public java.security.ProtectionDomain getProtectionDomain() { return new java.security.ProtectionDomain(new java.security.CodeSource(Resources.home())); }
+  private String path(String name) { return name.startsWith("/") ? name.substring(1) : getPackageName().isEmpty() ? name : getPackageName().replace('.', '/') + "/" + name; }
+  public java.net.URL getResource(String name) { return Resources.url(path(name)); }
+  public java.io.InputStream getResourceAsStream(String name) { return Resources.open(path(name)); }
+
+  @SuppressWarnings("unchecked") public T newInstance() throws InstantiationException, IllegalAccessException {
+    try { return getDeclaredConstructor().newInstance(); }
+    catch (NoSuchMethodException e) { throw new InstantiationException(getName()); }
+    catch (InvocationTargetException e) { throw Reflection.<RuntimeException>sneak(e.getCause()); }
+  }
+  public Constructor<T> getDeclaredConstructor(Class<?>... types) throws NoSuchMethodException { return Reflection.constructor(this, types); }
+  public Constructor<T> getConstructor(Class<?>... types) throws NoSuchMethodException { return Reflection.constructor(this, types); }
+  public Method[] getDeclaredMethods() { return Reflection.methods(this); }
+  public Method[] getMethods() { return Reflection.methods(this); }
+  public Method getDeclaredMethod(String name, Class<?>... types) throws NoSuchMethodException { return Reflection.method(this, name, types); }
+  public Method getMethod(String name, Class<?>... types) throws NoSuchMethodException { return Reflection.method(this, name, types); }
+  public Field[] getDeclaredFields() { return Reflection.fields(this); }
+  public Field[] getFields() { return Reflection.fields(this); }
+  public Field getDeclaredField(String name) throws NoSuchFieldException {
+    for (Field f : Reflection.fields(this)) if (f.getName().equals(name)) return f;
+    throw new NoSuchFieldException(name);
+  }
+  public Field getField(String name) throws NoSuchFieldException { return getDeclaredField(name); }
+}

@@ -1,0 +1,533 @@
+namespace stla
+
+// The heap. Every Java object, static field and shadow stack lives in one array of 32-bit words.
+// A reference is the index of an object's first word, 0 is null.
+
+/// A Java exception on its way up. `r` is the exception object. Values below 16 stand for exceptions
+/// that code without access to the allocator raises; [[caught]] turns them into objects.
+@derive(Copy) pub struct Ex { pub r: u32, pub x: u32 }
+
+pub const EX_NULL: u32 = 1
+pub const EX_INDEX: u32 = 2
+pub const EX_DIVIDE: u32 = 3
+pub const EX_CAST: u32 = 4
+pub const EX_SIZE: u32 = 5
+pub const EX_STORE: u32 = 6
+pub const EX_MEMORY: u32 = 7
+pub const EX_STACK: u32 = 8
+pub const EX_ABSTRACT: u32 = 9
+pub const EX_COPY: u32 = 10
+/// The first reference that is an object.
+pub const FIRST_REF: u32 = 16
+
+// The first word of an object: class number, color of the last collection that reached it, monitor.
+pub const CLASS_MASK: u32 = 0x3fff
+pub const COLOR_BIT: u32 = 0x4000
+
+// Class numbers of arrays, by element type.
+pub const A_INT: u32 = 1
+pub const A_LONG: u32 = 2
+pub const A_BYTE: u32 = 3
+pub const A_CHAR: u32 = 4
+pub const A_SHORT: u32 = 5
+pub const A_BOOLEAN: u32 = 6
+pub const A_DOUBLE: u32 = 7
+pub const A_FLOAT: u32 = 8
+pub const A_REF: u32 = 9
+
+pub const F64_NAN: f64 = std.f64.NAN
+pub const F64_INF: f64 = std.f64.INFINITY
+pub const F32_NAN: f32 = std.f32.NAN
+pub const F32_INF: f32 = std.f32.INFINITY
+pub const I32_MIN: i32 = -2147483647 - 1
+pub const I64_MIN: i64 = -9223372036854775807i64 - 1i64
+
+/// What all threads share.
+pub struct VM {
+    pub mem: Vec<std.sync.Atomic<u32>>
+    pub noAssert: bool
+    /// End of the heap in words.
+    pub size: u32
+    /// Facts about each class, by number.
+    pub classes: Vec<ClassInfo>
+    pub statics: Vec<u32>
+    /// Two numbers for each recent exception that needs them in its message.
+    pub notes: Vec<std.sync.Atomic<u32>>
+    pub noteAt: std.sync.Atomic<u32>
+    pub longLock: std.sync.Atomic<u32>
+    /// Where the next free memory starts.
+    pub next: std.sync.Atomic<u32>
+    /// From the command line, and the environment as `name=value` strings that end in zeros.
+    pub options: Vec<str>
+    pub env: Vec<u8>
+}
+
+pub struct ClassInfo {
+    pub sup: u32
+    pub last: u32
+    pub words: u32
+    pub flags: u32
+    pub refs: Vec<u32>
+    /// All interfaces, inherited ones too.
+    pub ifs: Vec<u32>
+    pub name: str
+}
+
+/// What one thread has for itself.
+pub struct Th {
+    /// Top and end of the shadow stack: the references that the collector must see.
+    pub sp: u32
+    pub limit: u32
+    /// The free memory this thread allocates from.
+    pub cur: u32
+    pub end: u32
+    pub color: u32
+    pub id: u32
+}
+
+@inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[a].load(std.sync.Ordering.Relaxed)
+}
+@inline(always) pub fn VM.st(vm: VM, a: u32, v: u32) {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[a].store(v, std.sync.Ordering.Relaxed)
+}
+@inline(always) pub fn VM.ldv(vm: VM, a: u32) -> u32 {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[a].load(std.sync.Ordering.SeqCst)
+}
+@inline(always) pub fn VM.stv(vm: VM, a: u32, v: u32) {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[a].store(v, std.sync.Ordering.SeqCst)
+}
+@inline(always) pub fn VM.cas(vm: VM, a: u32, old: u32, new: u32) -> bool {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    let (_, ok) = m[a].compare_exchange(old, new, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
+    ok
+}
+/// Class number of an object, 0 for null.
+@inline(always) pub fn VM.cls(vm: VM, o: u32) -> u32 { vm.ld(o) & CLASS_MASK }
+/// Whether a class was initialized.
+@inline(always) pub fn VM.started(vm: VM, flag: u32) -> bool {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[flag].load(std.sync.Ordering.Acquire) == 1
+}
+
+// ---------------------------------------------------------------- fields
+
+@inline(always) @overflow(wrap) pub fn VM.getL(vm: VM, o: u32, k: u32) -> u32 { vm.ld(o + k) }
+@inline(always) @overflow(wrap) pub fn VM.getI(vm: VM, o: u32, k: u32) -> i32 { vm.ld(o + k).to_i32() }
+@inline(always) @overflow(wrap) pub fn VM.getZ(vm: VM, o: u32, k: u32) -> bool { vm.ld(o + k) != 0 }
+@inline(always) @overflow(wrap) pub fn VM.getB(vm: VM, o: u32, k: u32) -> i8 { vm.ld(o + k).to_i8() }
+@inline(always) @overflow(wrap) pub fn VM.getS(vm: VM, o: u32, k: u32) -> i16 { vm.ld(o + k).to_i16() }
+@inline(always) @overflow(wrap) pub fn VM.getC(vm: VM, o: u32, k: u32) -> u16 { vm.ld(o + k).to_u16() }
+@inline(always) @overflow(wrap) pub fn VM.getF(vm: VM, o: u32, k: u32) -> f32 { std.f32.from_bits(vm.ld(o + k)) }
+@inline(always) @overflow(wrap) pub fn VM.ld64(vm: VM, a: u32) -> u64 { vm.ld(a).to_u64() | (vm.ld(a + 1).to_u64() << 32) }
+@inline(always) @overflow(wrap) pub fn VM.st64(vm: VM, a: u32, v: u64) { vm.st(a, v.to_u32()); vm.st(a + 1, (v >> 32).to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.getJ(vm: VM, o: u32, k: u32) -> i64 { vm.ld64(o + k).to_i64() }
+@inline(always) @overflow(wrap) pub fn VM.getD(vm: VM, o: u32, k: u32) -> f64 { std.f64.from_bits(vm.ld64(o + k)) }
+@inline(always) @overflow(wrap) pub fn VM.putL(vm: VM, o: u32, k: u32, v: u32) { vm.st(o + k, v) }
+@inline(always) @overflow(wrap) pub fn VM.putI(vm: VM, o: u32, k: u32, v: i32) { vm.st(o + k, v.to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putZ(vm: VM, o: u32, k: u32, v: bool) { vm.st(o + k, if v { 1 } else { 0 }) }
+@inline(always) @overflow(wrap) pub fn VM.putB(vm: VM, o: u32, k: u32, v: i8) { vm.st(o + k, v.to_i32().to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putS(vm: VM, o: u32, k: u32, v: i16) { vm.st(o + k, v.to_i32().to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putC(vm: VM, o: u32, k: u32, v: u16) { vm.st(o + k, v.to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putF(vm: VM, o: u32, k: u32, v: f32) { vm.st(o + k, v.to_bits()) }
+@inline(always) @overflow(wrap) pub fn VM.putJ(vm: VM, o: u32, k: u32, v: i64) { vm.st64(o + k, v.to_u64()) }
+@inline(always) @overflow(wrap) pub fn VM.putD(vm: VM, o: u32, k: u32, v: f64) { vm.st64(o + k, v.to_bits()) }
+
+// Volatile fields.
+@inline(always) @overflow(wrap) pub fn VM.getLv(vm: VM, o: u32, k: u32) -> u32 { vm.ldv(o + k) }
+@inline(always) @overflow(wrap) pub fn VM.getIv(vm: VM, o: u32, k: u32) -> i32 { vm.ldv(o + k).to_i32() }
+@inline(always) @overflow(wrap) pub fn VM.getZv(vm: VM, o: u32, k: u32) -> bool { vm.ldv(o + k) != 0 }
+@inline(always) @overflow(wrap) pub fn VM.putLv(vm: VM, o: u32, k: u32, v: u32) { vm.stv(o + k, v) }
+@inline(always) @overflow(wrap) pub fn VM.putIv(vm: VM, o: u32, k: u32, v: i32) { vm.stv(o + k, v.to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putZv(vm: VM, o: u32, k: u32, v: bool) { vm.stv(o + k, if v { 1 } else { 0 }) }
+
+/// Volatile 64-bit values take two words, so a lock keeps the halves together.
+pub fn VM.lockLong(vm: VM) {
+    loop {
+        let (_, ok) = vm.longLock.compare_exchange(0, 1, std.sync.Ordering.Acquire, std.sync.Ordering.Relaxed)
+        if ok { return () }
+        while vm.longLock.load(std.sync.Ordering.Relaxed) != 0 {}
+    }
+}
+@inline(always) pub fn VM.unlockLong(vm: VM) { vm.longLock.store(0, std.sync.Ordering.Release) }
+@overflow(wrap) pub fn VM.getJv(vm: VM, o: u32, k: u32) -> i64 { vm.lockLong(); let v = vm.ld64(o + k); vm.unlockLong(); v.to_i64() }
+@overflow(wrap) pub fn VM.putJv(vm: VM, o: u32, k: u32, v: i64) { vm.lockLong(); vm.st64(o + k, v.to_u64()); vm.unlockLong() }
+pub fn VM.getDv(vm: VM, o: u32, k: u32) -> f64 { std.f64.from_bits(vm.getJv(o, k).to_u64()) }
+pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_i64()) }
+
+// ---------------------------------------------------------------- frames
+
+/// Takes `n` cleared words of the shadow stack.
+@inline(always) @overflow(wrap) pub fn Th.enter(mut th: Th, n: u32, vm: VM) -> u32 fails { Ex } {
+    let f = th.sp
+    let t = f + n
+    if t > th.limit { fail Ex { r: EX_STACK, x: 0 } }
+    th.sp = t
+    let i = f
+    while i < t { vm.st(i, 0); i += 1 }
+    f
+}
+/// Gives a function's frame back and passes its result through.
+@inline(always) pub fn leave<T: std.Copy>(v: T, sf: u32, mut th: Th) -> T { th.sp = sf; v }
+
+// ---------------------------------------------------------------- exceptions
+
+@cold pub fn npe() -> Ex { Ex { r: EX_NULL, x: 0 } }
+@inline(always) pub fn thrown(r: u32) -> Ex { Ex { r: r, x: 0 } }
+/// An exception whose message needs two numbers.
+@cold @overflow(wrap) pub fn noted(kind: u32, a: u32, b: u32, vm: VM) -> Ex {
+    let i = vm.noteAt.fetch_add(1, std.sync.Ordering.Relaxed) % 64
+    let n: [std.sync.Atomic<u32>] = vm.notes.view_of()
+    n[i * 2].store(a, std.sync.Ordering.Relaxed)
+    n[i * 2 + 1].store(b, std.sync.Ordering.Relaxed)
+    Ex { r: kind, x: i }
+}
+@cold pub fn badIndex(a: u32, i: i32, vm: VM) -> Ex { if a == 0 { return npe() }; noted(EX_INDEX, i.to_u32(), vm.ld(a + 1), vm) }
+@cold pub fn badCast(o: u32, cls: u32, vm: VM) -> Ex { noted(EX_CAST, vm.cls(o), cls, vm) }
+@cold pub fn noMethod(o: u32, vm: VM) -> Ex { if o == 0 { return npe() }; noted(EX_ABSTRACT, vm.cls(o), 0, vm) }
+
+/// Makes the Java object for an exception that arrived in a catch clause, and keeps it at `at`.
+pub fn caught(e: Ex, at: u32, vm: VM, mut th: Th) -> Throwable needs { Os } {
+    let r = e.r
+    if r < FIRST_REF {
+        let n: [std.sync.Atomic<u32>] = vm.notes.view_of()
+        let a: u32 = n[e.x % 64 * 2].load(std.sync.Ordering.Relaxed)
+        let b: u32 = n[e.x % 64 * 2 + 1].load(std.sync.Ordering.Relaxed)
+        r = try { Native.make(r.to_i32(), a.to_i32(), b.to_i32(), vm, mut th)?.r } catch { x => if x.r < FIRST_REF { Native.spare(vm).r } else { x.r } }
+    }
+    if at != 0 { vm.st(at, r) }
+    Throwable { r: r }
+}
+
+// ---------------------------------------------------------------- integers
+
+@inline(always) pub fn band(a: bool, b: bool) -> bool { if a { b } else { false } }
+@inline(always) pub fn bor(a: bool, b: bool) -> bool { if a { true } else { b } }
+@inline(always) @overflow(wrap) pub fn idiv(a: i32, b: i32) -> i32 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return -a }; a / b }
+@inline(always) @overflow(wrap) pub fn irem(a: i32, b: i32) -> i32 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return 0 }; a % b }
+@inline(always) @overflow(wrap) pub fn ldiv(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return -a }; a / b }
+@inline(always) @overflow(wrap) pub fn lrem(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return 0 }; a % b }
+pub fn drem(a: f64, b: f64) -> f64 { a % b }
+pub fn frem(a: f32, b: f32) -> f32 { a % b }
+
+// ---------------------------------------------------------------- allocation
+
+/// Room for an object of `n` words, cleared except for its first word.
+@inline(always) @overflow(wrap) pub fn alloc(cls: u32, n: u32, vm: VM, mut th: Th) -> u32 fails { Ex } {
+    let p = th.cur
+    if n > th.end - p { return allocSlow(cls, n, vm, mut th)? }
+    th.cur = p + n
+    vm.st(p, cls | th.color)
+    p
+}
+
+pub const CHUNK: u32 = 32768
+
+/// Gets fresh memory for a thread. (There is no collector yet.)
+@cold @overflow(wrap) pub fn allocSlow(cls: u32, n: u32, vm: VM, mut th: Th) -> u32 fails { Ex } {
+    let want = if n > CHUNK / 4 { n } else { CHUNK }
+    let p = vm.next.fetch_add(want, std.sync.Ordering.Relaxed)
+    if p > vm.size - want || want > vm.size {
+        let _ = vm.next.fetch_sub(want, std.sync.Ordering.Relaxed)
+        fail Ex { r: EX_MEMORY, x: 0 }
+    }
+    if want == n { vm.st(p, cls | th.color); return p }
+    th.cur = p + n
+    th.end = p + want
+    vm.st(p, cls | th.color)
+    p
+}
+
+// ---------------------------------------------------------------- arrays
+
+// Layout: first word, length, for references the element class, then the elements.
+@derive(Copy, Eq) pub struct IntArr { pub r: u32 }
+@derive(Copy, Eq) pub struct LongArr { pub r: u32 }
+@derive(Copy, Eq) pub struct ByteArr { pub r: u32 }
+@derive(Copy, Eq) pub struct CharArr { pub r: u32 }
+@derive(Copy, Eq) pub struct ShortArr { pub r: u32 }
+@derive(Copy, Eq) pub struct BoolArr { pub r: u32 }
+@derive(Copy, Eq) pub struct DoubleArr { pub r: u32 }
+@derive(Copy, Eq) pub struct FloatArr { pub r: u32 }
+@derive(Copy, Eq) pub struct Arr { pub r: u32 }
+
+/// Words of an array's elements.
+@inline(always) @overflow(wrap) pub fn arrayWords(kind: u32, n: u32) -> u64 {
+    let l = n.to_u64()
+    match kind {
+        A_INT | A_FLOAT | A_BOOLEAN => 2 + l,
+        A_LONG | A_DOUBLE => 2 + 2 * l,
+        A_BYTE => 2 + (l + 3) / 4,
+        A_CHAR | A_SHORT => 2 + (l + 1) / 2,
+        _ => 3 + l,
+    }
+}
+@inline(always) @overflow(wrap) pub fn newArray(kind: u32, n: i32, vm: VM, mut th: Th) -> u32 fails { Ex } {
+    if n < 0 { fail noted(EX_SIZE, n.to_u32(), 0, vm) }
+    let w = arrayWords(kind, n.to_u32())
+    if w > vm.size.to_u64() { fail Ex { r: EX_MEMORY, x: 0 } }
+    let r = alloc(kind, w.to_u32(), vm, mut th)?
+    vm.st(r + 1, n.to_u32())
+    r
+}
+@inline(always) @overflow(wrap) pub fn arrayLen(r: u32, vm: VM) -> i32 fails { Ex } { if r == 0 { fail npe() }; vm.ld(r + 1).to_i32() }
+/// Address of element `i`'s number, checked. Null has length 0, so it ends up in [[badIndex]] too.
+@inline(always) @overflow(wrap) pub fn index(r: u32, i: i32, vm: VM) -> u32 fails { Ex } {
+    let k = i.to_u32()
+    if k >= vm.ld(r + 1) { fail badIndex(r, i, vm) }
+    k
+}
+
+pub const IntArr.null: IntArr = IntArr { r: 0 }
+@inline(always) pub fn IntArr.new(n: i32, vm: VM, mut th: Th) -> IntArr fails { Ex } { IntArr { r: newArray(A_INT, n, vm, mut th)? } }
+@overflow(wrap) pub fn IntArr.from(v: [i32], vm: VM, mut th: Th) -> IntArr fails { Ex } {
+    let a = IntArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.st(a.r + 2 + i, x.to_u32()); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn IntArr.at(this: IntArr, i: i32, vm: VM) -> i32 fails { Ex } { let k = index(this.r, i, vm)?; vm.ld(this.r + 2 + k).to_i32() }
+@inline(always) @overflow(wrap) pub fn IntArr.set(this: IntArr, i: i32, v: i32, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.st(this.r + 2 + k, v.to_u32()) }
+
+pub const LongArr.null: LongArr = LongArr { r: 0 }
+@inline(always) pub fn LongArr.new(n: i32, vm: VM, mut th: Th) -> LongArr fails { Ex } { LongArr { r: newArray(A_LONG, n, vm, mut th)? } }
+@overflow(wrap) pub fn LongArr.from(v: [i64], vm: VM, mut th: Th) -> LongArr fails { Ex } {
+    let a = LongArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.st64(a.r + 2 + 2 * i, x.to_u64()); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn LongArr.at(this: LongArr, i: i32, vm: VM) -> i64 fails { Ex } { let k = index(this.r, i, vm)?; vm.ld64(this.r + 2 + 2 * k).to_i64() }
+@inline(always) @overflow(wrap) pub fn LongArr.set(this: LongArr, i: i32, v: i64, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.st64(this.r + 2 + 2 * k, v.to_u64()) }
+
+pub const DoubleArr.null: DoubleArr = DoubleArr { r: 0 }
+@inline(always) pub fn DoubleArr.new(n: i32, vm: VM, mut th: Th) -> DoubleArr fails { Ex } { DoubleArr { r: newArray(A_DOUBLE, n, vm, mut th)? } }
+@overflow(wrap) pub fn DoubleArr.from(v: [f64], vm: VM, mut th: Th) -> DoubleArr fails { Ex } {
+    let a = DoubleArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.st64(a.r + 2 + 2 * i, x.to_bits()); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn DoubleArr.at(this: DoubleArr, i: i32, vm: VM) -> f64 fails { Ex } { let k = index(this.r, i, vm)?; std.f64.from_bits(vm.ld64(this.r + 2 + 2 * k)) }
+@inline(always) @overflow(wrap) pub fn DoubleArr.set(this: DoubleArr, i: i32, v: f64, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.st64(this.r + 2 + 2 * k, v.to_bits()) }
+
+pub const FloatArr.null: FloatArr = FloatArr { r: 0 }
+@inline(always) pub fn FloatArr.new(n: i32, vm: VM, mut th: Th) -> FloatArr fails { Ex } { FloatArr { r: newArray(A_FLOAT, n, vm, mut th)? } }
+@inline(always) @overflow(wrap) pub fn FloatArr.at(this: FloatArr, i: i32, vm: VM) -> f32 fails { Ex } { let k = index(this.r, i, vm)?; std.f32.from_bits(vm.ld(this.r + 2 + k)) }
+@inline(always) @overflow(wrap) pub fn FloatArr.set(this: FloatArr, i: i32, v: f32, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.st(this.r + 2 + k, v.to_bits()) }
+
+// A boolean takes a whole word: threads may write neighbours at the same time.
+pub const BoolArr.null: BoolArr = BoolArr { r: 0 }
+@inline(always) pub fn BoolArr.new(n: i32, vm: VM, mut th: Th) -> BoolArr fails { Ex } { BoolArr { r: newArray(A_BOOLEAN, n, vm, mut th)? } }
+@overflow(wrap) pub fn BoolArr.from(v: [bool], vm: VM, mut th: Th) -> BoolArr fails { Ex } {
+    let a = BoolArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.st(a.r + 2 + i, if x { 1 } else { 0 }); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn BoolArr.at(this: BoolArr, i: i32, vm: VM) -> bool fails { Ex } { let k = index(this.r, i, vm)?; vm.ld(this.r + 2 + k) != 0 }
+@inline(always) @overflow(wrap) pub fn BoolArr.set(this: BoolArr, i: i32, v: bool, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.st(this.r + 2 + k, if v { 1 } else { 0 }) }
+
+// Bytes, chars and shorts are packed.
+@inline(always) @overflow(wrap) pub fn VM.byteAt(vm: VM, r: u32, k: u32) -> i8 { (vm.ld(r + 2 + (k >> 2)) >> ((k & 3) << 3)).to_i8() }
+@inline(always) @overflow(wrap) pub fn VM.byteSet(vm: VM, r: u32, k: u32, v: i8) {
+    let a = r + 2 + (k >> 2)
+    let s = (k & 3) << 3
+    vm.st(a, (vm.ld(a) & ~(0xffu32 << s)) | ((v.to_u32() & 0xff) << s))
+}
+@inline(always) @overflow(wrap) pub fn VM.charAt(vm: VM, r: u32, k: u32) -> u16 { (vm.ld(r + 2 + (k >> 1)) >> ((k & 1) << 4)).to_u16() }
+@inline(always) @overflow(wrap) pub fn VM.charSet(vm: VM, r: u32, k: u32, v: u16) {
+    let a = r + 2 + (k >> 1)
+    let s = (k & 1) << 4
+    vm.st(a, (vm.ld(a) & ~(0xffffu32 << s)) | (v.to_u32() << s))
+}
+
+pub const ByteArr.null: ByteArr = ByteArr { r: 0 }
+@inline(always) pub fn ByteArr.new(n: i32, vm: VM, mut th: Th) -> ByteArr fails { Ex } { ByteArr { r: newArray(A_BYTE, n, vm, mut th)? } }
+@overflow(wrap) pub fn ByteArr.from(v: [i8], vm: VM, mut th: Th) -> ByteArr fails { Ex } {
+    let a = ByteArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.byteSet(a.r, i, x); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn ByteArr.at(this: ByteArr, i: i32, vm: VM) -> i8 fails { Ex } { let k = index(this.r, i, vm)?; vm.byteAt(this.r, k) }
+@inline(always) @overflow(wrap) pub fn ByteArr.set(this: ByteArr, i: i32, v: i8, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.byteSet(this.r, k, v) }
+
+pub const CharArr.null: CharArr = CharArr { r: 0 }
+@inline(always) pub fn CharArr.new(n: i32, vm: VM, mut th: Th) -> CharArr fails { Ex } { CharArr { r: newArray(A_CHAR, n, vm, mut th)? } }
+@overflow(wrap) pub fn CharArr.from(v: [u16], vm: VM, mut th: Th) -> CharArr fails { Ex } {
+    let a = CharArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.charSet(a.r, i, x); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn CharArr.at(this: CharArr, i: i32, vm: VM) -> u16 fails { Ex } { let k = index(this.r, i, vm)?; vm.charAt(this.r, k) }
+@inline(always) @overflow(wrap) pub fn CharArr.set(this: CharArr, i: i32, v: u16, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.charSet(this.r, k, v) }
+
+pub const ShortArr.null: ShortArr = ShortArr { r: 0 }
+@inline(always) pub fn ShortArr.new(n: i32, vm: VM, mut th: Th) -> ShortArr fails { Ex } { ShortArr { r: newArray(A_SHORT, n, vm, mut th)? } }
+@overflow(wrap) pub fn ShortArr.from(v: [i16], vm: VM, mut th: Th) -> ShortArr fails { Ex } {
+    let a = ShortArr.new(v.len().to_i32(), vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.charSet(a.r, i, x.to_u16()); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn ShortArr.at(this: ShortArr, i: i32, vm: VM) -> i16 fails { Ex } { let k = index(this.r, i, vm)?; vm.charAt(this.r, k).to_i16() }
+@inline(always) @overflow(wrap) pub fn ShortArr.set(this: ShortArr, i: i32, v: i16, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.charSet(this.r, k, v.to_u16()) }
+
+pub const Arr.null: Arr = Arr { r: 0 }
+@inline(always) @overflow(wrap) pub fn Arr.new(n: i32, elem: u32, vm: VM, mut th: Th) -> Arr fails { Ex } { let r = newArray(A_REF, n, vm, mut th)?; vm.st(r + 2, elem); Arr { r: r } }
+@overflow(wrap) pub fn Arr.from(v: [u32], elem: u32, vm: VM, mut th: Th) -> Arr fails { Ex } {
+    let a = Arr.new(v.len().to_i32(), elem, vm, mut th)?
+    let i: u32 = 0
+    for x in v { vm.st(a.r + 3 + i, x); i += 1 }
+    a
+}
+@inline(always) @overflow(wrap) pub fn Arr.at(this: Arr, i: i32, vm: VM) -> u32 fails { Ex } { let k = index(this.r, i, vm)?; vm.ld(this.r + 3 + k) }
+@inline(always) @overflow(wrap) pub fn Arr.set(this: Arr, i: i32, v: u32, vm: VM) fails { Ex } {
+    let k = index(this.r, i, vm)?
+    if v != 0 {
+        let elem = vm.ld(this.r + 2)
+        if elem != C_Object && elem != vm.cls(v) && !vm.fits(v, elem) { fail noted(EX_STORE, vm.cls(v), 0, vm) }
+    }
+    vm.st(this.r + 3 + k, v)
+}
+/// Stores without the check of the element's class, for arrays that cannot have a narrower one.
+@inline(always) @overflow(wrap) pub fn Arr.put(this: Arr, i: i32, v: u32, vm: VM) fails { Ex } { let k = index(this.r, i, vm)?; vm.st(this.r + 3 + k, v) }
+
+// len, nn, keep, is, cast for every array type
+@inline(always) pub fn IntArr.len(this: IntArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn LongArr.len(this: LongArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn ByteArr.len(this: ByteArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn CharArr.len(this: CharArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn ShortArr.len(this: ShortArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn BoolArr.len(this: BoolArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn DoubleArr.len(this: DoubleArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn FloatArr.len(this: FloatArr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn Arr.len(this: Arr, vm: VM) -> i32 fails { Ex } { arrayLen(this.r, vm)? }
+@inline(always) pub fn IntArr.nn(this: IntArr) -> IntArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn LongArr.nn(this: LongArr) -> LongArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ByteArr.nn(this: ByteArr) -> ByteArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn CharArr.nn(this: CharArr) -> CharArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn ShortArr.nn(this: ShortArr) -> ShortArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn BoolArr.nn(this: BoolArr) -> BoolArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn DoubleArr.nn(this: DoubleArr) -> DoubleArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn FloatArr.nn(this: FloatArr) -> FloatArr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn Arr.nn(this: Arr) -> Arr fails { Ex } { if this.r == 0 { fail npe() }; this }
+@inline(always) pub fn IntArr.keep(this: IntArr, at: u32, vm: VM) -> IntArr { vm.st(at, this.r); this }
+@inline(always) pub fn LongArr.keep(this: LongArr, at: u32, vm: VM) -> LongArr { vm.st(at, this.r); this }
+@inline(always) pub fn ByteArr.keep(this: ByteArr, at: u32, vm: VM) -> ByteArr { vm.st(at, this.r); this }
+@inline(always) pub fn CharArr.keep(this: CharArr, at: u32, vm: VM) -> CharArr { vm.st(at, this.r); this }
+@inline(always) pub fn ShortArr.keep(this: ShortArr, at: u32, vm: VM) -> ShortArr { vm.st(at, this.r); this }
+@inline(always) pub fn BoolArr.keep(this: BoolArr, at: u32, vm: VM) -> BoolArr { vm.st(at, this.r); this }
+@inline(always) pub fn DoubleArr.keep(this: DoubleArr, at: u32, vm: VM) -> DoubleArr { vm.st(at, this.r); this }
+@inline(always) pub fn FloatArr.keep(this: FloatArr, at: u32, vm: VM) -> FloatArr { vm.st(at, this.r); this }
+@inline(always) pub fn Arr.keep(this: Arr, at: u32, vm: VM) -> Arr { vm.st(at, this.r); this }
+@inline(always) pub fn IntArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_INT }
+@inline(always) pub fn LongArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_LONG }
+@inline(always) pub fn ByteArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_BYTE }
+@inline(always) pub fn CharArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_CHAR }
+@inline(always) pub fn ShortArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_SHORT }
+@inline(always) pub fn BoolArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_BOOLEAN }
+@inline(always) pub fn DoubleArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_DOUBLE }
+@inline(always) pub fn FloatArr.is(o: u32, vm: VM) -> bool { vm.cls(o) == A_FLOAT }
+@inline(always) pub fn Arr.is(o: u32, elem: u32, vm: VM) -> bool { vm.cls(o) == A_REF && vm.isElem(vm.ld(o + 2), elem) }
+pub fn IntArr.cast(o: u32, vm: VM) -> IntArr fails { Ex } { if o != 0 && !IntArr.is(o, vm) { fail badCast(o, A_INT, vm) }; IntArr { r: o } }
+pub fn LongArr.cast(o: u32, vm: VM) -> LongArr fails { Ex } { if o != 0 && !LongArr.is(o, vm) { fail badCast(o, A_LONG, vm) }; LongArr { r: o } }
+pub fn ByteArr.cast(o: u32, vm: VM) -> ByteArr fails { Ex } { if o != 0 && !ByteArr.is(o, vm) { fail badCast(o, A_BYTE, vm) }; ByteArr { r: o } }
+pub fn CharArr.cast(o: u32, vm: VM) -> CharArr fails { Ex } { if o != 0 && !CharArr.is(o, vm) { fail badCast(o, A_CHAR, vm) }; CharArr { r: o } }
+pub fn ShortArr.cast(o: u32, vm: VM) -> ShortArr fails { Ex } { if o != 0 && !ShortArr.is(o, vm) { fail badCast(o, A_SHORT, vm) }; ShortArr { r: o } }
+pub fn BoolArr.cast(o: u32, vm: VM) -> BoolArr fails { Ex } { if o != 0 && !BoolArr.is(o, vm) { fail badCast(o, A_BOOLEAN, vm) }; BoolArr { r: o } }
+pub fn DoubleArr.cast(o: u32, vm: VM) -> DoubleArr fails { Ex } { if o != 0 && !DoubleArr.is(o, vm) { fail badCast(o, A_DOUBLE, vm) }; DoubleArr { r: o } }
+pub fn FloatArr.cast(o: u32, vm: VM) -> FloatArr fails { Ex } { if o != 0 && !FloatArr.is(o, vm) { fail badCast(o, A_FLOAT, vm) }; FloatArr { r: o } }
+pub fn Arr.cast(o: u32, elem: u32, vm: VM) -> Arr fails { Ex } { if o != 0 && !Arr.is(o, elem, vm) { fail badCast(o, A_REF, vm) }; Arr { r: o } }
+
+@overflow(wrap) pub fn cloneArray(r: u32, vm: VM, mut th: Th) -> u32 fails { Ex } {
+    if r == 0 { fail npe() }
+    let kind = vm.cls(r)
+    let c = newArray(kind, vm.ld(r + 1).to_i32(), vm, mut th)?
+    let n = arrayWords(kind, vm.ld(r + 1)).to_u32()
+    let i: u32 = 2
+    while i < n { vm.st(c + i, vm.ld(r + i)); i += 1 }
+    c
+}
+pub fn IntArr.clone_(this: IntArr, vm: VM, mut th: Th) -> IntArr fails { Ex } { IntArr { r: cloneArray(this.r, vm, mut th)? } }
+pub fn LongArr.clone_(this: LongArr, vm: VM, mut th: Th) -> LongArr fails { Ex } { LongArr { r: cloneArray(this.r, vm, mut th)? } }
+pub fn ByteArr.clone_(this: ByteArr, vm: VM, mut th: Th) -> ByteArr fails { Ex } { ByteArr { r: cloneArray(this.r, vm, mut th)? } }
+pub fn CharArr.clone_(this: CharArr, vm: VM, mut th: Th) -> CharArr fails { Ex } { CharArr { r: cloneArray(this.r, vm, mut th)? } }
+pub fn BoolArr.clone_(this: BoolArr, vm: VM, mut th: Th) -> BoolArr fails { Ex } { BoolArr { r: cloneArray(this.r, vm, mut th)? } }
+pub fn Arr.clone_(this: Arr, vm: VM, mut th: Th) -> Arr fails { Ex } { Arr { r: cloneArray(this.r, vm, mut th)? } }
+
+/// `new T[a][b]...`: `elem` describes the elements of the outermost array, `leaf` is the kind of the innermost ones.
+@overflow(wrap) pub fn newMulti(dims: [i32], elem: u32, leaf: u32, vm: VM, mut th: Th) -> Arr fails { Ex } {
+    for d in dims { if d < 0 { fail noted(EX_SIZE, d.to_u32(), 0, vm) } }
+    nested(dims, 0, elem, leaf, vm, mut th)?
+}
+@overflow(wrap) fn nested(dims: [i32], k: u64, elem: u32, leaf: u32, vm: VM, mut th: Th) -> Arr fails { Ex } {
+    let n = dims[k]
+    if k + 1 == dims.len() {
+        if leaf != A_REF { return Arr { r: newArray(leaf, n, vm, mut th)? } }
+        return Arr.new(n, elem, vm, mut th)?
+    }
+    let sf = th.enter(1, vm)?
+    let a = Arr.new(n, elem, vm, mut th)?.keep(sf, vm)
+    let inner = if elem > 0xffff { elem - 0x10000 } else { elem }
+    let i: i32 = 0
+    while i < n {
+        let b = nested(dims, k + 1, inner, leaf, vm, mut th)?
+        vm.st(a.r + 3 + i.to_u32(), b.r)
+        i += 1
+    }
+    leave(a, sf, mut th)
+}
+
+// ---------------------------------------------------------------- classes
+
+/// Whether class `a` is `b` or below it.
+pub fn VM.isSub(vm: VM, a: u32, b: u32) -> bool {
+    if a == b || b == C_Object { return true }
+    let k = vm.classes[b]
+    if (k.flags & 1) == 0 { return a > b && a <= k.last }
+    if a <= A_REF { return b == C_Cloneable || b == C_Serializable }
+    let c = vm.classes[a]
+    for i in c.ifs.view_of() { if i == b { return true } }
+    false
+}
+/// Whether an array with elements `a` can stand for one with elements `b`. The upper half counts dimensions.
+@overflow(wrap) pub fn VM.isElem(vm: VM, a: u32, b: u32) -> bool {
+    if a == b || b == C_Object { return true }
+    let da = a >> 16
+    let db = b >> 16
+    let ka = a & 0xffff
+    let kb = b & 0xffff
+    if ka <= A_REF || kb <= A_REF {
+        // Arrays of primitives: only equal ones, or Object and the interfaces of arrays with fewer dimensions.
+        if ka == kb { return da == db }
+        return kb > A_REF && da >= db && (kb == C_Object || kb == C_Cloneable || kb == C_Serializable)
+    }
+    if da == db { return vm.isSub(ka, kb) }
+    da > db && (kb == C_Object || kb == C_Cloneable || kb == C_Serializable)
+}
+/// Whether an object can be stored into an array with elements `elem`.
+@overflow(wrap) pub fn VM.fits(vm: VM, o: u32, elem: u32) -> bool {
+    let c = vm.cls(o)
+    if c == A_REF {
+        if elem == C_Object || elem == C_Cloneable || elem == C_Serializable { return true }
+        return elem > 0xffff && vm.isElem(vm.ld(o + 2), elem - 0x10000)
+    }
+    if c < A_REF { return elem == c || elem == C_Object || elem == C_Cloneable || elem == C_Serializable }
+    elem <= 0xffff && elem > A_REF && vm.isSub(c, elem)
+}
+@inline(always) @overflow(wrap) pub fn classOf(c: u32) -> Class { Class { r: STATICS_END + c * CLASS_WORDS } }
+pub fn classOfArray(elem: u32, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } { Native.arrayClass(elem.to_i32(), vm, mut th)? }
+/// The class object of an object.
+@overflow(wrap) pub fn VM.classObject(vm: VM, o: u32, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let c = vm.cls(o)
+    if c > A_REF { return classOf(c) }
+    let elem = if c == A_REF { vm.ld(o + 2) } else { c + 15 }
+    classOfArray(elem, vm, mut th)?
+}

@@ -1,0 +1,62 @@
+package java.lang;
+
+/** System calls. A negative result is the error number, negated. */
+public final class Sys {
+  public static final int O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0x40, O_EXCL = 0x80, O_TRUNC = 0x200, O_APPEND = 0x400;
+  @Fx("vm io") public static native int open(byte[] path, int flags, int mode);
+  @Fx("vm io") public static native int close(int fd);
+  @Fx("vm th io") public static native int read(int fd, byte[] b, int off, int n);
+  @Fx("vm th io") public static native int write(int fd, byte[] b, int off, int n);
+  @Fx("vm io") public static native long seek(int fd, long at, int whence);
+  @Fx("vm io") public static native int truncate(int fd, long n);
+  @Fx("vm io") public static native int sync(int fd);
+  /** Mode, size, modification time in milliseconds, inode, device, links, uid; answers 0 or an error. */
+  @Fx("vm io") public static native int stat(byte[] path, long[] out, boolean follow);
+  @Fx("vm io") public static native int fstat(int fd, long[] out);
+  @Fx("vm io") public static native int access(byte[] path, int mode);
+  @Fx("vm io") public static native int unlink(byte[] path);
+  @Fx("vm io") public static native int rmdir(byte[] path);
+  @Fx("vm io") public static native int mkdir(byte[] path, int mode);
+  @Fx("vm io") public static native int rename(byte[] a, byte[] b);
+  @Fx("vm io") public static native int chmod(byte[] path, int mode);
+  /** Raw directory entries, as many as fit. */
+  @Fx("vm io") public static native int getdents(int fd, byte[] b);
+  @Fx("vm io") public static native int getcwd(byte[] b);
+  @Fx("vm io") public static native int readlink(byte[] path, byte[] b);
+  @Fx("gc io") public static native byte[] environment();
+  @Fx("vm io") public static native int getpid();
+  @Fx("io") public static native int processors();
+  @Fx("vm io") public static native void exit(int code);
+  @Fx("vm io") public static native int random(byte[] b);
+  @Fx("vm") public static native long memory(int what);
+  @Fx("vm") public static native boolean assertions();
+  /** The i-th `-Dkey=value` of the command line, or null. */
+  @Fx("gc") public static native String option(int i);
+
+  // Sockets, processes.
+  @Fx("vm io") public static native int socket(int family, int type);
+  @Fx("vm th io") public static native int connect(int fd, int address, int port);
+  @Fx("vm io") public static native int bind(int fd, int address, int port);
+  @Fx("vm io") public static native int listen(int fd, int backlog);
+  @Fx("vm th io") public static native int accept(int fd, int[] peer);
+  @Fx("vm io") public static native int sockname(int fd, int[] out);
+  @Fx("vm io") public static native int shutdown(int fd, int how);
+  @Fx("vm io") public static native int setsockopt(int fd, int level, int name, int value);
+  @Fx("vm th io") public static native int poll(int fd, int events, int ms);
+  @Fx("vm th io") public static native int spawn(byte[] args, byte[] env, byte[] dir, int[] fds);
+  @Fx("vm th io") public static native int waitpid(int pid, boolean block);
+  @Fx("vm io") public static native int kill(int pid, int signal);
+
+  private static final String TEXTS = "1 Operation not permitted;2 No such file or directory;4 Interrupted system call;5 Input/output error;9 Bad file descriptor;"
+      + "11 Resource temporarily unavailable;12 Cannot allocate memory;13 Permission denied;16 Device or resource busy;17 File exists;18 Invalid cross-device link;"
+      + "20 Not a directory;21 Is a directory;22 Invalid argument;23 Too many open files in system;24 Too many open files;26 Text file busy;27 File too large;"
+      + "28 No space left on device;29 Illegal seek;30 Read-only file system;32 Broken pipe;36 File name too long;39 Directory not empty;40 Too many levels of symbolic links;"
+      + "98 Address already in use;99 Cannot assign requested address;101 Network is unreachable;103 Software caused connection abort;104 Connection reset by peer;"
+      + "110 Connection timed out;111 Connection refused;113 No route to host;";
+  /** The text of an error number. */
+  public static String error(int e) {
+    String k = ";" + Math.abs(e) + " ", t = ";" + TEXTS;
+    int i = t.indexOf(k);
+    return i < 0 ? "Unknown error " + Math.abs(e) : t.substring(i + k.length(), t.indexOf(";", i + 1));
+  }
+}

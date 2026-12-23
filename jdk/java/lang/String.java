@@ -1,0 +1,283 @@
+package java.lang;
+
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+public final class String implements java.io.Serializable, Comparable<String>, CharSequence {
+  final char[] value;
+  int hash;
+
+  public static final Comparator<String> CASE_INSENSITIVE_ORDER = (a, b) -> a.compareToIgnoreCase(b);
+
+  public String() { value = new char[0]; }
+  public String(String s) { value = s.value; hash = s.hash; }
+  public String(char[] v) { value = Native.sub(v, 0, v.length); }
+  public String(char[] v, int off, int n) { check(off, n, v.length); value = Native.sub(v, off, n); }
+  /** Takes the array itself. */
+  String(char[] v, boolean own) { value = v; }
+  public String(int[] cps, int off, int n) {
+    check(off, n, cps.length);
+    StringBuilder b = new StringBuilder(n);
+    for (int i = 0; i < n; i++) b.appendCodePoint(cps[off + i]);
+    value = Native.sub(b.value, 0, b.count);
+  }
+  public String(byte[] b) { this(b, 0, b.length); }
+  public String(byte[] b, int off, int n) { check(off, n, b.length); value = Native.decode(b, off, n); }
+  public String(byte[] b, Charset c) { this(b, 0, b.length, c); }
+  public String(byte[] b, int off, int n, Charset c) { check(off, n, b.length); value = c.decode(b, off, n); }
+  public String(byte[] b, String charset) throws java.io.UnsupportedEncodingException { this(b, 0, b.length, Charset.named(charset)); }
+  public String(StringBuffer b) { value = Native.sub(b.value, 0, b.count); }
+  public String(StringBuilder b) { value = Native.sub(b.value, 0, b.count); }
+
+  static void check(int off, int n, int len) {
+    if (off < 0 || n < 0 || off > len - n) throw new StringIndexOutOfBoundsException("offset " + off + ", count " + n + ", length " + len);
+  }
+  static void checkIndex(int i, int n) { if (i < 0 || i >= n) throw new StringIndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); }
+  static void checkRange(int a, int b, int n) { if (a < 0 || a > b || b > n) throw new StringIndexOutOfBoundsException("begin " + a + ", end " + b + ", length " + n); }
+
+  public int length() { return value.length; }
+  public boolean isEmpty() { return value.length == 0; }
+  public char charAt(int i) { if (i < 0 || i >= value.length) checkIndex(i, value.length); return value[i]; }
+  public int codePointAt(int i) { checkIndex(i, value.length); return Character.codePointAt(value, i, value.length); }
+  public int codePointCount(int a, int b) {
+    int n = b - a;
+    for (int i = a; i + 1 < b; i++) if (Character.isHighSurrogate(value[i]) && Character.isLowSurrogate(value[i + 1])) { n--; i++; }
+    return n;
+  }
+  public void getChars(int a, int b, char[] dst, int at) {
+    checkRange(a, b, value.length);
+    if (at < 0 || b - a > dst.length - at) throw new ArrayIndexOutOfBoundsException("offset " + at + ", count " + (b - a) + ", length " + dst.length);
+    System.arraycopy(value, a, dst, at, b - a);
+  }
+  @Deprecated public void getBytes(int a, int b, byte[] dst, int at) {
+    checkRange(a, b, value.length);
+    for (int i = a; i < b; i++) dst[at++] = (byte) value[i];
+  }
+  public byte[] getBytes() { return Native.encode(value, 0, value.length); }
+  public byte[] getBytes(Charset c) { return c.encode(value, 0, value.length); }
+  public byte[] getBytes(String charset) throws java.io.UnsupportedEncodingException { return Charset.named(charset).encode(value, 0, value.length); }
+
+  public boolean equals(Object o) {
+    if (this == o) return true;
+    return o instanceof String && Native.same(value, ((String) o).value);
+  }
+  public int hashCode() {
+    int h = hash;
+    if (h == 0 && value.length > 0) hash = h = Native.hash(value);
+    return h;
+  }
+  public boolean contentEquals(CharSequence o) {
+    if (o.length() != value.length) return false;
+    for (int i = 0; i < value.length; i++) if (value[i] != o.charAt(i)) return false;
+    return true;
+  }
+  public boolean equalsIgnoreCase(String o) { return o != null && o.value.length == value.length && regionMatches(true, 0, o, 0, value.length); }
+  public int compareTo(String o) {
+    int n = Math.min(value.length, o.value.length);
+    for (int i = 0; i < n; i++) if (value[i] != o.value[i]) return value[i] - o.value[i];
+    return value.length - o.value.length;
+  }
+  public int compareToIgnoreCase(String o) {
+    int n = Math.min(value.length, o.value.length);
+    for (int i = 0; i < n; i++) {
+      char a = value[i], b = o.value[i];
+      if (a != b) {
+        a = Character.toUpperCase(a); b = Character.toUpperCase(b);
+        if (a != b) { a = Character.toLowerCase(a); b = Character.toLowerCase(b); if (a != b) return a - b; }
+      }
+    }
+    return value.length - o.value.length;
+  }
+  public boolean regionMatches(int at, String o, int oat, int n) {
+    if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) o.value.length - n) return false;
+    for (int i = 0; i < n; i++) if (value[at + i] != o.value[oat + i]) return false;
+    return true;
+  }
+  public boolean regionMatches(boolean ignore, int at, String o, int oat, int n) {
+    if (!ignore) return regionMatches(at, o, oat, n);
+    if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) o.value.length - n) return false;
+    for (int i = 0; i < n; i++) {
+      char a = value[at + i], b = o.value[oat + i];
+      if (a != b && Character.toUpperCase(a) != Character.toUpperCase(b) && Character.toLowerCase(a) != Character.toLowerCase(b)) return false;
+    }
+    return true;
+  }
+  public boolean startsWith(String p, int at) { return at >= 0 && at <= value.length - p.value.length && regionMatches(at, p, 0, p.value.length); }
+  public boolean startsWith(String p) { return startsWith(p, 0); }
+  public boolean endsWith(String p) { return startsWith(p, value.length - p.value.length); }
+
+  public int indexOf(int ch) { return indexOf(ch, 0); }
+  public int indexOf(int ch, int from) {
+    if (ch >= 0x10000) return indexOf(Character.toString(ch), from);
+    for (int i = Math.max(from, 0); i < value.length; i++) if (value[i] == ch) return i;
+    return -1;
+  }
+  public int lastIndexOf(int ch) { return lastIndexOf(ch, value.length - 1); }
+  public int lastIndexOf(int ch, int from) {
+    for (int i = Math.min(from, value.length - 1); i >= 0; i--) if (value[i] == ch) return i;
+    return -1;
+  }
+  public int indexOf(String s) { return indexOf(s, 0); }
+  public int indexOf(String s, int from) { return index(value, value.length, s.value, s.value.length, from); }
+  static int index(char[] v, int n, char[] s, int m, int from) {
+    if (from >= n) return m == 0 ? n : -1;
+    if (from < 0) from = 0;
+    if (m == 0) return from;
+    for (int i = from; i <= n - m; i++) {
+      if (v[i] != s[0]) continue;
+      int k = 1;
+      while (k < m && v[i + k] == s[k]) k++;
+      if (k == m) return i;
+    }
+    return -1;
+  }
+  public int lastIndexOf(String s) { return lastIndexOf(s, value.length); }
+  public int lastIndexOf(String s, int from) { return lastIndex(value, value.length, s.value, s.value.length, from); }
+  static int lastIndex(char[] v, int n, char[] s, int m, int from) {
+    for (int i = Math.min(from, n - m); i >= 0; i--) {
+      int k = 0;
+      while (k < m && v[i + k] == s[k]) k++;
+      if (k == m) return i;
+    }
+    return -1;
+  }
+  public boolean contains(CharSequence s) { return indexOf(s.toString()) >= 0; }
+
+  public String substring(int a) { return substring(a, value.length); }
+  public String substring(int a, int b) {
+    checkRange(a, b, value.length);
+    if (a == 0 && b == value.length) return this;
+    return new String(Native.sub(value, a, b - a), true);
+  }
+  public CharSequence subSequence(int a, int b) { return substring(a, b); }
+  public String concat(String s) { return s.isEmpty() ? this : this + s; }
+  public String replace(char a, char b) {
+    if (a == b || indexOf(a) < 0) return this;
+    char[] v = Native.sub(value, 0, value.length);
+    for (int i = 0; i < v.length; i++) if (v[i] == a) v[i] = b;
+    return new String(v, true);
+  }
+  public String replace(CharSequence a0, CharSequence b0) {
+    String a = a0.toString(), b = b0.toString();
+    int i = indexOf(a);
+    if (i < 0) return this;
+    StringBuilder r = new StringBuilder(value.length + 16);
+    int at = 0;
+    // An empty target matches between all characters.
+    while (i >= 0) {
+      r.append(value, at, i - at).append(b);
+      at = i + a.value.length;
+      if (i >= value.length) break;
+      i = indexOf(a, a.value.length == 0 ? i + 1 : at);
+    }
+    return r.append(value, at, value.length - at).toString();
+  }
+  public String replaceAll(String regex, String by) { return Pattern.compile(regex).matcher(this).replaceAll(by); }
+  public String replaceFirst(String regex, String by) { return Pattern.compile(regex).matcher(this).replaceFirst(by); }
+  public boolean matches(String regex) { return Pattern.matches(regex, this); }
+  public String[] split(String regex) { return split(regex, 0); }
+  public String[] split(String regex, int limit) { return Pattern.compile(regex).split(this, limit); }
+
+  public String toLowerCase() {
+    for (int i = 0; i < value.length; i++) {
+      if (Character.toLowerCase(value[i]) == value[i]) continue;
+      char[] v = Native.sub(value, 0, value.length);
+      for (; i < v.length; i++) v[i] = Character.toLowerCase(v[i]);
+      return new String(v, true);
+    }
+    return this;
+  }
+  public String toUpperCase() {
+    for (int i = 0; i < value.length; i++) {
+      if (Character.toUpperCase(value[i]) == value[i] && value[i] != '\u00df') continue;
+      StringBuilder b = new StringBuilder(value.length);
+      for (char c : value) if (c == '\u00df') b.append("SS"); else b.append(Character.toUpperCase(c));
+      return b.toString();
+    }
+    return this;
+  }
+  public String toLowerCase(Locale l) { return toLowerCase(); }
+  public String toUpperCase(Locale l) { return toUpperCase(); }
+  public String trim() {
+    int a = 0, b = value.length;
+    while (a < b && value[a] <= ' ') a++;
+    while (a < b && value[b - 1] <= ' ') b--;
+    return substring(a, b);
+  }
+  public String strip() { return stripLeading().stripTrailing(); }
+  public String stripLeading() { int a = 0; while (a < value.length && Character.isWhitespace(value[a])) a++; return substring(a); }
+  public String stripTrailing() { int b = value.length; while (b > 0 && Character.isWhitespace(value[b - 1])) b--; return substring(0, b); }
+  public boolean isBlank() { for (char c : value) if (!Character.isWhitespace(c)) return false; return true; }
+  public String repeat(int n) {
+    if (n < 0) throw new IllegalArgumentException("count is negative: " + n);
+    StringBuilder b = new StringBuilder(value.length * n);
+    for (int i = 0; i < n; i++) b.append(this);
+    return b.toString();
+  }
+  public String indent(int n) {
+    if (isEmpty()) return "";
+    StringBuilder b = new StringBuilder();
+    for (Iterator<String> i = lineList().iterator(); i.hasNext(); ) {
+      String l = i.next();
+      if (n > 0) b.append(" ".repeat(n)).append(l);
+      else { int k = 0; while (k < -n && k < l.length() && Character.isWhitespace(l.charAt(k))) k++; b.append(l, k, l.length()); }
+      b.append('\n');
+    }
+    return b.toString();
+  }
+  List<String> lineList() {
+    List<String> r = new ArrayList<>();
+    int a = 0;
+    for (int i = 0; i < value.length; i++) {
+      if (value[i] != '\n' && value[i] != '\r') continue;
+      r.add(substring(a, i));
+      if (value[i] == '\r' && i + 1 < value.length && value[i + 1] == '\n') i++;
+      a = i + 1;
+    }
+    if (a < value.length) r.add(substring(a));
+    return r;
+  }
+  public Stream<String> lines() { return lineList().stream(); }
+  public IntStream chars() { int[] v = new int[value.length]; for (int i = 0; i < v.length; i++) v[i] = value[i]; return IntStream.of(v); }
+  public IntStream codePoints() {
+    int[] v = new int[codePointCount(0, value.length)];
+    for (int i = 0, k = 0; i < value.length; k++) { v[k] = Character.codePointAt(value, i, value.length); i += Character.charCount(v[k]); }
+    return IntStream.of(v);
+  }
+
+  public String toString() { return this; }
+  public char[] toCharArray() { return Native.sub(value, 0, value.length); }
+  public String intern() { return Native.intern(this); }
+
+  public static String valueOf(Object o) { return o == null ? "null" : o.toString(); }
+  public static String valueOf(char[] v) { return new String(v); }
+  public static String valueOf(char[] v, int off, int n) { return new String(v, off, n); }
+  public static String copyValueOf(char[] v) { return new String(v); }
+  public static String valueOf(boolean v) { return v ? "true" : "false"; }
+  public static String valueOf(char c) { return new String(new char[] {c}, true); }
+  public static String valueOf(int i) { return Integer.toString(i); }
+  public static String valueOf(long i) { return Long.toString(i); }
+  public static String valueOf(float i) { return Float.toString(i); }
+  public static String valueOf(double i) { return Double.toString(i); }
+  public static String format(String f, Object... a) { return new java.util.Formatter().format(f, a).toString(); }
+  public static String format(Locale l, String f, Object... a) { return new java.util.Formatter(l).format(f, a).toString(); }
+  public String formatted(Object... a) { return format(this, a); }
+  public static String join(CharSequence sep, CharSequence... parts) {
+    StringBuilder b = new StringBuilder();
+    for (int i = 0; i < parts.length; i++) { if (i > 0) b.append(sep); b.append(parts[i]); }
+    return b.toString();
+  }
+  public static String join(CharSequence sep, Iterable<? extends CharSequence> parts) {
+    StringBuilder b = new StringBuilder();
+    boolean first = true;
+    for (CharSequence p : parts) { if (!first) b.append(sep); first = false; b.append(p); }
+    return b.toString();
+  }
+}

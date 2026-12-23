@@ -1,0 +1,74 @@
+package java.lang;
+
+import java.io.*;
+import java.util.*;
+
+public final class System {
+  public static InputStream in = new BufferedInputStream(new FileInputStream(FileDescriptor.in));
+  public static PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out));
+  public static PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err));
+  private static Properties props;
+  private static Map<String, String> env;
+
+  public static void setIn(InputStream s) { in = s; }
+  public static void setOut(PrintStream s) { out = s; }
+  public static void setErr(PrintStream s) { err = s; }
+
+  @Fx("vm th io") public static native long nanoTime();
+  @Fx("vm th io") public static native long currentTimeMillis();
+  @Fx("vm thr") public static native void arraycopy(Object a, int from, Object b, int to, int n);
+  @Fx("") public static native int identityHashCode(Object o);
+  public static void exit(int code) { Runtime.getRuntime().exit(code); }
+  public static void gc() { Runtime.getRuntime().gc(); }
+  public static String lineSeparator() { return "\n"; }
+
+  public static synchronized Properties getProperties() { if (props == null) props = defaults(); return props; }
+  private static Properties defaults() {
+    Properties p = new Properties();
+    String home = getenv("HOME"), user = getenv("USER");
+    String[] fixed = {"java.version", "21.0.13", "java.specification.version", "21", "java.vendor", "sTLA+", "java.vm.name", "Blood", "java.io.tmpdir", "/tmp", "java.class.path", "",
+        "java.home", "", "os.name", "Linux", "os.arch", "amd64", "sun.arch.data.model", "64", "file.separator", "/", "path.separator", ":", "line.separator", "\n",
+        "file.encoding", "UTF-8", "native.encoding", "UTF-8", "user.language", "en"};
+    for (int i = 0; i < fixed.length; i += 2) p.setProperty(fixed[i], fixed[i + 1]);
+    p.setProperty("os.version", release());
+    p.setProperty("user.dir", directory());
+    p.setProperty("user.home", home == null ? "?" : home);
+    p.setProperty("user.name", user == null ? "?" : user);
+    String o;
+    for (int i = 0; (o = Sys.option(i)) != null; i++) { int k = o.indexOf('='); if (k < 0) p.setProperty(o, ""); else p.setProperty(o.substring(0, k), o.substring(k + 1)); }
+    return p;
+  }
+  private static String directory() { byte[] b = new byte[4096]; int n = Sys.getcwd(b); return n < 0 ? "." : new String(b, 0, n); }
+  private static String release() {
+    byte[] b = new byte[256];
+    int fd = Sys.open("/proc/sys/kernel/osrelease\0".getBytes(), 0, 0);
+    if (fd < 0) return "";
+    int n = Sys.read(fd, b, 0, b.length);
+    Sys.close(fd);
+    return n <= 0 ? "" : new String(b, 0, n).trim();
+  }
+  private static void check(String k) { if (k == null) throw new NullPointerException("key can't be null"); if (k.isEmpty()) throw new IllegalArgumentException("key can't be empty"); }
+  public static String getProperty(String k) { check(k); return getProperties().getProperty(k); }
+  public static String getProperty(String k, String d) { check(k); return getProperties().getProperty(k, d); }
+  public static String setProperty(String k, String v) { check(k); return (String) getProperties().setProperty(k, v); }
+  public static String clearProperty(String k) { check(k); return (String) getProperties().remove(k); }
+  public static void setProperties(Properties p) { props = p; }
+
+  public static synchronized Map<String, String> getenv() {
+    if (env == null) {
+      Map<String, String> m = new HashMap<>();
+      byte[] b = Sys.environment();
+      for (int a = 0, i = 0; i < b.length; i++) {
+        if (b[i] != 0) continue;
+        String s = new String(b, a, i - a);
+        int k = s.indexOf('=', 1);
+        if (k > 0) m.put(s.substring(0, k), s.substring(k + 1));
+        a = i + 1;
+      }
+      env = Collections.unmodifiableMap(m);
+    }
+    return env;
+  }
+  public static String getenv(String k) { return getenv().get(k); }
+  public static SecurityManager getSecurityManager() { return null; }
+}
