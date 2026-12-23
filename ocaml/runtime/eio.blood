@@ -20,20 +20,19 @@ pub fn bigstringaf_blit_to_bigstring(a: V, from: i64, b: V, to: i64, n: i64, vm:
 
 /// A Cstruct is a big array, where it starts and how long it is.
 fn VM.pieces(vm: VM, bufs: V) -> u64 { let n: u64 = 0; let i: u64 = 0; while i < vm.words(bufs) { n += vm.f(vm.f(bufs, i), 2).i().to_u64(); i += 1 }; n }
-pub fn caml_eio_posix_readv(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
-    let b: Vec<u8> = std.Vec.zeroed_u8(vm.pieces(bufs))
-    let r = try { Os.read(fd.to_i32(), mut b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "readv", UNIT, sp) } }
+/// Puts bytes into the pieces, one after the other.
+@overflow(wrap) fn VM.spread(vm: VM, bufs: V, b: [u8]) {
     let at: u64 = 0
     let i: u64 = 0
-    while at < r.to_u64() {
+    while at < b.len() {
         let c = vm.f(bufs, i)
         let k: u64 = 0
-        while k < vm.f(c, 2).i().to_u64() && at < r.to_u64() { vm.set_big_byte(vm.f(c, 0), vm.f(c, 1).i().to_u64() + k, b[at]); k += 1; at += 1 }
+        while k < vm.f(c, 2).i().to_u64() && at < b.len() { vm.set_big_byte(vm.f(c, 0), vm.f(c, 1).i().to_u64() + k, b[at]); k += 1; at += 1 }
         i += 1
     }
-    r
 }
-pub fn caml_eio_posix_writev(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+/// The bytes of all pieces.
+@overflow(wrap) fn VM.gather(vm: VM, bufs: V) -> Vec<u8> {
     let b: Vec<u8> = Vec.with_capacity(vm.pieces(bufs))
     let i: u64 = 0
     while i < vm.words(bufs) {
@@ -42,7 +41,38 @@ pub fn caml_eio_posix_writev(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { O
         while k < vm.f(c, 2).i().to_u64() { b.push(vm.big_byte(vm.f(c, 0), vm.f(c, 1).i().to_u64() + k)); k += 1 }
         i += 1
     }
+    b
+}
+pub fn caml_eio_posix_readv(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(vm.pieces(bufs))
+    let r = try { Os.read(fd.to_i32(), mut b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "readv", UNIT, sp) } }
+    vm.spread(bufs, b.view_of()[0..r.to_u64()])
+    r
+}
+pub fn caml_eio_posix_writev(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let b = vm.gather(bufs)
     try { Os.write(fd.to_i32(), b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "writev", UNIT, sp) } }
+}
+const MSG_DONTWAIT: i32 = 0x40
+/// Descriptors that travel with a message are not there: nothing here sends any.
+pub fn caml_eio_posix_send_msg(fd: i64, n_fds: i64, fds: V, dst: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    if n_fds > 0 { let _ = vm.fatal("this port cannot send descriptors") }
+    let b = vm.gather(bufs)
+    try {
+        if dst == NONE { Os.send(fd.to_i32(), b, MSG_DONTWAIT)? } else { let a = vm.address(vm.f(dst, 0)); Os.sendto(fd.to_i32(), b, MSG_DONTWAIT, a)? }
+    } catch { std.os.Errno { code } => { fail vm.unix_error(code, "send_msg", UNIT, sp) } }
+}
+/// The sender, the number of bytes, and descriptors. A connected socket does not say who sent something: then the sender is a
+/// socket without a name, as in the original.
+pub fn caml_eio_posix_recv_msg(fd: i64, max_fds: i64, bufs: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if max_fds > 0 { let _ = vm.fatal("this port cannot receive descriptors") }
+    let b: Vec<u8> = std.Vec.zeroed_u8(vm.pieces(bufs))
+    let a: Vec<u8> = std.Vec.zeroed_u8(128)
+    let n = Int { n: 128 }
+    let r = try { Os.recvfrom(fd.to_i32(), mut b, flags.to_i32() | MSG_DONTWAIT, mut a, mut n)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "recv_msg", UNIT, sp) } }
+    vm.spread(bufs, b.view_of()[0..r.to_u64()])
+    let from = (if n.n < 2 { vm.new1(0, vm.string("", sp), sp) } else { vm.address_value(a, sp) }).keep(vm, sp)
+    vm.tuple3(from, V.int(r), NIL, sp + 1)
 }
 pub fn caml_eio_posix_openat(dirfd: i64, path: V, flags: i64, mode: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     vm.root(sp, path)

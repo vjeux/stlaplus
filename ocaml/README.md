@@ -23,6 +23,8 @@ files), so it knows the type of every expression and what every name stands for.
 `runtime` is written by hand. It does what OCaml's runtime does: blocks laid out in the same way, comparison, hashing,
 channels, structured output, signals, effects, the automata for ocamllex and ocamlyacc, number formats, and a collector. Like
 OCaml's, it copies what survives next to each other, except what local variables refer to, since it cannot change those.
+Functions in C that none of the programs needs are not there, BLAKE2 for example, or threads on several processors: a call of
+one of them stops the program and says which one it was.
 
 ## What was compared
 
@@ -39,6 +41,7 @@ output, messages, exit code, the calls of the provers with their input files, fi
 | | 21 scenes with provers that never answer: time limits, `stop` and `kill` from the Toolbox, interrupts and other signals | 21 |
 | | tlapm's own 52 inline tests (`let%test`), and its test programs in `test/cli` (38 tests), `test/parser` (442 with small pieces of TLA+) and `test/sany` (31 that compare its parser with SANY), translated too | all pass; the parser's leave out the same 14 as the original |
 | `tlapm_lsp` | sessions with 579 of these modules: opening, code actions, renaming, proving, editing and proving again; about 107,000 messages from the server | 579 |
+| | sessions with 58 of them over TCP (`--port`) instead of standard input and output | 58 |
 | | the 24 tests in tlapm's `lsp/test`, run against the port, and the server's 41 inline tests, translated too | all pass |
 | `translate` | the 231 formulas that tlapm made in these runs, and 2,000 random ones with 7 sets of options | all |
 | `zenon` | 519 obligations that tlapm made in these runs | see below |

@@ -1,11 +1,12 @@
 (* Talks to tlapm's language server and to its port in the same way and compares what they answer.
 
-   sessions [-j JOBS] [-t SECONDS] [-w DIR] [-n SHOWN] [-k] [-l POSITIONS] REFERENCE PORT OPTIONS... -- MODULES...
+   sessions [-j JOBS] [-t SECONDS] [-w DIR] [-n SHOWN] [-k] [-l POSITIONS] [-tcp] REFERENCE PORT OPTIONS... -- MODULES...
 
    For each module the client opens it, asks for what an editor asks for at up to POSITIONS places, lets the server prove it,
    changes it and asks again. The server starts the `tlapm` beside it; the variables of `prover.ml` say where the provers
    are, STLA_STEADY is the library made of `steady.c`. While something is proved the server sends states every half second:
-   of those only the last one is compared, since the others depend on the time. Backtraces are left out: the port has none. *)
+   of those only the last one is compared, since the others depend on the time. Backtraces are left out: the port has none.
+   With -tcp the client connects to a port of the machine, and an interrupt stops the server. *)
 
 let jobs = ref 4
 let limit = ref 120.
@@ -13,6 +14,7 @@ let dir = ref "sessions.out"
 let shown = ref 20
 let keep = ref false
 let positions = ref 25
+let tcp = ref false
 let read f = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "(no file)"
 let write f s = Out_channel.with_open_bin f (fun oc -> output_string oc s)
 
@@ -178,6 +180,21 @@ let transcript c parts =
   List.iter (fun (a, e) -> if e = Array.length l then tail (a, e)) parts;
   Buffer.contents b
 
+(** A port that nobody uses. *)
+let free_port () =
+  let s = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.bind s (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  let n = match Unix.getsockname s with Unix.ADDR_INET (_, n) -> n | _ -> assert false in
+  Unix.close s;
+  n
+
+(** Connects as soon as the server listens. *)
+let rec connect port until =
+  let s = Unix.socket ~cloexec:true Unix.PF_INET Unix.SOCK_STREAM 0 in
+  match Unix.connect s (Unix.ADDR_INET (Unix.inet_addr_loopback, port)) with
+  | () -> s
+  | exception Unix.Unix_error (Unix.ECONNREFUSED, _, _) when Unix.gettimeofday () < until -> Unix.close s; Unix.sleepf 0.02; connect port until
+
 let run program options input ~base =
   remove base;
   Sys.mkdir base 0o755;
@@ -190,11 +207,15 @@ let run program options input ~base =
   let in_r, in_w = Unix.pipe ~cloexec:true () and out_r, out_w = Unix.pipe ~cloexec:true () in
   let steady = match Sys.getenv_opt "STLA_STEADY" with Some f -> [| "LD_PRELOAD=" ^ f |] | None -> [||] in
   let env = Array.concat [ [| "STLA_CALLS=" ^ Filename.concat base "calls" |]; steady; Unix.environment () ] in
-  let pid = Unix.create_process_env program (Array.of_list ((program :: "--stdio" :: options))) env in_r out_w err in
+  let port = if !tcp then free_port () else 0 in
+  let how = if !tcp then [ "--port"; string_of_int port ] else [ "--stdio" ] in
+  let pid = Unix.create_process_env program (Array.of_list ((program :: how) @ options)) env in_r out_w err in
   List.iter Unix.close [ in_r; out_w; err ];
+  let in_w, out_r = if !tcp then (Unix.close in_w; Unix.close out_r; let s = connect port (start +. !limit) in s, s) else in_w, out_r in
   let c = { input = in_w; output = out_r; data = ""; got = []; id = 0; until = start +. !limit } in
   let parts, how = try session c (Filename.concat work (Filename.basename input)) (read input), "" with Stopped s -> [], s ^ "\n" | Unix.Unix_error (e, f, _) -> [], f ^ ": " ^ Unix.error_message e ^ "\n" in
-  let parts, how = parts, (Unix.close in_w; try while receive c (max 0.1 (c.until -. Unix.gettimeofday ())) do () done; how ^ "it did not stop\n" with Stopped s -> how ^ s ^ "\n") in
+  let parts, how = parts, ((if not !tcp then Unix.close in_w else try Unix.shutdown in_w Unix.SHUTDOWN_SEND with Unix.Unix_error (Unix.ENOTCONN, _, _) -> ()); try while receive c (max 0.1 (c.until -. Unix.gettimeofday ())) do () done; how ^ "it did not stop\n" with Stopped s -> how ^ s ^ "\n") in
+  if !tcp then Unix.kill pid Sys.sigint;
   let rec ended () =
     match Unix.waitpid [ Unix.WNOHANG ] pid with
     | 0, _ -> if Unix.gettimeofday () > c.until then (Unix.kill pid Sys.sigkill; ignore (Unix.waitpid [] pid); "killed") else (Unix.sleepf 0.002; ended ())
@@ -244,6 +265,7 @@ let () =
     | "-w" :: d :: l -> dir := d; options l
     | "-n" :: n :: l -> shown := int_of_string n; options l
     | "-l" :: n :: l -> positions := int_of_string n; options l
+    | "-tcp" :: l -> tcp := true; options l
     | "-k" :: l -> keep := true; options l
     | l -> l
   in
