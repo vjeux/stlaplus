@@ -1,0 +1,340 @@
+namespace isabelle
+
+// The heap: one array of 32-bit words. An object is the index of its first word.
+//
+//   0 ..                first values at the top level of the program
+//   SLOTS_END ..        closures without values, strings and other constants
+//   (image)             objects of a saved image
+//   vm.start ..         blocks for new objects, see gc.blood
+//
+// References that functions still need while others run are on a second stack: `enter` saves them, `keep` adds one.
+
+pub struct VM {
+    pub mem: Vec<std.cell.Cell<u32>>
+    pub stack: Vec<std.cell.Cell<u32>>
+    /// Top of the second stack, and the point at which `pause` has to be called.
+    pub sp: u32
+    pub limit: u32
+    /// The gap in which small objects are placed.
+    pub hp: u32
+    pub hl: u32
+    /// First word of the part that is collected.
+    pub start: u32
+    pub gc: Gc
+    pub self_: V
+    /// Code words of functions that got one more argument, and where each shape begins in there.
+    pub next: Vec<u32>
+    pub next_at: Vec<u32>
+    pub args: Vec<str>
+    pub env: Vec<str>
+    pub started: i64
+    /// The program that is loaded now, for messages.
+    pub program: u32
+    /// Programs that ran because a theory asked for them.
+    pub ran: Vec<i32>
+}
+
+/// Room above `limit` that a function may use before it looks again.
+pub const MARGIN: u32 = 1024
+
+@inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); m[a].get() }
+@inline(always) pub fn VM.st(vm: VM, a: u32, x: u32) { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); m[a].set(x) }
+/// A value at the top level.
+@inline(always) pub fn VM.g(vm: VM, a: u32) -> V { V { r: vm.ld(a) } }
+@inline(always) pub fn VM.set_g(vm: VM, a: u32, v: V) { vm.st(a, v.r) }
+
+/// Field i of a tuple, a constructor or a closure. The sum is taken in 64 bits, which the processor does as part of the access.
+@inline(always) @overflow(wrap) pub fn V.a(v: V, i: u32, vm: VM) -> V { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); V { r: m[v.r.to_u64() + i.to_u64() + 1].get() } }
+@inline(always) @overflow(wrap) pub fn V.tag(v: V, vm: VM) -> u32 { (vm.ld(v.r) >> 4) & 0xfff }
+@inline(always) pub fn V.is(v: V, tag: u32, vm: VM) -> bool { v.ptr() && v.tag(vm) == tag }
+
+// ---------------------------------------------------------------- new objects
+
+@inline(always) @overflow(wrap) pub fn VM.alloc(mut vm: VM, n: u32) -> u32 {
+    let p = vm.hp
+    let q = p + n
+    if q > vm.hl { return vm.alloc_slow(n) }
+    vm.hp = q
+    p
+}
+
+@inline(always) @overflow(wrap) pub fn cons(x: V, xs: V, mut vm: VM) -> V {
+    let p = vm.alloc(3)
+    vm.st(p, header(0, 2))
+    vm.st(p + 1, x.r)
+    vm.st(p + 2, xs.r)
+    V { r: p }
+}
+@inline(always) @overflow(wrap) pub fn some(x: V, mut vm: VM) -> V {
+    let p = vm.alloc(2)
+    vm.st(p, header(0, 1))
+    vm.st(p + 1, x.r)
+    V { r: p }
+}
+@inline(always) @overflow(wrap) pub fn ref_(x: V, mut vm: VM) -> V {
+    let p = vm.alloc(2)
+    vm.st(p, words_header(F_MUTABLE, 1))
+    vm.st(p + 1, x.r)
+    V { r: p }
+}
+@inline(always) @overflow(wrap) pub fn pair(a: V, b: V, mut vm: VM) -> V {
+    let p = vm.alloc(3)
+    vm.st(p, header(0, 2))
+    vm.st(p + 1, a.r)
+    vm.st(p + 2, b.r)
+    V { r: p }
+}
+@overflow(wrap) pub fn list(xs: [V], mut vm: VM) -> V {
+    let n = xs.len()
+    let p = vm.alloc((3 * n).to_u32())
+    let i: u64 = 0
+    while i < n {
+        let q = p + (3 * i).to_u32()
+        vm.st(q, header(0, 2))
+        vm.st(q + 1, xs[i].r)
+        vm.st(q + 2, if i + 1 == n { nil.r } else { q + 3 })
+        i += 1
+    }
+    V { r: p }
+}
+/// A closure that has more values than the old one: a function that got one of its arguments.
+@overflow(wrap) pub fn extend(f: V, xs: [V], mut vm: VM) -> V {
+    let n = vm.ld(f.r) >> 16
+    let k = xs.len().to_u32()
+    let p = vm.alloc(1 + n + k)
+    vm.st(p, closure_header(n + k))
+    vm.st(p + 1, vm.next_code(vm.ld(f.r + 1)))
+    let i: u32 = 1
+    while i < n { vm.st(p + 1 + i, vm.ld(f.r + 1 + i)); i += 1 }
+    for x in xs { vm.st(p + 1 + i, x.r); i += 1 }
+    V { r: p }
+}
+@overflow(wrap) fn VM.next_code(vm: VM, c: u32) -> u32 { vm.next[vm.next_at[(c >> 20) & 0x7ff] + (c & 0xfffff)] }
+/// A closure whose code is not in this program. That cannot happen unless the translator is wrong.
+@cold @overflow(wrap) pub fn no_function(f: V, mut vm: VM) -> Ex {
+    let c = vm.ld(f.r + 1)
+    fail_with("no function: object ${f.r}, header ${vm.ld(f.r)}, code ${c}", mut vm)
+}
+@cold pub fn no_program(n: u32, mut vm: VM) -> Ex { fail_with("no program ${n}", mut vm) }
+/// Something that has no meaning. `what` tells a reader of the code; the trap shows this function.
+@cold pub fn panic(what: str) -> bool { assert what.len() == 0; false }
+
+// ---------------------------------------------------------------- references
+
+@inline(always) pub fn get(r: V, vm: VM) -> V { r.a(0, vm) }
+@inline(always) @overflow(wrap) pub fn set(r: V, v: V, vm: VM) { vm.st(r.r + 1, v.r) }
+@inline(always) pub fn new_exn(mut vm: VM) -> V { ref_(unit, mut vm) }
+@inline(always) pub fn new_mutex(mut vm: VM) -> V { ref_(word(0), mut vm) }
+@inline(always) pub fn VM.thread(vm: VM) -> V { vm.self_ }
+
+// ---------------------------------------------------------------- the second stack
+
+@inline(always) pub fn VM.put(vm: VM, a: u32, v: V) { let m: [std.cell.Cell<u32>] = vm.stack.view_of(); m[a].set(v.r) }
+@inline(always) @overflow(wrap) pub fn keep(v: V, at: u32, mut vm: VM) -> V { vm.put(at, v); vm.sp = at + 1; v }
+/// The answer of a function that gives its frame back.
+@inline(always) pub fn leave<T: std.Copy>(v: T, sf: u32, mut vm: VM) -> T { vm.sp = sf; v }
+@inline(always) pub fn VM.look(mut vm: VM) { if vm.sp >= vm.limit { vm.pause() } }
+/// More room for the second stack, or a collection.
+@cold @overflow(wrap) pub fn VM.pause(mut vm: VM) {
+    let n = vm.stack.len().to_u32()
+    if vm.sp + 2 * MARGIN > n {
+        let i: u32 = 0
+        while i < n { vm.stack.push(std.cell.Cell.new(0)); i += 1 }
+    }
+    if vm.gc.stress != 0 {
+        // Comes here again at once.
+        vm.limit = 0
+        vm.gc.count += 1
+        if vm.gc.count >= vm.gc.stress { vm.gc.count = 0; vm.collect() }
+        return ()
+    }
+    if vm.gc.wanted { vm.collect() }
+    vm.limit = vm.stack.len().to_u32() - MARGIN
+}
+
+// ---------------------------------------------------------------- exceptions
+
+// A packet has the identity of the exception, its name, its argument, and the place where it was raised: a file, and the
+// lines and positions of start and end, or nothing.
+
+pub const EX_INTERRUPT: V = V { r: 0x80000001 }
+pub const EX_FAIL: V = V { r: 0x80000002 }
+pub const EX_THREAD: V = V { r: 0x80000003 }
+pub const EX_CONVERSION: V = V { r: 0x80000004 }
+pub const EX_DIV: V = V { r: 0x80000005 }
+pub const EX_OVERFLOW: V = V { r: 0x80000006 }
+pub const EX_SIZE: V = V { r: 0x80000007 }
+pub const EX_SUBSCRIPT: V = V { r: 0x80000008 }
+pub const EX_SYSERR: V = V { r: 0x80000009 }
+pub const EX_MATCH: V = V { r: 0x8000000b }
+pub const EX_BIND: V = V { r: 0x8000000c }
+
+@overflow(wrap) pub fn packet(id: V, name: V, arg: V, place: V, mut vm: VM) -> V {
+    let p = vm.alloc(5)
+    vm.st(p, header(0, 4))
+    vm.st(p + 1, id.r)
+    vm.st(p + 2, name.r)
+    vm.st(p + 3, arg.r)
+    vm.st(p + 4, place.r)
+    V { r: p }
+}
+pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg, NONE, mut vm) }
+@cold pub fn exn(id: V, name: V, arg: V, place: V, mut vm: VM) -> Ex { Ex { v: packet(id, name, arg, place, mut vm).r.to_u64() } }
+/// `raise` with a packet: a copy that knows this place.
+@cold pub fn raise_(e: V, place: V, mut vm: VM) -> Ex { exn(e.a(0, vm), e.a(1, vm), e.a(2, vm), place, mut vm) }
+@inline(always) pub fn reraise(e: V) -> Ex { Ex { v: e.r.to_u64() } }
+@inline(always) pub fn closed(v: u64) -> V { V { r: v.to_u32() } }
+@cold pub fn match_failure(place: V, mut vm: VM) -> Ex { exn(EX_MATCH, S_Match, unit, place, mut vm) }
+@cold pub fn bind_failure(place: V, mut vm: VM) -> Ex { exn(EX_BIND, S_Bind, unit, place, mut vm) }
+/// An exception of the runtime system, which has no place.
+@cold pub fn fault(id: V, name: V, arg: V, mut vm: VM) -> Ex { Ex { v: packet(id, name, arg, NONE, mut vm).r.to_u64() } }
+@cold pub fn fail_with(s: str, mut vm: VM) -> Ex { let v = vm.string(s); fault(EX_FAIL, S_Fail, v, mut vm) }
+/// Something that this port does not have.
+@cold pub fn missing(name: V, mut vm: VM) -> V fails { Ex } { let s = vm.text(name); fail fail_with("not implemented: ${s}", mut vm) }
+
+// ---------------------------------------------------------------- memory as the basis library sees it
+
+// Offsets are in words or bytes from the first word behind the header.
+
+@inline(always) pub fn load_word(x: V, i: V, vm: VM) -> V { x.a(i.w(), vm) }
+@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, vm: VM) { vm.st(x.r + 1 + i.w(), v.r) }
+/// The length of a string: a plain number.
+@inline(always) pub fn load_untagged(x: V, i: V, vm: VM) -> V { word(x.a(i.w(), vm).r) }
+@inline(always) @overflow(wrap) pub fn store_untagged(x: V, i: V, v: V, vm: VM) { vm.st(x.r + 1 + i.w(), v.w()) }
+@inline(always) @overflow(wrap) pub fn VM.byte(vm: VM, x: u32, i: u32) -> u32 { (vm.ld(x + 1 + (i >> 2)) >> ((i & 3) << 3)) & 0xff }
+@inline(always) @overflow(wrap) pub fn VM.set_byte(vm: VM, x: u32, i: u32, b: u32) {
+    let a = x + 1 + (i >> 2)
+    let s = (i & 3) << 3
+    vm.st(a, (vm.ld(a) & ~(0xffu32 << s)) | ((b & 0xff) << s))
+}
+@inline(always) pub fn load_byte(x: V, i: V, vm: VM) -> V { word(vm.byte(x.r, i.w())) }
+@inline(always) pub fn store_byte(x: V, i: V, b: V, vm: VM) { vm.set_byte(x.r, i.w(), b.w()) }
+@overflow(wrap) pub fn new_words(n: V, flags: V, v: V, mut vm: VM) -> V {
+    let k = n.w()
+    let p = vm.alloc(k + 1)
+    let f = flags.w()
+    vm.st(p, words_header((if (f & 0x40) != 0 { F_MUTABLE } else { 0 }) | (if (f & 0x08) != 0 { F_VOLATILE } else { 0 }), k))
+    let i: u32 = 0
+    while i < k { vm.st(p + 1 + i, v.r); i += 1 }
+    V { r: p }
+}
+/// Bytes, all zero.
+@overflow(wrap) pub fn new_bytes(n: V, flags: V, mut vm: VM) -> V {
+    let k = n.w()
+    let p = vm.alloc(k + 1)
+    vm.st(p, bytes_header(if (flags.w() & 0x40) != 0 { F_MUTABLE } else { 0 }, k))
+    let i: u32 = 0
+    while i < k { vm.st(p + 1 + i, 0); i += 1 }
+    V { r: p }
+}
+@inline(always) pub fn freeze(x: V, vm: VM) { let h = vm.ld(x.r); if (h & KIND) >= K_WORDS { vm.st(x.r, h & ~F_MUTABLE) } }
+@inline(always) pub fn cell_length(x: V, vm: VM) -> V { word(words_of(vm.ld(x.r))) }
+@overflow(wrap) pub fn move_words(from_: V, to: V, i: V, j: V, n: V, vm: VM) {
+    let a = from_.r + 1 + i.w()
+    let b = to.r + 1 + j.w()
+    let k = n.w()
+    if a < b { while k > 0 { k -= 1; vm.st(b + k, vm.ld(a + k)) } } else { let m: u32 = 0; while m < k { vm.st(b + m, vm.ld(a + m)); m += 1 } }
+}
+@overflow(wrap) pub fn move_bytes(from_: V, to: V, i: V, j: V, n: V, vm: VM) {
+    let a = i.w()
+    let b = j.w()
+    let k = n.w()
+    if from_.r == to.r && a < b {
+        while k > 0 { k -= 1; vm.set_byte(to.r, b + k, vm.byte(from_.r, a + k)) }
+        return ()
+    }
+    let m: u32 = 0
+    if ((a | b) & 3) == 0 {
+        // whole words
+        while m + 4 <= k { vm.st(to.r + 1 + ((b + m) >> 2), vm.ld(from_.r + 1 + ((a + m) >> 2))); m += 4 }
+    }
+    while m < k { vm.set_byte(to.r, b + m, vm.byte(from_.r, a + m)); m += 1 }
+}
+@overflow(wrap) pub fn bytes_equal(x: V, y: V, i: V, j: V, n: V, vm: VM) -> bool { vm.compare_bytes(x.r, y.r, i.w(), j.w(), n.w()) == 0 }
+pub fn bytes_compare(x: V, y: V, i: V, j: V, n: V, vm: VM) -> V { num(vm.compare_bytes(x.r, y.r, i.w(), j.w(), n.w())) }
+@overflow(wrap) pub fn VM.compare_bytes(vm: VM, x: u32, y: u32, i: u32, j: u32, n: u32) -> i32 {
+    let k: u32 = 0
+    if ((i | j) & 3) == 0 { while k + 4 <= n && vm.ld(x + 1 + ((i + k) >> 2)) == vm.ld(y + 1 + ((j + k) >> 2)) { k += 4 } }
+    while k < n {
+        let a = vm.byte(x, i + k)
+        let b = vm.byte(y, j + k)
+        if a != b { return if a < b { -1 } else { 1 } }
+        k += 1
+    }
+    0
+}
+
+// ---------------------------------------------------------------- strings
+
+/// Length in bytes.
+@inline(always) @overflow(wrap) pub fn VM.length(vm: VM, s: V) -> u32 { vm.ld(s.r + 1) }
+@overflow(wrap) pub fn VM.new_string(mut vm: VM, n: u32) -> V {
+    let k = 1 + ((n + 3) >> 2)
+    let p = vm.alloc(k + 1)
+    vm.st(p, bytes_header(0, k))
+    vm.st(p + 1, n)
+    if k > 1 { vm.st(p + k, 0) }
+    V { r: p }
+}
+@overflow(wrap) pub fn VM.string_of(mut vm: VM, b: [u8]) -> V {
+    let n = b.len().to_u32()
+    let s = vm.new_string(n)
+    let i: u32 = 0
+    while i + 4 <= n {
+        vm.st(s.r + 2 + (i >> 2), b[i].to_u32() | (b[i + 1].to_u32() << 8) | (b[i + 2].to_u32() << 16) | (b[i + 3].to_u32() << 24))
+        i += 4
+    }
+    while i < n { vm.set_byte(s.r, i + 4, b[i].to_u32()); i += 1 }
+    s
+}
+pub fn VM.string(mut vm: VM, s: str) -> V { vm.string_of(s) }
+@overflow(wrap) pub fn VM.bytes(vm: VM, s: V) -> Vec<u8> {
+    let n = vm.length(s)
+    let r: Vec<u8> = Vec.with_capacity(n.to_u64() + 1)
+    let i: u32 = 0
+    while i < n { r.push(vm.byte(s.r, i + 4).to_u8()); i += 1 }
+    r
+}
+pub fn VM.text(vm: VM, s: V) -> str { let b = vm.bytes(s); try { b.to_str()? } catch { std.Malformed { .. } => "?" } }
+
+@inline(always) pub fn str_eq(a: V, b: V, vm: VM) -> bool { a == b || same_string(a, b, vm) }
+@overflow(wrap) fn same_string(a: V, b: V, vm: VM) -> bool {
+    let n = vm.length(a)
+    if n != vm.length(b) { return false }
+    let k = n >> 2
+    let i: u32 = 0
+    while i < k { if vm.ld(a.r + 2 + i) != vm.ld(b.r + 2 + i) { return false }; i += 1 }
+    if (n & 3) == 0 { return true }
+    ((vm.ld(a.r + 2 + k) ^ vm.ld(b.r + 2 + k)) << (32 - ((n & 3) << 3))) == 0
+}
+
+// ---------------------------------------------------------------- equality
+
+/// Equality of any two values of an equality type. References and arrays are equal only to themselves.
+@overflow(wrap) pub fn equal(x: V, y: V, vm: VM) -> bool {
+    let a = x.r
+    let b = y.r
+    loop {
+        if a == b { return true }
+        if (a | b) >= IMM { return false }
+        let h = vm.ld(a)
+        if h != vm.ld(b) { return false }
+        let kind = h & KIND
+        if kind == K_BYTES {
+            if (h & F_MUTABLE) != 0 { return false }
+            let n = h >> 8
+            // The last word of a string has zeros behind its end.
+            let i: u32 = 1
+            while i <= n { if vm.ld(a + i) != vm.ld(b + i) { return false }; i += 1 }
+            return true
+        }
+        if kind == K_CLOSURE { return panic("equality of functions") }
+        if kind == K_WORDS && (h & F_MUTABLE) != 0 { return false }
+        let n = words_of(h)
+        if n == 0 { return true }
+        let i: u32 = 1
+        while i < n { if !equal(V { r: vm.ld(a + i) }, V { r: vm.ld(b + i) }, vm) { return false }; i += 1 }
+        a = vm.ld(a + n)
+        b = vm.ld(b + n)
+    }
+}

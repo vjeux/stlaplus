@@ -1,0 +1,585 @@
+namespace isabelle
+
+// The functions of Poly/ML's runtime system that its basis library calls, under the same names.
+
+// ---------------------------------------------------------------- constants
+
+pub fn Rts.PolyIsBigEndian(mut vm: VM) -> V { vfalse }
+pub fn Rts.PolyGetMaxAllocationSize(mut vm: VM) -> V { word(16777215) }
+pub fn Rts.PolyGetMaxStringSize(mut vm: VM) -> V { word(67108856) }
+pub fn Rts.PolyGetOSType(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyGetPolyVersionNumber(mut vm: VM) -> V { num(591) }
+pub fn Rts.PolyTimingTicksPerMicroSec(mut vm: VM) -> V { num(1) }
+pub fn Rts.PolyTimingBaseYear(mut vm: VM) -> V { num(1970) }
+pub fn Rts.PolyTimingYearOffset(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyProcessEnvSuccessValue(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyProcessEnvFailureValue(mut vm: VM) -> V { num(1) }
+pub fn Rts.PolyRealSize(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeShort(mut vm: VM) -> V { word(2) }
+pub fn Rts.PolySizeInt(mut vm: VM) -> V { word(4) }
+pub fn Rts.PolySizeLong(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeLonglong(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeFloat(mut vm: VM) -> V { word(4) }
+pub fn Rts.PolySizeDouble(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeSize(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeSsize(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizePtrdiff(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeIntptr(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySizeUintptr(mut vm: VM) -> V { word(8) }
+pub fn Rts.PolySpecificGeneral(code: V, arg: V, mut vm: VM) -> V fails { Ex } {
+    let c = code.n()
+    if c == 9 { vm.string("") } else if c == 10 { vm.string("Blood-5.9.1") } else if c == 12 { vm.string("Blood") } else if c == 19 { vm.string("") } else { fail fail_with("Unknown poly-specific function: ${c}", mut vm) }
+}
+
+// ---------------------------------------------------------------- integers
+
+pub fn Rts.PolyAddArbitrary(a: V, b: V, mut vm: VM) -> V { Int.add(a, b, mut vm) }
+pub fn Rts.PolySubtractArbitrary(a: V, b: V, mut vm: VM) -> V { Int.sub(a, b, mut vm) }
+pub fn Rts.PolyMultiplyArbitrary(a: V, b: V, mut vm: VM) -> V { Int.mul(a, b, mut vm) }
+pub fn Rts.PolyCompareArbitrary(a: V, b: V, mut vm: VM) -> V { num(Int.order(a, b, vm)) }
+fn nonzero(b: V, mut vm: VM) fails { Ex } { if b == num(0) { fail fault(EX_DIV, S_Div, unit, mut vm) } }
+pub fn Rts.PolyDivideArbitrary(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (q, _) = Int.divide(a, b, mut vm); q }
+pub fn Rts.PolyRemainderArbitrary(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (_, r) = Int.divide(a, b, mut vm); r }
+pub fn Rts.PolyQuotRemArbitraryPair(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (q, r) = Int.divide(a, b, mut vm); pair(q, r, mut vm) }
+pub fn Rts.PolyGCDArbitrary(a: V, b: V, mut vm: VM) -> V {
+    let x = Int.abs(a, mut vm)
+    let y = Int.abs(b, mut vm)
+    while y != num(0) { let (_, r) = Int.divide(x, y, mut vm); x = y; y = r }
+    x
+}
+pub fn Rts.PolyLCMArbitrary(a: V, b: V, mut vm: VM) -> V {
+    let g = Rts.PolyGCDArbitrary(a, b, mut vm)
+    if g == num(0) { return num(0) }
+    let (q, _) = Int.divide(Int.abs(a, mut vm), g, mut vm)
+    Int.mul(q, Int.abs(b, mut vm), mut vm)
+}
+/// Digits in two's complement, one more than the number has.
+@overflow(wrap) fn Big.twos(b: Big, n: u64) -> Vec<u32> {
+    let r: Vec<u32> = Vec.new()
+    let c: u64 = 1
+    let i: u64 = 0
+    while i < n {
+        let d = if i < b.d.len() { b.d[i] } else { 0 }
+        if b.neg { c += (~d).to_u64(); r.push(c.to_u32()); c = c >> 32 } else { r.push(d) }
+        i += 1
+    }
+    r
+}
+@overflow(wrap) fn Big.bits(a: V, b: V, how: u32, mut vm: VM) -> V {
+    let x = Big.of(a, vm)
+    let y = Big.of(b, vm)
+    let n = std.num.max<u64>(x.d.len(), y.d.len()) + 1
+    let p = x.twos(n)
+    let q = y.twos(n)
+    let r: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while i < n { r.push(if how == 0 { p[i] & q[i] } else if how == 1 { p[i] | q[i] } else { p[i] ^ q[i] }); i += 1 }
+    let neg = (r[n - 1] >> 31) != 0
+    let m = if neg { Big { neg: true, d: r }.twos(n) } else { r }
+    Big { neg: neg, d: m }.to(mut vm)
+}
+pub fn Rts.PolyAndArbitrary(a: V, b: V, mut vm: VM) -> V { Big.bits(a, b, 0, mut vm) }
+pub fn Rts.PolyOrArbitrary(a: V, b: V, mut vm: VM) -> V { Big.bits(a, b, 1, mut vm) }
+pub fn Rts.PolyXorArbitrary(a: V, b: V, mut vm: VM) -> V { Big.bits(a, b, 2, mut vm) }
+pub fn Rts.PolyGetLowOrderAsLargeWord(a: V, mut vm: VM) -> V { large(Int.low64(a, vm), mut vm) }
+
+// ---------------------------------------------------------------- real numbers
+
+pub fn Rts.PolyRealGeneral(code: V, arg: V, mut vm: VM) -> V fails { Ex } {
+    let c = code.n()
+    if c == 11 || c == 30 { return num(2) }
+    if c == 12 { return num(53) }
+    if c == 13 { return large(0x7fefffffffffffff, mut vm) }
+    if c == 14 { return large(0x0010000000000000, mut vm) }
+    if c == 15 { return large(1, mut vm) }
+    if c == 31 { return num(24) }
+    if c == 32 { return large(0x47efffffe0000000, mut vm) }
+    if c == 33 { return large(0x3810000000000000, mut vm) }
+    if c == 34 { return large(0x36a0000000000000, mut vm) }
+    fail fail_with("Unknown real arithmetic function: ${c}", mut vm)
+}
+pub fn Rts.PolyGetRoundingMode(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolySetRoundingMode(mode: V, mut vm: VM) -> V { num(if mode == num(0) { 0 } else { -1 }) }
+pub fn Rts.PolyFloatArbitraryPrecision(a: V, mut vm: VM) -> V { real(Int.to_f64(a, vm), mut vm) }
+pub fn Rts.PolyRealFloor(a: V, mut vm: VM) -> V { real(floor(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealCeil(a: V, mut vm: VM) -> V { real(-floor(-vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealTrunc(a: V, mut vm: VM) -> V { real(truncate(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealRound(a: V, mut vm: VM) -> V { real(round_even(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealSqrt(a: V, mut vm: VM) -> V { real(std.f64.sqrt(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealSin(a: V, mut vm: VM) -> V { real(std.f64.sin(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealCos(a: V, mut vm: VM) -> V { real(std.f64.cos(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealTan(a: V, mut vm: VM) -> V { real(std.f64.tan(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealArctan(a: V, mut vm: VM) -> V { real(std.f64.atan(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealArcSin(a: V, mut vm: VM) -> V { real(std.f64.asin(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealArcCos(a: V, mut vm: VM) -> V { real(std.f64.acos(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealExp(a: V, mut vm: VM) -> V { real(std.f64.exp(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealLog(a: V, mut vm: VM) -> V { real(std.f64.ln(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealLog10(a: V, mut vm: VM) -> V { real(std.f64.log10(vm.f64(a)), mut vm) }
+pub fn Rts.PolyRealFExp(a: V, mut vm: VM) -> V { real(std.f64.exp(vm.f64(a)).to_f32().to_f64(), mut vm) }
+pub fn Rts.PolyRealFArctan(a: V, mut vm: VM) -> V { real(std.f64.atan(vm.f64(a)).to_f32().to_f64(), mut vm) }
+pub fn Rts.PolyRealAtan2(a: V, b: V, mut vm: VM) -> V { real(std.f64.atan2(vm.f64(a), vm.f64(b)), mut vm) }
+pub fn Rts.PolyRealPow(a: V, b: V, mut vm: VM) -> V { real(std.f64.pow(vm.f64(a), vm.f64(b)), mut vm) }
+pub fn Rts.PolyRealCopySign(a: V, b: V, mut vm: VM) -> V { real(std.f64.copysign(vm.f64(a), vm.f64(b)), mut vm) }
+@overflow(wrap) pub fn Rts.PolyRealBoxedToLongInt(a: V, mut vm: VM) -> V { Int.of(vm.f64(a).to_i64(), mut vm) }
+/// Mantissa from 0.5 up to 1 and exponent.
+@overflow(wrap) pub fn Rts.PolyRealFrexp(a: V, mut vm: VM) -> V {
+    let b = vm.u64(a)
+    let e = ((b >> 52) & 0x7ff).to_i32()
+    if (b << 1) == 0 || e == 0x7ff { return pair(num(0), a, mut vm) }
+    let adjust: i32 = 0
+    if e == 0 {
+        // Below the smallest normal number: scaled by 2^54 first.
+        b = (vm.f64(a) * 18014398509481984.0).to_bits()
+        e = ((b >> 52) & 0x7ff).to_i32()
+        adjust = 54
+    }
+    let m = large((b & 0x800fffffffffffff) | 0x3fe0000000000000, mut vm)
+    pair(num(e - 1022 - adjust), m, mut vm)
+}
+pub fn Rts.PolyRealLdexp(a: V, e: V, mut vm: VM) -> V { real(scale(vm.f64(a), e.n()), mut vm) }
+fn scale(x: f64, n: i32) -> f64 {
+    let r = x
+    let k = n
+    // In steps, so that the powers themselves neither overflow nor vanish. The last step rounds.
+    while k > 1000 { r = r * std.f64.from_bits(0x7e70000000000000); k -= 1000; if r == 0.0 || r - r != 0.0 { return r } }
+    while k < -1000 { r = r * std.f64.from_bits(0x0170000000000000); k += 1000; if r == 0.0 { return r } }
+    r * std.f64.from_bits((k + 1023).to_u64() << 52)
+}
+
+/// Decimal digits of a number as `dtoa` of C libraries gives them: mode 0 the fewest that lead back to the same number,
+/// 2 at most `n` digits, 3 at most `n` digits behind the point. Zeros at the end are left out.
+fn digits_of(x: f64, mode: i32, n: i32) -> (Vec<u8>, i32) {
+    let out: Vec<u8> = Vec.new()
+    if x != x { return (std.bytes.of_str("NaN"), 9999) }
+    if x - x != 0.0 { return (std.bytes.of_str("Infinity"), 9999) }
+    if x == 0.0 { out.push('0'); return (out, 1) }
+    if mode == 0 {
+        let k: i32 = 1
+        while k < 17 {
+            let (d, e) = digits_of(x, 2, k)
+            if from_digits(d, e) == x { return (d, e) }
+            k += 1
+        }
+        return digits_of(x, 2, 17)
+    }
+    let b = x.to_bits()
+    let e = ((b >> 52) & 0x7ff).to_i32()
+    let m = if e == 0 { b & 0xfffffffffffff } else { (b & 0xfffffffffffff) | 0x10000000000000 }
+    let ex = (if e == 0 { 1 } else { e }) - 1075
+    // The number is r / s, and k is the place of its first digit.
+    let r: Vec<u32> = [m.to_u32(), (m >> 32).to_u32()]
+    let s: Vec<u32> = [1]
+    if ex > 0 { r = times_two(r, ex) } else { s = times_two(s, -ex) }
+    let ten: Vec<u32> = [10]
+    let k: i32 = 0
+    while compare_digits(trimmed(r), trimmed(s)) >= 0 { s = mul_digits(s, ten); k += 1 }
+    while compare_digits(trimmed(mul_digits(r, ten)), trimmed(s)) < 0 { r = mul_digits(r, ten); k -= 1 }
+    let want = if mode == 2 { std.num.max<i32>(n, 1) } else { n + k }
+    if want < 0 { return (out, -n) }
+    let i: i32 = 0
+    r = trimmed(r)
+    while i < want && r.len() > 0 {
+        r = mul_digits(r, ten)
+        let (q, rest) = divide_digits(r, s)
+        out.push((if q.len() > 0 { q[0] } else { 0 } + 48).to_u8())
+        r = rest
+        i += 1
+    }
+    // Rounds the last digit, to an even one in the middle.
+    let two: Vec<u32> = [2]
+    let c = compare_digits(trimmed(mul_digits(r, two)), trimmed(s))
+    let odd = out.len() > 0 && (out[out.len() - 1] & 1) == 1
+    if c > 0 || c == 0 && odd {
+        let j = out.len()
+        while j > 0 && out[j - 1] == '9' { j -= 1; out.truncate(j) }
+        if j == 0 { out.push('1'); k += 1 } else { out[j - 1] = out[j - 1] + 1 }
+    }
+    while out.len() > 0 && out[out.len() - 1] == '0' { out.truncate(out.len() - 1) }
+    if out.len() == 0 { return (out, -n) }
+    (out, k)
+}
+fn trimmed(d: Vec<u32>) -> Vec<u32> { let r = d.clone(); while r.len() > 0 && r[r.len() - 1] == 0 { r.truncate(r.len() - 1) }; r }
+@overflow(wrap) fn times_two(d: Vec<u32>, n: i32) -> Vec<u32> {
+    let r: Vec<u32> = Vec.new()
+    let i: i32 = 0
+    while i < n / 32 { r.push(0); i += 1 }
+    for x in shift_digits(d, (n % 32).to_u32()) { r.push(x) }
+    r
+}
+fn from_digits(d: Vec<u8>, e: i32) -> f64 {
+    let s: Vec<u8> = Vec.new()
+    s.push('.')
+    for c in d { s.push(c) }
+    let t = try { s.to_str()? } catch { std.Malformed { .. } => "" }
+    try { std.num.parse_f64("0${t}e${e}")? } catch { std.Malformed { .. } => 0.0 }
+}
+pub fn Rts.PolyRealBoxedToString(x: V, mode: V, digits: V, mut vm: VM) -> V {
+    let f = vm.f64(x)
+    let (d, e) = digits_of(if f < 0.0 { -f } else { f }, mode.n(), digits.n())
+    let s = vm.string_of(d)
+    let p = vm.alloc(4)
+    vm.st(p, header(0, 3))
+    vm.st(p + 1, s.r)
+    vm.st(p + 2, num(e).r)
+    vm.st(p + 3, num(if f.to_bits() >= 0x8000000000000000 { 1 } else { 0 }).r)
+    V { r: p }
+}
+/// ML's sign is a tilde.
+pub fn Rts.PolyRealBoxedFromString(s: V, mut vm: VM) -> V fails { Ex } {
+    let b = vm.bytes(s)
+    let t: Vec<u8> = Vec.new()
+    for c in b { t.push(if c == '~' { '-' } else { c }) }
+    let text = try { t.to_str()? } catch { std.Malformed { .. } => "" }
+    let x = try { std.num.parse_f64(text)? } catch { std.Malformed { .. } => fail fault(EX_CONVERSION, S_Conversion, s, mut vm) }
+    real(x, mut vm)
+}
+
+// ---------------------------------------------------------------- time, in microseconds
+
+pub fn Rts.PolyTimingGetNow(mut vm: VM) -> V needs { Os } { let t = now(0); Int.of(t / 1000, mut vm) }
+pub fn Rts.PolyTimingGetReal(mut vm: VM) -> V needs { Os } { let t = now(1); Int.of((t - vm.started) / 1000, mut vm) }
+fn used(at: u64) -> i64 needs { Os } {
+    let b: Vec<i64> = std.Vec.filled<i64>(18, 0)
+    let _ = Os.usage(0, mut b)
+    b[at] * 1000000 + b[at + 1]
+}
+pub fn Rts.PolyTimingGetUser(mut vm: VM) -> V needs { Os } { let t = used(0); Int.of(t, mut vm) }
+pub fn Rts.PolyTimingGetSystem(mut vm: VM) -> V needs { Os } { let t = used(2); Int.of(t, mut vm) }
+pub fn Rts.PolyTimingGetGCUser(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyTimingGetGCSystem(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyTimingGetChildUser(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyTimingGetChildSystem(mut vm: VM) -> V { num(0) }
+
+// ---------------------------------------------------------------- the process
+
+/// An error of the system: SysErr with the text and the number.
+@cold pub fn sys_err(what: str, code: i32, mut vm: VM) -> Ex {
+    let s = vm.string(what)
+    let n = some(large(code.to_u64(), mut vm), mut vm)
+    let a = pair(s, n, mut vm)
+    fault(EX_SYSERR, S_SysErr, a, mut vm)
+}
+/// Text for C: with a zero at the end.
+pub fn VM.path(vm: VM, s: V) -> Vec<u8> { let b = vm.bytes(s); b.push(0); b }
+
+pub fn Rts.PolyGetCommandlineArguments(mut vm: VM) -> V {
+    let r = nil
+    let i = vm.args.len()
+    while i > 0 { i -= 1; let s = vm.string(vm.args[i].clone()); r = cons(s, r, mut vm) }
+    r
+}
+pub fn Rts.PolyGetProcessName(mut vm: VM) -> V { vm.string("poly") }
+pub fn Rts.PolyGetEnv(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let n = vm.text(name)
+    for e in vm.env { if e.starts_with(n) && e.len() > n.len() && e.byte(n.len()) == '=' { return vm.string(e[n.len() + 1..e.len()].clone()) } }
+    fail sys_err("Not Found", 0, mut vm)
+}
+pub fn Rts.PolyGetEnvironment(mut vm: VM) -> V {
+    let r = nil
+    let i = vm.env.len()
+    while i > 0 { i -= 1; let s = vm.string(vm.env[i].clone()); r = cons(s, r, mut vm) }
+    r
+}
+pub fn Rts.PolyFinish(code: V, mut vm: VM) -> V needs { Os } { Os.exit(code.n()); unit }
+pub fn Rts.PolyTerminate(code: V, mut vm: VM) -> V needs { Os } { Os.exit(code.n()); unit }
+pub fn Rts.PolyProcessEnvErrorMessage(e: V, mut vm: VM) -> V { let n = vm.ld(e.r + 1).to_i32(); vm.string(error_text(n)) }
+fn error_text(n: i32) -> str {
+    if n == 0 { "Success" } else if n == 1 { "Operation not permitted" } else if n == 2 { "No such file or directory" } else if n == 4 { "Interrupted system call" } else if n == 5 { "Input/output error" } else if n == 9 { "Bad file descriptor" } else if n == 13 { "Permission denied" } else if n == 17 { "File exists" } else if n == 20 { "Not a directory" } else if n == 21 { "Is a directory" } else if n == 22 { "Invalid argument" } else if n == 24 { "Too many open files" } else if n == 28 { "No space left on device" } else if n == 32 { "Broken pipe" } else if n == 36 { "File name too long" } else if n == 39 { "Directory not empty" } else { "Unknown error ${n}" }
+}
+pub fn Rts.PolyProcessEnvErrorName(e: V, mut vm: VM) -> V { let n = vm.ld(e.r + 1); vm.string("ERROR${n}") }
+pub fn Rts.PolyProcessEnvErrorFromString(s: V, mut vm: VM) -> V {
+    let b = vm.bytes(s)
+    let n: u64 = 0
+    for c in b { if c >= '0' && c <= '9' { n = n * 10 + (c - '0').to_u64() } }
+    large(n, mut vm)
+}
+
+// ---------------------------------------------------------------- one thread
+
+pub fn Rts.PolyThreadIsActive(t: V, mut vm: VM) -> V { vbool(t == vm.self_) }
+pub fn Rts.PolyThreadNumProcessors(mut vm: VM) -> V { num(1) }
+pub fn Rts.PolyThreadNumPhysicalProcessors(mut vm: VM) -> V { num(1) }
+pub fn Rts.PolyThreadTestInterrupt(mut vm: VM) -> V { unit }
+pub fn Rts.PolyThreadMaxStackSize(n: V, mut vm: VM) -> V { unit }
+pub fn Rts.PolyThreadBroadcastInterrupt(mut vm: VM) -> V { unit }
+pub fn Rts.PolyThreadMutexBlock(m: V, mut vm: VM) -> V { unit }
+pub fn Rts.PolyThreadMutexUnlock(m: V, mut vm: VM) -> V { unit }
+pub fn Rts.PolyThreadCondVarWake(t: V, mut vm: VM) -> V { vfalse }
+pub fn Rts.PolyThreadForkThread(f: V, flags: V, size: V, mut vm: VM) -> V fails { Ex } { fail fault(EX_THREAD, S_Thread, vm.string("this program has one thread"), mut vm) }
+pub fn Rts.PolyThreadCondVarWait(m: V, mut vm: VM) -> V fails { Ex } { fail fault(EX_THREAD, S_Thread, vm.string("nothing can end this wait: there is one thread"), mut vm) }
+pub fn Rts.PolyThreadCondVarWaitUntil(m: V, t: V, mut vm: VM) -> V { unit }
+pub fn Rts.PolySetSignalHandler(signal: V, action: V, mut vm: VM) -> V { num(0) }
+
+// ---------------------------------------------------------------- memory
+
+pub fn Rts.PolyFullGC(mut vm: VM) -> V { vm.gc.wanted = true; vm.limit = 0; unit }
+pub fn Rts.PolyShareCommonData(x: V, mut vm: VM) -> V { unit }
+pub fn Rts.PolyObjSize(x: V, mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyShowSize(x: V, mut vm: VM) -> V { num(0) }
+pub fn Rts.PolySetUserStat(n: V, x: V, mut vm: VM) -> V { unit }
+pub fn Rts.PolyGetUserStatsCount(mut vm: VM) -> V { num(8) }
+
+// ---------------------------------------------------------------- files
+
+/// A stream is a cell with the number of a descriptor. Images do not keep it.
+fn stream(fd: i32, mut vm: VM) -> V { let s = new_words(word(1), word(0x48), num(fd), mut vm); s }
+fn fd_of(s: V, mut vm: VM) -> i32 fails { Ex } { let v = s.a(0, vm); if v.n() < 0 { fail sys_err("Stream is closed", 9, mut vm) }; v.n() }
+
+pub fn Rts.PolyPosixCreatePersistentFD(fd: V, mut vm: VM) -> V { new_words(word(1), word(0x40), fd, mut vm) }
+
+pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let c = code.n()
+    if c <= 2 { return stream(c, mut vm) }
+    if c == 3 || c == 4 { return open_file(arg, 0, mut vm)? }
+    if c == 5 || c == 6 { return open_file(arg, 0x241, mut vm)? }
+    if c == 13 || c == 14 { return open_file(arg, 0x441, mut vm)? }
+    if c == 7 {
+        let fd = strm.a(0, vm).n()
+        if fd > 2 { let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }; vm.st(strm.r + 1, num(-1).r) }
+        return num(0)
+    }
+    if c == 8 || c == 9 {
+        let n = arg.a(2, vm).w()
+        let t: Vec<u8> = std.Vec.zeroed_u8(n.to_u64())
+        let k = read_some(fd_of(strm, mut vm)?, mut t, mut vm)?
+        let base = arg.a(0, vm).r
+        let at = arg.a(1, vm).w()
+        let i: u32 = 0
+        while i < k.to_u32() { vm.set_byte(base, at + i, t[i.to_u64()].to_u32()); i += 1 }
+        return num(k)
+    }
+    if c == 10 || c == 26 {
+        let t: Vec<u8> = std.Vec.zeroed_u8(std.num.min<u32>(arg.w(), 102400).to_u64())
+        let k = read_some(fd_of(strm, mut vm)?, mut t, mut vm)?
+        t.truncate(k.to_u64())
+        return vm.string_of(t)
+    }
+    if c == 11 || c == 12 {
+        let fd = fd_of(strm, mut vm)?
+        let base = arg.a(0, vm).r
+        let at = arg.a(1, vm).w()
+        let n = arg.a(2, vm).w()
+        let t: Vec<u8> = Vec.with_capacity(n.to_u64())
+        let i: u32 = 0
+        while i < n { t.push(vm.byte(base, at + i).to_u8()); i += 1 }
+        let k = try { Os.write(fd, t)? } catch { std.os.Errno { code } => fail sys_err("Error while writing", code, mut vm) }
+        return num(k.to_i32())
+    }
+    if c == 15 { return num(4096) }
+    if c == 16 || c == 28 { return num(1) }
+    if c == 27 || c == 29 { return num(0) }
+    if c == 17 {
+        let fd = fd_of(strm, mut vm)?
+        let at = seek(fd, 0, 1, mut vm)?
+        let end = seek(fd, 0, 2, mut vm)?
+        let _ = seek(fd, at, 0, mut vm)?
+        return Int.of(end - at, mut vm)
+    }
+    if c == 18 { let p = seek(fd_of(strm, mut vm)?, 0, 1, mut vm)?; return Int.of(p, mut vm) }
+    if c == 19 { let _ = seek(fd_of(strm, mut vm)?, Int.low64(arg, vm).to_i64(), 0, mut vm)?; return num(0) }
+    if c == 20 {
+        let fd = fd_of(strm, mut vm)?
+        let at = seek(fd, 0, 1, mut vm)?
+        let end = seek(fd, 0, 2, mut vm)?
+        let _ = seek(fd, at, 0, mut vm)?
+        return Int.of(end, mut vm)
+    }
+    if c == 21 {
+        let fd = fd_of(strm, mut vm)?
+        let s = empty_stat()
+        let _ = try { Os.fstat(fd, mut s)? } catch { std.os.Errno { code } => fail sys_err("Stat failed", code, mut vm) }
+        let k = s.mode & 0xf000
+        return num(if k == 0x1000 { 4 } else if k == 0x2000 || k == 0x6000 { if Os.isatty(fd) == 1 { 3 } else { 6 } } else if k == 0x4000 { 1 } else if k == 0x8000 { 0 } else if k == 0xa000 { 2 } else if k == 0xc000 { 5 } else { -1 })
+    }
+    if c == 22 { return num(7) }
+    if c == 30 || c == 69 { return num(fd_of(strm, mut vm)?) }
+    if c == 50 { return open_directory(arg, mut vm)? }
+    if c == 51 {
+        let l = strm.a(0, vm)
+        if !l.ptr() { return vm.string("") }
+        set(strm, l.a(1, vm), vm)
+        return l.a(0, vm)
+    }
+    if c == 52 { return num(0) }
+    if c == 54 { let s = current_directory(mut vm)?; return vm.string(s) }
+    if c == 55 { let p = vm.path(arg); let _ = try { Os.mkdir(p, 511)? } catch { std.os.Errno { code } => fail sys_err("mkdir failed", code, mut vm) }; return num(0) }
+    if c == 56 { let p = vm.path(arg); let _ = try { Os.rmdir(p)? } catch { std.os.Errno { code } => fail sys_err("rmdir failed", code, mut vm) }; return num(0) }
+    if c == 57 { let s = file_status(arg, true, mut vm)?; return num(if (s.mode & 0xf000) == 0x4000 { 1 } else { 0 }) }
+    if c == 58 { let s = file_status(arg, false, mut vm)?; return num(if (s.mode & 0xf000) == 0xa000 { 1 } else { 0 }) }
+    if c == 59 { let p = vm.path(arg); let s = link_target(p, mut vm)?; return vm.string_of(s) }
+    if c == 60 { return real_path(arg, mut vm)? }
+    if c == 61 { let s = file_status(arg, true, mut vm)?; return Int.of(s.mtime.s * 1000000 + s.mtime.n / 1000, mut vm) }
+    if c == 62 { let s = file_status(arg, true, mut vm)?; return Int.of(s.size, mut vm) }
+    if c == 64 { let p = vm.path(arg); let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => fail sys_err("unlink failed", code, mut vm) }; return num(0) }
+    if c == 65 { let a = vm.path(strm); let b = vm.path(arg); let _ = try { Os.rename(a, b)? } catch { std.os.Errno { code } => fail sys_err("rename failed", code, mut vm) }; return num(0) }
+    if c == 66 {
+        let r = arg.n()
+        let m = (if (r & 1) != 0 { 4 } else { 0 }) | (if (r & 2) != 0 { 2 } else { 0 }) | (if (r & 4) != 0 { 1 } else { 0 })
+        let p = vm.path(strm)
+        return num(try { let _ = Os.access(p, m)?; 1 } catch { std.os.Errno { .. } => 0 })
+    }
+    if c == 68 { let s = file_status(arg, true, mut vm)?; return Int.of_u64(s.ino, mut vm) }
+    if c == 70 { return open_file(arg.a(0, vm), arg.a(1, vm).n(), mut vm)? }
+    fail fail_with("Unknown io function: ${c}", mut vm)
+}
+fn open_file(name: V, flags: i32, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let p = vm.path(name)
+    let fd = try { Os.open(p, flags | 0x80000, 438)? } catch { std.os.Errno { code } => fail sys_err("Cannot open", code, mut vm) }
+    stream(fd, mut vm)
+}
+fn read_some(fd: i32, mut t: Vec<u8>, mut vm: VM) -> i32 needs { Os } fails { Ex } {
+    loop {
+        let k = try { Os.read(fd, mut t)?.to_i32() } catch { std.os.Errno { code } => if code == 4 { -1 } else { fail sys_err("Error while reading", code, mut vm) } }
+        if k >= 0 { return k }
+    }
+}
+fn seek(fd: i32, at: i64, whence: i32, mut vm: VM) -> i64 needs { Os } fails { Ex } { try { Os.lseek(fd, at, whence)? } catch { std.os.Errno { code } => fail sys_err("Position error", code, mut vm) } }
+fn file_status(name: V, follow: bool, mut vm: VM) -> StatBuf needs { Os } fails { Ex } {
+    let p = vm.path(name)
+    let s = empty_stat()
+    let _ = try { if follow { Os.stat(p, mut s)? } else { Os.lstat(p, mut s)? } } catch { std.os.Errno { code } => fail sys_err("stat failed", code, mut vm) }
+    s
+}
+/// A cell with the names that were not read yet.
+fn open_directory(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let p = vm.path(name)
+    let fd = try { Os.open(p, 0x90000, 0)? } catch { std.os.Errno { code } => fail sys_err("opendir failed", code, mut vm) }
+    let names: Vec<V> = Vec.new()
+    let b: Vec<u8> = std.Vec.zeroed_u8(32768)
+    loop {
+        let n = try { Os.getdents(fd, mut b)? } catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+        let at: u64 = 0
+        while at < n.to_u64() {
+            let len = b[at + 16].to_u64() + b[at + 17].to_u64() * 256
+            let e = at + 19
+            while b[e] != 0 { e += 1 }
+            let one = e - at - 19 == 1 && b[at + 19] == '.' || e - at - 19 == 2 && b[at + 19] == '.' && b[at + 20] == '.'
+            if !one { names.push(vm.string_of(b.view_of()[at + 19..e])) }
+            at += len
+        }
+    }
+    let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
+    let l = nil
+    let i = names.len()
+    while i > 0 { i -= 1; l = cons(names[i], l, mut vm) }
+    ref_(l, mut vm)
+}
+fn link_target(p: Vec<u8>, mut vm: VM) -> Vec<u8> needs { Os } fails { Ex } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(4096)
+    let n = try { Os.readlink(p, mut b)? } catch { std.os.Errno { code } => fail sys_err("readlink failed", code, mut vm) }
+    b.truncate(n.to_u64())
+    b
+}
+fn current_directory(mut vm: VM) -> str needs { Os } fails { Ex } {
+    let t = link_target(zero_ended("/proc/self/cwd"), mut vm)?
+    try { t.to_str()? } catch { std.Malformed { .. } => "/" }
+}
+/// The path without links, `.` and `..`; everything on it has to exist.
+fn real_path(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let s = vm.text(name)
+    if s.len() == 0 { s = "." }
+    let start = if s.starts_with("/") { "" } else { current_directory(mut vm)? }
+    let todo: Vec<str> = Vec.new()
+    push_parts(s, mut todo)
+    let done = if start == "/" { "" } else { start }
+    let links: u32 = 0
+    while todo.len() > 0 {
+        let part = todo.try_pop() ?? ""
+        if part == "" || part == "." { continue }
+        if part == ".." { let i = done.len(); while i > 0 && done.byte(i - 1) != '/' { i -= 1 }; done = if i == 0 { "" } else { done[0..i - 1].clone() }; continue }
+        let next = "${done}/${part}"
+        let p = zero_ended(next)
+        let st = empty_stat()
+        let _ = try { Os.lstat(p, mut st)? } catch { std.os.Errno { code } => fail sys_err("realpath failed", code, mut vm) }
+        if (st.mode & 0xf000) == 0xa000 {
+            links += 1
+            if links > 40 { fail sys_err("realpath failed", 40, mut vm) }
+            let t = link_target(p, mut vm)?
+            let target = try { t.to_str()? } catch { std.Malformed { .. } => "" }
+            if target.starts_with("/") { done = "" }
+            push_parts(target, mut todo)
+        } else { done = next }
+    }
+    vm.string(if done == "" { "/" } else { done })
+}
+fn push_parts(s: str, mut todo: Vec<str>) { let l = s.split("/"); let i = l.len(); while i > 0 { i -= 1; todo.push(l[i].clone()) } }
+fn zero_ended(s: str) -> Vec<u8> { let b = std.bytes.of_str(s); b.push(0); b }
+pub fn Rts.PolyChDir(name: V, mut vm: VM) -> V needs { Os } fails { Ex } { let p = vm.path(name); let _ = try { Os.chdir(p)? } catch { std.os.Errno { code } => fail sys_err("chdir failed", code, mut vm) }; unit }
+
+/// Constants of the Posix structure, in the order of the runtime system.
+const POSIX: str = "7 13 11 9 74 16 125 10 35 33 17 14 27 115 4 22 5 21 40 24 31 90 36 23 19 2 8 37 12 28 38 20 39 95 25 6 1 32 34 30 29 3 18 6 14 7 8 1 4 2 9 13 3 11 15 10 12 17 18 19 20 21 22 0 1 2 1024 128 256 2048 1052672 512 4 11 2 0 3 6 1 10 5 8 9 32 2 256 1 128 4 64 16 32 4096 1024 8 1 2048 128 0 16 32 48 48 64 1024 256 512 8 16 32 64 2 32768 1 128 256 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 1 2 1 0 1 2 0 1 2 3 0 1 2 256 128 64 32 16 8 4 2 1 2048 1024 4 2 1 0 0 1 2 0 1 2 3 "
+pub fn Rts.PolyOSSpecificGeneral(code: V, arg: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let c = code.n()
+    if c == 0 { return num(0) }
+    if c == 4 {
+        let want = arg.n()
+        let i: i32 = 0
+        let at: u64 = 0
+        let n: u64 = 0
+        while at < POSIX.len() {
+            let d = POSIX.byte(at)
+            if d == ' ' { if i == want { return large(n, mut vm) }; i += 1; n = 0 } else { n = n * 10 + (d - '0').to_u64() }
+            at += 1
+        }
+        fail sys_err("Invalid index", 0, mut vm)
+    }
+    if c == 7 { let p = Os.getpid(); return num(p) }
+    fail fail_with("not implemented: Unix function ${c}", mut vm)
+}
+
+// ---------------------------------------------------------------- in place of C libraries and generated code
+
+/// Raises an exception with the place that is in its packet.
+pub fn Rts.PolyRaisePacket(e: V, mut vm: VM) -> V fails { Ex } { fail reraise(e) }
+
+pub fn Rts.PolySHA1Digest(s: V, mut vm: VM) -> V { let b = vm.bytes(s); vm.string_of(sha1(b)) }
+/// SHA-1 as hexadecimal text.
+@overflow(wrap) pub fn sha1(s: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = Vec.new()
+    b.push_bytes(s)
+    let bits = b.len() * 8
+    b.push(128)
+    while b.len() % 64 != 56 { b.push(0) }
+    b.push_u64_be(bits)
+    let h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
+    let w: [u32; 80] = [0; 80]
+    let at: u64 = 0
+    while at < b.len() {
+        let i: u64 = 0
+        while i < 16 {
+            let p = at + 4 * i
+            w[i] = (b[p].to_u32() << 24) | (b[p + 1].to_u32() << 16) | (b[p + 2].to_u32() << 8) | b[p + 3].to_u32()
+            i += 1
+        }
+        while i < 80 { let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = (x << 1) | (x >> 31); i += 1 }
+        let c = h[0]
+        let d = h[1]
+        let e = h[2]
+        let f = h[3]
+        let g = h[4]
+        i = 0
+        while i < 80 {
+            let (k, x): (u32, u32) = if i < 20 { (0x5a827999, (d & e) | (~d & f)) } else if i < 40 { (0x6ed9eba1, d ^ e ^ f) } else if i < 60 { (0x8f1bbcdc, (d & e) | (d & f) | (e & f)) } else { (0xca62c1d6, d ^ e ^ f) }
+            let t = ((c << 5) | (c >> 27)) + x + g + k + w[i]
+            g = f
+            f = e
+            e = (d << 30) | (d >> 2)
+            d = c
+            c = t
+            i += 1
+        }
+        h[0] = h[0] + c
+        h[1] = h[1] + d
+        h[2] = h[2] + e
+        h[3] = h[3] + f
+        h[4] = h[4] + g
+        at += 64
+    }
+    let out: Vec<u8> = Vec.new()
+    for x in h {
+        let k: u32 = 32
+        while k > 0 { k -= 4; let n = ((x >> k) & 15).to_u8(); out.push(if n < 10 { n + 48 } else { n + 87 }) }
+    }
+    out
+}

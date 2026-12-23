@@ -1,0 +1,147 @@
+namespace isabelle
+
+// The start of the program: memory, constants, command line.
+
+/// Text on a descriptor, whatever happens.
+pub fn say(fd: i32, s: str) needs { Os } { let _ = try { Os.write(fd, s)? } catch { std.os.Errno { .. } => 0 } }
+
+
+/// Reads numbers from a table: one line at a time, numbers with one space between them.
+struct Lines { at: u64 }
+@overflow(wrap) fn Lines.number(mut l: Lines, s: [u8], base: u32) -> u32 {
+    let n: u32 = 0
+    while l.at < s.len() {
+        let c = s[l.at]
+        l.at += 1
+        if c == ' ' || c == '\n' { break }
+        n = n * base + (if c >= 'a' { (c - 'a').to_u32() + 10 } else { (c - '0').to_u32() })
+    }
+    n
+}
+fn hex(c: u8) -> u32 { if c >= 'A' { (c - 'A').to_u32() + 10 } else { (c - '0').to_u32() } }
+
+/// Memory with the constants of the program in it.
+@overflow(wrap) pub fn boot(stress: u32, args: Vec<str>, env: Vec<str>) -> VM needs { Os } {
+    // As many words as there are bytes of memory in this machine divided by four, and at most what an index can reach.
+    let pages = std.num.max<i64>(Os.sysconf(85), 1).to_u64()
+    let blocks = std.num.min<u64>(pages * 4096 / 4 / BLOCK.to_u64(), 262143).to_u32()
+    let vm = VM {
+        mem: Vec.with_capacity(blocks.to_u64() * BLOCK.to_u64()),
+        stack: Vec.with_capacity(262144),
+        sp: 0, limit: 0, hp: 0, hl: 0, start: 0,
+        gc: Gc.new(blocks, stress),
+        self_: NONE, next: Vec.new(), next_at: Vec.new(), args: args.clone(), env: env.clone(), started: now(1), program: 0, ran: Vec.new()
+    }
+    let i: u32 = 0
+    while i < 262144 { vm.stack.push(std.cell.Cell.new(0)); i += 1 }
+    vm.reach_to(STATIC_END)
+    vm.constants()
+    vm.gc.first = STATIC_END / BLOCK + 1
+    vm.gc.top = vm.gc.first
+    vm.start = vm.gc.first * BLOCK
+    vm.pause()
+    // The thread: a number for the runtime, flags (broadcast interrupts, asynchronous ones), local values, interrupts that
+    // wait, size of the stack, four words for the debugger.
+    let t = new_words(word(9), word(0x40), num(0), mut vm)
+    store_word(t, word(1), word(5), vm)
+    store_word(t, word(2), nil, vm)
+    vm.self_ = t
+    vm
+}
+
+@overflow(wrap) fn VM.constants(mut vm: VM) {
+    // A value that was not computed yet is no index: any use of it is a trap.
+    let i: u32 = 0
+    while i < SLOTS_END { vm.st(i, 0xffffffff); i += 1 }
+    // Closures without values. The first one stands for functions that nothing can reach.
+    vm.st(SLOTS_END, closure_header(1))
+    vm.st(SLOTS_END + 1, DEAD)
+    let a = SLOTS_END + 2
+    for s in closure_data() {
+        let l = Lines { at: 0 }
+        while l.at < s.len() { vm.st(a, closure_header(1)); vm.st(a + 1, l.number(s, 16)); a += 2 }
+    }
+    // Strings, with %XX for what is not plain text.
+    a = STRINGS_AT
+    for s in string_data() {
+        let b: [u8] = s
+        let at: u64 = 0
+        while at < b.len() {
+            let n: u32 = 0
+            let w: u32 = 0
+            while b[at] != '\n' {
+                let c = b[at].to_u32()
+                if b[at] == '%' { c = hex(b[at + 1]) * 16 + hex(b[at + 2]); at += 2 }
+                at += 1
+                w = w | (c << ((n & 3) << 3))
+                n += 1
+                if (n & 3) == 0 { vm.st(a + 1 + (n >> 2), w); w = 0 }
+            }
+            at += 1
+            if (n & 3) != 0 { vm.st(a + 2 + (n >> 2), w) }
+            let k = 1 + ((n + 3) >> 2)
+            vm.st(a, bytes_header(0, k))
+            vm.st(a + 1, n)
+            a += k + 1
+        }
+    }
+    // Places: the file, line and position of the start, line and position of the end.
+    a = PLACES_AT
+    for s in place_data() {
+        let l = Lines { at: 0 }
+        while l.at < s.len() {
+            vm.st(a, header(0, 5))
+            vm.st(a + 1, l.number(s, 10))
+            vm.st(a + 2, l.number(s, 10) | IMM)
+            vm.st(a + 3, l.number(s, 10) | IMM)
+            vm.st(a + 4, l.number(s, 10) | IMM)
+            vm.st(a + 5, l.number(s, 10) | IMM)
+            a += 6
+        }
+    }
+    for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { vm.next.push(l.number(s, 16)) } }
+    for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { vm.next_at.push(l.number(s, 10)) } }
+    // Large integers.
+    a = INTS_AT
+    vm.hp = INTS_AT
+    vm.hl = STATIC_END
+    for s in int_data() {
+        let b: [u8] = s
+        let from_: u64 = 0
+        let i: u64 = 0
+        while i < b.len() {
+            if b[i] == '\n' {
+                let v = Int.parse(b[from_..i], mut vm)
+                // The translator left one word more for each number than it takes.
+                a = v.r + words_of(vm.ld(v.r)) + 2
+                vm.hp = a
+                from_ = i + 1
+            }
+            i += 1
+        }
+    }
+    vm.hp = 0
+    vm.hl = 0
+}
+
+/// Loads the whole program.
+pub fn main() -> u8 needs { std.sys.Env } {
+    let args = std.os.args()
+    let env: Vec<str> = Vec.new()
+    for e in std.os.environ_bytes() { let t = try { e.to_str()? } catch { std.Malformed { .. } => "" }; if t != "" { env.push(t) } }
+    let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
+    provide { Os } {
+        let stress: u32 = 0
+        let vm = boot(stress, args, env)
+        try { load(mut vm)?; 0 } catch { Ex { v } => {
+            let e = closed(v)
+            say(2, "exception ${vm.text(e.a(1, vm))}")
+            let a = e.a(2, vm)
+            if a.ptr() && (vm.ld(a.r) & KIND) == K_BYTES { say(2, ": ${vm.text(a)}") }
+            let l = e.a(3, vm)
+            if l.ptr() { say(2, " (line ${l.a(1, vm).n()} of ${vm.text(l.a(0, vm))})") }
+            say(2, "\nin program ${vm.program}\n")
+            1
+        } }
+    }
+}

@@ -1,0 +1,125 @@
+namespace isabelle
+
+// In place of the ML compiler. Every program that Isabelle and its theories compile was translated before, and is found by
+// its text. Text that is not known can only be a call of `writeln` with a constant; anything else is an error.
+
+/// Makes the names in a text independent of numbers and directories: the last part of each path, and `Isabelle#` for `Isabelle123`.
+fn normal(s: [u8]) -> Vec<u8> {
+    let r: Vec<u8> = Vec.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if !in_path(s[i]) { r.push(s[i]); i += 1; continue }
+        let from_ = i
+        while i < s.len() && in_path(s[i]) { if s[i] == '/' { from_ = i + 1 }; i += 1 }
+        let name = b"Isabelle"
+        let k: u64 = 0
+        while k < 8 && from_ + k < i && s[from_ + k] == name[k] { k += 1 }
+        if k == 8 && from_ + 8 < i && digit(s[from_ + 8]) {
+            r.push_str("Isabelle#")
+            from_ += 8
+            while from_ < i && digit(s[from_]) { from_ += 1 }
+        }
+        while from_ < i { r.push(s[from_]); from_ += 1 }
+    }
+    r
+}
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn in_path(c: u8) -> bool { c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || digit(c) || c == '_' || c == '.' || c == '/' || c == '~' || c == '+' || c == '-' || c == '$' }
+
+/// The number of the program with this text, or -1. Of several with the same text it is the first that did not run yet.
+fn find_program(text: [u8], vm: VM) -> i32 {
+    let key = sha1(normal(text))
+    let found: i32 = -1
+    for s in program_data() {
+        let b: [u8] = s
+        let at: u64 = 0
+        while at < b.len() {
+            let same = true
+            let i: u64 = 0
+            while i < 40 { if b[at + i] != key[i] { same = false; break }; i += 1 }
+            i = at + 41
+            let n: i32 = 0
+            while b[i] != '\n' { n = n * 10 + (b[i] - '0').to_i32(); i += 1 }
+            at = i + 1
+            if same { found = n; if !vm.ran.contains(n) { return n } }
+        }
+    }
+    found
+}
+
+/// Reads one program and answers its number, or the text that it writes.
+pub fn Rts.PolyReadProgram(read: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter1(read, mut vm)
+    let text: Vec<u8> = Vec.new()
+    let n: i32 = -1
+    loop {
+        let c = ap_0(read, mut vm)?
+        if !c.ptr() { n = find_program(text, vm); break }
+        let b = c.a(0, vm).w().to_u8()
+        text.push(b)
+        // A program ends with a semicolon or with the text.
+        if b == ';' { n = find_program(text, vm); if n >= 0 { break } }
+    }
+    vm.sp = sf
+    if n >= 0 { return num(n) }
+    let s = written(text)
+    if s is .Some(t) { return vm.string_of(t) }
+    let shown = try { text.to_str()? } catch { std.Malformed { .. } => "?" }
+    fail fail_with("This ML text is not part of the port, which has no ML compiler: ${shown.trim()}", mut vm)
+}
+
+/// The constant of a text `writeln "..."`.
+fn written(s: [u8]) -> Option<Vec<u8>> {
+    let i: u64 = 0
+    while i < s.len() && blank(s[i]) { i += 1 }
+    let name = b"writeln"
+    let k: u64 = 0
+    while k < 7 { if i >= s.len() || s[i] != name[k] { return Option.None }; i += 1; k += 1 }
+    while i < s.len() && blank(s[i]) { i += 1 }
+    if i >= s.len() || s[i] != '"' { return Option.None }
+    i += 1
+    let r: Vec<u8> = Vec.new()
+    while i < s.len() && s[i] != '"' {
+        let c = s[i]
+        i += 1
+        if c != '\\' { r.push(c); continue }
+        if i >= s.len() { return Option.None }
+        let d = s[i]
+        i += 1
+        if d == 'n' { r.push(10) } else if d == 't' { r.push(9) } else if d == '\\' || d == '"' { r.push(d) } else if digit(d) && i + 1 < s.len() {
+            r.push(((d - '0').to_u32() * 100 + (s[i] - '0').to_u32() * 10 + (s[i + 1] - '0').to_u32()).to_u8())
+            i += 2
+        } else if blank(d) {
+            while i < s.len() && s[i] != '\\' { i += 1 }
+            i += 1
+        } else { return Option.None }
+    }
+    i += 1
+    while i < s.len() { if !blank(s[i]) && s[i] != ';' { return Option.None }; i += 1 }
+    .Some(r)
+}
+fn blank(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+/// Runs a program. The answer has the names that it declares, by kind: none, since nothing can ask for them.
+pub fn Rts.PolyRunProgram(n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if n.ptr() { Private_Output.writeln(n, mut vm)? } else {
+        vm.ran.push(n.n())
+        run_program(n.w(), mut vm)?
+    }
+    let p = vm.alloc(7)
+    vm.st(p, header(0, 6))
+    let i: u32 = 1
+    while i <= 6 { vm.st(p + i, nil.r); i += 1 }
+    V { r: p }
+}
+
+/// Gives a compiled program to the function among the parameters that wants it, or answers it.
+pub fn Rts.PolyCompilerResult(params: V, code: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let l = params
+    while l.ptr() {
+        let p = l.a(0, vm)
+        if p.is(CPCompilerResultFun, vm) { let c = some(code, mut vm); return ap_2(p.a(0, vm), NONE, c, mut vm)? }
+        l = l.a(1, vm)
+    }
+    code
+}

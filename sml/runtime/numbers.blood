@@ -1,0 +1,411 @@
+namespace isabelle
+
+// Integers of any size, words and real numbers. An integer of 31 bits is an immediate, a larger one an object with
+// 32-bit digits, the lowest first, and a flag for the sign. There is only one form for each number.
+
+// ---------------------------------------------------------------- integers
+
+@inline(always) pub fn Int.of(n: i64, mut vm: VM) -> V { if fits(n) { num(n.to_i32()) } else { Int.of_large(n, mut vm) } }
+@cold @overflow(wrap) fn Int.of_large(n: i64, mut vm: VM) -> V { Int.box(n < 0, if n < 0 { (-n).to_u64() } else { n.to_u64() }, mut vm) }
+pub fn Int.of_u64(n: u64, mut vm: VM) -> V { if n <= 1073741823 { num(n.to_i32()) } else { Int.box(false, n, mut vm) } }
+@overflow(wrap) fn Int.box(neg: bool, m: u64, mut vm: VM) -> V {
+    let k: u32 = if (m >> 32) == 0 { 1 } else { 2 }
+    let p = vm.alloc(k + 1)
+    vm.st(p, bytes_header(if neg { F_NEGATIVE } else { 0 }, k))
+    vm.st(p + 1, m.to_u32())
+    if k == 2 { vm.st(p + 2, (m >> 32).to_u32()) }
+    V { r: p }
+}
+
+@inline(always) @overflow(wrap) pub fn Int.add(a: V, b: V, mut vm: VM) -> V {
+    if (a.r & b.r) >= IMM {
+        let x = (a.r << 1).to_i32()
+        let y = (b.r << 1).to_i32()
+        let s = x + y
+        if ((x ^ s) & (y ^ s)) >= 0 { return V { r: (s.to_u32() >> 1) | IMM } }
+    }
+    Int.add_large(a, b, false, mut vm)
+}
+@inline(always) @overflow(wrap) pub fn Int.sub(a: V, b: V, mut vm: VM) -> V {
+    if (a.r & b.r) >= IMM {
+        let x = (a.r << 1).to_i32()
+        let y = (b.r << 1).to_i32()
+        let s = x - y
+        if ((x ^ y) & (x ^ s)) >= 0 { return V { r: (s.to_u32() >> 1) | IMM } }
+    }
+    Int.add_large(a, b, true, mut vm)
+}
+@inline(always) @overflow(wrap) pub fn Int.mul(a: V, b: V, mut vm: VM) -> V {
+    if (a.r & b.r) >= IMM { return Int.of(a.n().to_i64() * b.n().to_i64(), mut vm) }
+    Int.mul_large(a, b, mut vm)
+}
+pub fn Int.neg(a: V, mut vm: VM) -> V { Int.sub(num(0), a, mut vm) }
+pub fn Int.abs(a: V, mut vm: VM) -> V { if Int.lt(a, num(0), vm) { Int.neg(a, mut vm) } else { a } }
+
+@inline(always) pub fn Int.eq(a: V, b: V, vm: VM) -> bool { a == b || (a.r | b.r) < IMM && equal(a, b, vm) }
+@inline(always) @overflow(wrap) pub fn Int.lt(a: V, b: V, vm: VM) -> bool { if (a.r & b.r) >= IMM { (a.r << 1).to_i32() < (b.r << 1).to_i32() } else { Int.order(a, b, vm) < 0 } }
+@inline(always) @overflow(wrap) pub fn Int.gt(a: V, b: V, vm: VM) -> bool { if (a.r & b.r) >= IMM { (a.r << 1).to_i32() > (b.r << 1).to_i32() } else { Int.order(a, b, vm) > 0 } }
+@inline(always) @overflow(wrap) pub fn Int.le(a: V, b: V, vm: VM) -> bool { if (a.r & b.r) >= IMM { (a.r << 1).to_i32() <= (b.r << 1).to_i32() } else { Int.order(a, b, vm) <= 0 } }
+@inline(always) @overflow(wrap) pub fn Int.ge(a: V, b: V, vm: VM) -> bool { if (a.r & b.r) >= IMM { (a.r << 1).to_i32() >= (b.r << 1).to_i32() } else { Int.order(a, b, vm) >= 0 } }
+/// -1, 0 or 1.
+@cold pub fn Int.order(a: V, b: V, vm: VM) -> i32 {
+    if !a.ptr() && !b.ptr() { return if a.n() < b.n() { -1 } else if a.n() > b.n() { 1 } else { 0 } }
+    let x = Big.of(a, vm)
+    let y = Big.of(b, vm)
+    if x.neg != y.neg { return if x.neg { -1 } else { 1 } }
+    let c = compare_digits(x.d, y.d)
+    if x.neg { -c } else { c }
+}
+
+/// An integer outside of the heap.
+pub struct Big { pub neg: bool, pub d: Vec<u32> }
+
+@overflow(wrap) pub fn Big.of(v: V, vm: VM) -> Big {
+    let d: Vec<u32> = Vec.new()
+    if !v.ptr() {
+        let n = v.n()
+        if n != 0 { d.push(if n < 0 { (-n).to_u32() } else { n.to_u32() }) }
+        return Big { neg: n < 0, d: d }
+    }
+    let h = vm.ld(v.r)
+    let n = h >> 8
+    let i: u32 = 0
+    while i < n { d.push(vm.ld(v.r + 1 + i)); i += 1 }
+    Big { neg: (h & F_NEGATIVE) != 0, d: d }
+}
+@overflow(wrap) pub fn Big.to(b: Big, mut vm: VM) -> V {
+    let n = b.d.len()
+    while n > 0 && b.d[n - 1] == 0 { n -= 1 }
+    if n == 0 { return num(0) }
+    if n == 1 {
+        let m = b.d[0].to_i64()
+        let s = if b.neg { -m } else { m }
+        if fits(s) { return num(s.to_i32()) }
+    }
+    let p = vm.alloc(n.to_u32() + 1)
+    vm.st(p, bytes_header(if b.neg { F_NEGATIVE } else { 0 }, n.to_u32()))
+    let i: u64 = 0
+    while i < n { vm.st(p + 1 + i.to_u32(), b.d[i]); i += 1 }
+    V { r: p }
+}
+fn trim(mut d: Vec<u32>) { while d.len() > 0 && d[d.len() - 1] == 0 { d.truncate(d.len() - 1) } }
+fn compare_digits(a: Vec<u32>, b: Vec<u32>) -> i32 {
+    if a.len() != b.len() { return if a.len() < b.len() { -1 } else { 1 } }
+    let i = a.len()
+    while i > 0 { i -= 1; if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    0
+}
+@overflow(wrap) fn add_digits(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let r: Vec<u32> = Vec.new()
+    let n = std.num.max<u64>(a.len(), b.len())
+    let c: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        c += (if i < a.len() { a[i].to_u64() } else { 0 }) + (if i < b.len() { b[i].to_u64() } else { 0 })
+        r.push(c.to_u32())
+        c = c >> 32
+        i += 1
+    }
+    if c != 0 { r.push(c.to_u32()) }
+    r
+}
+/// a - b for a >= b.
+@overflow(wrap) fn sub_digits(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let r: Vec<u32> = Vec.new()
+    let c: u64 = 0
+    let i: u64 = 0
+    while i < a.len() {
+        let t = a[i].to_u64() - (if i < b.len() { b[i].to_u64() } else { 0 }) - c
+        r.push(t.to_u32())
+        c = (t >> 32) & 1
+        i += 1
+    }
+    trim(mut r)
+    r
+}
+@overflow(wrap) fn mul_digits(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let r: Vec<u32> = std.Vec.filled<u32>(a.len() + b.len(), 0)
+    let i: u64 = 0
+    while i < a.len() {
+        let c: u64 = 0
+        let x = a[i].to_u64()
+        let j: u64 = 0
+        while j < b.len() {
+            c += x * b[j].to_u64() + r[i + j].to_u64()
+            r[i + j] = c.to_u32()
+            c = c >> 32
+            j += 1
+        }
+        r[i + j] = c.to_u32()
+        i += 1
+    }
+    trim(mut r)
+    r
+}
+/// Quotient and remainder, b is not zero.
+@overflow(wrap) fn divide_digits(a: Vec<u32>, b: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+    if compare_digits(a, b) < 0 { return (Vec.new(), a.clone()) }
+    let n = b.len()
+    if n == 1 {
+        let q: Vec<u32> = std.Vec.filled<u32>(a.len(), 0)
+        let d = b[0].to_u64()
+        let c: u64 = 0
+        let i = a.len()
+        while i > 0 { i -= 1; let t = (c << 32) | a[i].to_u64(); q[i] = (t / d).to_u32(); c = t % d }
+        trim(mut q)
+        let r: Vec<u32> = Vec.new()
+        if c != 0 { r.push(c.to_u32()) }
+        return (q, r)
+    }
+    // Shifted so that the first digit of the divisor is large, then digit by digit (Knuth, algorithm D).
+    let s = std.u32.leading_zeros(b[n - 1])
+    let v = shift_digits(b, s)
+    let u = shift_digits(a, s)
+    if u.len() == a.len() { u.push(0) }
+    let m = u.len() - n - 1
+    let q: Vec<u32> = std.Vec.filled<u32>(m + 1, 0)
+    let j = m + 1
+    while j > 0 {
+        j -= 1
+        let t = (u[j + n].to_u64() << 32) | u[j + n - 1].to_u64()
+        let qh = t / v[n - 1].to_u64()
+        let rh = t % v[n - 1].to_u64()
+        while qh > 0xffffffff || qh * v[n - 2].to_u64() > ((rh << 32) | u[j + n - 2].to_u64()) {
+            qh -= 1
+            rh += v[n - 1].to_u64()
+            if rh > 0xffffffff { break }
+        }
+        let borrow: u64 = 0
+        let carry: u64 = 0
+        let i: u64 = 0
+        while i < n {
+            carry += qh * v[i].to_u64()
+            let d = u[i + j].to_u64() - (carry & 0xffffffff) - borrow
+            u[i + j] = d.to_u32()
+            borrow = (d >> 32) & 1
+            carry = carry >> 32
+            i += 1
+        }
+        let d = u[j + n].to_u64() - carry - borrow
+        u[j + n] = d.to_u32()
+        if ((d >> 32) & 1) != 0 {
+            qh -= 1
+            let c: u64 = 0
+            i = 0
+            while i < n { c += u[i + j].to_u64() + v[i].to_u64(); u[i + j] = c.to_u32(); c = c >> 32; i += 1 }
+            u[j + n] = (u[j + n].to_u64() + c).to_u32()
+        }
+        q[j] = qh.to_u32()
+    }
+    trim(mut q)
+    trim(mut u)
+    // The remainder is shifted back.
+    let r: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while i < u.len() {
+        let hi = if i + 1 < u.len() { u[i + 1].to_u64() } else { 0 }
+        r.push((((hi << 32) | u[i].to_u64()) >> s.to_u64()).to_u32())
+        i += 1
+    }
+    trim(mut r)
+    (q, r)
+}
+@overflow(wrap) fn shift_digits(a: Vec<u32>, s: u32) -> Vec<u32> {
+    let r: Vec<u32> = Vec.new()
+    let c: u64 = 0
+    for x in a { let t = (x.to_u64() << s.to_u64()) | c; r.push(t.to_u32()); c = t >> 32 }
+    if c != 0 { r.push(c.to_u32()) }
+    r
+}
+
+pub fn Big.add(x: Big, y: Big, flip: bool) -> Big {
+    let yn = y.neg != flip
+    if x.neg == yn { return Big { neg: x.neg, d: add_digits(x.d, y.d) } }
+    if compare_digits(x.d, y.d) >= 0 { Big { neg: x.neg, d: sub_digits(x.d, y.d) } } else { Big { neg: yn, d: sub_digits(y.d, x.d) } }
+}
+@cold pub fn Int.add_large(a: V, b: V, flip: bool, mut vm: VM) -> V {
+    if !a.ptr() && !b.ptr() { return Int.of(if flip { a.n().to_i64() - b.n().to_i64() } else { a.n().to_i64() + b.n().to_i64() }, mut vm) }
+    Big.add(Big.of(a, vm), Big.of(b, vm), flip).to(mut vm)
+}
+@cold pub fn Int.mul_large(a: V, b: V, mut vm: VM) -> V {
+    let x = Big.of(a, vm)
+    let y = Big.of(b, vm)
+    Big { neg: x.neg != y.neg, d: mul_digits(x.d, y.d) }.to(mut vm)
+}
+/// Quotient and remainder, rounded towards zero; b is not zero.
+@overflow(wrap) pub fn Int.divide(a: V, b: V, mut vm: VM) -> (V, V) {
+    if !a.ptr() && !b.ptr() { return (Int.of(a.n().to_i64() / b.n().to_i64(), mut vm), num(a.n() % b.n())) }
+    let x = Big.of(a, vm)
+    let y = Big.of(b, vm)
+    let (q, r) = divide_digits(x.d, y.d)
+    let qv = Big { neg: x.neg != y.neg, d: q }.to(mut vm)
+    let rv = Big { neg: x.neg, d: r }.to(mut vm)
+    (qv, rv)
+}
+/// Rounded down.
+pub fn Int.div_(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+    if b == num(0) { fail fault(EX_DIV, S_Div, unit, mut vm) }
+    let (q, r) = Int.divide(a, b, mut vm)
+    if r != num(0) && Int.lt(r, num(0), vm) != Int.lt(b, num(0), vm) { Int.sub(q, num(1), mut vm) } else { q }
+}
+pub fn Int.mod_(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+    if b == num(0) { fail fault(EX_DIV, S_Div, unit, mut vm) }
+    let (_, r) = Int.divide(a, b, mut vm)
+    if r != num(0) && Int.lt(r, num(0), vm) != Int.lt(b, num(0), vm) { Int.add(r, b, mut vm) } else { r }
+}
+/// From decimal text.
+pub fn Int.parse(s: [u8], mut vm: VM) -> V {
+    let ten: Vec<u32> = [10]
+    let neg = s.len() > 0 && s[0] == '-'
+    let d: Vec<u32> = Vec.new()
+    let i: u64 = if neg { 1 } else { 0 }
+    while i < s.len() {
+        let c: u32 = (s[i] - '0').to_u32()
+        d = add_digits(mul_digits(d, ten), [c])
+        i += 1
+    }
+    Big { neg: neg, d: d }.to(mut vm)
+}
+/// The lowest 64 bits, in two's complement.
+@overflow(wrap) pub fn Int.low64(a: V, vm: VM) -> u64 {
+    if !a.ptr() { return a.n().to_i64().to_u64() }
+    let h = vm.ld(a.r)
+    let m = vm.ld(a.r + 1).to_u64() | (if (h >> 8) > 1 { vm.ld(a.r + 2).to_u64() << 32 } else { 0 })
+    if (h & F_NEGATIVE) != 0 { 0 - m } else { m }
+}
+pub fn Int.to_f64(a: V, vm: VM) -> f64 {
+    if !a.ptr() { return a.n().to_f64() }
+    let x = Big.of(a, vm)
+    // Exact up to 64 bits, and what lies below them only decides how to round.
+    let n = x.d.len()
+    let hi: u64 = 0
+    let k = n
+    let used: u64 = 0
+    while k > 0 && used < 3 { k -= 1; used += 1; if used < 3 { hi = (hi << 32) | x.d[k].to_u64() } else { if x.d[k] != 0 { hi = hi | 1 } } }
+    let e = if n > 2 { 32 * (n - 2) } else { 0 }
+    let rest = k
+    while rest > 0 { rest -= 1; if x.d[rest] != 0 { hi = hi | 1 } }
+    let f = hi.to_f64()
+    let i: u64 = 0
+    while i < e { f = f * 4294967296.0; i += 32 }
+    if x.neg { -f } else { f }
+}
+
+// ---------------------------------------------------------------- integers of 31 bits
+
+fn Fixed.of(n: i64, mut vm: VM) -> V fails { Ex } { if fits(n) { num(n.to_i32()) } else { fail fault(EX_OVERFLOW, S_Overflow, unit, mut vm) } }
+@inline(always) pub fn Fixed.add(a: V, b: V, mut vm: VM) -> V fails { Ex } { Fixed.of(a.n().to_i64() + b.n().to_i64(), mut vm)? }
+@inline(always) pub fn Fixed.sub(a: V, b: V, mut vm: VM) -> V fails { Ex } { Fixed.of(a.n().to_i64() - b.n().to_i64(), mut vm)? }
+pub fn Fixed.mul(a: V, b: V, mut vm: VM) -> V fails { Ex } { Fixed.of(a.n().to_i64() * b.n().to_i64(), mut vm)? }
+pub fn Fixed.neg(a: V, mut vm: VM) -> V fails { Ex } { Fixed.of(-(a.n().to_i64()), mut vm)? }
+pub fn Fixed.quot(a: V, b: V, mut vm: VM) -> V fails { Ex } { if b == num(0) { fail fault(EX_DIV, S_Div, unit, mut vm) }; Fixed.of(a.n().to_i64() / b.n().to_i64(), mut vm)? }
+pub fn Fixed.rem(a: V, b: V, mut vm: VM) -> V fails { Ex } { if b == num(0) { fail fault(EX_DIV, S_Div, unit, mut vm) }; num(a.n() % b.n()) }
+@inline(always) pub fn Fixed.lt(a: V, b: V) -> bool { a.n() < b.n() }
+@inline(always) pub fn Fixed.gt(a: V, b: V) -> bool { a.n() > b.n() }
+@inline(always) pub fn Fixed.le(a: V, b: V) -> bool { a.n() <= b.n() }
+@inline(always) pub fn Fixed.ge(a: V, b: V) -> bool { a.n() >= b.n() }
+
+// ---------------------------------------------------------------- words of 31 bits, characters
+
+@inline(always) @overflow(wrap) pub fn Word.add(a: V, b: V) -> V { word(a.r + b.r) }
+@inline(always) @overflow(wrap) pub fn Word.sub(a: V, b: V) -> V { word(a.r - b.r) }
+@inline(always) @overflow(wrap) pub fn Word.mul(a: V, b: V) -> V { word(a.r * b.r) }
+@inline(always) @overflow(wrap) pub fn Word.neg(a: V) -> V { word(0 - a.r) }
+/// The basis library has made sure that b is not zero.
+@inline(always) pub fn Word.quot(a: V, b: V) -> V { word(a.w() / b.w()) }
+@inline(always) pub fn Word.rem(a: V, b: V) -> V { word(a.w() % b.w()) }
+@inline(always) @overflow(wrap) pub fn Word.shl(a: V, b: V) -> V { if b.w() > 30 { word(0) } else { word(a.r << b.w()) } }
+@inline(always) @overflow(wrap) pub fn Word.shr(a: V, b: V) -> V { if b.w() > 30 { word(0) } else { word(a.w() >> b.w()) } }
+@inline(always) @overflow(wrap) pub fn Word.sar(a: V, b: V) -> V { num(a.n() >> (if b.w() > 30 { 30 } else { b.w() })) }
+@inline(always) pub fn Word.andb(a: V, b: V) -> V { V { r: a.r & b.r } }
+@inline(always) pub fn Word.orb(a: V, b: V) -> V { V { r: a.r | b.r } }
+@inline(always) pub fn Word.xorb(a: V, b: V) -> V { word(a.r ^ b.r) }
+@inline(always) pub fn Word.lt(a: V, b: V) -> bool { a.r < b.r }
+@inline(always) pub fn Word.gt(a: V, b: V) -> bool { a.r > b.r }
+@inline(always) pub fn Word.le(a: V, b: V) -> bool { a.r <= b.r }
+@inline(always) pub fn Word.ge(a: V, b: V) -> bool { a.r >= b.r }
+@inline(always) pub fn Char.lt(a: V, b: V) -> bool { a.r < b.r }
+@inline(always) pub fn Char.gt(a: V, b: V) -> bool { a.r > b.r }
+@inline(always) pub fn Char.le(a: V, b: V) -> bool { a.r <= b.r }
+@inline(always) pub fn Char.ge(a: V, b: V) -> bool { a.r >= b.r }
+pub fn Word.to_large(a: V, mut vm: VM) -> V { large(a.w().to_u64(), mut vm) }
+@overflow(wrap) pub fn Word.to_large_x(a: V, mut vm: VM) -> V { large(a.n().to_i64().to_u64(), mut vm) }
+@overflow(wrap) pub fn Word.from_large(a: V, vm: VM) -> V { word(vm.ld(a.r + 1)) }
+
+// ---------------------------------------------------------------- words of 64 bits: an object with two words
+
+@inline(always) @overflow(wrap) pub fn large(n: u64, mut vm: VM) -> V {
+    let p = vm.alloc(3)
+    vm.st(p, bytes_header(0, 2))
+    vm.st(p + 1, n.to_u32())
+    vm.st(p + 2, (n >> 32).to_u32())
+    V { r: p }
+}
+@inline(always) @overflow(wrap) pub fn VM.u64(vm: VM, a: V) -> u64 { vm.ld(a.r + 1).to_u64() | (vm.ld(a.r + 2).to_u64() << 32) }
+pub fn LargeWord.is(a: V, n: u64, vm: VM) -> bool { vm.u64(a) == n }
+@overflow(wrap) pub fn LargeWord.add(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) + vm.u64(b), mut vm) }
+@overflow(wrap) pub fn LargeWord.sub(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) - vm.u64(b), mut vm) }
+@overflow(wrap) pub fn LargeWord.mul(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) * vm.u64(b), mut vm) }
+pub fn LargeWord.quot(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) / vm.u64(b), mut vm) }
+pub fn LargeWord.rem(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) % vm.u64(b), mut vm) }
+@overflow(wrap) pub fn LargeWord.shl(a: V, b: V, mut vm: VM) -> V { large(if b.w() > 63 { 0 } else { vm.u64(a) << b.w().to_u64() }, mut vm) }
+@overflow(wrap) pub fn LargeWord.shr(a: V, b: V, mut vm: VM) -> V { large(if b.w() > 63 { 0 } else { vm.u64(a) >> b.w().to_u64() }, mut vm) }
+@overflow(wrap) pub fn LargeWord.sar(a: V, b: V, mut vm: VM) -> V { large((vm.u64(a).to_i64() >> (if b.w() > 63 { 63 } else { b.w().to_i64() })).to_u64(), mut vm) }
+pub fn LargeWord.andb(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) & vm.u64(b), mut vm) }
+pub fn LargeWord.orb(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) | vm.u64(b), mut vm) }
+pub fn LargeWord.xorb(a: V, b: V, mut vm: VM) -> V { large(vm.u64(a) ^ vm.u64(b), mut vm) }
+pub fn LargeWord.lt(a: V, b: V, vm: VM) -> bool { vm.u64(a) < vm.u64(b) }
+pub fn LargeWord.gt(a: V, b: V, vm: VM) -> bool { vm.u64(a) > vm.u64(b) }
+pub fn LargeWord.le(a: V, b: V, vm: VM) -> bool { vm.u64(a) <= vm.u64(b) }
+pub fn LargeWord.ge(a: V, b: V, vm: VM) -> bool { vm.u64(a) >= vm.u64(b) }
+
+// ---------------------------------------------------------------- real numbers: the bits of a double
+
+pub fn real(x: f64, mut vm: VM) -> V { large(x.to_bits(), mut vm) }
+@inline(always) pub fn VM.f64(vm: VM, a: V) -> f64 { std.f64.from_bits(vm.u64(a)) }
+pub fn Real.add(a: V, b: V, mut vm: VM) -> V { real(vm.f64(a) + vm.f64(b), mut vm) }
+pub fn Real.sub(a: V, b: V, mut vm: VM) -> V { real(vm.f64(a) - vm.f64(b), mut vm) }
+pub fn Real.mul(a: V, b: V, mut vm: VM) -> V { real(vm.f64(a) * vm.f64(b), mut vm) }
+pub fn Real.div_(a: V, b: V, mut vm: VM) -> V { real(vm.f64(a) / vm.f64(b), mut vm) }
+pub fn Real.neg(a: V, mut vm: VM) -> V { large(vm.u64(a) ^ 0x8000000000000000, mut vm) }
+pub fn Real.abs(a: V, mut vm: VM) -> V { large(vm.u64(a) & 0x7fffffffffffffff, mut vm) }
+pub fn Real.lt(a: V, b: V, vm: VM) -> bool { vm.f64(a) < vm.f64(b) }
+pub fn Real.gt(a: V, b: V, vm: VM) -> bool { vm.f64(a) > vm.f64(b) }
+pub fn Real.le(a: V, b: V, vm: VM) -> bool { vm.f64(a) <= vm.f64(b) }
+pub fn Real.ge(a: V, b: V, vm: VM) -> bool { vm.f64(a) >= vm.f64(b) }
+pub fn Real.eq(a: V, b: V, vm: VM) -> bool { vm.f64(a) == vm.f64(b) }
+pub fn Real.unordered(a: V, b: V, vm: VM) -> bool { let x = vm.f64(a); let y = vm.f64(b); x != x || y != y }
+pub fn Real.from_fixed(a: V, mut vm: VM) -> V { real(a.n().to_f64(), mut vm) }
+fn Real.fix(x: f64, mut vm: VM) -> V fails { Ex } { if x >= -1073741824.0 && x <= 1073741823.0 { num(x.to_i32()) } else { fail fault(EX_OVERFLOW, S_Overflow, unit, mut vm) } }
+pub fn Real.floor_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.fix(floor(vm.f64(a)), mut vm)? }
+pub fn Real.ceil_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.fix(-floor(-vm.f64(a)), mut vm)? }
+pub fn Real.trunc_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.fix(truncate(vm.f64(a)), mut vm)? }
+pub fn Real.round_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.fix(round_even(vm.f64(a)), mut vm)? }
+/// Numbers from 2^52 on have no fraction.
+pub fn truncate(x: f64) -> f64 { if x > -4503599627370496.0 && x < 4503599627370496.0 { let t = x.to_i64().to_f64(); if t == 0.0 && x.to_bits() >= 0x8000000000000000 { -0.0 } else { t } } else { x } }
+pub fn floor(x: f64) -> f64 { let t = truncate(x); if t > x { t - 1.0 } else { t } }
+pub fn round_even(x: f64) -> f64 {
+    let f = floor(x)
+    let d = x - f
+    if d > 0.5 || d == 0.5 && floor(f / 2.0) * 2.0 != f { f + 1.0 } else { f }
+}
+
+// Reals of 32 bits: only the structure that is there from the start uses them. They are kept as doubles that were rounded.
+pub fn Real32.from_real(a: V, mut vm: VM) -> V { real(vm.f64(a).to_f32().to_f64(), mut vm) }
+pub fn Real32.to_real(a: V, mut vm: VM) -> V { a }
+pub fn Real32.add(a: V, b: V, mut vm: VM) -> V { real((vm.f64(a) + vm.f64(b)).to_f32().to_f64(), mut vm) }
+pub fn Real32.sub(a: V, b: V, mut vm: VM) -> V { real((vm.f64(a) - vm.f64(b)).to_f32().to_f64(), mut vm) }
+pub fn Real32.mul(a: V, b: V, mut vm: VM) -> V { real((vm.f64(a) * vm.f64(b)).to_f32().to_f64(), mut vm) }
+pub fn Real32.div_(a: V, b: V, mut vm: VM) -> V { real((vm.f64(a) / vm.f64(b)).to_f32().to_f64(), mut vm) }
+pub fn Real32.neg(a: V, mut vm: VM) -> V { Real.neg(a, mut vm) }
+pub fn Real32.abs(a: V, mut vm: VM) -> V { Real.abs(a, mut vm) }
+pub fn Real32.lt(a: V, b: V, vm: VM) -> bool { Real.lt(a, b, vm) }
+pub fn Real32.gt(a: V, b: V, vm: VM) -> bool { Real.gt(a, b, vm) }
+pub fn Real32.le(a: V, b: V, vm: VM) -> bool { Real.le(a, b, vm) }
+pub fn Real32.ge(a: V, b: V, vm: VM) -> bool { Real.ge(a, b, vm) }
+pub fn Real32.eq(a: V, b: V, vm: VM) -> bool { Real.eq(a, b, vm) }
+pub fn Real32.unordered(a: V, b: V, vm: VM) -> bool { Real.unordered(a, b, vm) }
+pub fn Real32.floor_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.floor_fix(a, mut vm)? }
+pub fn Real32.ceil_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.ceil_fix(a, mut vm)? }
+pub fn Real32.trunc_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.trunc_fix(a, mut vm)? }
+pub fn Real32.round_fix(a: V, mut vm: VM) -> V fails { Ex } { Real.round_fix(a, mut vm)? }

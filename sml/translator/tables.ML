@@ -1,0 +1,272 @@
+(*  Title:      tables.ML
+
+Calls of closures, and the constants that lie in the heap from the start.
+*)
+
+structure Tables =
+struct
+
+open Core Files;
+
+val group = 128;
+
+fun params_text n = map (fn i => "a" ^ string_of_int i) (1 upto n);
+fun typed xs = map (fn x => x ^ ": V") xs;
+val effects = " needs { Os } fails { Ex }";
+
+(*One case: the function that belongs to a number.*)
+fun arm i ({code, inst, given}: entry) =
+  let
+    val params = code_params code;
+    val n = length (code_env code) + Integer.sum (map par_size (take given (code_pars code)));
+    val (stored, passed) = chop n params;
+    fun arg (v: var) x = (case #rep v of RB => x ^ ".b()" | RU => "()" | RV => x);
+    val args =
+      map_index (fn (j, v) => arg v ("f.a(" ^ string_of_int (j + 1) ^ ", vm)")) stored @
+      map_index (fn (j, v) => arg v ("a" ^ string_of_int (j + 1))) passed;
+    val {fails, ...} = Analysis.code_props code;
+    val call = Gen.code_text code inst ^ "(" ^ commas (args @ ["mut vm"]) ^ ")" ^ (if fails then "?" else "");
+    val body =
+      (case code_ret code of
+        RV => call
+      | RB => "vbool(" ^ call ^ ")"
+      | RU => "{ " ^ call ^ "; unit }");
+  in string_of_int i ^ " => " ^ body ^ "," end;
+
+fun shape_size ns = Integer.sum ns;
+
+fun chunk [] = []
+  | chunk es = let val (a, b) = chop group es in a :: chunk b end;
+
+(*call_S: calls the function with a number among those of shape S.*)
+fun call_functions name ns =
+  let
+    val es = Symtab.lookup_list (! shape_entries) name;
+    val xs = params_text (shape_size ns);
+    val sign = "(i: u32, " ^ commas ("f: V" :: typed xs) ^ ", mut vm: VM) -> V" ^ effects ^ " {";
+    val args = commas ("f" :: xs @ ["mut vm"]);
+    fun group_fn (g, es) =
+      ["fn call_" ^ name ^ "_g" ^ string_of_int g ^ sign, "    match i {"] @
+      map_index (fn (i, e) => "        " ^ arm i e) es @
+      ["        _ => fail no_function(f, mut vm),", "    }", "}"];
+    val groups = map_index I (chunk es);
+    val top =
+      ["pub fn call_" ^ name ^ sign] @
+      (case groups of
+        [] => ["    fail no_function(f, mut vm)"]
+      | _ =>
+          ["    match i >> 7 {"] @
+          map (fn (g, _) => "        " ^ string_of_int g ^ " => call_" ^ name ^ "_g" ^ string_of_int g ^ "(i & 127, " ^ args ^ ")?,") groups @
+          ["        _ => fail no_function(f, mut vm),", "    }"]) @ ["}"];
+  in maps group_fn groups @ top @ [""] end;
+
+fun shape_id name = the (Symtab.lookup (! shape_ids) name);
+fun shape_const name = "SHAPE_" ^ name;
+
+(*ap_S: an unknown function with arguments of shape S.*)
+fun ap_functions name ns =
+  let
+    val n = shape_size ns;
+    val xs = params_text n;
+    val args = "f" :: xs;
+    fun split _ [] = []
+      | split i (k :: ks) = map (fn j => "a" ^ string_of_int j) (i upto i + k - 1) :: split (i + k) ks;
+    val parts = split 1 ns;
+    fun packed [] = "unit"
+      | packed [x] = x
+      | packed xs = Gen.arity "tup" (length xs) ^ "(" ^ commas (xs @ ["mut vm"]) ^ ")";
+    fun steps f [p] = ["    apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?"]
+      | steps f (p :: ps) =
+          let
+            val later = flat ps;
+            val g = "g" ^ string_of_int (length ps);
+          in
+            (if null later then ["    let " ^ g ^ " = apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?"]
+             else
+              ["    let s" ^ g ^ " = " ^ Gen.arity "enter" (length later) ^ "(" ^ commas (later @ ["mut vm"]) ^ ")",
+               "    let " ^ g ^ " = apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?",
+               "    vm.sp = s" ^ g]) @ steps g ps
+          end
+      | steps _ [] = [];
+  in
+    ["pub fn ap_" ^ name ^ "(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
+     "    " ^ Gen.arity "poll" (length args) ^ "(" ^ commas (args @ ["mut vm"]) ^ ")",
+     "    let c = f.a(0, vm).r",
+     "    if (c >> 20) == " ^ string_of_int (2048 + shape_id name) ^ " { return call_" ^ name ^ "(c & 0xfffff, " ^ commas args ^ ", mut vm)? }",
+     "    ap_" ^ name ^ "_slow(" ^ commas args ^ ", mut vm)?",
+     "}",
+     "@cold fn ap_" ^ name ^ "_slow(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {"] @
+    steps "f" parts @ ["}", ""]
+  end;
+
+(*apply: one argument for a function of any shape.*)
+fun apply_function shapes =
+  let
+    fun case_of (name, ns) =
+      let
+        val k = hd ns;
+        val fields = if k = 1 then ["x"] else map (fn i => "x.a(" ^ string_of_int i ^ ", vm)") (0 upto k - 1);
+      in
+        "        " ^ string_of_int (shape_id name) ^ " => " ^
+        (if length ns = 1 then "call_" ^ name ^ "(c & 0xfffff, " ^ commas ("f" :: fields @ ["mut vm"]) ^ ")?,"
+         else "extend(f, [" ^ commas fields ^ "], mut vm),")
+      end;
+  in
+    ["/// Gives a function its first argument, which is one value here.",
+     "pub fn apply(f: V, x: V, mut vm: VM) -> V" ^ effects ^ " {",
+     "    let c = f.a(0, vm).r",
+     "    match (c >> 20) & 0x7ff {"] @ map case_of shapes @ ["        _ => fail no_function(f, mut vm),", "    }", "}", ""]
+  end;
+
+
+(* functions for each number of values that is used *)
+
+fun numbers name = sort int_ord (Inttab.keys (the_default Inttab.empty (Symtab.lookup (! Gen.arities) name)));
+
+fun object_function name first header n =
+  let val xs = params_text n in
+    ["@inline(always) @overflow(wrap) pub fn " ^ name ^ string_of_int n ^ "(" ^ commas (first @ typed xs @ ["mut vm: VM"]) ^ ") -> V {",
+     "    let p = vm.alloc(" ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
+     "    vm.st(p, " ^ header n ^ ")"] @
+    (if name = "closure" then ["    vm.st(p + 1, c)"] @ map_index (fn (i, x) => "    vm.st(p + " ^ string_of_int (i + 2) ^ ", " ^ x ^ ".r)") xs
+     else map_index (fn (i, x) => "    vm.st(p + " ^ string_of_int (i + 1) ^ ", " ^ x ^ ".r)") xs) @
+    ["    V { r: p }", "}"]
+  end;
+
+fun enter_function n =
+  let val xs = params_text n in
+    ["@inline(always) @overflow(wrap) pub fn enter" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> u32 {",
+     "    let sf = vm.sp"] @
+    map_index (fn (i, x) => "    vm.put(sf + " ^ string_of_int i ^ ", " ^ x ^ ")") xs @
+    ["    vm.sp = sf + " ^ string_of_int n,
+     "    if sf >= vm.limit { vm.pause() }",
+     "    sf",
+     "}"]
+  end;
+
+fun poll_function n =
+  let val xs = params_text n in
+    ["@inline(always) pub fn poll" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") { if vm.sp >= vm.limit { poll" ^
+       string_of_int n ^ "_slow(" ^ commas (xs @ ["mut vm"]) ^ ") } }",
+     "@cold @overflow(wrap) fn poll" ^ string_of_int n ^ "_slow(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") {",
+     "    let sf = vm.sp"] @
+    map_index (fn (i, x) => "    vm.put(sf + " ^ string_of_int i ^ ", " ^ x ^ ")") xs @
+    ["    vm.sp = sf + " ^ string_of_int n,
+     "    vm.pause()",
+     "    vm.sp = sf",
+     "}"]
+  end;
+
+fun calls_file namespace =
+  let
+    val shapes = Symtab.dest (! Gen.shapes);
+    val aps = maps (fn (name, ns) => ap_functions name ns) (Symtab.dest (! Gen.ap_shapes));
+    val calls = maps (fn (name, ns) => call_functions name ns) shapes;
+    val apply = apply_function shapes;
+  in
+    ["namespace " ^ namespace, "",
+     "// Calls of functions that are values. The first word of a closure has the shape of the arguments that it waits for",
+     "// and the number of its function among those of this shape: a number for each argument, 1 for a value, n for a tuple",
+     "// that is passed as n values, 0 for ().", ""] @ apply @ aps @ calls
+  end;
+
+fun objects_file namespace =
+  ["namespace " ^ namespace, "",
+   "// Tuples, constructors, closures and frames, one function for each size that the program uses.", ""] @
+  maps (fn n => object_function "tup" [] (fn n => "header(0, " ^ string_of_int n ^ ")") n) (numbers "tup") @
+  maps (fn n => object_function "con" ["tag: u32"] (fn n => "header(tag, " ^ string_of_int n ^ ")") n) (numbers "con") @
+  maps (fn n => object_function "closure" ["c: u32"] (fn n => "closure_header(" ^ string_of_int (n + 1) ^ ")") n) (numbers "closure") @
+  maps enter_function (numbers "enter") @ maps poll_function (numbers "poll");
+
+
+(* constants *)
+
+fun escape s =
+  String.translate (fn c =>
+    if Char.isAlphaNum c orelse Char.contains " _.,:;()[]<>=+-*/!?#@&|^'`{}" c then String.str c
+    else "%" ^ StringCvt.padLeft #"0" 2 (Int.fmt StringCvt.HEX (Char.ord c))) s;
+
+(*One long constant, in pieces that a compiler likes.*)
+fun data_consts name items =
+  let
+    fun pieces [] _ acc = [rev acc]
+      | pieces (x :: xs) n acc =
+          if n + size x > 60000 andalso not (null acc) then rev acc :: pieces xs (size x) [x]
+          else pieces xs (n + size x + 1) (x :: acc);
+    val ps = pieces items 0 [];
+  in
+    map_index (fn (i, xs) => "const " ^ name ^ "_" ^ string_of_int i ^ ": str = \"" ^ String.concat (map (fn x => x ^ "\\n") xs) ^ "\"") ps @
+    ["pub fn " ^ name ^ "() -> [str; " ^ string_of_int (length ps) ^ "] { [" ^ commas (map (fn i => name ^ "_" ^ string_of_int i) (0 upto length ps - 1)) ^ "] }"]
+  end;
+
+fun comment_of s =
+  let val t = String.toString s in if size t <= 100 then t else String.substring (t, 0, 97) ^ "..." end;
+
+(*The texts of all programs, as the compiler reads them: numbers of names and directories of files can differ.*)
+fun normal_text s =
+  let
+    val n = size s;
+    fun char i = if i < n then String.sub (s, i) else #"\000";
+    fun is_path c = Char.isAlphaNum c orelse Char.contains "_./~+-$" c;
+    fun digits i = if Char.isDigit (char i) then digits (i + 1) else i;
+    fun run i = if i < n andalso is_path (char i) then run (i + 1) else i;
+    fun last_part w = (case String.fields (fn c => c = #"/") w of [w] => w | ws => List.last ws);
+    fun number w =
+      if String.isPrefix "Isabelle" w andalso Char.isDigit (if size w > 8 then String.sub (w, 8) else #"x") then
+        let val rest = Substring.dropl Char.isDigit (Substring.extract (w, 8, NONE)) in "Isabelle#" ^ Substring.string rest end
+      else w;
+    fun go i acc =
+      if i >= n then String.concat (rev acc)
+      else if is_path (char i) then
+        let val j = run i in go j (number (last_part (String.substring (s, i, j - i))) :: acc) end
+      else go (i + 1) (String.str (char i) :: acc);
+  in go 0 [] end;
+
+fun programs_file namespace (ps: Program.program list) =
+  ["namespace " ^ namespace, "", "// SHA-1 of the text of each program, and its number.", ""] @
+  data_consts "program_data" (map (fn p: Program.program => SHA1.rep (SHA1.digest (normal_text (! (#text p)))) ^ " " ^ string_of_int (#number p)) ps);
+
+fun constants_file namespace =
+  let
+    val nst = length (! static_list);
+    val strings_at = ! slots_end + 2 + 2 * nst;
+    val strings = Symtab.dest (! Static.strings) |> map (fn (s, (n, i)) => (i, (n, s))) |> sort (int_ord o apply2 #1) |> map #2;
+    val (string_addresses, places_at) = fold_map (fn (_, s) => fn a => (a, a + string_words s)) strings strings_at;
+    val address_of = Symtab.make (map2 (fn (_, s) => fn a => (s, a)) strings string_addresses);
+    val places = Symtab.dest (! Static.locations) |> map (fn (_, (n, i, l)) => (i, (n, l))) |> sort (int_ord o apply2 #1) |> map #2;
+    val ints_at = places_at + 6 * length places;
+    val ints = Symtab.dest (! Static.ints) |> map (fn (_, (n, i, k)) => (i, (n, k))) |> sort (int_ord o apply2 #1) |> map #2;
+    fun int_words k = 1 + (let fun go (m: int) = if m = 0 then 0 else 1 + go (m div 4294967296) in go (Int.abs k) end) + 1;
+    val (int_addresses, last) = fold_map (fn (_, k) => fn a => (a, a + int_words k)) ints ints_at;
+    val shapes = Symtab.dest (! Gen.shapes);
+    (*for each shape with several arguments the closure words after the first one*)
+    val next =
+      shapes |> map (fn (name, ns) =>
+        if length ns < 2 then []
+        else Symtab.lookup_list (! shape_entries) name |> map (fn {code, inst, given} =>
+          word_of (entry_key {code = code, inst = inst, given = given + 1})));
+    fun offsets _ [] = [] | offsets n (l :: ls) = n :: offsets (n + length l) ls;
+  in
+    ["namespace " ^ namespace, "",
+     "// Constants with a fixed place at the start of the heap: strings, places of `raise` in the source, large integers.",
+     "",
+     "pub const SLOTS_END: u32 = " ^ string_of_int (! slots_end),
+     "pub const STATIC_CLOSURES: u32 = " ^ string_of_int nst,
+     "pub const STRINGS_AT: u32 = " ^ string_of_int strings_at,
+     "pub const PLACES_AT: u32 = " ^ string_of_int places_at,
+     "pub const INTS_AT: u32 = " ^ string_of_int ints_at,
+     "pub const STATIC_END: u32 = " ^ string_of_int last,
+     "pub const DEAD: u32 = 0xfff00000", ""] @
+    map2 (fn (n, s) => fn a => "/// " ^ comment_of s ^ "\npub const " ^ n ^ ": V = " ^ v_const a) strings string_addresses @ [""] @
+    map_index (fn (i, (n, _)) => "pub const " ^ n ^ ": V = " ^ v_const (places_at + 6 * i)) places @ [""] @
+    map2 (fn (n, _) => fn a => "pub const " ^ n ^ ": V = " ^ v_const a) ints int_addresses @ [""] @
+    data_consts "string_data" (map (escape o #2) strings) @ [""] @
+    data_consts "place_data" (map (fn (_, l: Dump.loc) =>
+      space_implode " " (map string_of_int [the (Symtab.lookup address_of (#file l)), #l1 l, #p1 l, #l2 l, #p2 l])) places) @ [""] @
+    data_consts "int_data" (map (Static.signed o #2) ints) @ [""] @
+    data_consts "closure_data" (map (unprefix "0x" o word_of o entry_key) (! static_list)) @ [""] @
+    data_consts "next_data" (map (fn w => if w = "DEAD" then "fff00000" else unprefix "0x" w) (flat next)) @
+    data_consts "next_at_data" (map string_of_int (offsets 0 next))
+  end;
+
+end;

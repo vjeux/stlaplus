@@ -73,6 +73,15 @@ and cx =
 | XExnId of string                         (*a new exception*)
 | XExn of cx * string * cx                 (*an exception that has not been raised: identity, name, argument*)
 | XSet of top * inst option * cx           (*gives a value at the top level its value*)
+(*after lifting*)
+| XCall of code * inst option * cx list    (*with the values of its free variables and all parameters*)
+| XFun of code * inst option * int * cx list    (*a closure that has some of the curried arguments*)
+| XArg of param * cx list                  (*a call of a functor's argument*)
+
+(*A function without free variables: those that it had come first among the parameters.*)
+and code = Code of
+ {id: int, name: string, owner: fctor option, env: var list, pars: par list, ret: rep, body: cx Unsynchronized.ref,
+  ty: Dump.ty, loc: Dump.loc}
 
 (*a value or function at the top level of a file, a structure or a functor*)
 and top = Top of
@@ -119,12 +128,25 @@ fun new_id () = Unsynchronized.inc counter;
 fun new_var name rep imm : var = {id = new_id (), name = name, rep = rep, imm = imm};
 fun eq_var (v: var, w: var) = #id v = #id w;
 
+fun pars_vars pars = maps (fn P1 v => [v] | PN vs => vs) pars;
+fun par_size (P1 _) = 1 | par_size (PN vs) = length vs;
+
 fun top_id (Top {id, ...}) = id;
 fun top_name (Top {name, ...}) = name;
 fun top_def (Top {def, ...}) = ! def;
 fun top_ty (Top {ty, ...}) = ty;
 fun top_loc (Top {loc, ...}) = loc;
 fun top_owner (Top {owner, ...}) = owner;
+
+fun code_id (Code {id, ...}) = id;
+fun code_name (Code {name, ...}) = name;
+fun code_owner (Code {owner, ...}) = owner;
+fun code_body (Code {body, ...}) = ! body;
+fun code_pars (Code {pars, ...}) = pars;
+fun code_env (Code {env, ...}) = env;
+fun code_ret (Code {ret, ...}) = ret;
+fun code_loc (Code {loc, ...}) = loc;
+fun code_params (Code {env, pars, ...}) = env @ pars_vars pars;
 
 fun fctor_id (Fctor {id, ...}) = id;
 fun eq_fctor (f, g) = fctor_id f = fctor_id g;
@@ -136,8 +158,6 @@ fun marker_fctor (Marker {fctor, ...}) = fctor;
 
 val empty_env = SEnv {vals = Symtab.empty, strs = Symtab.empty, typs = Symtab.empty};
 
-fun pars_vars pars = maps (fn P1 v => [v] | PN vs => vs) pars;
-fun par_size (P1 _) = 1 | par_size (PN vs) = length vs;
 
 exception Error of string * Dump.loc;
 val no_loc: Dump.loc = {file = "", l1 = 0, p1 = 0, l2 = 0, p2 = 0};
@@ -202,6 +222,44 @@ fun irrefutable p =
   | _ => false);
 
 
+(*Whether some row matches every value.*)
+fun exhaustive rows =
+  let
+    fun strip (PAs (_, p)) = strip p
+      | strip (PVar _) = PWild
+      | strip p = p;
+    fun wilds n = replicate n PWild;
+    fun go [] = false
+      | go ([] :: _) = true
+      | go rows =
+          let
+            val rows = map (fn p :: ps => (strip p, ps) | [] => raise Match) rows;
+            fun default () = go (map_filter (fn (PWild, ps) => SOME ps | _ => NONE) rows);
+            fun special n f = go (map_filter (fn (PWild, ps) => SOME (wilds n @ ps) | (p, ps) => Option.map (fn qs => qs @ ps) (f p)) rows);
+          in
+            (case get_first (fn (PWild, _) => NONE | (p, _) => SOME p) rows of
+              NONE => default ()
+            | SOME (PTuple ps) => special (length ps) (fn PTuple qs => SOME qs | _ => NONE)
+            | SOME (PRef _) => special 1 (fn PRef q => SOME [q] | _ => NONE)
+            | SOME (PBool _) =>
+                if exists (fn (PBool true, _) => true | _ => false) rows andalso exists (fn (PBool false, _) => true | _ => false) rows
+                then special 0 (fn PBool true => SOME [] | _ => NONE) andalso special 0 (fn PBool false => SOME [] | _ => NONE)
+                else default ()
+            | SOME (PCon ({nullaries, blocks, ...}, _, _)) =>
+                let
+                  val cons = distinct (fn ((a, b, _), (c, d, _)) => a = c andalso b = d)
+                    (map_filter (fn (PCon (c, ps, _), _) => SOME (#nullary c, #num c, length ps) | _ => NONE) rows);
+                in
+                  if length cons = nullaries + blocks then
+                    cons |> forall (fn (nullary, num, n) =>
+                      special n (fn PCon (c, qs, _) => if #nullary c = nullary andalso #num c = num then SOME qs else NONE | _ => NONE))
+                  else default ()
+                end
+            | SOME _ => default ())
+          end;
+  in go rows end;
+
+
 (* traversal *)
 
 fun map_pat_cx f p =
@@ -244,6 +302,9 @@ fun map_cx f e =
   | XPrim (n, t, es) => XPrim (n, t, map f es)
   | XExn (i, n, e) => let val i = f i in XExn (i, n, f e) end
   | XSet (t, i, e) => XSet (t, i, f e)
+  | XCall (c, i, es) => XCall (c, i, map f es)
+  | XFun (c, i, k, es) => XFun (c, i, k, map f es)
+  | XArg (p, es) => XArg (p, map f es)
   | _ => e)
 and map_lam f ({pars, body, ret, name, loc}: lam) : lam = {pars = pars, body = f body, ret = ret, name = name, loc = loc};
 
@@ -266,6 +327,9 @@ fun fold_cx f e =
   | XPrim (_, _, es) => fold f es
   | XExn (i, _, e) => f i #> f e
   | XSet (_, _, e) => f e
+  | XCall (_, _, es) => fold f es
+  | XFun (_, _, _, es) => fold f es
+  | XArg (_, es) => fold f es
   | _ => I);
 
 fun size_cx e = fold_cx (fn e => fn n => n + size_cx e) e 1;
@@ -355,17 +419,20 @@ and ent_cx ent =
   | EPrim (n, t) => XPrimRef (n, t)
   | EId e => e
   | ECon c => if #nullary c then XCon0 c else
-      let val vs = map (fn i => new_var ("x" ^ string_of_int i) RV false) (1 upto #flat c)
+      let val vs = map (fn _ => new_var "t" RV false) (1 upto #flat c)
       in XLam {pars = [if #flat c = 1 then P1 (hd vs) else PN vs], body = XCon (c, map XVar vs), ret = RV, name = "con", loc = no_loc} end
   | EExn (e, n, false) => XExn (e, n, XUnit)
   | EExn (e, n, true) =>
-      let val v = new_var "x" RV false
+      let val v = new_var "t" RV false
       in XLam {pars = [P1 v], body = XExn (e, n, XVar v), ret = RV, name = "exn", loc = no_loc} end)
 
-and view_cx inst e =
+and view_cx IK e = e
+  | view_cx inst e =
   (case e of
     XTop (t, i) => XTop (t, Option.map (view_inst (SOME inst)) i)
   | XSet (t, i, e) => XSet (t, Option.map (view_inst (SOME inst)) i, view_cx inst e)
+  | XCall (c, i, es) => XCall (c, Option.map (view_inst (SOME inst)) i, map (view_cx inst) es)
+  | XFun (c, i, k, es) => XFun (c, Option.map (view_inst (SOME inst)) i, k, map (view_cx inst) es)
   | XParam p => ent_cx (param_ent inst p)
   | _ => map_cx (view_cx inst) e);
 

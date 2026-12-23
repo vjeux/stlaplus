@@ -35,13 +35,20 @@ fun unique name =
     NONE => (Unsynchronized.change used_names (Symtab.update (name, 1)); name)
   | SOME n => (Unsynchronized.change used_names (Symtab.update (name, n + 1)); unique (name ^ "_" ^ string_of_int (n + 1))));
 
-val keywords = Symtab.make_set
+(*Words that Blood or the runtime uses. The runtime adds its own.*)
+val keywords = Unsynchronized.ref (Symtab.make_set
  ["_", "namespace", "priv", "fn", "struct", "enum", "const", "test", "requires", "ensures", "view", "mut", "move", "let",
   "if", "else", "match", "loop", "for", "recur", "continue", "while", "return", "break", "region", "self", "Self", "true",
   "false", "assert", "fail", "try", "provide", "scope", "fork", "all", "race", "quote", "race_ok", "with_timeout", "dyn",
   "buf", "simd", "String", "Substring", "is", "as", "in", "where", "from", "needs", "fails", "catch", "extern", "service",
   "layer", "bundle", "default", "trait", "impl", "type", "linear", "defer", "copy", "errdefer", "shareable", "pub", "prop",
-  "vm", "sf", "str", "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "clone", "region", "K", "V", "Ex", "VM"];
+  "vm", "sf", "str", "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "clone", "K", "V", "Ex", "VM", "apply"]);
+
+(*Functions that exist for each number of values.*)
+fun is_numbered s =
+  exists (fn p => String.isPrefix p s andalso
+    let val rest = String.extract (s, size p, NONE) in rest <> "" andalso forall_string (fn c => c >= "0" andalso c <= "9" orelse c = "_") rest end)
+    ["tup", "con", "closure", "enter", "poll", "ap_", "call_", "h", "g", "sg", "a"];
 
 fun symbol c =
   (case c of
@@ -56,7 +63,7 @@ fun is_word s = s <> "" andalso (Char.isAlpha (String.sub (s, 0)) orelse String.
 fun ident s =
   if is_word s then
     let val t = String.translate (fn #"'" => "_" | c => String.str c) s
-    in if t = "_" then "it" else if Symtab.defined keywords t then t ^ "_" else t end
+    in if t = "_" then "it" else if Symtab.defined (! keywords) t orelse is_numbered t then t ^ "_" else t end
   else space_implode "_" (map symbol (String.explode s));
 
 (*Constructors without a structure would be taken for variables.*)
@@ -113,6 +120,10 @@ val prim_exns =
 val pretty_cons =
   [("PrettyBlock", 0, 4, 1, 4), ("PrettyBreak", 1, 2, 1, 4), ("PrettyString", 2, 1, 1, 4), ("PrettyStringWithWidth", 3, 2, 1, 4)];
 
+(*Constructors that need a declaration: those of the compiler, and those of datatypes inside of functions.*)
+val compiler_cons = Unsynchronized.ref (Symtab.empty: con Symtab.table);
+val local_cons = Unsynchronized.ref ([]: con list);
+
 fun prim_ent name (v: value) ty =
   let val base = List.last (split_path name) in
     (case #class v of
@@ -132,8 +143,10 @@ fun prim_ent name (v: value) ty =
                 ECon {name = "PolyML." ^ n, num = num, nullary = false, flat = flat, nullaries = nullaries, blocks = blocks}
             | NONE =>
                 (*Constructors of the compiler's own types never meet a value: there is no compiler here.*)
-                ECon {name = "PolyML." ^ ident base, num = 100 + size base, nullary = flat = 0, flat = Int.max (flat, 0),
-                  nullaries = 1, blocks = total}))
+                let
+                  val c = {name = "PolyML." ^ ident base, num = 100 + size base, nullary = flat = 0, flat = Int.max (flat, 0),
+                    nullaries = 1, blocks = total};
+                in Unsynchronized.change compiler_cons (Symtab.update (#name c, c)); ECon c end))
     | CExn k =>
         (case AList.lookup (op =) prim_exns base of
           SOME n => EExn (XInt n, base, k > 0)
@@ -148,6 +161,12 @@ fun find_val env name (v: value) ty loc =
       (case #decl v of
         SOME ("Standard Basis", _, _) => prim_ent name v ty
       | _ => raise Error ("unknown name " ^ name, loc)));
+
+(*The number of arguments of a primitive. Those that take anything take a tuple as one value.*)
+fun prim_size n ty =
+  if member (op =) ["unsafeCast", "touch", "isShort", "clearMutableBit", "memoryCellLength", "ref.get"] (List.last (split_path n))
+  then 1
+  else (case ty of TFun (a, _) => if is_unit a then 0 else ty_size a | _ => 1);
 
 (*datatypes of the initial environment*)
 val prim_typs =
@@ -181,6 +200,12 @@ fun arg_ty (TFun (TRec [(_, a), _], _)) = a
 
 fun ty_desc ty = (case ty of TCon (_, d, _) => d | TOver _ => "IntInf.int" | _ => "?");
 
+(*A type behind a signature has another description, but it comes from the same file.*)
+fun ty_file d =
+  (case first_field "@" d of
+    SOME (_, rest) => (case first_field ":" rest of SOME (f, _) => "@" ^ f | NONE => d)
+  | NONE => d);
+
 (*An identifier that the compiler resolved by its type.*)
 fun overloaded name ty loc =
   (case name of
@@ -191,9 +216,12 @@ fun overloaded name ty loc =
         (case Symtab.lookup (! overloads) (name ^ " " ^ d) of
           SOME ent => ent
         | NONE =>
+        (case Symtab.lookup (! overloads) (name ^ " " ^ ty_file d) of
+          SOME ent => ent
+        | NONE =>
             if member (op =) ["IntInf.int", "FixedInt.int", "word", "char", "real", "LargeWord.word"] d
             then EPrim (d ^ "." ^ name, ty)
-            else raise Error ("overloaded " ^ name ^ " at " ^ d, loc))
+            else raise Error ("overloaded " ^ name ^ " at " ^ d, loc)))
       end);
 
 
@@ -382,8 +410,13 @@ fun column_var i ty rep pats =
   in new_var n rep (imm_ty ty) end;
 
 (*Parameters for the columns of a list of clauses, and the clauses on them.*)
-fun make_params tys (clauses: clause list) =
+fun make_params tys (clauses0: clause list) =
   let
+    (*a name for an argument () stands for that*)
+    fun unit_names pats =
+      map2 (fn ty => fn p => if is_unit ty then pat_vars p else []) tys pats |> flat;
+    val clauses = clauses0 |> map (fn {pats, body, line} =>
+      {pats = pats, body = fold (fn v => fn b => XLet (v, XUnit, b, 0)) (unit_names pats) body, line = line});
     val cols = map_index (fn (i, ty) => (i, ty, map (fn {pats, ...} => nth pats i) clauses)) tys;
     val count = Unsynchronized.ref 0;
     fun number () = Unsynchronized.inc count;
@@ -416,7 +449,10 @@ fun elab env e =
         | "OEqual" => ent_cx (overloaded n ty loc)
         | "ONotEqual" => ent_cx (overloaded n ty loc)
         | acc => XPrimRef (acc, ty))
-      else ent_cx (find_val env n v ty loc)
+      else
+        (case find_val env n v ty loc of
+          EPrim (m, TBad) => XPrimRef (m, ty)  (*from an opened structure*)
+        | ent => ent_cx ent)
   | Lit (loc, conv, s, ty) => literal conv s ty loc
   | App (loc, _, _, f, arg) => elab_app env loc f arg
   | If (l, a, b, c) => XIf (elab env a, elab env b, elab env c, #l1 l)
@@ -637,7 +673,9 @@ and hide (SEnv {vals = v0, strs = s0, typs = t0}) (SEnv {vals = v1, strs = s1, t
   in SEnv {vals = new v1 v2 v0, strs = new s1 s2 s0, typs = new t1 t2 t0} end
 
 and add_datatype prefix (name, cs) env =
-  let val cons = datatype_cons prefix (name, cs)
+  let
+    val cons = datatype_cons prefix (name, cs);
+    val _ = local_cons := map #2 cons @ ! local_cons;
   in env |> fold (add_val o apsnd ECon) cons |> add_typ (name, cons) end
 
 and replicate_type _ new old env =
@@ -710,9 +748,40 @@ fun define (Top {def, ...}) d = def := d;
 (*A hook for the simplifier.*)
 val simplify = Unsynchronized.ref (I: cx -> cx);
 val simplify_lam = Unsynchronized.ref (I: lam -> lam);
+val note_function = Unsynchronized.ref (fn _: top => fn _: lam => ());
 
+(*Functions that call C libraries, and functions of sml/runtime that do the same.*)
+val natives = [("SHA1.digest_string_external", "PolySHA1Digest")];
+(*Values that are only needed for these calls.*)
+val skipped_values = ["SHA1.library_call", "PolyML.Exception.functionCode", "PolyML.Exception.compiledCode"];
+(*A function that is made by the code generator of Poly/ML: it raises the exception with a given packet.*)
+val native_values = [("PolyML.Exception.raiseFn", "PolyRaisePacket")];
+
+(*The ML compiler: finds the program that was translated from a text. What it does with the program is up to the
+  function for results among the parameters.*)
+fun compiler_body [P1 get, P1 params] = compiler_body [PN [get, params]]
+  | compiler_body [PN [get, params]] =
+      let
+        val n = new_var "n" RV false;
+        val run = {pars = [PN []], body = XPrim ("PolyRunProgram", TBad, [XVar n]), ret = RV, name = "code", loc = no_loc}: lam;
+      in XLet (n, XPrim ("PolyReadProgram", TBad, [XVar get]), XPrim ("PolyCompilerResult", TBad, [XVar params, XLam run]), 0) end
+  | compiler_body _ = raise Fail "compiler_body";
+
+(*The simplifier may expand calls of functions that are complete.*)
 fun define_fun place top lam =
-  (define top (Function (! simplify_lam lam)); add_item place (IFun top));
+  let
+    val lam' = ! simplify_lam lam;
+    val lam' =
+      if top_name top = "polyCompiler" then
+        {pars = #pars lam', body = compiler_body (#pars lam'), ret = #ret lam', name = #name lam', loc = #loc lam'}
+      else lam';
+    val lam' =
+      (case AList.lookup (op =) natives (top_name top) of
+        SOME n =>
+          let val {pars, ret, name, loc, ...} = lam'
+          in {pars = pars, body = XPrim (n, top_ty top, map XVar (pars_vars pars)), ret = ret, name = name, loc = loc} end
+      | NONE => lam');
+  in ! note_function top lam'; define top (Function lam'); add_item place (IFun top) end;
 
 fun top_ent place top = ETop (top, own_inst place);
 
@@ -736,35 +805,54 @@ fun define_val place name ty loc e env0 env =
         | XLam lam =>
             let
               val top = new_top place name ty loc;
-              val _ = define top (Function lam);
-              val _ = add_item place (IFun top);
+              val _ = define_fun place top lam;
             in alias (top_ent place top) end
         | _ =>
             let
               val top = new_top place name ty loc;
               val _ = define top (Slot (new_slot place));
-              val _ = add_item place (IEval (XSet (top, own_inst place, a), #l1 loc));
+              val a' =
+                if member (op =) skipped_values (top_name top) then XUnit
+                else
+                  (case AList.lookup (op =) native_values (top_name top) of
+                    SOME n => XPrimRef (n, TFun (TVar (0, false), TVar (1, false)))
+                  | NONE => a);
+              val _ = add_item place (IEval (XSet (top, own_inst place, a'), #l1 loc));
             in alias (top_ent place top) end)
       end);
 
 (*RunCall.addOverload f "op"*)
-fun overload_dec env e =
+fun overload_dec place env e =
   (case strip e of
-    App (_, _, _, f, arg) =>
+    App (loc, _, _, f, arg) =>
       (case strip f of
         App (_, _, _, g, h) =>
           (case strip g of
-            Id (_, _, TFun (ty, _), {access = "OAddOverload", ...}) =>
-              (case (elab env h, elab env arg) of
-                (a, XStr s) =>
-                  let
-                    val ent = (case a of XTop (t, i) => SOME (ETop (t, i)) | XPrimRef (n, t) => SOME (EPrim (n, t)) | _ => NONE);
-                    val key = s ^ " " ^ ty_desc (arg_ty ty);
-                  in (case ent of SOME ent => Unsynchronized.change overloads (Symtab.update (key, ent)) | NONE => ()); true end
-              | _ => false)
-          | _ => false)
-      | _ => false)
-  | _ => false);
+            Id (_, _, TFun (ty, _), {access = "OAddOverload", ...}) => SOME (loc, ty, h, arg)
+          | Id (_, n, TFun (ty, _), _) =>
+              (case lookup_path env (split_path n) of
+                SOME (EPrim ("OAddOverload", _)) => SOME (loc, ty, h, arg)
+              | _ => NONE)
+          | _ => NONE)
+      | _ => NONE)
+  | _ => NONE)
+  |> (fn NONE => false
+      | SOME (loc, ty, h, arg) =>
+          (case elab env arg of
+            XStr s =>
+              let
+                val d = ty_desc (arg_ty ty);
+                fun install ent =
+                  Unsynchronized.change overloads (Symtab.update (s ^ " " ^ d, ent) #> Symtab.update (s ^ " " ^ ty_file d, ent));
+                val _ =
+                  (case elab env h of
+                    XTop (t, i) => install (ETop (t, i))
+                  | XPrimRef (n, t) => install (EPrim (n, t))
+                  | _ =>
+                      if String.isPrefix "conv" s then ()  (*constants are not converted when the program runs*)
+                      else (case lookup_path (define_val place s ty loc h env env) [s] of SOME ent => install ent | NONE => ()));
+              in true end
+          | _ => false));
 
 fun is_id e = (case strip e of Id (_, _, _, {class = CCon _, ...}) => false | Id (_, _, _, {class = CExn _, ...}) => false | Id _ => true | _ => false);
 
@@ -784,11 +872,13 @@ fun top_dec (place: place) d env =
       else
         let
           fun bind (l, _, p, e) env' =
+            if overload_dec place env e then env' else
             (case strip p of
-              Id (_, n, ty, {class, ...}) =>
+              Id ({l1 = 0, ...}, "it", _, _) => eval l e env'
+            | Id (_, n, ty, {class, ...}) =>
                 if (case class of CCon _ => false | CExn _ => false | _ => true) then define_val place n ty l e env env'
                 else eval l e env'
-            | Unit _ => if overload_dec env e then env' else eval l e env'
+            | Unit _ => eval l e env'
             | Wild _ => eval l e env'
             | _ =>
                 let
@@ -836,7 +926,9 @@ fun top_dec (place: place) d env =
               in add_val (n, EExn (XTop (t, own_inst place), n, is_fun ty)) env' end
           | bind (l, n, _, _, SOME e) env' = add_val (n, exn_alias env e l) env';
       in fold bind l env end
-  | Do e => (add_item place (IEval (! simplify (elab env e), #l1 (loc_of e))); env))
+  | Do e =>
+      if overload_dec place env e then env
+      else (add_item place (IEval (! simplify (elab env e), #l1 (loc_of e))); env))
 
 and top_datatypes place l dts env =
   let
@@ -873,7 +965,8 @@ fun formal (Fctor {id, params, slots, name, ...}) prefix iface =
     fun datatype_env vals =
       let
         val cons = vals |> map_filter (fn (_, v: value, ty) => (case #class v of CCon _ => SOME (result_id ty, (v, ty)) | _ => NONE));
-      in AList.group (op =) cons |> map (fn ((n, _), cs) => (n, datatype_cons (name ^ ".") ("", cs))) end;
+      in AList.group (op =) cons |> map (fn ((n, _), cs) =>
+        let val cons = datatype_cons (name ^ ".") ("", cs) in local_cons := map #2 cons @ ! local_cons; (n, cons) end) end;
     fun new_param path n ty exn =
       let
         val slot = ! slots;
@@ -933,7 +1026,7 @@ and str_exp fctors place name str env =
         val f as Fctor {env = fenv, slots, codes, markers, params, ...} =
           (case Symtab.lookup fctors n of SOME f => f | NONE => raise Error ("unknown functor " ^ n, l));
         val s = str_exp fctors place NONE arg env;
-        val marker = Marker {id = new_id (), name = unique (String.substring (#prefix place, 0, size (#prefix place) - 1) ^ "_T"),
+        val marker = Marker {id = new_id (), name = unique (String.substring (#prefix place, 0, size (#prefix place) - 1)),
           fctor = f, owner = #fctor place, arg = Unsynchronized.ref (restrict l "" arg_iface s),
           slots = Unsynchronized.ref 0, codes = Unsynchronized.ref 0};
         val _ = (case #fctor place of SOME (Fctor {markers = ms, ...}) => ms := marker :: ! ms | NONE => global_markers := marker :: ! global_markers);

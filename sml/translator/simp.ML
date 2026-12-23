@@ -1,0 +1,381 @@
+(*  Title:      simp.ML
+
+Applies known functions of functions (x |> f, f #> g, ...) while the order of evaluation stays the same, and removes
+the names that this leaves behind.
+*)
+
+structure Simp =
+struct
+
+open Core;
+
+(*Names of parameters of functions that were expanded.*)
+val temp = "t";
+fun is_temp (v: var) = #name v = temp;
+
+fun atom e =
+  (case e of
+    XVar _ => true | XTop _ => true | XParam _ => true | XInt _ => true | XChr _ => true | XWord _ => true
+  | XBool _ => true | XUnit => true | XStr _ => true | XCon0 _ => true | XPrimRef _ => true | _ => false);
+
+val simple = Elab.simple;
+
+
+(* occurrences *)
+
+(*How often a variable occurs. Below a function it counts twice, since it may be needed often. Every variable that is
+  bound has an entry.*)
+fun count_occs e =
+  let
+    fun bind (v: var) = Inttab.default (#id v, 0);
+    fun count lam e tab =
+      (case e of
+        XVar v => Inttab.map_default (#id v, 0) (fn n => n + (if lam then 2 else 1)) tab
+      | XLam {body, ...} => count true body tab
+      | XFix (fs, b, _) => fold (fn (_, {body, ...}) => count true body) fs tab |> count lam b
+      | XLet (v, a, b, _) => tab |> bind v |> count lam a |> count lam b
+      | _ => fold_cx (count lam) e tab);
+  in count false e Inttab.empty end;
+
+fun occurs v e =
+  let
+    exception Yes;
+    fun go e () = (case e of XVar w => if eq_var (v, w) then raise Yes else () | _ => fold_cx go e ());
+  in (go e (); false) handle Yes => true end;
+
+datatype first = Found | Clean | Blocked;
+
+(*Whether the evaluation of an expression comes to v before anything else happens.*)
+fun first v e =
+  let
+    fun list [] = Clean
+      | list (e :: es) = (case first v e of Clean => list es | r => r);
+    fun after es r = (case list es of Clean => r | r => r);
+  in
+    (case e of
+      XVar w => if eq_var (v, w) then Found else Clean
+    | XCon (_, es) => list es
+    | XTuple es => list es
+    | XList es => list es
+    | XSel (_, e) => first v e
+    | XExn (i, _, e) => list [i, e]
+    | XLam _ => if occurs v e then Blocked else Clean
+    | XFix (fs, b, _) => if exists (fn (_, {body, ...}) => occurs v body) fs then Blocked else first v b
+    | XApp (f, es) => after (f :: es) Blocked
+    | XPrim (_, _, es) => after es Blocked
+    | XLet (_, a, b, _) => (case first v a of Clean => if simple a then first v b else Blocked | r => r)
+    | XSeq (a, b, _) => (case first v a of Clean => if simple a then first v b else Blocked | r => r)
+    | XIf (a, _, _, _) => after [a] Blocked
+    | XMatch (es, _, _, _) => after es Blocked
+    | XRaise (e, _) => after [e] Blocked
+    | XSet (_, _, e) => after [e] Blocked
+    | XHandle _ => Blocked
+    | XWhile _ => Blocked
+    | _ => if atom e orelse simple e then Clean else Blocked)
+  end;
+
+
+(* functions that are expanded where they are used *)
+
+val inlines = Unsynchronized.ref (Inttab.empty: lam Inttab.table);
+
+(*Whether a parameter is applied, so that expanding can save a closure.*)
+fun applies_param ({pars, body, ...}: lam) =
+  let
+    val vs = pars_vars pars;
+    fun mem v = exists (fn w => eq_var (v, w)) vs;
+    exception Yes;
+    fun go e () =
+      (case e of
+        XApp (XVar v, _) => if mem v then raise Yes else fold_cx go e ()
+      | _ => fold_cx go e ());
+  in (go body (); false) handle Yes => true end;
+
+fun has_loop e =
+  let
+    exception Yes;
+    fun go e () =
+      (case e of
+        XFix _ => raise Yes | XWhile _ => raise Yes | XHandle _ => raise Yes | XRaise _ => raise Yes | XExnId _ => raise Yes
+      | XMatch (_, cs, _, _) => if length cs > 1 then raise Yes else fold_cx go e ()
+      | XTop (t, _) => (case top_def t of Undefined => raise Yes | _ => ())
+      | _ => fold_cx go e ());
+  in (go e (); false) handle Yes => true end;
+
+fun may_inline (lam as {body, ...}: lam) =
+  let val n = size_cx body
+  in (n <= 5 orelse n <= 16 andalso applies_param lam) andalso not (has_loop body) end;
+
+fun note_inline top lam = if may_inline lam then Unsynchronized.change inlines (Inttab.update (top_id top, lam)) else ();
+
+fun temp_lam ({pars, body, ret, name, loc}: lam) : lam =
+  let
+    (*all variables of the function become temporary ones*)
+    fun var (v: var) : var = {id = #id v, name = temp, rep = #rep v, imm = #imm v};
+    fun par (P1 v) = P1 (var v) | par (PN vs) = PN (map var vs);
+    fun pat p =
+      (case p of
+        PVar v => PVar (var v)
+      | PAs (v, p) => PAs (var v, pat p)
+      | PCon (c, ps, v) => PCon (c, map pat ps, Option.map var v)
+      | PTuple ps => PTuple (map pat ps)
+      | PExn (e, n, p) => PExn (cx e, n, Option.map pat p)
+      | PRef p => PRef (pat p)
+      | p => p)
+    and cx e =
+      (case e of
+        XVar v => XVar (var v)
+      | XLam {pars, body, ret, name, loc} => XLam {pars = map par pars, body = cx body, ret = ret, name = name, loc = loc}
+      | XLet (v, a, b, l) => XLet (var v, cx a, cx b, l)
+      | XMatch (es, cs, k, l) =>
+          XMatch (map cx es, map (fn {pats, body, line} => {pats = map pat pats, body = cx body, line = line}) cs, k, l)
+      | _ => map_cx cx e);
+  in rename_lam Inttab.empty {pars = map par pars, body = cx body, ret = ret, name = name, loc = loc} end;
+
+
+(* application *)
+
+fun primitive n ty args =
+  (*the first argument is taken apart*)
+  (case args of
+    [] => XPrimRef (n, ty)
+  | a :: rest =>
+      let
+        val size = Elab.prim_size n ty;
+        (*the function for the slow case is not needed*)
+        fun trim [a, b, XPrimRef _] = [a, b, XUnit]
+          | trim es = es;
+        fun call es = (case rest of [] => XPrim (n, ty, trim es) | _ => XApp (XPrim (n, ty, trim es), rest));
+      in
+        if size = 1 then call [a]
+        else
+          (case a of
+            XTuple es => call es
+          | XUnit => call []
+          | _ =>
+              if size = 0 then XSeq (a, call [], 0)
+              else
+                let val v = new_var temp RV false
+                in XLet (v, a, call (map (fn i => XSel (i, XVar v)) (0 upto size - 1)), 0) end)
+      end);
+
+fun apply f args =
+  (case f of
+    XApp (g, bs) => apply g (bs @ args)
+  | XLam lam => beta lam args
+  | XLet (v, a, b, l) => XLet (v, a, apply b args, l)
+  | XSeq (a, b, l) => XSeq (a, apply b args, l)
+  | XPrimRef (n, ty) => primitive n ty args
+  | XTop (t, i) =>
+      (case Inttab.lookup (! inlines) (top_id t) of
+        SOME lam =>
+          let
+            val lam' = (case i of NONE => lam | SOME inst => map_lam (view_cx inst) lam);
+          in beta (temp_lam lam') args end
+      | NONE => XApp (f, args))
+  | _ => XApp (f, args))
+
+and beta ({pars, body, ret, name, loc}: lam) args =
+  (case (pars, args) of
+    ([], []) => body
+  | ([], _) => apply body args
+  | (_, []) => XLam {pars = pars, body = body, ret = ret, name = name, loc = loc}
+  | (P1 v :: ps, a :: rest) => XLet (v, a, beta {pars = ps, body = body, ret = ret, name = name, loc = loc} rest, 0)
+  | (PN vs :: ps, a :: rest) =>
+      let fun b () = beta {pars = ps, body = body, ret = ret, name = name, loc = loc} rest in
+        (case a of
+          XTuple es =>
+            if length es = length vs then fold_rev (fn (v, e) => fn b => XLet (v, e, b, 0)) (vs ~~ es) (b ())
+            else raise Error ("number of arguments of " ^ name, loc)
+        | _ =>
+            if null vs then (if simple a then b () else XSeq (a, b (), 0))
+            else
+              let val t = new_var temp RV false
+              in XLet (t, a, fold_rev (fn (i, v) => fn b => XLet (v, XSel (i, XVar t), b, 0)) (map_index I vs) (b ()), 0) end)
+      end);
+
+
+(* patterns that always match *)
+
+fun bind_pat p e b line =
+  (case p of
+    PWild => if simple e then b else XSeq (e, b, line)
+  | PVar v => XLet (v, e, b, line)
+  | PAs (v, p) => XLet (v, e, bind_pat p (XVar v) b line, line)
+  | PTuple ps => bind_fields ps e b line
+  | PCon (_, ps, NONE) => bind_fields ps e b line
+  | PCon (_, ps, SOME v) =>
+      (*the argument of the constructor as a tuple*)
+      bind_fields ps e (XLet (v, XTuple (map field_var ps), b, line)) line
+  | PRef p => bind_pat p (XPrim ("ref.get", Dump.TBad, [e])) b line
+  | _ => raise Fail "bind_pat")
+
+and field_var p =
+  (case p of PVar v => XVar v | PAs (v, _) => XVar v | _ => raise Fail "field_var")
+
+and bind_fields ps e b line =
+  if forall (fn PWild => true | _ => false) ps then (if simple e then b else XSeq (e, b, line))
+  else
+    (case e of
+      XVar _ => fold_rev (fn (i, p) => fn b => bind_pat p (XSel (i, e)) b line) (map_index I ps) b
+    | _ =>
+        let val t = new_var temp RV false
+        in XLet (t, e, bind_fields ps (XVar t) b line, line) end);
+
+
+(* one round *)
+
+fun split_columns es (clauses: clause list) =
+  let
+    val cols = map_index (fn (i, e) => (e, map (fn {pats, ...}: clause => nth pats i) clauses)) es;
+    fun is_tuple pats = forall (fn PTuple _ => true | PWild => true | _ => false) pats;
+    fun split (e, pats) =
+      (case e of
+        XTuple es =>
+          if is_tuple pats then
+            let val sub = map (Elab.split_pat (length es)) pats
+            in maps split (map_index (fn (j, e) => (e, map (fn ps => nth ps j) sub)) es) end
+          else [(e, pats)]
+      | _ => [(e, pats)]);
+    val cols' = maps split cols;
+  in
+    (map #1 cols', map_index (fn (i, {body, line, ...}: clause) =>
+      {pats = map (fn (_, pats) => nth pats i) cols', body = body, line = line}) clauses)
+  end;
+
+fun partial_app e =
+  (*a known function with fewer arguments than it takes, all of them simple*)
+  (case e of
+    XApp (XTop (t, _), args) =>
+      (case top_def t of
+        Function {pars, ...} => length args < length pars andalso forall simple args
+      | _ => false)
+  | _ => false);
+
+fun round e =
+  let
+    val occs = count_occs e;
+    (*new variables of this round are looked at in the next one*)
+    fun occ (v: var) = the_default 1000 (Inttab.lookup occs (#id v));
+    val changed = Unsynchronized.ref false;
+    fun change x = (changed := true; x);
+
+    fun var env (v: var) = (case Inttab.lookup env (#id v) of SOME e => e | NONE => XVar v);
+    fun pat env p = map_pat_cx (cx env) p
+    and lam env ({pars, body, ret, name, loc}: lam) : lam =
+      (*functions of functions become one*)
+      (case cx env body of
+        XLam {pars = pars', body = body', ret = ret', ...} =>
+          change {pars = pars @ pars', body = body', ret = ret', name = name, loc = loc}
+      | body' => {pars = pars, body = body', ret = ret, name = name, loc = loc})
+    and cx env e =
+      (case e of
+        XVar v => var env v
+      | XApp (f, args) =>
+          let
+            val f' = cx env f;
+            val args' = map (cx env) args;
+          in
+            (case f' of
+              XVar _ => XApp (f', args')
+            | XParam _ => XApp (f', args')
+            | XTop (t, _) => if Inttab.defined (! inlines) (top_id t) then change (apply f' args') else XApp (f', args')
+            | XIf _ => XApp (f', args')
+            | XMatch _ => XApp (f', args')
+            | XSel _ => XApp (f', args')
+            | XHandle _ => XApp (f', args')
+            | XPrim _ => XApp (f', args')
+            | XFix _ => XApp (f', args')
+            | XRaise _ => XApp (f', args')
+            | _ => change (apply f' args'))
+          end
+      | XLam l => XLam (lam env l)
+      | XLet (v, a, b, l) =>
+          let
+            val a' = cx env a;
+            val n = occ v;
+            fun subst x = change (cx (Inttab.update (#id v, x) env) b);
+          in
+            (case a' of
+              XLet (w, c, d, l') => change (XLet (w, c, cx env (XLet (v, d, b, l)), l'))
+            | _ =>
+                if atom a' then subst a'
+                else if n = 0 andalso simple a' then change (cx env b)
+                else if n = 0 then change (XSeq (a', cx env b, l))
+                else if (case a' of XLam _ => true | _ => false) andalso (n = 1 orelse is_temp v andalso n = 2 andalso once_lam v b) then subst a'
+                else if partial_app a' andalso n = 1 then subst a'
+                else if is_temp v andalso n = 1 andalso (case first v b of Found => true | _ => false) then subst a'
+                else if is_temp v andalso n = 1 andalso simple a' then subst a'
+                else if (case a' of XSel _ => true | _ => false) andalso is_temp v andalso n = 1 then subst a'
+                else XLet (v, a', cx env b, l))
+          end
+      | XFix (fs, b, l) =>
+          let val b' = cx env b
+          in XFix (map (apsnd (lam env)) fs, b', l) end
+      | XIf (a, b, c, l) =>
+          (case cx env a of
+            XBool true => change (cx env b)
+          | XBool false => change (cx env c)
+          | XLet (v, a1, a2, l') => change (XLet (v, a1, XIf (a2, cx env b, cx env c, l), l'))
+          | a' => XIf (a', cx env b, cx env c, l))
+      | XMatch (es, cs, k, l) =>
+          let
+            val es' = map (cx env) es;
+            val cs' = map (fn {pats, body, line} => {pats = map (pat env) pats, body = cx env body, line = line}) cs;
+            val (es'', cs'') = split_columns es' cs';
+          in
+            (case cs'' of
+              [{pats, body, line}] =>
+                if forall irrefutable pats then
+                  (*all values are there before the first name is bound*)
+                  (case (es'', pats) of
+                    ([e], [p]) => change (bind_pat p e body line)
+                  | _ =>
+                      let
+                        val vs = map (fn e => if atom e then e else XVar (new_var temp RV false)) es'';
+                        val body' = fold_rev (fn (e, p) => fn b => bind_pat p e b line) (vs ~~ pats) body;
+                      in
+                        change (fold_rev (fn (e, x) => fn b =>
+                          (case x of XVar v => if atom e then b else XLet (v, e, b, line) | _ => b)) (es'' ~~ vs) body')
+                      end)
+                else XMatch (es'', cs'', k, l)
+            | _ => XMatch (es'', cs'', k, l))
+          end
+      | XSeq (a, b, l) =>
+          let val a' = cx env a in
+            if simple a' then change (cx env b)
+            else
+              (case a' of
+                XLet (w, c, d, l') => change (XLet (w, c, cx env (XSeq (d, b, l)), l'))
+              | _ => XSeq (a', cx env b, l))
+          end
+      | XSel (i, e) =>
+          (case cx env e of
+            XTuple es => if forall simple es then change (nth es i) else XSel (i, XTuple es)
+          | XLet (v, a, b, l) => change (XLet (v, a, XSel (i, b), l))
+          | e' => XSel (i, e'))
+      | _ => map_cx (cx env) e)
+    (*a function that is used once, inside of another one*)
+    and once_lam v b =
+      let
+        fun count e n = (case e of XVar w => if eq_var (v, w) then n + 1 else n | _ => fold_cx count e n);
+      in count b 0 = 1 end;
+    val e' = cx Inttab.empty e;
+  in (e', ! changed) end;
+
+fun rounds n e =
+  if n = 0 then e
+  else (case round e of (e', true) => rounds (n - 1) e' | (e', false) => e');
+
+fun simplify e = rounds 12 e;
+
+fun simplify_lam (lam: lam) : lam =
+  (case simplify (XLam lam) of
+    XLam lam' => lam'
+  | _ => raise Fail "simplify_lam");
+
+val _ = Elab.simplify := simplify;
+val _ = Elab.simplify_lam := simplify_lam;
+val _ = Elab.note_function := note_inline;
+
+end;
