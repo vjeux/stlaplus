@@ -213,7 +213,7 @@ public final class Compare {
       Path dir = root.resolve(c.root.relativize(c.dir)), text = work.resolve("text");
       Map<String, String> before = c.junit ? Map.of() : files(root);
       List<String> l = new ArrayList<>();
-      if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx8g", "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.add(port); l.add("-Xmx8g"); l.addAll(portOptions); }
+      if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx8g", "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.addAll(List.of(port, "-Xmx8g", "-cp", jar)); l.addAll(portOptions); }
       if (!lib.isEmpty()) l.add("-DTLA-Library=" + lib);
       l.addAll(c.options);
       l.add(c.main);

@@ -76,3 +76,28 @@ pub fn AtomicReference.cas(this: AtomicReference, a: Object, b: Object, vm: VM) 
     let (_, ok) = m[word.to_u64()].compare_exchange(a.to_u64(), b.to_u64(), std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
     ok
 }
+
+// ---------------------------------------------------------------- LongAdder
+
+pub fn LongAdder.slot(mut th: Th) -> i32 { th.id.to_i32() }
+/// Only the thread that owns the cell calls this.
+@inline(always) @overflow(wrap) pub fn LongAdder.bump(page: LongArr, at: i32, d: i64, vm: VM) {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    let p = page.r + 2 + 2 * at.to_u32()
+    let version = m[p].load(std.sync.Ordering.Relaxed)
+    let v = vm.ld64(p + 2) + d.to_u64()
+    m[p].store(version + 1, std.sync.Ordering.Release)
+    m[p + 2].store(v.to_u32(), std.sync.Ordering.Release)
+    m[p + 3].store((v >> 32).to_u32(), std.sync.Ordering.Release)
+    m[p].store(version + 2, std.sync.Ordering.Release)
+}
+@overflow(wrap) pub fn LongAdder.read(page: LongArr, at: i32, vm: VM) -> i64 {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    let p = page.r + 2 + 2 * at.to_u32()
+    loop {
+        let version = m[p].load(std.sync.Ordering.Acquire)
+        let low = m[p + 2].load(std.sync.Ordering.Acquire)
+        let high = m[p + 3].load(std.sync.Ordering.Acquire)
+        if version & 1 == 0 && m[p].load(std.sync.Ordering.Acquire) == version { return (low.to_u64() | (high.to_u64() << 32)).to_i64() }
+    }
+}
