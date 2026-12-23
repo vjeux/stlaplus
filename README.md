@@ -27,6 +27,8 @@ Your own Java classes work: operators that a `.class` file beside the module or 
 
 ## In the browser
 
+Try it: <https://vjeux.github.io/stlaplus/>
+
 `node web/build.mjs --serve` makes a page with the parser, the PlusCal translator and the model checker, as WebAssembly, and shows it on your machine. Its threads are real ones where the page may share memory between them. [`web/README.md`](web/README.md) has the details.
 
 ## What is where
@@ -54,7 +56,7 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - Model checker on [tlaplus/Examples](https://github.com/tlaplus/Examples): 166 of 166 models are the same. Another 28 were left out because Java needs more than a minute for them.
 - Model checker on the test models of tlaplus: 429 of 431. The others: one is a race in TLC itself, one prints a shorter text for a NullPointerException.
 - The test modules of the CommunityModules, with their Java overrides: 21 of 21.
-- The JUnit tests of tlaplus, translated too: 855 test classes ran, and 854 of them pass and fail like in Java; the other one tests distributed TLC. In another 68 classes no test runs, in Java neither: most are switched off by their authors.
+- The JUnit tests of tlaplus, translated too: 855 test classes ran, and all of them pass and fail like in Java. In another 68 classes no test runs, in Java neither: most are switched off by their authors.
 - Distributed TLC: server, workers and fingerprint servers speak the protocol of Java's remote method invocation. One model ran with all mixes of Java and port, for example a server in Java with a worker of the port, and each printed the same. TLC itself refuses this mode at the moment, because its fingerprint sets cannot be sent to workers any more since February 2026; the test uses a class that brings that back.
 - Serialization: about 100 kinds of objects give the same bytes.
 

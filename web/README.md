@@ -1,7 +1,8 @@
 # sTLA+ in the browser
 
 A page that runs the parser, the PlusCal translator and the model checker TLC. Everything happens in the browser: no server
-sees the specification.
+sees the specification. It is online at <https://vjeux.github.io/stlaplus/>, which is the branch `gh-pages`: the files of `out/web`
+without `stla.wasm`, since the page loads `stla.wasm.gz`.
 
 ```
 node web/build.mjs --serve
