@@ -196,7 +196,55 @@ fun strip_fun (TFun (a, r)) = let val (l, r') = strip_fun r in (a :: l, r') end
 
 fun label_ord (a, b) = prod_ord int_ord string_ord ((size a, a), (size b, b));
 
+(*A name for a whole type.*)
+fun full_ty ty =
+  (case ty of
+    TVar (n, _) => "'" ^ string_of_int n
+  | TCon (_, d, []) => d
+  | TCon (_, d, ts) => d ^ "(" ^ commas (map full_ty ts) ^ ")"
+  | TFun (a, b) => "(" ^ full_ty a ^ "->" ^ full_ty b ^ ")"
+  | TRec fs => "{" ^ commas (map (fn (l, t) => l ^ ":" ^ full_ty t) fs) ^ "}"
+  | TOver _ => "IntInf.int"
+  | TBad => "bad");
+
+fun subst_ty env ty =
+  (case ty of
+    TVar (n, _) => the_default ty (AList.lookup (op =) env ("'" ^ string_of_int n))
+  | TCon (n, d, ts) => (case AList.lookup (op =) env d of SOME t => t | NONE => TCon (n, d, map (subst_ty env) ts))
+  | TFun (a, b) => TFun (subst_ty env a, subst_ty env b)
+  | TRec fs => TRec (map (apsnd (subst_ty env)) fs)
+  | _ => ty);
+
+fun exists_con p ty =
+  (case ty of
+    TCon (_, d, ts) => p d orelse exists (exists_con p) ts
+  | TFun (a, b) => exists_con p a orelse exists_con p b
+  | TRec fs => exists (exists_con p o #2) fs
+  | _ => false);
+
 end;
+
+
+(* types that a functor only knows by the signature of its argument *)
+
+(*functor: descriptions of these types; instance: what they stand for*)
+val formal_types = Unsynchronized.ref (Inttab.empty: string list Inttab.table);
+val marker_types = Unsynchronized.ref (Inttab.empty: (string * Dump.ty) list Inttab.table);
+
+fun is_formal_type f ty = exists_con (member (op =) (Inttab.lookup_list (! formal_types) (fctor_id f))) ty;
+
+(*A type as one more argument of a functor, for what is printed by type.*)
+fun type_param (Fctor {id, params, ...}) ty =
+  let val path = "type " ^ full_ty ty in
+    (case find_first (fn Param {path = p, ...} => p = path) (! params) of
+      SOME p => p
+    | NONE =>
+        let
+          val p = Param {fctor = id, name = "type_" ^ string_of_int (length (! params)), path = path,
+            ty = Dump.TCon ("type", "type", [ty]), slot = 0, exn = false};
+          val _ = params := ! params @ [p];
+        in p end)
+  end;
 
 
 (* patterns *)
@@ -392,14 +440,29 @@ fun view_inst NONE i = i
 exception No_Param of string;
 
 (*The entity that a functor's parameter stands for in an instance.*)
-fun param_ent inst (Param {path, exn, ...}) =
-  (case inst of
-    IK => raise No_Param path
-  | IM (Marker {arg, name, ...}, owner) =>
+fun param_ent inst (Param {path, exn, ty, ...}) =
+  (case (inst, ty) of
+    (IK, _) => raise No_Param path
+  | (IM (Marker {id, owner = f, ...}, owner), Dump.TCon ("type", _, [ty])) =>
+      let val ty' = subst_ty (Inttab.lookup_list (! marker_types) id) ty in
+        (case f of
+          SOME g => if is_formal_type g ty' then view_ent owner (EParam (type_param g ty')) else EId (XPrim ("TypeNumber", ty', []))
+        | NONE => EId (XPrim ("TypeNumber", ty', [])))
+      end
+  | (IM (Marker {arg, name, ...}, owner), _) =>
       (case lookup_path (! arg) (space_explode "." path) of
         SOME (EExn (e, _, _)) => if exn then EId (case owner of NONE => e | SOME i => view_cx i e) else raise No_Param (name ^ ": " ^ path)
       | SOME ent => view_ent owner ent
       | NONE => raise No_Param (name ^ ": " ^ path)))
+
+(*A parameter of an inner functor that is only passed on from the outer one.*)
+and outer_param (IM (Marker {id, owner = SOME f, arg, ...}, SOME owner)) (Param {path, ty, ...}) =
+      (case ty of
+        Dump.TCon ("type", _, [ty]) =>
+          let val ty' = subst_ty (Inttab.lookup_list (! marker_types) id) ty
+          in if is_formal_type f ty' then SOME (owner, type_param f ty') else NONE end
+      | _ => (case lookup_path (! arg) (space_explode "." path) of SOME (EParam q) => SOME (owner, q) | _ => NONE))
+  | outer_param _ _ = NONE
 
 and view_ent NONE ent = ent
   | view_ent (SOME IK) ent = ent

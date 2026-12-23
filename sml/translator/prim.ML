@@ -29,7 +29,7 @@ val rts = Unsynchronized.ref (Symtab.empty: (bool * bool) Symtab.table);
 val VV = [RV, RV];
 
 (*Primitives that call functions of ML.*)
-val calling = ["PolyReadProgram", "PolyRunProgram", "PolyCompilerResult"];
+val calling = ["PolyReadProgram", "PolyRunProgram", "PolyCompilerResult", "PrettyAt", "MakeStringAt"];
 fun may_collect n = member (op =) calling n;
 
 fun comparison pre name =
@@ -141,6 +141,10 @@ fun other name nargs =
   | "allocateWordMemory" => SOME (allocs "new_words" [RV, RV, RV] RV)
   | "clearMutableBit" => SOME (reads "freeze" [RV] RU)
   | "memoryCellLength" => SOME (reads "cell_length" [RV] RV)
+  | "setOnEntry" => SOME (special [RV] RU (fn _ => T "()"))
+  | "setOnExit" => SOME (special [RV] RU (fn _ => T "()"))
+  | "setOnExitException" => SOME (special [RV] RU (fn _ => T "()"))
+  | "setOnBreakPoint" => SOME (special [RV] RU (fn _ => T "()"))
   | "touch" => SOME (special [RV] RU (fn _ => T "()"))
   | "bytesPerWord" => SOME (special [] RV (fn _ => T "word(4)"))
   | "self" => SOME (special [] RV (fn _ => Meth (vm, "thread", [])))
@@ -153,10 +157,13 @@ fun other name nargs =
   | "OAddOverload" => SOME (special VV RU (fn _ => T "()"))
   | "compilerVersion" => SOME (special [] RV (fn _ => T (Static.string "Poly/ML 5.9.1 Release")))
   | "compilerVersionNumber" => SOME (special [] RV (fn _ => T "num(591)"))
+  | "PrettyAt" => SOME {args = [RV, RV, RV], ret = RV, fails = true, os = true, alloc = true, gen = fn es => Call ("pretty_type", es @ [mvm], true)}
+  | "MakeStringAt" => SOME {args = [RV, RV], ret = RV, fails = true, os = true, alloc = true, gen = fn es => Call ("make_string", es @ [mvm], true)}
   | "intIsArbitraryPrecision" => SOME (special [] RB (fn _ => T "true"))
   | _ => NONE);
 
-fun info (n, ty) : info =
+fun info ("TypeNumber", ty) : info = special [] RV (fn _ => T ("num(" ^ string_of_int (Types.number ty) ^ ")"))
+  | info (n, ty) =
   let
     val base = List.last (Elab.split_path n);
     val (arg, _) = (case ty of Dump.TFun (a, r) => (a, r) | t => (Dump.TRec [], t));
@@ -175,7 +182,11 @@ fun info (n, ty) : info =
       | "char" => comparison "Char" base
       | "real" => real "Real" base
       | "Real32.real" => real "Real32" base
-      | _ => if String.isPrefix "real@" desc orelse String.isSubstring "Real32" n then real "Real32" base else NONE);
+      | _ =>
+          (*types of the basis library that are made of these*)
+          if String.isPrefix "Word." n then word base
+          else if String.isPrefix "LargeWord." n then large_word base
+          else if String.isPrefix "real@" desc orelse String.isSubstring "Real32" n then real "Real32" base else NONE);
   in
     (case other base nargs of
       SOME i => i

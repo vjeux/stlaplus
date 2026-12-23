@@ -73,6 +73,51 @@ fun con_ident s = ident s;
 val overloads = Unsynchronized.ref (Symtab.empty: ent Symtab.table);
 
 
+(* what is printed by type *)
+
+(*Constructors of datatypes: arguments of the type, and for each constructor its name in ML and its type.*)
+val type_cons = Unsynchronized.ref (Symtab.empty: (string list * (string * con * ty) list) Symtab.table);
+(*Places of the printers that are installed when the program runs. NONE: by a functor, which is not supported.*)
+val printers = Unsynchronized.ref (Symtab.empty: top option Symtab.table);
+val first_slot = 16;
+val global_slots = Unsynchronized.ref 0;
+val current_functor = Unsynchronized.ref (NONE: fctor option);
+
+fun install_printer ty f =
+  (case ty of
+    TFun (TFun (_, TFun (_, TFun (TCon (name, id, _), _))), _) =>
+      if is_some (! current_functor) then (Unsynchronized.change printers (Symtab.map_default (id, NONE) I); XUnit)
+      else
+        let
+          fun new () =
+            let val n = ! global_slots in
+              global_slots := n + 1;
+              Top {id = new_id (), name = unique ("Printer." ^ ident name), owner = NONE, def = Unsynchronized.ref (Slot n), ty = TBad, loc = no_loc}
+            end;
+          val top = (case Symtab.lookup (! printers) id of SOME (SOME t) => t | _ => new ());
+          val _ = Unsynchronized.change printers (Symtab.update (id, SOME top));
+        in XSet (top, NONE, f) end
+  | _ => XUnit);
+
+(*The number of a type when the program runs.*)
+fun type_number ty =
+  (case ! current_functor of
+    SOME f => if is_formal_type f ty then XParam (type_param f ty) else XPrim ("TypeNumber", ty, [])
+  | NONE => XPrim ("TypeNumber", ty, []));
+
+(*The identity of a new exception holds a function that prints its argument.*)
+fun exception_id name ty =
+  (case ty of
+    TFun (a, _) =>
+      let
+        val x = new_var "x" RV false;
+        val d = new_var "depth" RV true;
+        val f = {pars = [PN [x, d]], body = XPrim ("PrettyAt", TBad, [type_number a, XVar x, XVar d]), ret = RV, name = ident name ^ "_print", loc = no_loc}: lam;
+      in XCon ({name = "ref", num = 0, nullary = false, flat = 1, nullaries = 0, blocks = 1},
+        [XCon ({name = "SOME", num = 0, nullary = false, flat = 1, nullaries = 1, blocks = 1}, [XLam f])]) end
+  | _ => XExnId name);
+
+
 (* structures and values by name *)
 
 fun split_path name =
@@ -198,6 +243,14 @@ fun arg_ty (TFun (TRec [(_, a), _], _)) = a
   | arg_ty (TFun (a, _)) = a
   | arg_ty _ = TBad;
 
+(*Primitives that depend on the whole type of their argument, not only on its constructor.*)
+fun prim_desc n ty =
+  (case (n, ty) of
+    ("OGetPretty", TFun (TRec [(_, a), _], _)) => full_ty a
+  | ("OMakeString", TFun (a, _)) => full_ty a
+  | ("TypeNumber", _) => full_ty ty
+  | _ => (case arg_ty ty of TCon (_, d, _) => d | TOver _ => "IntInf.int" | _ => "?"));
+
 fun ty_desc ty = (case ty of TCon (_, d, _) => d | TOver _ => "IntInf.int" | _ => "?");
 
 (*A type behind a signature has another description, but it comes from the same file.*)
@@ -226,6 +279,17 @@ fun overloaded name ty loc =
 
 
 (* expressions *)
+
+(*Printing gets the number of the type as an argument.*)
+fun typed_prim n ty =
+  (case (n, ty) of
+    ("OGetPretty", TFun (TRec [(_, a), _], _)) =>
+      let val x = new_var "x" RV false; val d = new_var "depth" RV true
+      in XLam {pars = [PN [x, d]], body = XPrim ("PrettyAt", TBad, [type_number a, XVar x, XVar d]), ret = RV, name = "pretty", loc = no_loc} end
+  | ("OMakeString", TFun (a, _)) =>
+      let val x = new_var "x" RV false
+      in XLam {pars = [P1 x], body = XPrim ("MakeStringAt", TBad, [type_number a, XVar x]), ret = RV, name = "make_string", loc = no_loc} end
+  | _ => XPrimRef (n, ty));
 
 fun strip e = (case e of Par (_, e) => strip e | Con (_, e) => strip e | _ => e);
 
@@ -357,7 +421,8 @@ fun elab_pat env p (acc: (string * ent) list) =
         val (qs, acc) = fold_map (fn (l, p) => fn acc => let val (q, acc) = elab_pat env p acc in ((l, q), acc) end) fields acc;
       in
         (case qs of
-          [] => if null all then (PWild, acc) else (PTuple (map (K PWild) all), acc)
+          [] => if length all < 2 then (PWild, acc) else (PTuple (map (K PWild) all), acc)
+        | [(_, q)] => if length all = 1 then (q, acc) else (PTuple (map (fn (l, _) => the_default PWild (AList.lookup (op =) qs l)) all), acc)
         | _ => (PTuple (map (fn (l, _) => the_default PWild (AList.lookup (op =) qs l)) all), acc))
       end
   | _ => raise Error ("pattern", loc_of p))
@@ -448,10 +513,10 @@ fun elab env e =
           "OTypeDep" => ent_cx (overloaded n ty loc)
         | "OEqual" => ent_cx (overloaded n ty loc)
         | "ONotEqual" => ent_cx (overloaded n ty loc)
-        | acc => XPrimRef (acc, ty))
+        | acc => typed_prim acc ty)
       else
         (case find_val env n v ty loc of
-          EPrim (m, TBad) => XPrimRef (m, ty)  (*from an opened structure*)
+          EPrim (m, TBad) => typed_prim m ty  (*from an opened structure*)
         | ent => ent_cx ent)
   | Lit (loc, conv, s, ty) => literal conv s ty loc
   | App (loc, _, _, f, arg) => elab_app env loc f arg
@@ -476,6 +541,7 @@ fun elab env e =
   | Rec (loc, _, ty, fields) =>
       (case fields of
         [] => XUnit
+      | [(_, e)] => elab env e  (*a record with one field is that field*)
       | _ =>
           let
             (*evaluated in the order of the text, stored in the order of the labels*)
@@ -491,7 +557,7 @@ fun elab env e =
           end)
   | Sel (loc, lab, TRec fs, _) =>
       let val v = new_var "r" RV false
-      in XLam {pars = [P1 v], body = XSel (record_index fs lab loc, XVar v), ret = RV, name = "sel", loc = loc} end
+      in XLam {pars = [P1 v], body = if length fs = 1 then XVar v else XSel (record_index fs lab loc, XVar v), ret = RV, name = "sel", loc = loc} end
   | Sel (loc, _, _, _) => raise Error ("record selector", loc)
   | List (_, _, es) => if null es then XCon0 nil_con else XList (map (elab env) es)
   | Wild l => raise Error ("wildcard", l)
@@ -516,6 +582,7 @@ and elab_app env loc f arg =
           (case (b, elab_type_of f) of
             (XStr s, TFun (_, ty)) => XPrimRef (s, ty)
           | _ => raise Error ("call of the runtime system", loc))
+        else if n = "OAddPretty" then install_printer (elab_type_of f) b
         else XApp (a, [b])
     | XApp (g, bs) => XApp (g, bs @ [b])
     | _ => XApp (a, [b]))
@@ -650,7 +717,7 @@ and elab_dec env d body =
         fun bind [] env' = body env'
           | bind ((l, n, v, ty, NONE) :: rest) env' =
               let val x = new_var (ident n) RV false
-              in XLet (x, XExnId n, bind rest (add_val (n, EExn (XVar x, n, is_fun ty)) env'), #l1 l) end
+              in XLet (x, exception_id n ty, bind rest (add_val (n, EExn (XVar x, n, is_fun ty)) env'), #l1 l) end
           | bind ((l, n, _, _, SOME e) :: rest) env' = bind rest (add_val (n, exn_alias env e l) env');
       in bind l env end
   | Do e => raise Error ("expression as declaration", loc_of e))
@@ -712,13 +779,29 @@ and datatype_cons prefix (name, cs) : (string * con) list =
             TCon (_, id, _) => Unsynchronized.change datatypes (Symtab.update (id, (length nullary, length block)))
           | _ => ())
       | _ => ());
-  in
-    cs |> map (fn ({name = n, class, ...}, _) =>
+    val res =
+     cs |> map (fn ({name = n, class, ...}, _) =>
       let val flat = (case class of CCon (k, _) => k | _ => 0) in
         (n, {name = unique (prefix ^ con_ident n), num = find_index (fn m => m = n) (if flat = 0 then nullary else block),
           nullary = flat = 0, flat = flat, nullaries = length nullary, blocks = length block})
-      end)
-  end;
+      end);
+    val _ =
+      (case cs of
+        (_, ty) :: _ =>
+          (case #2 (strip_fun ty) of
+            TCon (_, id, _) =>
+              let
+                (*each constructor has type variables of its own*)
+                fun con ((n, c), (_, ty)) =
+                  (case ty of
+                    TFun (a, TCon (_, _, ts)) =>
+                      (n, c, subst_ty (map_index (fn (i, TVar (k, _)) => ("'" ^ string_of_int k, TVar (i, false)) | (i, t) => (full_ty t, t)) ts) a)
+                  | _ => (n, c, TRec []));
+                val arity = (case #2 (strip_fun ty) of TCon (_, _, ts) => length ts | _ => 0);
+              in Unsynchronized.change type_cons (Symtab.update (id, (map (fn i => "'" ^ string_of_int i) (0 upto arity - 1), map con (res ~~ cs)))) end
+          | _ => ())
+      | _ => ());
+  in res end;
 
 
 (** structures and functors **)
@@ -728,7 +811,6 @@ type place = {fctor: fctor option, prefix: string, items: item list Unsynchroniz
 
 fun add_item ({items, ...}: place) item = items := item :: ! items;
 
-val global_slots = Unsynchronized.ref 0;
 val global_markers = Unsynchronized.ref ([]: marker list);
 
 fun slot_ref (place: place) =
@@ -922,7 +1004,7 @@ fun top_dec (place: place) d env =
               let
                 val t = new_top place n ty l;
                 val _ = define t (Slot (new_slot place));
-                val _ = add_item place (IEval (XSet (t, own_inst place, XExnId n), #l1 l));
+                val _ = add_item place (IEval (XSet (t, own_inst place, ! simplify (exception_id n ty)), #l1 l));
               in add_val (n, EExn (XTop (t, own_inst place), n, is_fun ty)) env' end
           | bind (l, n, _, _, SOME e) env' = add_val (n, exn_alias env e l) env';
       in fold bind l env end
@@ -990,6 +1072,41 @@ fun formal (Fctor {id, params, slots, name, ...}) prefix iface =
 
 type state = {env: senv, fctors: fctor Symtab.table};
 
+(*What the types of an argument's signature stand for.*)
+fun match_ty (a, b) =
+  (case (a, b) of
+    (TCon (_, d, ts), TCon (_, d', ts')) =>
+      if d = d' andalso length ts = length ts' then fold match_ty (ts ~~ ts')
+      else if null ts then AList.default (op =) (d, b) else I
+  | (TCon (_, _, _ :: _), _) => I
+  | (TCon (_, _, []), TVar _) => I
+  | (TCon (_, _, []), TBad) => I
+  | (TCon (_, d, []), _) => AList.default (op =) (d, b)
+  | (TFun (a, b), TFun (a', b')) => match_ty (a, a') #> match_ty (b, b')
+  | (TRec fs, TRec fs') => fold (fn (l, t) => (case AList.lookup (op =) fs' l of SOME t' => match_ty (t, t') | NONE => I)) fs
+  | _ => I);
+
+fun match_iface (Iface {vals, strs}) (SEnv {vals = vs, strs = ss, ...}) =
+  fold (fn (n, _, ty) =>
+    (case Symtab.lookup vs n of
+      SOME (ETop (t, _)) => match_ty (ty, top_ty t)
+    | SOME (EPrim (_, t)) => match_ty (ty, t)
+    | SOME (EParam (Param {ty = t, ...})) => match_ty (ty, t)
+    | _ => I)) vals #>
+  fold (fn (n, i) => (case Symtab.lookup ss n of SOME env => match_iface i env | NONE => I)) strs;
+
+(*Types of a signature that no datatype declares.*)
+fun iface_types (Iface {vals, strs}) =
+  let
+    fun known d = Symtab.defined (! type_cons) d orelse not (exists_string (fn c => c = "@") d);
+    fun go ty =
+      (case ty of
+        TCon (_, d, ts) => (if known d then I else insert (op =) d) #> fold go ts
+      | TFun (a, b) => go a #> go b
+      | TRec fs => fold (go o #2) fs
+      | _ => I);
+  in fold (go o #3) vals #> fold (iface_types o #2) strs end;
+
 fun sub_place (place: place) name : place = {fctor = #fctor place, prefix = #prefix place ^ name ^ ".", items = #items place};
 
 fun str_dec fctors (place: place) d env =
@@ -1030,6 +1147,7 @@ and str_exp fctors place name str env =
           fctor = f, owner = #fctor place, arg = Unsynchronized.ref (restrict l "" arg_iface s),
           slots = Unsynchronized.ref 0, codes = Unsynchronized.ref 0};
         val _ = (case #fctor place of SOME (Fctor {markers = ms, ...}) => ms := marker :: ! ms | NONE => global_markers := marker :: ! global_markers);
+        val _ = Unsynchronized.change marker_types (Inttab.update (marker_id marker, match_iface arg_iface s []));
         val inst = IM (marker, own_inst place);
         val _ = add_item place (IInst (marker, own_inst place, l));
       in restrict l "" res_iface (view_env inst (! fenv)) end);
@@ -1058,11 +1176,14 @@ fun top_program (place: place) d ({env, fctors}: state) : state =
             val f as Fctor {env = fenv, params, ...} =
               Fctor {id = new_id (), name = unique (ident name), params = Unsynchronized.ref [], env = Unsynchronized.ref empty_env,
                 slots = Unsynchronized.ref 0, codes = Unsynchronized.ref 0, markers = Unsynchronized.ref []};
+            val _ = Unsynchronized.change formal_types (Inttab.update (fctor_id f, iface_types arg_iface []));
             val s = formal f "" arg_iface;
+            val _ = current_functor := SOME f;
             val env1 = if arg = "" then add_env s env else add_str (arg, s) env;
             val items = Unsynchronized.ref [];
             val place' = {fctor = SOME f, prefix = ident name ^ ".", items = items};
             val r = str_exp fctors place' (SOME name) body env1;
+            val _ = current_functor := NONE;
             val _ = params := rev (! params);
             val _ = fenv := restrict loc "" res_iface r;
             val _ = add_item place (IFctor (f, rev (! items), loc));

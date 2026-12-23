@@ -112,7 +112,7 @@ fun number_closures () =
 
 (* memory: values at the top level, closures without values, strings, places, large integers *)
 
-val first_slot = 16;
+val first_slot = Elab.first_slot;
 val instance_base = Unsynchronized.ref (Inttab.empty: int Inttab.table);       (*by marker*)
 val slots_end = Unsynchronized.ref 0;
 
@@ -233,6 +233,8 @@ fun source_lines (source: string list) (l: Dump.loc) =
       fun trim l = Substring.string (Substring.dropr Char.isSpace (Substring.full l));
     in map (fn l => if trim l = "" then "//" else "// " ^ ascii (trim l)) ls end;
 
+val printed = Unsynchronized.ref (Symtab.empty: Symtab.set);
+
 fun slot_consts e =
   let
     fun go e acc = (case e of XSet (t, _, e) => go e (t :: acc) | _ => fold_cx go e acc);
@@ -241,7 +243,10 @@ fun slot_consts e =
         (Slot n, NONE) => "pub const " ^ top_name t ^ ": u32 = " ^ string_of_int (first_slot + n)
       | (Slot n, SOME _) => "pub const " ^ top_name t ^ ": u32 = " ^ string_of_int n
       | _ => raise Fail "slot_consts");
-  in map line (rev (go e [])) end;
+    (*the place of a printer can be set more than once*)
+    val tops = rev (go e []) |> filter (fn t =>
+      not (Symtab.defined (! printed) (top_name t)) andalso (Unsynchronized.change printed (Symtab.update (top_name t, ())); true));
+  in map line tops end;
 
 val no_trait = ["base", "code", "fun_"];
 

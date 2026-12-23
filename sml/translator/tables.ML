@@ -226,6 +226,10 @@ fun programs_file namespace (ps: Program.program list) =
   ["namespace " ^ namespace, "", "// SHA-1 of the text of each program, and its number.", ""] @
   data_consts "program_data" (map (fn p: Program.program => SHA1.rep (SHA1.digest (normal_text (! (#text p)))) ^ " " ^ string_of_int (#number p)) ps);
 
+fun types_file namespace =
+  ["namespace " ^ namespace, "", "// Types of values that are printed, see runtime/pretty.blood.", ""] @
+  data_consts "type_data" (Types.table ());
+
 fun constants_file namespace =
   let
     val nst = length (! static_list);

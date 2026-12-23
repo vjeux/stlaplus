@@ -90,7 +90,7 @@ val params = Unsynchronized.ref (Symtab.empty: (param * inst) Symtab.table);
 
 fun code_key c i = string_of_int (code_id c) ^ ":" ^ inst_key i;
 
-fun prim_key n ty = n ^ " " ^ Elab.ty_desc (Elab.arg_ty ty);
+fun prim_key n ty = n ^ " " ^ Elab.prim_desc n ty;
 
 fun reach work =
   (case work of
@@ -103,12 +103,13 @@ fun reach work =
             if Symtab.defined (! reached) key then ()
             else (Unsynchronized.change reached (Symtab.update (key, (c, i))); more := (code_body c, i) :: ! more)
           end;
-        fun param p =
+        fun param_at cur p =
           (case cur of
             SOME (inst as IM _) =>
               let
                 val Param {path, ...} = p;
                 val key = inst_key cur ^ " " ^ path;
+                val _ = (case outer_param inst p of SOME (owner, q) => param_at (SOME owner) q | NONE => ());
               in
                 if Symtab.defined (! params) key then ()
                 else
@@ -125,6 +126,7 @@ fun reach work =
                     | _ => ())
               end
           | _ => ());
+        fun param p = param_at cur p;
         fun go e () =
           (case e of
             XCall (c, i, es) => (code c (resolve cur i); fold go es ())

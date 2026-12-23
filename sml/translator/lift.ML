@@ -127,7 +127,7 @@ fun shared_code key make =
   | NONE => let val c = make () in Unsynchronized.change shared (Symtab.update (key, c)); c end);
 
 fun prim_code n ty =
-  shared_code ("prim " ^ n ^ " " ^ Elab.ty_desc (Elab.arg_ty ty)) (fn () =>
+  shared_code ("prim " ^ n ^ " " ^ Elab.prim_desc n ty) (fn () =>
     let
       val r = (case ty of Dump.TFun (_, r) => r | _ => raise Fail "prim_code");
       val size = Elab.prim_size n ty;

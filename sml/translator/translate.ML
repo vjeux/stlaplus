@@ -36,12 +36,23 @@ fun skip_evals (p: program) : program =
 (*Names that the runtime declares. Those of its system calls tell which ones there are.*)
 fun read_runtime dir =
   let
-    val names = ["value", "heap", "gc", "numbers", "sys", "rts", "compiler", "image", "start"];
+    val names = ["value", "heap", "gc", "numbers", "sys", "rts", "pretty", "compiler", "image", "start"];
+    (*functions for each number of values that it uses*)
+    fun numbers s = map_filter Int.fromString (String.fields (fn c => c = #"_") s);
+    fun note w =
+      (case try (unprefix "ap_") w of
+        SOME s => if forall_string (fn c => c = "_" orelse Symbol.is_ascii_digit c) s then ignore (Gen.ap_text (numbers s)) else ()
+      | NONE => ["tup", "con", "closure", "enter", "poll"] |> List.app (fn p =>
+          (case try (unprefix p) w of
+            SOME s => if s <> "" andalso forall_string Symbol.is_ascii_digit s then ignore (Gen.arity p (hd (numbers s))) else ()
+          | NONE => ())));
+    fun note_words l = List.app note (String.tokens (fn c => not (Char.isAlphaNum c orelse c = #"_" orelse c = #".")) l);
     fun word s = Substring.string (Substring.takel (fn c => Char.isAlphaNum c orelse c = #"_" orelse c = #".") (Substring.full s));
     fun declared line =
       get_first (fn p => Option.map word (try (unprefix p) line)) ["fn ", "const ", "struct "];
     fun line l =
       let
+        val _ = note_words l;
         val l = perhaps (try (unprefix "@cold ")) l |> perhaps (try (unprefix "@inline(always) ")) |> perhaps (try (unprefix "@cold "))
           |> perhaps (try (unprefix "@overflow(wrap) ")) |> perhaps (try (unprefix "@derive(Copy) ")) |> perhaps (try (unprefix "@derive(Copy, Eq) "))
           |> perhaps (try (unprefix "@repr(C) ")) |> perhaps (try (unprefix "@derive(Copy) ")) |> perhaps (try (unprefix "pub "));
@@ -91,7 +102,7 @@ fun main () =
     val _ = roots := map (fn s => case space_explode "=" s of [a, b, c] => (a, b, c) | _ => raise Fail "SML_ROOTS") (space_explode ";" (env "SML_ROOTS"));
     val out = env "SML_OUT";
     val _ = read_runtime (env "SML_RUNTIME");
-    val _ = List.app (fn n => Unsynchronized.change Elab.used_names (Symtab.update (n, 1))) ["apply", "load", "run_program", "main"];
+    val _ = List.app (fn n => Unsynchronized.change Elab.used_names (Symtab.update (n, 1))) ["apply", "load", "run_program", "main", "Pretty.argument"];
     (*names that sml/runtime uses*)
     val _ = List.app (ignore o Static.string) ["Interrupt", "Fail", "Thread", "Conversion", "Div", "Overflow", "Size", "Subscript", "SysErr", "Match", "Bind"];
     val _ = List.app read (space_explode ";" (env "SML_DUMPS"));
@@ -104,7 +115,13 @@ fun main () =
     val _ = List.app (fn p: program => List.app Whole.functor_init (#items p)) ps;
     val inits = ps |> map (fn p: program =>
       Whole.init_code NONE ("Init." ^ String.translate (fn c => if Char.isAlphaNum c then String.str c else "_") (base_name (#file p)) ^ "_" ^ string_of_int (#number p)) (#items p));
-    val codes =
+    (*the runtime passes this function to printers*)
+    val argument =
+      let val k = new_var "k" RV true; val x = new_var "x" RV false; val d = new_var "depth" RV true in
+        Code {id = new_id (), name = "Pretty.argument", owner = NONE, env = [k], pars = [PN [x, d]], ret = RV,
+          body = Unsynchronized.ref (XPrim ("PrettyAt", Dump.TBad, [XVar k, XVar x, XVar d])), ty = Dump.TBad, loc = no_loc}
+      end;
+    val codes = argument ::
       maps (fn p: program => maps Whole.item_codes (#items p)) ps @ map #2 (Symtab.dest (! Lift.shared)) @
       maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes)) @ map #2 (Inttab.dest (! Whole.fctor_inits)) @ inits @ maps #2 (Inttab.dest (! Whole.init_parts));
     val _ = List.app (fn Code {body, ...} => body := Lift.short_cut (! body)) codes;
@@ -112,7 +129,8 @@ fun main () =
     val _ = message (string_of_int (length ps) ^ " programs, " ^ string_of_int (length codes) ^ " functions");
     val _ = Analysis.analyze codes;
     (*what can be reached*)
-    val _ = reach (map (fn c => (code_body c, NONE)) inits);
+    val _ = Unsynchronized.change Lift.shared (Symtab.update ("pretty argument", argument));
+    val _ = reach ((XFun (argument, NONE, 0, [XInt 0]), NONE) :: map (fn c => (code_body c, NONE)) inits);
     val _ = is_reached := Inttab.build (Symtab.fold (fn (_, (c, _)) => Inttab.update (code_id c, ())) (! reached) #> fold (fn c => Inttab.update (code_id c, ())) inits);
     val live = filter reached_code codes;
     val _ = message (string_of_int (length live) ^ " of them are used, in " ^ string_of_int (Symtab.size (! reached)) ^ " instances");
@@ -147,12 +165,14 @@ fun main () =
     val _ = add_lines "tables/load.blood"
       (["namespace " ^ namespace, "", "// The programs in the order in which they are loaded.", "",
         "pub fn load(mut vm: VM) needs { Os } fails { Ex } {"] @ calls first @ ["}", "",
-        "/// The programs of theories, which run when a theory asks for them.",
+        "/// The programs of theories, which run when a theory asks for them. Those before the first one of them follow in `load`.",
+        "pub const FIRST_LATER: u32 = " ^ string_of_int boot,
         "pub fn run_program(n: u32, mut vm: VM) needs { Os } fails { Ex } {", "    match n {"] @
         map (fn (p: program, c) => "        " ^ string_of_int (#number p) ^ " => { " ^
           (case code_body c of XUnit => "()" | _ => code_name c ^ "(mut vm)" ^ (if #fails (Analysis.code_props c) then "?" else "")) ^ " }") later @
         ["        _ => fail no_program(n, mut vm)", "    }", "}"]);
     val _ = add_lines "tables/programs.blood" (Tables.programs_file namespace (filter (fn p => #number p >= 498) ps));
+    val _ = add_lines "tables/types.blood" (Tables.types_file namespace);
     val _ = add_lines "tables/calls.blood" (Tables.calls_file namespace);
     val _ = add_lines "tables/objects.blood" (Tables.objects_file namespace);
     val _ = add_lines "tables/constants.blood" (Tables.constants_file namespace);
