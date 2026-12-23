@@ -20,6 +20,7 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 - Destructors are `defer`. A C++ exception is the failure `Ex`; a function that cannot throw does not have it.
 - A virtual call is a `match` on the number in the object's table (`gen/dispatch.blood`).
 - Expressions are evaluated in the order that Clang uses.
+- `mut mem[..]` hands on a new slice of the whole memory. The function's own slice then stays its own, and the compiler reads its address and length only once. This makes the programs a fifth quicker.
 
 ## Build
 
@@ -27,7 +28,7 @@ You need Linux on x86-64, Clang and Blood 0.0.19.
 
 ```
 cd cpp/ls4      # or cpp/z3
-blood build -o ls4
+blood build --lto thin -o ls4
 ```
 
 To write the Blood code again you need the headers of Clang 23 and the sources of the program:
@@ -39,6 +40,16 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 ## How it is checked
 
-LS4: the proof manager's tests, examples and library, the TLA+ examples and the community modules give 505 temporal formulas, 434 of them different. On all 434 the port prints the same as the original and has the same exit code, also on 599 random ones and four that take seconds. It needs about twice the time of the original. What is missing: reading AIGER files (`-format=aiger`), which the proof manager does not use.
+LS4: the proof manager's tests, examples and library, the TLA+ examples and the community modules give 505 temporal formulas, 434 of them different. On all 434 the port prints the same as the original and has the same exit code, also on 599 random ones and four that take seconds. It needs 1.6 times the time of the original. What is missing: reading AIGER files (`-format=aiger`), which the proof manager does not use.
 
-Z3: the proof manager writes 9,497 different files for the same modules. A run of the original on them, with coverage, says which source files are needed: 310 of its files are ported, each one whole, with the headers they use. A function that is not ported stops the program with its name; there is no answer then. So far the port was run on a random sample of 400 files: all answers are the same, and so are all statistics (conflicts, decisions, instantiations, the count for `rlimit` and the others), which shows that the search goes the same way. Work goes on.
+Z3: the proof manager writes 9,497 different files for the same modules. The original had 10 seconds for each, the port 30.
+
+- 9,221 files: the same answer, and the same number in each of Z3's statistics (conflicts, decisions, instantiations, the count for `rlimit` and the others). So the search goes the same way.
+- 266 files: neither finishes. 9 files: only the port finishes, because it has more time.
+- 1 file is empty; there the port stops with "not ported".
+
+In 600 of the files a random `rlimit` stops the search early: the port stops at the same place, with the same statistics. The port needs 1.4 times the time of the original on short runs and 1.7 times on long ones.
+
+What is ported was found by a run of the original on all these files: each source file that it uses is ported whole, 311 files, with the headers they need. A function outside of them stops the program with its name; there is no answer then. So far that happens for logics other than UFNIA, which the proof manager writes only when asked with `--smt-logic`, for the other input formats, and for time limits given to Z3 itself.
+
+`runtime/tests/` has programs that print what the C++ language and its library do. They print the same when they are compiled with GCC's library and when they are translated to Blood.

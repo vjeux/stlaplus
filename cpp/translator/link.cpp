@@ -35,6 +35,7 @@ struct Func {
   int mem = 0;
   string name;
   int origin = 0;                 // unit
+  bool fresh = false;             // hands `mut mem[..]` on, see runtime/mem.blood
 };
 
 /// A function that finds out at run time which one to call.
@@ -352,7 +353,23 @@ struct Linker {
     return r;
   }
 
+  /// Whether a function works enough on memory itself to keep its slice to itself.
+  bool keeps(const Nodes &ns) {
+    int n = 0;
+    bool loop = false;
+    std::function<void(const Nodes &)> go = [&](const Nodes &ns) {
+      for (auto &x : ns) {
+        if (x.k == 'M' || x.k == 'L' || x.k == 'W') n++;
+        else if (!x.k && x.t.find("while ") != string::npos) loop = true;
+        for (auto &a : x.args) go(a);
+      }
+    };
+    go(ns);
+    return n >= 3 || (n && loop);
+  }
+
   void analyze() {
+    for (auto &f : funcs) f.fresh = keeps(f.body);
     for (auto &f : funcs) { f.mem = f.f.mem & ir::MEM_WRITE ? 2 : f.f.mem ? 1 : 0; f.sp = f.f.frame > 0; }
     bool changed = true;
     while (changed) {
@@ -470,7 +487,7 @@ struct Linker {
 
   string hidden(const Need &n, const Ctx &x, bool first) {
     string s;
-    if (n.mem) { s += (first ? "" : ", ") + string(n.mem == 2 ? "mut mem" : "mem"); first = false; }
+    if (n.mem) { s += (first ? "" : ", ") + string(n.mem != 2 ? "mem" : x.f && x.f->fresh ? "mut mem[..]" : "mut mem"); first = false; }
     if (n.sp) s += (first ? "" : ", ") + x.sp;
     return s;
   }
