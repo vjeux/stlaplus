@@ -13,6 +13,7 @@ pub fn Object.getClass(this: Object, vm: VM, mut th: Th) -> Class needs { Os } f
     let r = alloc(c, n, vm, mut th)?
     let i: u32 = 1
     while i < n { vm.st(r + i, vm.ld(this.r + i)); i += 1 }
+    published()
     Object { r: r }
 }
 
@@ -46,39 +47,11 @@ pub fn Array.create(c: Class, n: i32, vm: VM, mut th: Th) -> Object needs { Os }
     if id >= 16 && id < 32 { return Object { r: newArray(id - 15, n, vm, mut th)? } }
     Object { r: Arr.new(n, id, vm, mut th)?.r }
 }
-pub fn Array.getLength(a: Object, vm: VM) -> i32 fails { Ex } { arrayLen(a.r, vm)? }
+pub fn Array.getLength(a: Object, vm: VM) -> i32 fails { Ex } { arrayLen(a.r, 0, vm)? }
 
 // ---------------------------------------------------------------- copying
 
-/// Copies elements that take whole words. Works for overlapping ranges.
-@overflow(wrap) fn VM.words(vm: VM, from: u32, to: u32, n: u32) {
-    if from >= to { let i: u32 = 0; while i < n { vm.st(to + i, vm.ld(from + i)); i += 1 } } else { let i = n; while i > 0 { i -= 1; vm.st(to + i, vm.ld(from + i)) } }
-}
-@overflow(wrap) pub fn VM.copyChars(vm: VM, a: u32, i: u32, b: u32, j: u32, n: u32) {
-    if a == b && i < j { let k = n; while k > 0 { k -= 1; vm.charSet(b, j + k, vm.charAt(a, i + k)) }; return () }
-    let k: u32 = 0
-    if k < n && (j & 1) != 0 { vm.charSet(b, j, vm.charAt(a, i)); k = 1 }
-    // Two chars at a time once the target is at the start of a word.
-    if ((i + k) & 1) == 0 {
-        while k + 2 <= n { vm.st(b + 2 + ((j + k) >> 1), vm.ld(a + 2 + ((i + k) >> 1))); k += 2 }
-    } else {
-        while k + 2 <= n { let w = a + 2 + ((i + k) >> 1); vm.st(b + 2 + ((j + k) >> 1), (vm.ld(w) >> 16) | (vm.ld(w + 1) << 16)); k += 2 }
-    }
-    if k < n { vm.charSet(b, j + k, vm.charAt(a, i + k)) }
-}
-@overflow(wrap) pub fn VM.copyBytes(vm: VM, a: u32, i: u32, b: u32, j: u32, n: u32) {
-    if a == b && i < j { let k = n; while k > 0 { k -= 1; vm.byteSet(b, j + k, vm.byteAt(a, i + k)) }; return () }
-    let k: u32 = 0
-    while k < n && ((j + k) & 3) != 0 { vm.byteSet(b, j + k, vm.byteAt(a, i + k)); k += 1 }
-    let s = ((i + k) & 3) << 3
-    if s == 0 {
-        while k + 4 <= n { vm.st(b + 2 + ((j + k) >> 2), vm.ld(a + 2 + ((i + k) >> 2))); k += 4 }
-    } else {
-        while k + 4 <= n { let w = a + 2 + ((i + k) >> 2); vm.st(b + 2 + ((j + k) >> 2), (vm.ld(w) >> s) | (vm.ld(w + 1) << (32 - s))); k += 4 }
-    }
-    while k < n { vm.byteSet(b, j + k, vm.byteAt(a, i + k)); k += 1 }
-}
-@overflow(wrap) pub fn System.copy_(a: Object, from: i32, b: Object, to: i32, n: i32, vm: VM) -> bool {
+@overflow(wrap) pub fn System.copy_(a: Object, from: i32, b: Object, to: i32, n: i32, vm: VM) -> bool needs { Os } {
     if a.r == 0 || b.r == 0 { return false }
     let k = vm.cls(a.r)
     if k != vm.cls(b.r) || k > A_REF { return false }
@@ -202,7 +175,7 @@ pub fn newBytes(v: [u8], vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex 
     vm.fillBytes(r.r, 0, v)
     r
 }
-@overflow(wrap) pub fn VM.fillBytes(vm: VM, r: u32, at: u32, v: [u8]) {
+@overflow(wrap) pub fn VM.fillBytes(vm: VM, r: u32, at: u32, v: [u8]) needs { Os } {
     let n = v.len()
     let k: u64 = 0
     let i = at
@@ -251,7 +224,7 @@ pub fn newString(s: str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
 
 /// A concatenation in the making: the characters are copied into one array of the right size.
 @inline(always) @overflow(wrap) fn VM.lenOf(vm: VM, s: Str) -> u32 { if s.r == 0 { 4 } else { vm.ld(s.value_(vm).r + 1) } }
-@overflow(wrap) fn VM.addTo(vm: VM, r: u32, at: u32, s: Str) -> u32 {
+@overflow(wrap) fn VM.addTo(vm: VM, r: u32, at: u32, s: Str) -> u32 needs { Os } {
     let t = if s.r == 0 { S_null } else { s }
     let v = t.value_(vm).r
     let n = vm.ld(v + 1)
@@ -371,3 +344,22 @@ pub fn Raw.putObject(o: Object, at: i32, v: Object, vm: VM) { vm.putL(o.r, at.to
 
 pub fn Resources.has(name: Str, vm: VM) -> bool { resource(text(name, vm)).len() > 0 }
 pub fn Resources.builtin(name: Str, vm: VM, mut th: Th) -> ByteArr needs { Os } fails { Ex } { let r = resource(text(name, vm)); if r.len() == 0 { ByteArr.null } else { newBytes(r, vm, mut th)? } }
+
+/// Java's text for a null, by the number that the check has. NULL_TEXTS is sorted, and each line starts with 7 digits.
+pub fn NullPointerException.text(site: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let t: [u8] = NULL_TEXTS
+    let from: u64 = 0
+    let to: u64 = t.len()
+    while from < to {
+        let mid = (from + to) / 2
+        while mid > from && t[mid - 1] != '\n' { mid -= 1 }
+        let v: u32 = 0
+        let i: u64 = 0
+        while i < 7 { let c = t[mid + i].to_u32(); v = v * 16 + (if c >= 97 { c - 87 } else { c - 48 }); i += 1 }
+        let end = mid + 8
+        while t[end] != '\n' { end += 1 }
+        if v == site.to_u32() { return newString(NULL_TEXTS[mid + 8..end], vm, mut th)? }
+        if v < site.to_u32() { from = end + 1 } else { to = mid }
+    }
+    Str.null
+}

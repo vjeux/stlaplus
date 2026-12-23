@@ -70,6 +70,8 @@ final class ClassReader {
     }
     return new String(r, 0, k);
   }
+  /** What Java says when an instruction meets a null. */
+  NullPointerException nullAt(Meth m, int pc) { return new NullPointerException(0, new NullText(new NullFlow(file, at, m.code, m.handlers), m.attributes, m.isStatic(), m.desc).at(pc)); }
   String className(int i) { return utf(u2(at[i] + 1)).replace('/', '.'); }
 
   private void read() {
@@ -101,6 +103,7 @@ final class ClassReader {
           pos += len;
           m.handlers = new int[u2() * 4];
           for (int i = 0; i < m.handlers.length; i++) m.handlers[i] = u2();
+          m.attributes = pos;
         } else if (a.equals("RuntimeVisibleAnnotations")) m.notes = Arrays.copyOfRange(file, pos, next);
         else if (a.equals("Exceptions")) { StringJoiner j = new StringJoiner(","); for (int i = u2(); i > 0; i--) j.add(className(u2())); m.thrown = j.toString(); }
         pos = next;

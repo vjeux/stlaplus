@@ -122,7 +122,7 @@ final class Calls {
       Fld v = (Fld) x;
       Object[] r = {args == null ? null : args[0], null};
       long[] p = {args == null || v.kind == 'L' ? 0 : Interpreter.bits(v.kind, args[0]), 0};
-      if (!v.isStatic() && self == null) throw new NullPointerException();
+      if (!v.isStatic() && self == null) throw new NullPointerException("Cannot invoke \"Object.getClass()\" because \"obj\" is null");
       if (args != null) { Interpreter.put(v, v.isStatic() ? null : self, r, p, 0); return null; }
       Interpreter.get(v, v.isStatic() ? null : self, r, p, 0);
       return v.kind == 'L' ? r[0] : Interpreter.box(v.kind, p[0]);

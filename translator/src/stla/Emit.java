@@ -30,10 +30,12 @@ abstract class Emit {
   final Map<Symbol, Integer> defSeq = new HashMap<>();
   final Set<Symbol> loopReads = new HashSet<>();
   boolean arith;
+  final Nulls nulls;
 
   Emit(Build b, Cls c, Meth m) {
     this.b = b; this.w = b.w; this.c = c; this.m = m; this.f = c.unit.front;
     frame = (m.fx & Model.GC) != 0;
+    nulls = new Nulls(f, c, m);
   }
 
   /** Code of an expression and what is known about its value. */
@@ -325,7 +327,7 @@ abstract class Emit {
     if (!isField(e.sym)) return local(e.sym);
     if (e.sym.isStatic()) return staticGet(e.sym);
     Object k = ((VarSymbol) e.sym).getConstValue();
-    return k != null ? constant(k, Model.desc(f, e.sym.type)) : fieldGet(thisX(), e.sym);
+    return k != null ? constant(k, Model.desc(f, e.sym.type)) : fieldGet(thisX(), e.sym, nulls.read(e.sym, null));
   }
 
   X select(JCFieldAccess e) {
@@ -334,16 +336,16 @@ abstract class Emit {
       X a = ex(e.selected);
       fx |= Model.VM;
       thrPoint();
-      return new X(a.p() + ".len(vm)?", "I").with(a).impure();
+      return new X(a.p() + ".len(" + b.site(m, nulls.length(e.selected)) + ", vm)?", "I").with(a).impure();
     }
     if (e.name == f.names._this || e.name == f.names._super) return as(thisX(), Model.desc(f, e.type));
     if (!(e.sym instanceof VarSymbol)) throw bug(e, "selection");
     if (e.sym.isStatic()) return block(base(e.selected), staticGet(e.sym));
     X o = ex(e.selected);
     Object k = ((VarSymbol) e.sym).getConstValue();
-    if (k == null) return fieldGet(o, e.sym);
+    if (k == null) return fieldGet(o, e.sym, nulls.read(e.sym, e.selected));
     // Java compiles the value in, and still looks whether the object is null.
-    X v = constant(k, Model.desc(f, e.sym.type)), n = checked(o);
+    X v = constant(k, Model.desc(f, e.sym.type)), n = checked(o, null);
     return n.pure ? v : block("let _ = " + n.s + "; ", v.with(n).impure());
   }
 
@@ -421,18 +423,20 @@ abstract class Emit {
     return r;
   }
 
-  X checked(X r) {
+  /** `text`: what Java says if it is null. */
+  X checked(X r, String text) {
+    String site = b.site(m, text);
     if (r.nn) return r;
     thrPoint();
-    X y = new X(r.p() + ".nn()?", r.ty).with(r).impure();
+    X y = new X(r.p() + ".nn(" + site + ")?", r.ty).with(r).impure();
     y.root = r.root; y.nn = true;
     return y;
   }
 
-  X fieldGet(X obj, Symbol s) {
+  X fieldGet(X obj, Symbol s, String text) {
     Fld v = fld(s);
     if (v.vol) spin();
-    X o = checked(as(obj, "L" + v.cls.flat + ";"));
+    X o = checked(as(obj, "L" + v.cls.flat + ";"), text);
     fx |= Model.VM;
     X r = new X(o.p() + "." + v.name + "(vm)", v.ty).with(o);
     r.pure = o.pure;
@@ -441,17 +445,18 @@ abstract class Emit {
     return r;
   }
 
-  X elem(X a, String i, X idx) {
+  X elem(X a, String i, X idx, JCExpression array) {
     fx |= Model.VM;
     thrPoint();
     String t = a.ty.substring(1);
-    X r = new X(Model.isRef(t) ? bty(t) + " { r: " + a.p() + ".at(" + i + ", vm)? }" : a.p() + ".at(" + i + ", vm)?", t).with(a, idx).impure();
+    String at = a.p() + ".at(" + i + ", " + b.site(m, nulls.load(t, array)) + ", vm)?";
+    X r = new X(Model.isRef(t) ? bty(t) + " { r: " + at + " }" : at, t).with(a, idx).impure();
     return r;
   }
 
   X index(JCArrayAccess e) {
     Seq q = seq(List.of(ex(e.indexed), ex(e.index, "I")), false);
-    return block(q.pre, elem(q.xs.get(0), q.xs.get(1).s, q.xs.get(1)).with(q).impure());
+    return block(q.pre, elem(q.xs.get(0), q.xs.get(1).s, q.xs.get(1), e.indexed).with(q).impure());
   }
 
   X conditional(JCConditional e) {
@@ -615,14 +620,14 @@ abstract class Emit {
     Cls s = w.classes.get("java.lang.String");
     Meth v = s.meths.get(Model.key("valueOf", List.of(arg), "Ljava.lang.String;"));
     if (v == null) { w.miss("java.lang.String." + fn, c.flat); v = s.meths.values().iterator().next(); }
-    X r = call(v, null, List.of(conv(x, arg)));
+    X r = call(v, null, List.of(conv(x, arg)), null);
     r.nn = !arg.startsWith("L"); // toString can return null
     return r;
   }
 
   X unary(JCUnary e, boolean value) {
     JCTree.Tag t = e.getTag();
-    if (t == JCTree.Tag.NULLCHK) return checked(ex(e.arg));
+    if (t == JCTree.Tag.NULLCHK) return checked(ex(e.arg), null);
     if (t.isIncOrDecUnaryOp()) return incDec(e, value);
     X a = t == JCTree.Tag.NOT ? ex(e.arg, "Z") : ex(e.arg, ty(e));
     String op = t == JCTree.Tag.NOT ? "!" : t == JCTree.Tag.NEG ? "-" : t == JCTree.Tag.COMPL ? "~" : "";
@@ -671,9 +676,12 @@ abstract class Emit {
       if (clash || twice && !(idx.s.matches("\\w+"))) { X y = new X(holdIn(p, idx), "I"); y.pure = true; idx = y; }
       X fa = arr, fi = idx;
       p.ty = arr.ty.substring(1);
-      p.load = elem(arr, idx.s, idx);
+      p.load = elem(arr, idx.s, idx, a.indexed);
+      String text = nulls.store(p.ty, a.indexed);
       p.storeFails = true;
-      p.store = v -> fa.p() + ".set(" + fi.s + ", " + (Model.isRef(p.ty) ? v.p() + ".r" : v.s) + ", vm)?";
+      // Parts of words are written by C code.
+      if ("BCS".contains(p.ty)) fx |= Model.IO;
+      p.store = v -> fa.p() + ".set(" + fi.s + ", " + (Model.isRef(p.ty) ? v.p() + ".r" : v.s) + ", " + b.site(m, text) + ", vm)?";
       return p;
     }
     Symbol s = TreeInfo.symbol(e);
@@ -713,11 +721,13 @@ abstract class Emit {
     if (value != null) for (Symbol x : value.writes) clash |= o.reads.contains(x);
     if (clash || !o.nn && !valuePure || twice && !o.s.matches("\\w+")) { X y = new X(holdIn(p, o), o.ty); y.root = o.root; y.nn = o.nn; y.pure = true; o = y; }
     X fo = o;
-    p.load = fieldGet(fo, s);
+    JCExpression of = e instanceof JCFieldAccess ? ((JCFieldAccess) e).selected : null;
+    p.load = fieldGet(fo, s, nulls.read(s, of));
+    String text = nulls.assign(s, of);
     fx |= Model.VM;
     if (!fo.nn) p.storeFails = true;
     boolean making = v.vol && m.ctor && fo.isThis;
-    p.store = x -> checked(fo).p() + "." + v.name + (making ? "init" : "set") + "(" + x.s + ", vm)";
+    p.store = x -> checked(fo, text).p() + "." + v.name + (making ? "init" : "set") + "(" + x.s + ", vm)";
     return p;
   }
 
@@ -871,7 +881,7 @@ abstract class Emit {
     int i = 0;
     for (JCExpression a : e.args) args.add(ex(a, i < ps.size() ? ps.get(i++) : ty(a)));
     if (s.owner == f.syms.arrayClass || recv != null && recv.ty.charAt(0) == '[' && s.name.contentEquals("clone")) {
-      X k = keep(recv);
+      X k = keep(checked(recv, nulls.invoke(e.meth)));
       gcPoint();
       X r = new X(k.p() + ".clone_(vm, mut th)?", recv.ty).with(k).impure();
       r.gc = r.nn = true;
@@ -887,23 +897,24 @@ abstract class Emit {
       for (X a : q.xs) l.append(l.length() == 0 ? "" : ", ").append(a.p()).append(".r");
       X arr = new X("Arr." + (args.isEmpty() ? "new(0" : "from([" + l + "]") + ", C_Object, vm, mut th)?", "[Ljava.lang.Object;").with(q).impure();
       arr.gc = arr.nn = true;
-      return adapt(call(lookup(w.cls(f, (ClassSymbol) s.owner), "invokeWithArguments", List.of("[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(block(q.pre, arr))), ret);
+      return adapt(call(lookup(w.cls(f, (ClassSymbol) s.owner), "invokeWithArguments", List.of("[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(block(q.pre, arr)), nulls.invoke(e.meth)), ret);
     }
     if (s.isConstructor()) {
       Cls o = w.cls(f, (ClassSymbol) s.owner);
       if (o.flat.equals("java.lang.Object")) return new X("()", "V");
       Meth k = lookup(o, s.name.toString(), ps, ret, e);
-      return call(k, as(thisX(), "L" + o.flat + ";"), args);
+      return call(k, as(thisX(), "L" + o.flat + ";"), args, null);
     }
     Cls o = w.cls(f, (ClassSymbol) s.owner);
     Meth k = lookup(o, s.name.toString(), ps, ret, e);
-    if (recv != null && !direct) return invoke(k, recv, args);
+    String text = recv == null ? null : nulls.invoke(e.meth);
+    if (recv != null && !direct) return invoke(k, recv, args, text);
     if (s.isStatic() && meth instanceof JCFieldAccess) {
       String first = base(((JCFieldAccess) meth).selected);
       if (!first.isEmpty()) for (X a : args) behindGc(a);
-      return block(first, call(k, recv, args));
+      return block(first, call(k, recv, args, text));
     }
-    return call(k, recv, args);
+    return call(k, recv, args, text);
   }
 
   Meth lookup(Cls o, String name, List<String> ps, String ret, JCTree at) {
@@ -925,22 +936,22 @@ abstract class Emit {
   }
 
   /** A virtual call. One possible body: call it; several: go through the function that chooses. */
-  X invoke(Meth k, X recv, List<X> args) {
-    if (k.isStatic || k.ctor) return call(k, recv, args);
+  X invoke(Meth k, X recv, List<X> args, String text) {
+    if (k.isStatic || k.ctor) return call(k, recv, args, text);
     Dispatch d = b.dispatch(k);
-    if (d == null) return call(k, recv, args);
-    if (d.targets.size() == 1 && !d.open) return call(d.targets.keySet().iterator().next(), recv, args);
-    return callAs(k.cls.name + "." + d.name, k, d.fx | Model.VM | Model.THR, as(recv, "L" + k.cls.flat + ";"), args, true, d.targets.keySet());
+    if (d == null) return call(k, recv, args, text);
+    if (d.targets.size() == 1 && !d.open) return call(d.targets.keySet().iterator().next(), recv, args, text);
+    return callAs(k.cls.name + "." + d.name, k, d.fx | Model.VM | Model.THR, as(recv, "L" + k.cls.flat + ";"), args, text, d.targets.keySet());
   }
 
-  X call(Meth k, X recv, List<X> args) {
-    if (k.ctor) return callAs(k.cls.name + "." + k.name, k, k.fx, recv, args, true, List.of(k));
-    if (k.isStatic) return callAs(k.cls.name + "." + k.name, k, k.fx, null, args, true, List.of(k));
-    return callAs(k.cls.name + "." + k.name, k, k.fx, as(recv, "L" + k.cls.flat + ";"), args, recv.nn, List.of(k));
+  X call(Meth k, X recv, List<X> args, String text) {
+    if (k.ctor) return callAs(k.cls.name + "." + k.name, k, k.fx, recv, args, null, List.of(k));
+    if (k.isStatic) return callAs(k.cls.name + "." + k.name, k, k.fx, null, args, null, List.of(k));
+    return callAs(k.cls.name + "." + k.name, k, k.fx, as(recv, "L" + k.cls.flat + ";"), args, text, List.of(k));
   }
 
-  /** `checks`: the receiver needs no null check here. */
-  X callAs(String fn, Meth k, int kfx, X recv, List<X> args, boolean checks, Collection<Meth> to) {
+  /** `text`: what Java says if the receiver is null. */
+  X callAs(String fn, Meth k, int kfx, X recv, List<X> args, String text, Collection<Meth> to) {
     callees.addAll(to);
     fx |= kfx;
     List<X> all = new ArrayList<>();
@@ -959,12 +970,12 @@ abstract class Emit {
         q.pre += "let _ = " + on + "; ";
       }
     }
-    if (recv != null && !checks) {
+    if (recv != null && !k.ctor && !recv.nn) {
       boolean plain = true;
       for (X a : args) plain &= a.pure;
       // Java evaluates the arguments before it looks at the receiver.
       if (!plain && q.pre.isEmpty()) hoist(q);
-      q.xs.set(0, checked(q.xs.get(0)));
+      q.xs.set(0, checked(q.xs.get(0), text));
     }
     StringBuilder s = new StringBuilder(fn).append('(').append(list(q.xs));
     String sep = q.xs.isEmpty() ? "" : ", ";
@@ -995,7 +1006,7 @@ abstract class Emit {
     X on = new X("", "V");
     String init = init(o, on);
     int kfx = k.fx | Model.VM | Model.TH | Model.THR | Model.GC;
-    X r = callAs(o.name + "." + k.name.replaceFirst("^init", "new"), k, kfx, null, args, true, List.of(k));
+    X r = callAs(o.name + "." + k.name.replaceFirst("^init", "new"), k, kfx, null, args, null, List.of(k));
     X y = new X(r.s, "L" + o.flat + ";").with(r).impure();
     y.atom = r.atom;
     y.gc = y.nn = true;

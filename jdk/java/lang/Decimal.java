@@ -42,6 +42,7 @@ public final class Decimal {
     if (neg || s.charAt(0) == '+') i++;
     if (s.startsWith("NaN", i) && n == i + 3) return Double.NaN;
     if (s.startsWith("Infinity", i) && n == i + 8) return neg ? Double.NEGATIVE_INFINITY : Double.POSITIVE_INFINITY;
+    if (s.startsWith("0x", i) || s.startsWith("0X", i)) { double v = hex(s, i + 2); return neg ? -v : v; }
     int start = i, digits = 0;
     while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') { i++; digits++; }
     if (i < n && s.charAt(i) == '.') { i++; while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') { i++; digits++; } }
@@ -59,5 +60,46 @@ public final class Decimal {
     if (!ok || i != n) throw new NumberFormatException("For input string: \"" + s + "\"");
     double v = Double.read(s.substring(start, end).toCharArray());
     return neg ? -v : v;
+  }
+  // Digits with base 16 and a power of two, such as 0x1.8p3. The nearest value, and the even one of two that are equally near.
+  private static double hex(String s, int i) {
+    int n = s.length(), digits = 0;
+    long v = 0, places = 0, exp = 0;
+    boolean point = false, more = false;
+    for (; i < n; i++) {
+      char c = s.charAt(i);
+      if (c == '.' && !point) { point = true; continue; }
+      int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+      if (d < 0) break;
+      digits++;
+      if (point) places -= 4;
+      // 60 bits are more than enough. Of the others it only matters whether one is set.
+      if (v < 1L << 56) v = v * 16 + d; else { more |= d != 0; places += 4; }
+    }
+    boolean ok = digits > 0 && i < n && (s.charAt(i) == 'p' || s.charAt(i) == 'P'), down = false;
+    if (ok) {
+      i++;
+      if (i < n && (s.charAt(i) == '-' || s.charAt(i) == '+')) down = s.charAt(i++) == '-';
+      int k = i;
+      for (; i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9'; i++) if (exp < 1L << 40) exp = exp * 10 + (s.charAt(i) - '0');
+      ok = i > k;
+      if (i < n && "fFdD".indexOf(s.charAt(i)) >= 0) i++;
+    }
+    if (!ok || i != n) throw new NumberFormatException("For input string: \"" + s + "\"");
+    if (v == 0) return 0;
+    long e = places + (down ? -exp : exp);
+    int bits = 64 - Long.numberOfLeadingZeros(v);
+    long top = e + bits - 1; // the exponent of the first bit
+    if (top > 1023) return Double.POSITIVE_INFINITY;
+    if (top < -1075) return 0;
+    int cut = bits - (top >= -1022 ? 53 : (int) (top + 1075)); // the bits that there is no room for
+    if (cut > 0) {
+      long half = 1L << cut - 1, rest = v & (half * 2 - 1);
+      v >>>= cut;
+      e += cut;
+      if (rest > half || rest == half && (more || (v & 1) != 0)) v++;
+    }
+    // Both factors and the result are exact. A power of two below the usual range has a single bit.
+    return e >= -1022 ? e > 1023 ? v * 0x1p1023 * Double.longBitsToDouble(e - 1023 + 1023 << 52) : v * Double.longBitsToDouble(e + 1023 << 52) : v * Double.longBitsToDouble(1L << (int) e + 1074);
   }
 }

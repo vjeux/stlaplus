@@ -18,7 +18,7 @@ public final class String implements java.io.Serializable, Comparable<String>, C
 
   public String() { value = new char[0]; }
   public String(String s) { value = s.value; hash = s.hash; }
-  public String(char[] v) { value = Native.sub(v, 0, v.length); }
+  public String(char[] value) { this.value = Native.sub(value, 0, value.length); }
   public String(char[] v, int off, int n) { check(off, n, v.length); value = Native.sub(v, off, n); }
   /** Takes the array itself. */
   String(char[] v, boolean own) { value = v; }
@@ -185,7 +185,20 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   public String replaceFirst(String regex, String by) { return Pattern.compile(regex).matcher(this).replaceFirst(by); }
   public boolean matches(String regex) { return Pattern.matches(regex, this); }
   public String[] split(String regex) { return split(regex, 0); }
-  public String[] split(String regex, int limit) { return Pattern.compile(regex).split(this, limit); }
+  /** An ordinary character between the parts needs no pattern. */
+  public String[] split(String regex, int limit) {
+    int k = regex.length(), c = k == 1 ? regex.charAt(0) : k == 2 && regex.charAt(0) == '\\' ? regex.charAt(1) : -1;
+    boolean word = c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z';
+    if (c < 0 || Character.isSurrogate((char) c) || (k == 1 ? "\\^$.|?*+()[{".indexOf(c) >= 0 : word)) return Pattern.compile(regex).split(this, limit);
+    int n = 1;
+    for (int i = indexOf(c); i >= 0 && n != limit; i = indexOf(c, i + 1)) n++;
+    if (n == 1) return new String[] {this};
+    String[] r = new String[n];
+    for (int i = 0, at = 0; i < n; i++) { int to = i == n - 1 ? length() : indexOf(c, at); r[i] = substring(at, to); at = to + 1; }
+    if (limit != 0) return r;
+    while (n > 0 && r[n - 1].isEmpty()) n--;
+    return n == r.length ? r : java.util.Arrays.copyOf(r, n);
+  }
 
   public String toLowerCase() {
     int i = 0;

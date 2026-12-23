@@ -40,6 +40,7 @@ final class Out {
     file("gen/dispatch.blood", dispatch());
     file("gen/reflect.blood", reflection + selectors());
     file("gen/strings.blood", strings());
+    file("gen/nulls.blood", nulls());
     file("gen/resources.blood", resources());
     natives();
     for (String top : new String[] {"lib", "src", "gen"}) {
@@ -146,7 +147,7 @@ final class Out {
     String n = c.name;
     s.append("@derive(Copy, Eq) pub struct ").append(n).append(" { pub r: u32 }\n");
     s.append("pub const ").append(n).append(".null: ").append(n).append(" = ").append(n).append(" { r: 0 }\n");
-    s.append("@inline(always) pub fn ").append(n).append(".nn(this: ").append(n).append(") -> ").append(n).append(" fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }\n");
+    s.append("@inline(always) pub fn ").append(n).append(".nn(this: ").append(n).append(", site: u64) -> ").append(n).append(" fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }\n");
     s.append("@inline(always) pub fn ").append(n).append(".keep(this: ").append(n).append(", at: u32, vm: VM) -> ").append(n).append(" { ").append(MEM).append("m[at].store(this.r, std.sync.Ordering.Relaxed); this }\n");
     s.append("@inline(always) pub fn ").append(n).append(".is(o: u32, vm: VM) -> bool { ").append(test(c)).append(" }\n");
     if (!n.equals("Object")) s.append("@inline(always) pub fn ").append(n).append(".cast(o: u32, vm: VM) -> ").append(n).append(" fails { Ex } { if o != 0 && !").append(n).append(".is(o, vm) { fail badCast(o, C_").append(n).append(", vm) }; ").append(n).append(" { r: o } }\n");
@@ -168,7 +169,7 @@ final class Out {
   // Accessors of fields read and write memory themselves: Blood copies calls inside of calls into other files only up to a
   // limit, which a program of this size reaches.
   private static String wrap(Fld v) { return Model.isRef(v.ty) || v.ty.equals("Z") || v.ty.equals("F") ? "" : " @overflow(wrap)"; }
-  private static final String MEM = "let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ";
+  private static final String MEM = "let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; ";
   private static String place(Fld v, String base, String off, int more) { int k = Integer.parseInt(off) + more; return "m[" + (v.isStatic ? base + (more == 0 ? "" : " + " + more) : base + ".to_u64()" + (k == 0 ? "" : " + " + k)) + "]"; }
   private static final String CLASS = "vm.cls(o)";
   String getter(Fld v, String t, String base, String off) {
@@ -272,10 +273,10 @@ final class Out {
     if ((m.fx & Model.GC) != 0) {
       s.append("    let sf = th.enter(1, vm)?\n");
       s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }.keep(sf, vm)\n");
-      s.append("    ").append(init).append("\n    return leave(this, sf, mut th)\n}\n");
+      s.append("    ").append(init).append("\n    published()\n    return leave(this, sf, mut th)\n}\n");
     } else {
       s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");
-      s.append("    ").append(init).append("\n    return this\n}\n");
+      s.append("    ").append(init).append("\n    published()\n    return this\n}\n");
     }
   }
 
@@ -303,7 +304,7 @@ final class Out {
     s.append("pub fn ").append(c.name).append(".new(").append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(" needs { Os } fails { Ex } {\n");
     s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");
     for (Fld v : c.fields) s.append("    vm.put").append(acc(v.ty)).append("(this.r, ").append(v.off).append(", ").append(v.jname).append(Model.isRef(v.ty) ? ".r" : "").append(")\n");
-    s.append("    return this\n}\n").append(m.body);
+    s.append("    published()\n    return this\n}\n").append(m.body);
   }
 
   /** Classes and members that the program names but nobody has provided. */
@@ -481,6 +482,26 @@ final class Out {
     s.append("pub const LITERALS_END: u32 = ").append(at).append("\n\npub const LITERAL_TEXTS: str = \"").append(t).append("\"\n");
     return s.toString();
   }
+
+  /** Java's texts for null, those that the program can need. */
+  String nulls() throws IOException {
+    Set<Integer> used = new TreeSet<>();
+    Pattern number = Pattern.compile("\\b0x([0-9a-f]{7})\\b");
+    StringBuilder all = new StringBuilder(), s = new StringBuilder("namespace stla\n\n// What Java says when something is null, by the number that the check in the program has.\npub const NULL_TEXTS: str = \"");
+    for (Cls c : w.classes.values()) {
+      List<Meth> ms = new ArrayList<>(c.meths.values());
+      if (c.clinit != null) ms.add(c.clinit);
+      for (Meth m : ms) {
+        if (m.body != null) for (Matcher x = number.matcher(m.body); x.find(); ) used.add(Integer.parseInt(x.group(1), 16));
+        for (String t : new TreeSet<>(m.nulls)) all.append(m.body != null && m.body.contains(b.site(m, t)) ? "used\t" : "-\t").append(c.flat).append('\t').append(m == c.clinit ? "<clinit>()V" : m.jname + m.desc).append('\t').append(t).append('\n');
+      }
+    }
+    for (int k : used) if (b.nulls.containsKey(k)) { String q = quote(b.nulls.get(k)); s.append(String.format("%07x ", k)).append(q, 1, q.length() - 1).append("\\n"); }
+    if (nulls != null) Files.writeString(nulls, all.toString());
+    return s.append("\"\n").toString();
+  }
+  /** Where to list all texts by method, to compare them with class files. */
+  static Path nulls;
 
   static Path resources;
 

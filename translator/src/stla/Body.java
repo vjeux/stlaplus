@@ -118,13 +118,13 @@ final class Body extends Emit {
     else if (s instanceof JCBreak) { if (!tailBreaks.contains(s)) jump(((JCBreak) s).target, false, s); }
     else if (s instanceof JCContinue) jump(((JCContinue) s).target, true, s);
     else if (s instanceof JCThrow) {
-      X x = checked(ex(((JCThrow) s).expr));
+      X x = checked(ex(((JCThrow) s).expr), nulls.thrown(((JCThrow) s).expr));
       thrPoint();
       line("fail thrown(" + x.p() + ".r)");
     } else if (s instanceof JCTry) tryStmt((JCTry) s);
     else if (s instanceof JCSynchronized) {
       JCSynchronized y = (JCSynchronized) s;
-      sync(as(ex(y.lock), "Ljava.lang.Object;"), () -> { line("{"); scoped(y.body); line("}"); }, completes(y.body));
+      sync(checked(as(ex(y.lock), "Ljava.lang.Object;"), nulls.enter(y.lock)), () -> { line("{"); scoped(y.body); line("}"); }, completes(y.body));
     } else throw bug(s, "statement");
     slots = keep;
   }
@@ -830,12 +830,12 @@ final class Body extends Emit {
     if (!a && !z) return conv(x, t);
     if (z) {
       String box = BOX.get(x.ty);
-      X r = call(lookup(w.classes.get(box.substring(1, box.length() - 1)), "valueOf", List.of(x.ty), box, null), null, List.of(x));
+      X r = call(lookup(w.classes.get(box.substring(1, box.length() - 1)), "valueOf", List.of(x.ty), box, null), null, List.of(x), null);
       return as(r, t);
     }
     String from = x.ty.equals("Ljava.lang.Object;") || !UNBOXED.containsKey(x.ty) ? BOX.get(t) : x.ty, p = UNBOXED.get(from);
     X u = checkCast(x, from);
-    return conv(invoke(lookup(clsOf(from), UNBOX.get(p), List.of(), p, null), u, List.of()), t);
+    return conv(invoke(lookup(clsOf(from), UNBOX.get(p), List.of(), p, null), u, List.of(), null), t);
   }
 
   static final Map<String, String> UNBOXED = new HashMap<>();
@@ -862,7 +862,7 @@ final class Body extends Emit {
     X self = recv ? all.remove(0) : null;
     if (recv) self = checkCast(self, "L" + (l.implOwner.isSubOf(l.impl.cls) ? l.implOwner : l.impl.cls).flat + ";");
     for (int i = 0; i < all.size(); i++) args.add(adapt(all.get(i), l.impl.params.get(i)));
-    X r = l.impl.ctor ? construct(l.impl.cls, l.impl, args) : recv && l.refKind != 7 ? invoke(l.impl, self, args) : call(l.impl, self, args);
+    X r = l.impl.ctor ? construct(l.impl.cls, l.impl, args) : recv && l.refKind != 7 ? invoke(l.impl, self, args, null) : call(l.impl, self, args, null);
     if (m.ret.equals("V")) { line(r.ty.equals("V") ? r.s : "let _ = " + r.s); line(POP + "return ()"); return; }
     X y = adapt(r, l.instRet);
     line("return " + LEAVE + adapt(y, m.ret).s + LEFT);

@@ -63,13 +63,16 @@ fn hexDigit(c: u8) -> u32 { if c <= '9' { (c - '0').to_u32() } else { (c - 'a').
         vm.st(p + 1, a)
         vm.st(a, A_CHAR)
         let n: u32 = 0
+        let half: u32 = 0
         while b[i] != '\n' {
             let c: u32 = b[i].to_u32()
             i += 1
             if c == 126 { c = (hexDigit(b[i]) << 12) | (hexDigit(b[i + 1]) << 8) | (hexDigit(b[i + 2]) << 4) | hexDigit(b[i + 3]); i += 4 }
-            vm.charSet(a, n, c.to_u16())
+            // Two chars go into a word.
+            if (n & 1) == 0 { half = c } else { vm.st(a + 2 + (n >> 1), half | (c << 16)) }
             n += 1
         }
+        if (n & 1) == 1 { vm.st(a + 2 + (n >> 1), half) }
         i += 1
         vm.st(a + 1, n)
         p = a + 2 + (n + 1) / 2
@@ -84,12 +87,12 @@ pub const MAIN_BASE: u32 = CONTROL + 32 * 16
 pub const MAIN_STACK: u32 = 4000000
 pub const HEAP_START: u32 = (MAIN_BASE + MAIN_STACK + BLOCK - 1) / BLOCK * BLOCK
 
-pub fn boot(words: u64, raw: u64, asserts: bool, logs: bool, stress: u32, move options: Vec<str>, move env: Vec<u8>) -> VM {
+pub fn boot(move mem: Vec<std.sync.Atomic<u32>>, words: u64, raw: u64, asserts: bool, logs: bool, stress: u32, move options: Vec<str>, move env: Vec<u8>) -> VM {
     let s: [u8] = STATIC_REFS
     let scan = Scan { at: 0 }
     let classes = readClasses()
     let vm = VM {
-        mem: Vec.zeroed_atomic_u32(words)
+        mem: mem
         noAssert: !asserts
         logs: logs
         size: words.to_u32()
@@ -140,7 +143,7 @@ fn launched(args: Vec<str>, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let i: u64 = 1
     while i < args.len() {
         let s = newString(args[i], vm, mut th)?
-        a.set((i - 1).to_i32(), s.r, vm)?
+        a.set((i - 1).to_i32(), s.r, 0, vm)?
         i += 1
     }
     let _ = Native.on(vm, mut th)?

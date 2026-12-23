@@ -1,0 +1,49 @@
+namespace stla
+
+// Memory in larger pieces, and parts of words. There is no C here, as in runtime/native/memory.blood, so two threads must not write
+// neighboring bytes or chars of one array at the same time. The tools never do.
+
+/// Sets words to 0 that no other thread knows.
+@overflow(wrap) pub fn VM.clear(vm: VM, from: u32, end: u32) needs { Os } { let a = from; while a < end { vm.st(a, 0); a += 1 } }
+
+@inline(always) @overflow(wrap) pub fn VM.byteSet(vm: VM, r: u32, k: u32, v: i8) needs { Os } {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0
+    let a = r.to_u64() + (k >> 2).to_u64() + 2
+    let s = (k & 3) << 3
+    m[a].store((m[a].load(std.sync.Ordering.Relaxed) & ~(0xffu32 << s)) | ((v.to_u32() & 0xff) << s), std.sync.Ordering.Relaxed)
+}
+@inline(always) @overflow(wrap) pub fn VM.charSet(vm: VM, r: u32, k: u32, v: u16) needs { Os } {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0
+    let a = r.to_u64() + (k >> 1).to_u64() + 2
+    let s = (k & 1) << 4
+    m[a].store((m[a].load(std.sync.Ordering.Relaxed) & ~(0xffffu32 << s)) | (v.to_u32() << s), std.sync.Ordering.Relaxed)
+}
+
+/// Copies elements that take whole words. Works for overlapping ranges.
+@overflow(wrap) pub fn VM.words(vm: VM, from: u32, to: u32, n: u32) needs { Os } {
+    if from >= to { let i: u32 = 0; while i < n { vm.st(to + i, vm.ld(from + i)); i += 1 } } else { let i = n; while i > 0 { i -= 1; vm.st(to + i, vm.ld(from + i)) } }
+}
+@overflow(wrap) pub fn VM.copyChars(vm: VM, a: u32, i: u32, b: u32, j: u32, n: u32) needs { Os } {
+    if a == b && i < j { let k = n; while k > 0 { k -= 1; vm.charSet(b, j + k, vm.charAt(a, i + k)) }; return () }
+    let k: u32 = 0
+    if k < n && (j & 1) != 0 { vm.charSet(b, j, vm.charAt(a, i)); k = 1 }
+    // Two chars at a time once the target is at the start of a word.
+    if ((i + k) & 1) == 0 {
+        while k + 2 <= n { vm.st(b + 2 + ((j + k) >> 1), vm.ld(a + 2 + ((i + k) >> 1))); k += 2 }
+    } else {
+        while k + 2 <= n { let w = a + 2 + ((i + k) >> 1); vm.st(b + 2 + ((j + k) >> 1), (vm.ld(w) >> 16) | (vm.ld(w + 1) << 16)); k += 2 }
+    }
+    if k < n { vm.charSet(b, j + k, vm.charAt(a, i + k)) }
+}
+@overflow(wrap) pub fn VM.copyBytes(vm: VM, a: u32, i: u32, b: u32, j: u32, n: u32) needs { Os } {
+    if a == b && i < j { let k = n; while k > 0 { k -= 1; vm.byteSet(b, j + k, vm.byteAt(a, i + k)) }; return () }
+    let k: u32 = 0
+    while k < n && ((j + k) & 3) != 0 { vm.byteSet(b, j + k, vm.byteAt(a, i + k)); k += 1 }
+    let s = ((i + k) & 3) << 3
+    if s == 0 {
+        while k + 4 <= n { vm.st(b + 2 + ((j + k) >> 2), vm.ld(a + 2 + ((i + k) >> 2))); k += 4 }
+    } else {
+        while k + 4 <= n { let w = a + 2 + ((i + k) >> 2); vm.st(b + 2 + ((j + k) >> 2), (vm.ld(w) >> s) | (vm.ld(w + 1) << (32 - s))); k += 4 }
+    }
+    while k < n { vm.byteSet(b, j + k, vm.byteAt(a, i + k)); k += 1 }
+}

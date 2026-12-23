@@ -152,12 +152,12 @@ final class Reflect {
     return add(e -> {
       List<Emit.X> as = new ArrayList<>();
       for (int i = 0; i < m.params.size(); i++) {
-        Emit.X a = wide("args.at(" + i + ", vm)?", m.params.get(i));
+        Emit.X a = wide("args.at(" + i + ", 0, vm)?", m.params.get(i));
         e.thrPoint();
         as.add(e.adapt(a, m.params.get(i)));
       }
       if (m.ctor) return e.construct(c, m, as);
-      return m.isStatic ? e.call(m, null, as) : e.invoke(m, self(e, c), as);
+      return m.isStatic ? e.call(m, null, as, null) : e.invoke(m, self(e, c), as, null);
     });
   }
   private static String thrown(Cls c, Meth m) {
@@ -169,11 +169,11 @@ final class Reflect {
     return add(e -> {
       List<Emit.X> as = new ArrayList<>();
       for (int i = 0; i < m.params.size(); i++) {
-        Emit.X a = wide("args.at(" + i + ", vm)?", m.params.get(i));
+        Emit.X a = wide("args.at(" + i + ", 0, vm)?", m.params.get(i));
         e.thrPoint();
         as.add(e.adapt(a, m.params.get(i)));
       }
-      return e.call(m, self(e, c), as);
+      return e.call(m, self(e, c), as, null);
     });
   }
   /** What the elements of an annotation are if it does not say: `E name type value`. */
@@ -195,11 +195,11 @@ final class Reflect {
     return add(e -> {
       if (write && !v.isStatic && v.constant == null) {
         e.fx |= Model.THR;
-        e.line("if args.r != 0 { " + self(e, c).s + "." + v.name + "set(" + e.adapt(wide("args.at(0, vm)?", v.ty), v.ty).s + ", vm); return Object.null }");
+        e.line("if args.r != 0 { " + self(e, c).s + "." + v.name + "set(" + e.adapt(wide("args.at(0, 0, vm)?", v.ty), v.ty).s + ", vm); return Object.null }");
       }
       if (v.constant != null && v.isStatic) return new Emit.X(c.name + "." + v.name, v.ty);
       if (v.isStatic) { Emit.X r = new Emit.X("", v.ty); r.s = c.name + "." + v.name + "(" + e.init(c, r) + ")"; return r; }
-      return new Emit.X(e.checked(self(e, c)).p() + "." + v.name + "(vm)", v.ty);
+      return new Emit.X(e.checked(self(e, c), null).p() + "." + v.name + "(vm)", v.ty);
     });
   }
 

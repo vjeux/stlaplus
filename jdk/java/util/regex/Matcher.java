@@ -42,7 +42,10 @@ public final class Matcher implements MatchResult {
   }
   private boolean search(int i) {
     hitEnd = false;
-    for (; i <= to; i++) if (run(i, false)) { oldEnd = last; return true; }
+    for (; i <= to; i++) {
+      if (run(i, false)) { oldEnd = last; return true; }
+      if (pattern.wide && i + 1 < to && Character.isHighSurrogate(text.charAt(i)) && Character.isLowSurrogate(text.charAt(i + 1))) i++;
+    }
     first = -1;
     last = to + 1;
     return false;

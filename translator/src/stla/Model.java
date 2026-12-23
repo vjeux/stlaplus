@@ -63,6 +63,7 @@ final class Model {
     Dispatch dispatch;
     boolean dispatchDone;
     String body; // last emitted text
+    final Set<String> nulls = new HashSet<>(); // Java's texts for all places where it looks for a null
     final Set<Symbol> slotted = new HashSet<>(); // locals that have to survive a collection
     final Set<JCTree> polls = Collections.newSetFromMap(new IdentityHashMap<>()); // loops that have to let a collection happen
     @Override public String toString() { return cls == null ? "?" : cls.flat + "." + jname + desc; }

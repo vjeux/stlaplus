@@ -27,6 +27,7 @@ public final class Main {
         case "--cp": cp = Files.isDirectory(Paths.get(a[i + 1])) ? jars(Paths.get(a[i + 1])) : a[i + 1]; break;
         case "--out": out = Paths.get(a[i + 1]); break;
         case "--resources": Out.resources = Paths.get(a[i + 1]); break;
+        case "--nulls": Out.nulls = Paths.get(a[i + 1]); break;
         case "--skip": Front.skip = a[i + 1]; break;
         case "--suids": for (String l : Files.readAllLines(Paths.get(a[i + 1]))) { String[] x = l.split(" ", 3); Reflect.SUIDS.put(x[0], x[1]); if (x.length > 2) Reflect.FORMS.put(x[0], x[2]); } break;
         case "--reflect":
@@ -61,6 +62,7 @@ public final class Main {
       List<Boolean> grew = s.map(m -> {
         int fx = m.fx, slotted = m.slotted.size() + m.polls.size();
         try {
+          m.nulls.clear();
           Body e = new Body(b, m.cls, m);
           m.body = e.emit();
           m.fx |= e.fx;

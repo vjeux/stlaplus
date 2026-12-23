@@ -5,16 +5,16 @@ namespace stla
 // class tlc2.tool.distributed.selector.BlockSelector implements tlc2.tool.distributed.selector.IBlockSelector
 @derive(Copy, Eq) pub struct BlockSelector { pub r: u32 }
 pub const BlockSelector.null: BlockSelector = BlockSelector { r: 0 }
-@inline(always) pub fn BlockSelector.nn(this: BlockSelector) -> BlockSelector fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
-@inline(always) pub fn BlockSelector.keep(this: BlockSelector, at: u32, vm: VM) -> BlockSelector { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
-@inline(always) pub fn BlockSelector.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_BlockSelector && k <= 2117 }
+@inline(always) pub fn BlockSelector.nn(this: BlockSelector, site: u64) -> BlockSelector fails { Ex } { if this.r == 0 { fail nullAt(site) }; this }
+@inline(always) pub fn BlockSelector.keep(this: BlockSelector, at: u32, vm: VM) -> BlockSelector { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BlockSelector.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_BlockSelector && k <= 2120 }
 @inline(always) pub fn BlockSelector.cast(o: u32, vm: VM) -> BlockSelector fails { Ex } { if o != 0 && !BlockSelector.is(o, vm) { fail badCast(o, C_BlockSelector, vm) }; BlockSelector { r: o } }
 @inline(always) @overflow(wrap) pub fn BlockSelector.averageBlockCnt_(this: BlockSelector, vm: VM) -> i64 { vm.getJv(this.r, 1) }
 /// For an object that no other thread can see yet.
-@inline(always) @overflow(wrap) pub fn BlockSelector.averageBlockCnt_init(this: BlockSelector, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn BlockSelector.averageBlockCnt_init(this: BlockSelector, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn BlockSelector.averageBlockCnt_set(this: BlockSelector, v: i64, vm: VM) { vm.putJv(this.r, 1, v) }
-@inline(always) pub fn BlockSelector.tlcServer_(this: BlockSelector, vm: VM) -> TLCServer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TLCServer { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
-@inline(always) pub fn BlockSelector.tlcServer_set(this: BlockSelector, v: TLCServer, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn BlockSelector.tlcServer_(this: BlockSelector, vm: VM) -> TLCServer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; TLCServer { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn BlockSelector.tlcServer_set(this: BlockSelector, v: TLCServer, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); assert m.len() == WHOLE || WHOLE == 0; m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 // A (lossy!) average block size statistic. Better not use for anything else than statistics!
 // A reference to {@link TLCServer} for which this {@link IBlockSelector} selects blocks
@@ -31,6 +31,7 @@ pub fn BlockSelector.new(a0: TLCServer, vm: VM, mut th: Th) -> BlockSelector nee
     let sf = th.enter(1, vm)?
     let this = BlockSelector { r: alloc(C_BlockSelector, 4, vm, mut th)? }.keep(sf, vm)
     this.init(a0, vm, mut th)?
+    published()
     return leave(this, sf, mut th)
 }
 
@@ -48,7 +49,7 @@ pub fn BlockSelector.new(a0: TLCServer, vm: VM, mut th: Th) -> BlockSelector nee
 pub fn BlockSelector.getBlocks(this: BlockSelector, stateQueue: IStateQueue, worker: TLCWorkerRMI, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     // current size of new states
-    let amountOfStates: i64 = IStateQueue.size_v(stateQueue, vm, mut th)?
+    let amountOfStates: i64 = IStateQueue.size_v(stateQueue.nn(0x20dd060)?, vm, mut th)?
     // the amount of blocks that will be assigned to the work
     let blockSize: i64 = BlockSelector.getBlockSize_v(this, amountOfStates, worker, vm, mut th)?
     // At least request a single state to guarantee StateQueue#isAvail() will be triggered
@@ -59,9 +60,9 @@ pub fn BlockSelector.getBlocks(this: BlockSelector, stateQueue: IStateQueue, wor
     // can only read Integer.MAX_VALUE at max
     blockSize = Math.min_long_long(Integer.MAX_VALUE.to_i64(), blockSize)
     // synchronized removal from the state queue
-    let sDequeue: Arr = IStateQueue.sDequeue_int_v(stateQueue, blockSize.to_i32(), vm, mut th)?
+    let sDequeue: Arr = IStateQueue.sDequeue_int_v(stateQueue.nn(0x5a2c323)?, blockSize.to_i32(), vm, mut th)?
     // maintain statistics with what we really got from the state queue.
-    BlockSelector.setAverageBlockCnt_v(this, (if sDequeue.r != 0 { sDequeue.len(vm)? } else { 0 }).to_i64(), vm)?
+    BlockSelector.setAverageBlockCnt_v(this, (if sDequeue.r != 0 { sDequeue.len(0xd2c615e, vm)? } else { 0 }).to_i64(), vm)?
     return leave(sDequeue, sf, mut th)
 }
 
@@ -69,7 +70,7 @@ pub fn BlockSelector.getBlocks(this: BlockSelector, stateQueue: IStateQueue, wor
 ///            The current size of the state queue.
 /// @return The intended block size.
 @inline(always) @overflow(wrap) pub fn BlockSelector.getBlockSize(this: BlockSelector, size: i64, aWorker: TLCWorkerRMI, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    let workerCount: i32 = TLCServer.getWorkerCount_v(this.tlcServer_(vm), vm, mut th)?
+    let workerCount: i32 = TLCServer.getWorkerCount_v(this.tlcServer_(vm).nn(0x643f728)?, vm, mut th)?
     return Math.ceil(size.to_f64() * (1.0f64 / workerCount.to_f64())).to_i64()
 }
 

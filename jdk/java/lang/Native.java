@@ -9,13 +9,13 @@ final class Native {
   /** The object for an exception that was raised without one. */
   static Throwable make(int kind, int a, int b) {
     switch (kind) {
-      case 1: return new NullPointerException();
+      case 1: return new NullPointerException(a, null);
       case 2: return new ArrayIndexOutOfBoundsException("Index " + a + " out of bounds for length " + b);
       case 3: return new ArithmeticException("/ by zero");
       case 4: return new ClassCastException("class " + named(a) + " cannot be cast to class " + named(b) + where(named(a), named(b)));
       case 5: return new NegativeArraySizeException(String.valueOf(a));
       case 6: return new ArrayStoreException(named(a));
-      case 7: return new OutOfMemoryError("Java heap space");
+      case 7: return new OutOfMemoryError(a == 0 ? "Java heap space" : "Requested array size exceeds VM limit");
       case 8: return new StackOverflowError();
       default: return new AbstractMethodError(className(a));
     }

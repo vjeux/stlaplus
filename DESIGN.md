@@ -20,10 +20,18 @@ Two of the files have no Blood counterpart because they have no code: `util/Byte
 - fails with `Ex`, which holds the Java exception,
 - wraps on integer overflow, as Java does.
 
+## NullPointerExceptions
+
+Java explains them: `Cannot invoke "Object.hashCode()" because "<local4>" is null`. The translator makes these texts from the syntax trees with Java's rules (`translator/src/stla/Nulls.java`). Every place that can fail has the number of its text, and `gen/nulls.blood` lists the texts. For classes that a program loads while it runs, the texts come from the bytecode (`jdk/java/lang/NullFlow.java`).
+
 ## Memory
 
 - The collector (`runtime/gc.blood`) stops all threads and marks. It never moves objects.
 - Local references that must survive a call which may collect are also written to a stack that the collector reads.
+- The heap's array is as long as the largest index that the program can compute, 64 GB of addresses. So the compiler proves that accesses are inside and leaves the checks out. Only the part up to `-Xmx` gets memory. In browsers the array is as long as the heap, and the checks stay.
+- Blood cannot give out addresses without memory, clear or copy large pieces at once, or write a part of a word that other threads use. `runtime/native/memory.c` does these four things. It is the only C code.
+- A `byte`, `char` or `short` in an array is written on its own, because Java promises that two threads can write neighbors at the same time (`tests/lang/Neighbors.java`). In browsers the port writes the whole word, so this promise does not hold there. No tool needs it.
+- A thread that finds a new object without a lock sees it finished: a fence stands behind each constructor (`published`).
 - `StackOverflowError` comes when that stack or the native one is full.
 - `-Xstress=N` collects at every Nth allocation and overwrites what it frees. That finds references the collector does not know.
 

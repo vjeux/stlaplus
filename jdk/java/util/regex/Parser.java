@@ -27,10 +27,27 @@ final class Parser {
 
   Node parse() {
     Part p;
-    if (on(Pattern.LITERAL)) { p = new Part(new Empty(), 0, 0); for (int i = 0; i < s.length(); i++) p.then(new Part(one(s.charAt(i)), 1, 1)); }
+    if (on(Pattern.LITERAL)) { p = new Part(new Empty(), 0, 0); for (int i = 0; i < s.length(); i += Character.charCount(s.codePointAt(i))) p.then(single(one(s.codePointAt(i)))); }
     else { p = choice(); if (more()) throw bad("Unmatched closing ')'"); }
     p.last.next = new End();
     return p.first;
+  }
+  /** Such a pattern can match halves of a pair of surrogates, or whole ones. Java then goes by whole characters when it searches. */
+  boolean wide;
+  private static boolean basic(int c) { return c < 0xd800 || c > 0xdfff && c < 0x10000; }
+  private static boolean basic(Chars c) {
+    if (c instanceof One) return basic(((One) c).c);
+    if (c instanceof OneFold) return basic(((OneFold) c).a);
+    if (c instanceof Range) return ((Range) c).b < 0xd800 || ((Range) c).a > 0xdfff && ((Range) c).b < 0x10000;
+    if (c instanceof Fold) return basic(((Fold) c).s);
+    if (c instanceof Union) { for (Chars k : ((Union) c).l) if (!basic(k)) return false; return true; }
+    if (c instanceof Both) return basic(((Both) c).a) || basic(((Both) c).b);
+    return c instanceof Kind && ".aLU".indexOf(((Kind) c).k) < 0;
+  }
+  private Part single(Chars c) {
+    int n = c instanceof One ? Character.charCount(((One) c).c) : c instanceof OneFold ? Character.charCount(((OneFold) c).a) : 1;
+    wide |= !basic(c);
+    return new Part(c, n, n);
   }
   private Chars one(int c) { return on(Pattern.CASE_INSENSITIVE) && Character.toLowerCase(c) != Character.toUpperCase(c) ? new OneFold(c) : new One(c); }
 
@@ -68,7 +85,7 @@ final class Parser {
         int e = s.indexOf("\\E", at);
         String t = e < 0 ? s.substring(at) : s.substring(at, e);
         at = e < 0 ? s.length() : e + 2;
-        for (int i = 0; i < t.length(); i++) { Part o = new Part(one(t.charAt(i)), 1, 1); p.then(i == t.length() - 1 ? repeated(o) : o); }
+        for (int i = 0; i < t.length(); ) { Part o = single(one(t.codePointAt(i))); i += Character.charCount(t.codePointAt(i)); p.then(i == t.length() ? repeated(o) : o); }
         continue;
       }
       Part a = atom();
@@ -155,8 +172,8 @@ final class Parser {
     char c = s.charAt(at++);
     switch (c) {
       case '(': return group();
-      case '[': return new Part(set(), 1, 1);
-      case '.': return new Part(new Kind(on(Pattern.DOTALL) ? 'a' : '.'), 1, 1);
+      case '[': return single(set());
+      case '.': return single(new Kind(on(Pattern.DOTALL) ? 'a' : '.'));
       case '^': return new Part(new Edge(on(Pattern.MULTILINE) ? '^' : 'A'), 0, 0);
       case '$': return new Part(new Edge(on(Pattern.MULTILINE) ? '$' : 'Z'), 0, 0);
       case '*': case '+': case '?': at--; throw bad("Dangling meta character '" + c + "'");
@@ -165,7 +182,7 @@ final class Parser {
       default: {
         int cp = c;
         if (Character.isHighSurrogate(c) && more() && Character.isLowSurrogate(peek())) cp = Character.toCodePoint(c, s.charAt(at++));
-        return new Part(one(cp), Character.charCount(cp), Character.charCount(cp));
+        return single(one(cp));
       }
     }
   }
@@ -193,7 +210,7 @@ final class Parser {
       p.last = end;
       return p;
     }
-    return new Part(charEscape(), 1, 1);
+    return single(charEscape());
   }
   private int hex(int n) { if (at + n > s.length()) throw bad("Illegal hexadecimal escape sequence"); int v = 0; for (int i = 0; i < n; i++) { int d = Character.digit(s.charAt(at++), 16); if (d < 0) throw bad("Illegal hexadecimal escape sequence"); v = v * 16 + d; } return v; }
   /** The character or set after a backslash, also inside of brackets. */

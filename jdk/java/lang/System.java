@@ -19,7 +19,7 @@ public final class System {
   @Fx("vm th io") public static native long nanoTime();
   @Fx("vm th io") public static native long currentTimeMillis();
   /** Answers false if it cannot copy everything. */
-  @Fx("vm") private static native boolean copy(Object a, int from, Object b, int to, int n);
+  @Fx("vm io") private static native boolean copy(Object a, int from, Object b, int to, int n);
   public static void arraycopy(Object a, int from, Object b, int to, int n) { if (!copy(a, from, b, to, n)) throw Native.badCopy(a, from, b, to, n); }
   @Fx("") public static native int identityHashCode(Object o);
   public static void exit(int code) { Runtime.getRuntime().exit(code); }

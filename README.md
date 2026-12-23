@@ -6,7 +6,7 @@ The reference is tlaplus commit [`7c00e6c4f`](https://github.com/tlaplus/tlaplus
 
 ## Use
 
-You need Linux on x86-64, Clang, LLD and Blood 0.0.19.
+You need Linux on x86-64 with the GNU C library, Clang, LLD and Blood 0.0.19. The program reserves 64 GB of addresses, not memory, so `ulimit -v` must not be lower.
 
 ```
 blood build --lto=thin -o stla
@@ -72,7 +72,7 @@ They have been compared with the originals one by one, and all together: with on
 
 ## What is missing
 
-- HTTPS, line editing in the REPL, stack traces, and the long texts of NullPointerExceptions.
+- HTTPS, line editing in the REPL, and stack traces.
 - Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
 - The proof manager and its provers in the browser.
 - The Toolbox, which is an Eclipse application.

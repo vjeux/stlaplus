@@ -225,6 +225,17 @@ final class Build {
     for (Fld v : c.fields) if (v.constant instanceof String) lit((String) v.constant);
   }
 
+  /** Java's texts for null. The number of a text depends on nothing else, so a change in one file leaves the others alone. */
+  final Map<Integer, String> nulls = new java.util.concurrent.ConcurrentHashMap<>();
+  String site(Meth m, String text) {
+    if (text == null) return "0";
+    m.nulls.add(text);
+    int h = Math.max(text.hashCode() * 0x9e3779b1 >>> 4, 1);
+    String old = nulls.putIfAbsent(h, text);
+    if (old != null && !old.equals(text)) throw new IllegalStateException("the same number for these texts: " + old + ", " + text);
+    return String.format("0x%07x", h);
+  }
+
   int lit(String s) { return literals.computeIfAbsent(s, k -> literals.size()); }
 
   final Map<String, String> litNames = new HashMap<>();
@@ -327,7 +338,7 @@ final class Build {
   }
 
   /** Functions of the runtime that generated code calls by a bare name. */
-  static final Set<String> RUNTIME = Set.of("leave thrown caught npe idiv irem ldiv lrem drem frem band bor classOf classOfArray newMulti cat1 cat2 cat3 cat4 cat5 cat6 cat7 cat8".split(" "));
+  static final Set<String> RUNTIME = Set.of("published nullAt leave thrown caught npe idiv irem ldiv lrem drem frem band bor classOf classOfArray newMulti cat1 cat2 cat3 cat4 cat5 cat6 cat7 cat8".split(" "));
 
   static String local(String s) {
     s = ident(s);

@@ -33,6 +33,7 @@ final class Interpreter {
   static long bits(char kind, Object v) {
     if (v instanceof Character) { char c = (Character) v; return kind == 'F' ? Float.floatToRawIntBits(c) : kind == 'D' ? Double.doubleToRawLongBits(c) : c; }
     if (v instanceof Boolean) return (Boolean) v ? 1 : 0;
+    if (v == null) throw new NullPointerException();
     Number n = (Number) v;
     return kind == 'F' ? Float.floatToRawIntBits(n.floatValue()) : kind == 'D' ? Double.doubleToRawLongBits(n.doubleValue()) : n.longValue();
   }
@@ -184,15 +185,15 @@ final class Interpreter {
             case 177: return;
             case 178: { Fld v = (Fld) k.constant(u2(c, pc)); pc += 2; get(v, null, r, p, sp); sp += v.kind == 'J' || v.kind == 'D' ? 2 : 1; break; }
             case 179: { Fld v = (Fld) k.constant(u2(c, pc)); pc += 2; sp -= v.kind == 'J' || v.kind == 'D' ? 2 : 1; put(v, null, r, p, sp); break; }
-            case 180: { Fld v = (Fld) k.constant(u2(c, pc)); pc += 2; Object o = r[--sp]; if (o == null) throw new NullPointerException(); get(v, o, r, p, sp); sp += v.kind == 'J' || v.kind == 'D' ? 2 : 1; break; }
-            case 181: { Fld v = (Fld) k.constant(u2(c, pc)); pc += 2; sp -= v.kind == 'J' || v.kind == 'D' ? 3 : 2; Object o = r[sp]; if (o == null) throw new NullPointerException(); put(v, o, r, p, sp + 1); break; }
+            case 180: { Fld v = (Fld) k.constant(u2(c, pc)); pc += 2; Object o = r[--sp]; if (o == null) throw k.nullAt(m, at); get(v, o, r, p, sp); sp += v.kind == 'J' || v.kind == 'D' ? 2 : 1; break; }
+            case 181: { Fld v = (Fld) k.constant(u2(c, pc)); pc += 2; sp -= v.kind == 'J' || v.kind == 'D' ? 3 : 2; Object o = r[sp]; if (o == null) throw k.nullAt(m, at); put(v, o, r, p, sp + 1); break; }
             case 182: case 183: case 184: case 185: {
               Meth t = (Meth) k.constant(u2(c, pc));
               pc += op == 185 ? 4 : 2;
               sp -= t.slots;
               if (op == 184) { if (t.kind == UserClass.BYTECODE) UserClass.start(t.owner); Calls.byClass(t, m, r, p, sp); }
               else if (op == 183 && t.name.equals("<init>")) Calls.construct(t, r, p, sp);
-              else { if (r[sp] == null) throw new NullPointerException(); invoke(t, op == 183, r, p, sp); }
+              else { if (r[sp] == null) throw k.nullAt(m, at); invoke(t, op == 183, r, p, sp); }
               sp += t.ret == 'V' ? 0 : t.ret == 'J' || t.ret == 'D' ? 2 : 1;
               break;
             }
@@ -201,10 +202,10 @@ final class Interpreter {
             case 188: r[sp - 1] = java.lang.reflect.Array.newInstance(Class.primitive("ZCFDBSIJ".charAt(c[pc] - 4) == 'I' ? 0 : "IJBCSZDF".indexOf("ZCFDBSIJ".charAt(c[pc] - 4))), (int) p[sp - 1]); pc++; break;
             case 189: r[sp - 1] = java.lang.reflect.Array.newInstance((Class<?>) k.constant(u2(c, pc)), (int) p[sp - 1]); pc += 2; break;
             case 190: p[sp - 1] = java.lang.reflect.Array.getLength(r[sp - 1]); break;
-            case 191: { Throwable t = (Throwable) r[sp - 1]; if (t == null) throw new NullPointerException(); throw Reflection.<RuntimeException>sneak(t); }
+            case 191: { Throwable t = (Throwable) r[sp - 1]; if (t == null) throw k.nullAt(m, at); throw Reflection.<RuntimeException>sneak(t); }
             case 192: { Object o = r[sp - 1]; if (o != null) { Class<?> t = (Class<?>) k.constant(u2(c, pc)); if (!t.isInstance(o)) throw Calls.badCast(o, t); } pc += 2; break; }
             case 193: { Object o = r[sp - 1]; p[sp - 1] = o != null && ((Class<?>) k.constant(u2(c, pc))).isInstance(o) ? 1 : 0; pc += 2; break; }
-            case 194: { Object o = r[--sp]; if (o == null) throw new NullPointerException(); Raw.enter(o); break; }
+            case 194: { Object o = r[--sp]; if (o == null) throw k.nullAt(m, at); Raw.enter(o); break; }
             case 195: Raw.exit(r[--sp]); break;
             case 196: {
               int w = c[pc] & 255, i = u2(c, pc + 1);
@@ -221,8 +222,10 @@ final class Interpreter {
             default: throw new VerifyError("instruction " + op + " in " + m);
           }
         }
-      } catch (Throwable t) {
-        int to = -1;
+      } catch (Throwable e) {
+        int op = c[at] & 255, to = -1;
+        // The array instructions leave the check to the code above.
+        Throwable t = e instanceof NullPointerException && (op >= 46 && op <= 53 || op >= 79 && op <= 86 || op == 190) ? k.nullAt(m, at) : e;
         int[] h = m.handlers;
         for (int i = 0; i < h.length && to < 0; i += 4) if (at >= h[i] && at < h[i + 1] && (h[i + 3] == 0 || ((Class<?>) k.constant(h[i + 3])).isInstance(t))) to = h[i + 2];
         if (to < 0) throw Reflection.<RuntimeException>sneak(t);

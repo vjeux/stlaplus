@@ -12,6 +12,7 @@ public final class Pattern implements java.io.Serializable {
   private final int flags;
   final Node root;
   final int groups, loops;
+  final boolean wide;
   final Map<String, Integer> names;
 
   private Pattern(String p, int flags) {
@@ -21,6 +22,7 @@ public final class Pattern implements java.io.Serializable {
     root = x.parse();
     groups = x.groups;
     loops = x.loops();
+    wide = x.wide;
     names = x.names;
   }
   public static Pattern compile(String p) { return new Pattern(p, 0); }

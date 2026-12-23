@@ -21,6 +21,7 @@ final class UserClass {
     byte[] code;
     int stack, locals;
     int[] handlers;        // from, to, at, type
+    int attributes;        // where those of the code are in the file
     byte[] notes;          // annotations
     String thrown = "-";
     Object site;           // of a lambda or proxy

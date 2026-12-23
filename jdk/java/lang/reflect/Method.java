@@ -30,7 +30,7 @@ public final class Method extends AccessibleObject implements Member {
   public Object invoke(Object self, Object... args) throws IllegalAccessException, InvocationTargetException {
     int n = args == null ? 0 : args.length;
     if (n != types.length) throw new IllegalArgumentException("wrong number of arguments: " + n + " expected: " + types.length);
-    if (!Modifier.isStatic(modifiers) && self == null) throw new NullPointerException();
+    if (!Modifier.isStatic(modifiers) && self == null) throw new NullPointerException("Cannot invoke \"Object.getClass()\" because \"obj\" is null");
     return Reflection.invoke(number, self, args);
   }
   @SuppressWarnings("unchecked") public <A extends Annotation> A getAnnotation(Class<A> c) {
