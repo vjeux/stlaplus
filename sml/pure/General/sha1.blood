@@ -28,33 +28,42 @@ namespace isabelle
 }
 
 // hexadecimal words
-pub const SHA1.hex_digit_c: u32 = 0x8020055f
-pub const SHA1.hex_digit_f: V = V { r: 12983 }
+pub const SHA1.hex_digit_c: u32 = 0x802005bd
+pub const SHA1.hex_digit_f: V = V { r: 13667 }
 /// string * Word32.word -> string * Word32.word
 pub fn SHA1.hex_digit(text: V, w: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(text, w, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(text, w, mem, mut vm)?
     let d = LargeWord.toInt(LargeWord.andb(w, word(15), mut vm), mut vm)?
     let dig = if Int.lt(d, num(10), vm) {
         SML90.chr_(Int.add(chr('0'), d, mut vm), mut vm)?
     } else {
         SML90.chr_(Int.sub(Int.add(chr('a'), d, mut vm), num(10), mut vm), mut vm)?
     }
-    leave(tup2(hat(dig, text, mut vm)?, LargeWord.gt_gt(w, word(4), mut vm), mut vm), sf, mut vm)
+    leave(tup2(hat(dig, text, mut vm)?, LargeWord.gt_gt(w, word(4), mut vm), mem, mut vm), sf, mut vm)
 }
 
 /// Word32.word -> string
 pub fn SHA1.hex_word(w: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let r = Library.funpow(num(8), SHA1.hex_digit_f, tup2(S_empty, w, mut vm), mut vm)?
-    r.a(0, vm)
+    let mem = vm.w.memory()
+    let r = Library.funpow(num(8), SHA1.hex_digit_f, tup2(S_empty, w, mem, mut vm), mut vm)?
+    r.a(0, mem)
 }
 
 // padding
 /// int -> int -> string
-pub fn SHA1.pack_bytes(k: V, n: V, mut vm: VM) -> V fails { Ex } {
+pub fn SHA1.pack_bytes(k: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if k == num(0) {
+        return S_empty
+    }
+    SHA1.pack_bytes_rest(k, n, mut vm)?
+}
+@inline(never) pub fn SHA1.pack_bytes_rest(k: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if k == num(0) {
         S_empty
     } else {
-        let sf = enter2(k, n, mut vm)
+        let sf = enter2(k, n, mem, mut vm)?
         let t = SHA1.pack_bytes(Int.sub(k, num(1), mut vm), LargeInt.div(n, num(256), mut vm)?, mut vm)?
         let t2 = SML90.chr_(LargeInt.mod(n, num(256), mut vm)?, mut vm)?
         vm.sp = sf
@@ -63,12 +72,18 @@ pub fn SHA1.pack_bytes(k: V, n: V, mut vm: VM) -> V fails { Ex } {
 }
 
 pub fn SHA1.padded_text_byte(len: V, str_: V, padding: V, i: V, mut vm: VM) -> V fails { Ex } {
-    let t = if Int.lt(i, len, vm) { tup2(str_, i, mut vm) } else { tup2(padding, Int.sub(i, len, mut vm), mut vm) }
-    String_.sub(t.a(0, vm), t.a(1, vm), mut vm)?
+    let mem = vm.w.memory()
+    let t = if Int.lt(i, len, vm) {
+        tup2(str_, i, mem, mut vm)
+    } else {
+        tup2(padding, Int.sub(i, len, mut vm), mem, mut vm)
+    }
+    String_.sub(t.a(0, mem), t.a(1, mem), mut vm)?
 }
 
-pub const SHA1.padded_text_word__c: u32 = 0x80101a0e
+pub const SHA1.padded_text_word__c: u32 = 0x80101d35
 pub fn SHA1.padded_text_word_(len: V, str_: V, padding: V, i: V, mut vm: VM) -> V fails { Ex } {
+    let mem = vm.w.memory()
     LargeWord.orb(
         LargeWord.orb(
             LargeWord.orb(
@@ -78,7 +93,7 @@ pub fn SHA1.padded_text_word_(len: V, str_: V, padding: V, i: V, mut vm: VM) -> 
                             SHA1.padded_text_byte(len, str_, padding, Int.mul(num(4), i, mut vm), mut vm)?,
                             mut vm
                         ),
-                        vm.g(Word32.maxWordAsWord),
+                        global(Word32.maxWordAsWord, mem),
                         mut vm
                     ),
                     word(24),
@@ -96,7 +111,7 @@ pub fn SHA1.padded_text_word_(len: V, str_: V, padding: V, i: V, mut vm: VM) -> 
                             )?,
                             mut vm
                         ),
-                        vm.g(Word32.maxWordAsWord),
+                        global(Word32.maxWordAsWord, mem),
                         mut vm
                     ),
                     word(16),
@@ -116,7 +131,7 @@ pub fn SHA1.padded_text_word_(len: V, str_: V, padding: V, i: V, mut vm: VM) -> 
                         )?,
                         mut vm
                     ),
-                    vm.g(Word32.maxWordAsWord),
+                    global(Word32.maxWordAsWord, mem),
                     mut vm
                 ),
                 word(8),
@@ -129,7 +144,7 @@ pub fn SHA1.padded_text_word_(len: V, str_: V, padding: V, i: V, mut vm: VM) -> 
                 SHA1.padded_text_byte(len, str_, padding, Int.add(Int.mul(num(4), i, mut vm), num(3), mut vm), mut vm)?,
                 mut vm
             ),
-            vm.g(Word32.maxWordAsWord),
+            global(Word32.maxWordAsWord, mem),
             mut vm
         ),
         mut vm
@@ -137,13 +152,14 @@ pub fn SHA1.padded_text_word_(len: V, str_: V, padding: V, i: V, mut vm: VM) -> 
 }
 
 /// string -> int * (int -> Word32.word)
-pub fn SHA1.padded_text(str_: V, mut vm: VM) -> V fails { Ex } {
+pub fn SHA1.padded_text(str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let len = load_untagged(str_, word(0), vm)
-    let sf = enter2(len, str_, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(len, str_, mem, mut vm)?
     let padding = hat(
         keep(
             hat(
-                keep(SML90.chr_(num(128), mut vm)?, sf + 2, mut vm),
+                keep(SML90.chr_(num(128), mut vm)?, sf, 2, mem, mut vm),
                 Library.replicate_string(
                     LargeInt.mod(Int.sub(num(0), Int.add(len, num(9), mut vm), mut vm), num(64), mut vm)?,
                     SML90.chr_(num(0), mut vm)?,
@@ -151,7 +167,9 @@ pub fn SHA1.padded_text(str_: V, mut vm: VM) -> V fails { Ex } {
                 )?,
                 mut vm
             )?,
-            sf + 2,
+            sf,
+            2,
+            mem,
             mut vm
         ),
         SHA1.pack_bytes(num(8), Int.mul(len, num(8), mut vm), mut vm)?,
@@ -160,7 +178,8 @@ pub fn SHA1.padded_text(str_: V, mut vm: VM) -> V fails { Ex } {
     leave(
         tup2(
             LargeInt.div(Int.add(len, load_untagged(padding, word(0), vm), mut vm), num(4), mut vm)?,
-            closure3(SHA1.padded_text_word__c, len, str_, padding, mut vm),
+            closure3(SHA1.padded_text_word__c, len, str_, padding, mem, mut vm),
+            mem,
             mut vm
         ),
         sf,
@@ -169,27 +188,29 @@ pub fn SHA1.padded_text(str_: V, mut vm: VM) -> V fails { Ex } {
 }
 
 // digest_string_internal
-pub const SHA1.digest_word_c: u32 = 0x80300092
-pub const SHA1.digest_word_f: V = V { r: 12981 }
+pub const SHA1.digest_word_c: u32 = 0x80300099
+pub const SHA1.digest_word_f: V = V { r: 13665 }
 /// int * Word32.word * {a: Word32.word, b: Word32.word, c: Word32.word, d: Word32.word, e: Word32.word} -> {a: Word32.word, b: Word32.word, c: Word32.word, d: Word32.word, e: Word32.word}
 pub fn SHA1.digest_word(i: V, w: V, x3: V, mut vm: VM) -> V {
-    let a = x3.a(0, vm)
-    let b = x3.a(1, vm)
-    let c = x3.a(2, vm)
-    let d = x3.a(3, vm)
-    let e = x3.a(4, vm)
+    let mem = vm.w.memory()
+    let a = x3.a(0, mem)
+    let b = x3.a(1, mem)
+    let c = x3.a(2, mem)
+    let d = x3.a(3, mem)
+    let e = x3.a(4, mem)
     let t = if Int.lt(i, num(20), vm) {
         tup2(
             LargeWord.orb(
                 LargeWord.andb(b, c, mut vm),
-                LargeWord.andb(LargeWord.xorb(vm.g(Word32.maxWordAsWord), b, mut vm), d, mut vm),
+                LargeWord.andb(LargeWord.xorb(global(Word32.maxWordAsWord, mem), b, mut vm), d, mut vm),
                 mut vm
             ),
             word(1518500249),
+            mem,
             mut vm
         )
     } else if Int.lt(i, num(40), vm) {
-        tup2(LargeWord.xorb(LargeWord.xorb(b, c, mut vm), d, mut vm), word(1859775393), mut vm)
+        tup2(LargeWord.xorb(LargeWord.xorb(b, c, mut vm), d, mut vm), word(1859775393), mem, mut vm)
     } else if Int.lt(i, num(60), vm) {
         tup2(
             LargeWord.orb(
@@ -198,13 +219,14 @@ pub fn SHA1.digest_word(i: V, w: V, x3: V, mut vm: VM) -> V {
                 mut vm
             ),
             word(2400959708),
+            mem,
             mut vm
         )
     } else {
-        tup2(LargeWord.xorb(LargeWord.xorb(b, c, mut vm), d, mut vm), word(3395469782), mut vm)
+        tup2(LargeWord.xorb(LargeWord.xorb(b, c, mut vm), d, mut vm), word(3395469782), mem, mut vm)
     }
-    let f = t.a(0, vm)
-    let k = t.a(1, vm)
+    let f = t.a(0, mem)
+    let k = t.a(1, mem)
     tup5(
         LargeWord.andb(
             LargeWord.add(
@@ -214,31 +236,32 @@ pub fn SHA1.digest_word(i: V, w: V, x3: V, mut vm: VM) -> V {
                             LargeWord.add(
                                 LargeWord.andb(
                                     LargeWord.add(SHA1.rotate(word(5), a, mut vm), f, mut vm),
-                                    vm.g(Word32.maxWordAsWord),
+                                    global(Word32.maxWordAsWord, mem),
                                     mut vm
                                 ),
                                 e,
                                 mut vm
                             ),
-                            vm.g(Word32.maxWordAsWord),
+                            global(Word32.maxWordAsWord, mem),
                             mut vm
                         ),
                         w,
                         mut vm
                     ),
-                    vm.g(Word32.maxWordAsWord),
+                    global(Word32.maxWordAsWord, mem),
                     mut vm
                 ),
                 k,
                 mut vm
             ),
-            vm.g(Word32.maxWordAsWord),
+            global(Word32.maxWordAsWord, mem),
             mut vm
         ),
         a,
         SHA1.rotate(word(30), b, mut vm),
         c,
         d,
+        mem,
         mut vm
     )
 }
@@ -248,12 +271,13 @@ pub fn SHA1.digest_string_internal_hash(hash_array: V, t: V, mut vm: VM) -> V fa
 }
 
 pub fn SHA1.digest_string_internal_add_hash(hash_array: V, x: V, i: V, mut vm: VM) fails { Ex } {
+    let mem = vm.w.memory()
     Array.upd(
         hash_array,
         i,
         LargeWord.andb(
             LargeWord.add(SHA1.digest_string_internal_hash(hash_array, i, mut vm)?, x, mut vm),
-            vm.g(Word32.maxWordAsWord),
+            global(Word32.maxWordAsWord, mem),
             mut vm
         ),
         mut vm
@@ -265,17 +289,18 @@ pub fn SHA1.digest_string_internal_chunk(chunk_array: V, t: V, mut vm: VM) -> V 
 }
 
 pub fn SHA1.digest_string_internal_init_chunk(text: V, chunk_array: V, pos: V, mut vm: VM) needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     PolyVectorOperations.modifyi<Array.VectorOps>(
-        closure3(SHA1.digest_string_internal_fn_c, text, pos, chunk_array, mut vm),
+        closure3(SHA1.digest_string_internal_fn_c, text, pos, chunk_array, mem, mut vm),
         chunk_array,
         mut vm
     )?
 }
 
-pub const SHA1.digest_string_internal_fn_c: u32 = 0x8020055e
+pub const SHA1.digest_string_internal_fn_c: u32 = 0x802005bc
 pub fn SHA1.digest_string_internal_fn(text: V, pos: V, chunk_array: V, i: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     if Int.lt(i, num(16), vm) {
-        ap_1(text, Int.add(pos, i, mut vm), mut vm)?
+        look_ap_1(text, Int.add(pos, i, mut vm), mut vm)?
     } else {
         SHA1.rotate(
             word(1),
@@ -299,9 +324,10 @@ pub fn SHA1.digest_string_internal_fn(text: V, pos: V, chunk_array: V, i: V, x2:
 
 pub fn SHA1.digest_string_internal_digest_chunks(text_len: V, text: V, chunk_array: V, hash_array: V, pos: V, mut vm: VM) needs { Os } fails { Ex } {
     let pos = pos
+    let mem = vm.w.memory()
     loop {
         if Int.lt(pos, text_len, vm) {
-            let sf = enter5(chunk_array, hash_array, pos, text, text_len, mut vm)
+            let sf = enter5(chunk_array, hash_array, pos, text, text_len, mem, mut vm)?
             // hash result -- 5 words
             // current chunk -- 80 words
             SHA1.digest_string_internal_init_chunk(text, chunk_array, pos, mut vm)?
@@ -313,16 +339,17 @@ pub fn SHA1.digest_string_internal_digest_chunks(text_len: V, text: V, chunk_arr
                     SHA1.digest_string_internal_hash(hash_array, num(2), mut vm)?,
                     SHA1.digest_string_internal_hash(hash_array, num(3), mut vm)?,
                     SHA1.digest_string_internal_hash(hash_array, num(4), mut vm)?,
+                    mem,
                     mut vm
                 ),
                 chunk_array,
                 mut vm
             )?
-            let a = t.a(0, vm)
-            let b = t.a(1, vm)
-            let c = t.a(2, vm)
-            let d = t.a(3, vm)
-            let e = t.a(4, vm)
+            let a = t.a(0, mem)
+            let b = t.a(1, mem)
+            let c = t.a(2, mem)
+            let d = t.a(3, mem)
+            let e = t.a(4, mem)
             SHA1.digest_string_internal_add_hash(hash_array, a, num(0), mut vm)?
             SHA1.digest_string_internal_add_hash(hash_array, b, num(1), mut vm)?
             SHA1.digest_string_internal_add_hash(hash_array, c, num(2), mut vm)?
@@ -344,15 +371,18 @@ pub fn SHA1.digest_string_internal_hex_(hash_array: V, t: V, mut vm: VM) -> V ne
 /// string -> string
 pub fn SHA1.digest_string_internal(str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = SHA1.padded_text(str_, mut vm)?
-    let text_len = t.a(0, vm)
-    let text = t.a(1, vm)
-    let sf = enter2(text, text_len, mut vm)
+    let mem = vm.w.memory()
+    let text_len = t.a(0, mem)
+    let text = t.a(1, mem)
+    let sf = enter2(text, text_len, mem, mut vm)?
     let hash_array = keep(
         Array.fromList(
-            list([word(1732584193), word(4023233417), word(2562383102), word(271733878), word(3285377520)], mut vm),
+            list5(word(1732584193), word(4023233417), word(2562383102), word(271733878), word(3285377520), mem, mut vm),
             mut vm
         )?,
-        sf + 2,
+        sf,
+        2,
+        mem,
         mut vm
     )
     let chunk_array = Array.array(num(80), word(0), mut vm)?
@@ -363,23 +393,29 @@ pub fn SHA1.digest_string_internal(str_: V, mut vm: VM) -> V needs { Os } fails 
                 hat(
                     keep(
                         hat(
-                            keep(SHA1.digest_string_internal_hex_(hash_array, num(0), mut vm)?, sf + 3, mut vm),
+                            keep(SHA1.digest_string_internal_hex_(hash_array, num(0), mut vm)?, sf, 3, mem, mut vm),
                             SHA1.digest_string_internal_hex_(hash_array, num(1), mut vm)?,
                             mut vm
                         )?,
-                        sf + 3,
+                        sf,
+                        3,
+                        mem,
                         mut vm
                     ),
                     SHA1.digest_string_internal_hex_(hash_array, num(2), mut vm)?,
                     mut vm
                 )?,
-                sf + 3,
+                sf,
+                3,
+                mem,
                 mut vm
             ),
             SHA1.digest_string_internal_hex_(hash_array, num(3), mut vm)?,
             mut vm
         )?,
-        sf + 3,
+        sf,
+        3,
+        mem,
         mut vm
     )
     let t3 = SHA1.digest_string_internal_hex_(hash_array, num(4), mut vm)?
@@ -398,12 +434,13 @@ pub const SHA1.library_call: u32 = 1384
 // datatype digest = Digest of string;
 pub const SHA1.Digest: u32 = 0
 
-pub const Init.sha1_ML_fn_c: u32 = 0x81900059
-pub const Init.sha1_ML_fn_f: V = V { r: 9843 }
-pub const Init.sha1_ML_fn_c1: u32 = 0x80a0017c
-pub const Init.sha1_ML_fn_c2: u32 = 0x80100f5a
+pub const Init.sha1_ML_fn_c: u32 = 0x8190005b
+pub const Init.sha1_ML_fn_f: V = V { r: 11197 }
+pub const Init.sha1_ML_fn_c1: u32 = 0x80a001d6
+pub const Init.sha1_ML_fn_c2: u32 = 0x8010153d
 pub fn Init.sha1_ML_fn(x1: V, x1_2: V, t: V, mut vm: VM) -> V fails { Ex } {
-    con1(PolyML.PrettyString, Library.enclose(S_22, S_22, t.a(0, vm), mut vm)?, mut vm)
+    let mem = vm.w.memory()
+    con1(PolyML.PrettyString, Library.enclose(S_22, S_22, t.a(0, mem), mut vm)?, mem, mut vm)
 }
 
 pub const Printer.digest: u32 = 1385
@@ -414,12 +451,13 @@ pub fn SHA1.digest_string(str_: V, mut vm: VM) -> V needs { Os } {
 }
 
 // * SHA1 samples found in the wild *
-pub const SHA1.check_c: u32 = 0x8020055d
-pub const SHA1.check_f: V = V { r: 12979 }
+pub const SHA1.check_c: u32 = 0x802005bb
+pub const SHA1.check_f: V = V { r: 13663 }
 /// string * string -> unit
 pub fn SHA1.check(msg: V, key: V, mut vm: VM) needs { Os } fails { Ex } {
-    let sf = enter2(key, msg, mut vm)
-    let t = con1(SHA1.Digest, SHA1.digest_string(msg, mut vm), mut vm).a(0, vm)
+    let mem = vm.w.memory()
+    let sf = enter2(key, msg, mem, mut vm)?
+    let t = con1(SHA1.Digest, SHA1.digest_string(msg, mut vm), mem, mut vm).a(0, mem)
     if str_eq(key, t, vm) {
         vm.sp = sf
     } else {
@@ -459,18 +497,24 @@ pub fn SHA1.check(msg: V, key: V, mut vm: VM) needs { Os } fails { Ex } {
 
 /// unit -> unit
 pub fn SHA1.test_samples(mut vm: VM) needs { Os } fails { Ex } {
-    let sf = enter0(mut vm)
-    let t = list(
-        [
-            keep(tup2(S_empty, S_da39a3ee5e6b4b0d3255bfef95601890, mut vm), sf + 0, mut vm),
-            keep(tup2(S_a_2, S_86f7e437faa5a7fce15d1ddcb9eaeaea, mut vm), sf + 1, mut vm),
-            keep(tup2(S_abc, S_a9993e364706816aba3e25717850c26c, mut vm), sf + 2, mut vm),
-            keep(tup2(S_abcdefghijklmnopqrstuvwxyz, S_32d10c7b8cf96570ca04ce37f2a19d84, mut vm), sf + 3, mut vm),
-            keep(tup2(S_The_quick_brown_fox_jumps_over_t, S_2fd4e1c67a2d28fced849ee1bb76e739, mut vm), sf + 4, mut vm),
-            tup2(Library.replicate_string(num(100), S_00_2, mut vm)?, S_ed4a77d1b56a118938788fc53037759b, mut vm),
-            tup2(S_a_b, S_4a3dec2d1f8245280855c42db0ee4239, mut vm),
-            tup2(S_0001, S_3f29546453678b855931c174a97d6c08, mut vm)
-        ],
+    let mem = vm.w.memory()
+    let sf = enter1(unit, mem, mut vm)?
+    let t = list8(
+        keep(tup2(S_empty, S_da39a3ee5e6b4b0d3255bfef95601890, mem, mut vm), sf, 1, mem, mut vm),
+        keep(tup2(S_a_2, S_86f7e437faa5a7fce15d1ddcb9eaeaea, mem, mut vm), sf, 2, mem, mut vm),
+        keep(tup2(S_abc, S_a9993e364706816aba3e25717850c26c, mem, mut vm), sf, 3, mem, mut vm),
+        keep(tup2(S_abcdefghijklmnopqrstuvwxyz, S_32d10c7b8cf96570ca04ce37f2a19d84, mem, mut vm), sf, 4, mem, mut vm),
+        keep(
+            tup2(S_The_quick_brown_fox_jumps_over_t, S_2fd4e1c67a2d28fced849ee1bb76e739, mem, mut vm),
+            sf,
+            5,
+            mem,
+            mut vm
+        ),
+        tup2(Library.replicate_string(num(100), S_00_2, mut vm)?, S_ed4a77d1b56a118938788fc53037759b, mem, mut vm),
+        tup2(S_a_b, S_4a3dec2d1f8245280855c42db0ee4239, mem, mut vm),
+        tup2(S_0001, S_3f29546453678b855931c174a97d6c08, mem, mut vm),
+        mem,
         mut vm
     )
     vm.sp = sf
@@ -478,7 +522,8 @@ pub fn SHA1.test_samples(mut vm: VM) needs { Os } fails { Ex } {
 }
 
 pub fn Init.sha1_ML_695(mut vm: VM) needs { Os } fails { Ex } {
-    let t = if vm.g(ML_System.platform_is_windows).b() { S_sha1_dll } else { S_libsha1_so }
+    let mem = vm.w.memory()
+    let t = if global(ML_System.platform_is_windows, mem).b() { S_sha1_dll } else { S_libsha1_so }
     set_g(SHA1.library_path, Path.explode_path(hat(S_ML_HOME, t, mut vm)?, mut vm)?, vm)
     set_g(SHA1.library_call, unit, vm)
     set_g(Printer.digest, Init.sha1_ML_fn_f, vm)

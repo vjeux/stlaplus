@@ -86,16 +86,17 @@ pub fn Asn1.getLength_getL(getNext: V, n: V, m: V, l: V, mut vm: VM) -> V needs 
     let n = n
     let m = m
     let l = l
+    let mem = vm.w.memory()
     loop {
         if n == word(0) {
-            return some(tup2(m, l, mut vm), mut vm)
+            return some(tup2(m, l, mem, mut vm), mem, mut vm)
         } else {
-            let sf = enter4(getNext, l, m, n, mut vm)
+            let sf = enter4(getNext, l, m, n, mem, mut vm)?
             let t = ap_1(getNext, l, mut vm)?
             if t.ptr() {
-                let hd = t.a(0, vm).a(0, vm)
-                let tl = t.a(0, vm).a(1, vm)
-                n = Word.andb(Word.sub(n, word(1)), vm.g(Word8.maxWordAsWord))
+                let hd = t.a(0, mem).a(0, mem)
+                let tl = t.a(0, mem).a(1, mem)
+                n = Word.andb(Word.sub(n, word(1)), global(Word8.maxWordAsWord, mem))
                 m = Int.add(Int.mul(m, num(256), mut vm), hd, mut vm)
                 l = tl
                 vm.sp = sf
@@ -109,13 +110,14 @@ pub fn Asn1.getLength_getL(getNext: V, n: V, m: V, l: V, mut vm: VM) -> V needs 
 
 /// ('a -> (Word8.word * 'a) option) -> 'a -> (Int.int * 'a) option
 pub fn Asn1.getLength(getNext: V, p: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(getNext, p, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(getNext, p, mem, mut vm)?
     let t = ap_1(getNext, p, mut vm)?
     if t.ptr() {
-        let n = t.a(0, vm).a(0, vm)
-        let t2 = t.a(0, vm).a(1, vm)
+        let n = t.a(0, mem).a(0, mem)
+        let t2 = t.a(0, mem).a(1, mem)
         if Word.lt(n, word(128)) {
-            leave(some(tup2(n, t2, mut vm), mut vm), sf, mut vm)
+            leave(some(tup2(n, t2, mem, mut vm), mem, mut vm), sf, mut vm)
         } else {
             let lengthOfLength = Word.andb(n, word(127))
             if equal(lengthOfLength, word(0), vm) {
@@ -133,21 +135,22 @@ pub fn Asn1.getLength(getNext: V, p: V, mut vm: VM) -> V needs { Os } fails { Ex
 pub fn Asn1.readHeader_decode(getNext: V, acc: V, seq: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let acc = acc
     let seq = seq
+    let mem = vm.w.memory()
     loop {
-        let sf = enter3(acc, getNext, seq, mut vm)
+        let sf = enter3(acc, getNext, seq, mem, mut vm)?
         let t = ap_1(getNext, seq, mut vm)?
         if t.ptr() {
             // The type is encoded in the top two bits of the first byte.
             // The tag is the bottom five bits except that if it is 0x1f
             // the tag is encoded in subsequent bytes.
             // This is a long-format tag
-            let code = t.a(0, vm).a(0, vm)
-            let seq_ = t.a(0, vm).a(1, vm)
+            let code = t.a(0, mem).a(0, mem)
+            let seq_ = t.a(0, mem).a(1, mem)
             // Keep accumulating the tags until we find a byte with the
             // top bit clear.
             let tag_ = Int.add(Int.mul(acc, num(128), mut vm), Word.andb(code, word(127)), mut vm)
             if equal(Word.andb(code, word(128)), word(0), vm) {
-                return leave(some(tup2(tag_, seq_, mut vm), mut vm), sf, mut vm)
+                return leave(some(tup2(tag_, seq_, mem, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 acc = tag_
                 seq = seq_
@@ -162,11 +165,12 @@ pub fn Asn1.readHeader_decode(getNext: V, acc: V, seq: V, mut vm: VM) -> V needs
 
 /// ('a -> (Word8.word * 'a) option) -> 'a -> ((tagType * Int.int) * 'a) option
 pub fn Asn1.readHeader(getNext: V, input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(getNext, input, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(getNext, input, mem, mut vm)?
     let t = ap_1(getNext, input, mut vm)?
     if t.ptr() {
-        let code = t.a(0, vm).a(0, vm)
-        let t2 = t.a(0, vm).a(1, vm)
+        let code = t.a(0, mem).a(0, mem)
+        let t2 = t.a(0, mem).a(1, mem)
         let t3 = Word.andb(code, word(192))
         let tagType = keep(
             if t3 == word(0) {
@@ -178,7 +182,9 @@ pub fn Asn1.readHeader(getNext: V, input: V, mut vm: VM) -> V needs { Os } fails
             } else {
                 Asn1.Private_con_f
             },
-            sf + 2,
+            sf,
+            2,
+            mem,
             mut vm
         )
         let sc = if equal(Word.andb(code, word(32)), word(0), vm) { Asn1.Primitive } else { Asn1.Constructed }
@@ -186,16 +192,20 @@ pub fn Asn1.readHeader(getNext: V, input: V, mut vm: VM) -> V needs { Os } fails
         let tagRest = if t4 == word(31) {
             Asn1.readHeader_decode(getNext, num(0), t2, mut vm)?
         } else {
-            some(tup2(t4, t2, mut vm), mut vm)
+            some(tup2(t4, t2, mem, mut vm), mem, mut vm)
         }
         if tagRest.ptr() {
-            let tag = keep(tagRest.a(0, vm).a(0, vm), sf + 3, mut vm)
-            let rest = tagRest.a(0, vm).a(1, vm)
+            let tag = keep(tagRest.a(0, mem).a(0, mem), sf, 3, mem, mut vm)
+            let rest = tagRest.a(0, mem).a(1, mem)
             let t5 = Asn1.getLength(getNext, rest, mut vm)?
             if t5.ptr() {
-                let len = keep(t5.a(0, vm).a(0, vm), sf + 4, mut vm)
-                let tail = keep(t5.a(0, vm).a(1, vm), sf + 5, mut vm)
-                leave(some(tup2(tup2(ap_2(tagType, tag, sc, mut vm)?, len, mut vm), tail, mut vm), mut vm), sf, mut vm)
+                let len = keep(t5.a(0, mem).a(0, mem), sf, 4, mem, mut vm)
+                let tail = keep(t5.a(0, mem).a(1, mem), sf, 5, mem, mut vm)
+                leave(
+                    some(tup2(tup2(ap_2(tagType, tag, sc, mut vm)?, len, mem, mut vm), tail, mem, mut vm), mem, mut vm),
+                    sf,
+                    mut vm
+                )
             } else {
                 leave(NONE, sf, mut vm)
             }
@@ -208,19 +218,22 @@ pub fn Asn1.readHeader(getNext: V, input: V, mut vm: VM) -> V needs { Os } fails
 }
 
 // Decode Word8VectorSlice.slice input.
-pub const Asn1.getNext_c: u32 = 0x8010005f
-pub const Asn1.getNext_f: V = V { r: 5567 }
+pub const Asn1.getNext_c: u32 = 0x8010087f
+pub const Asn1.getNext_f: V = V { r: 7453 }
 /// Word8VectorSlice.slice -> (Word8VectorSlice.elem * Word8VectorSlice.slice) option
 pub fn Asn1.getNext(n: V, mut vm: VM) -> V fails { Ex } {
-    if n.a(1, vm) == num(0) {
+    let mem = vm.w.memory()
+    if n.a(1, mem) == num(0) {
         NONE
     } else {
         some(
             tup2(
                 VectorSliceOperations.sub<Word8VectorSlice.VectorSliceOps>(n, num(0), mut vm)?,
                 VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(n, num(1), NONE, mut vm)?,
+                mem,
                 mut vm
             ),
+            mem,
             mut vm
         )
     }
@@ -229,22 +242,25 @@ pub fn Asn1.getNext(n: V, mut vm: VM) -> V fails { Ex } {
 /// Word8VectorSlice.slice -> {tag: tagType, data: Word8VectorSlice.slice, remainder: Word8VectorSlice.slice} option
 pub fn Asn1.decodeItem(input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = Asn1.readHeader(Asn1.getNext_f, input, mut vm)?
+    let mem = vm.w.memory()
     if t.ptr() {
-        let tag = t.a(0, vm).a(0, vm).a(0, vm)
-        let len = t.a(0, vm).a(0, vm).a(1, vm)
-        let tail = t.a(0, vm).a(1, vm)
+        let tag = t.a(0, mem).a(0, mem).a(0, mem)
+        let len = t.a(0, mem).a(0, mem).a(1, mem)
+        let tail = t.a(0, mem).a(1, mem)
         some(
             tup3(
                 tag,
                 VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(
                     tail,
                     num(0),
-                    some(len, mut vm),
+                    some(len, mem, mut vm),
                     mut vm
                 )?,
                 VectorSliceOperations.subslice<Word8VectorSlice.VectorSliceOps>(tail, len, NONE, mut vm)?,
+                mem,
                 mut vm
             ),
+            mem,
             mut vm
         )
     } else {
@@ -252,9 +268,10 @@ pub fn Asn1.decodeItem(input: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     }
 }
 
-pub fn Asn1.decodeLargeInt_parseRest(n: V, p: V, mut vm: VM) -> V fails { Ex } {
+pub fn Asn1.decodeLargeInt_parseRest(n: V, p: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = n
     let p = p
+    let mem = vm.w.memory()
     loop {
         if poll2(n, p, mut vm) {
             fail interrupted(mut vm)
@@ -263,8 +280,8 @@ pub fn Asn1.decodeLargeInt_parseRest(n: V, p: V, mut vm: VM) -> V fails { Ex } {
         if t == NONE {
             return n
         } else {
-            let hd = t.a(0, vm).a(0, vm)
-            let tl = t.a(0, vm).a(1, vm)
+            let hd = t.a(0, mem).a(0, mem)
+            let tl = t.a(0, mem).a(1, mem)
             n = Int.add(Int.mul(n, num(256), mut vm), hd, mut vm)
             p = tl
             continue
@@ -273,33 +290,41 @@ pub fn Asn1.decodeLargeInt_parseRest(n: V, p: V, mut vm: VM) -> V fails { Ex } {
 }
 
 /// Word8VectorSlice.slice -> LargeInt.int
-pub fn Asn1.decodeLargeInt(p: V, mut vm: VM) -> V fails { Ex } {
+pub fn Asn1.decodeLargeInt(p: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = Asn1.getNext(p, mut vm)?
+    let mem = vm.w.memory()
     if t == NONE {
         num(0)
     } else {
-        let h2 = t.a(0, vm).a(0, vm)
-        let tl = t.a(0, vm).a(1, vm)
+        let h2 = t.a(0, mem).a(0, mem)
+        let tl = t.a(0, mem).a(1, mem)
         Asn1.decodeLargeInt_parseRest(Word8.toIntX(h2, mut vm), tl, mut vm)?
     }
 }
 
-pub const Asn1.decodeString_c: u32 = 0x8010005e
-pub const Asn1.decodeString_f: V = V { r: 5563 }
+pub const Asn1.decodeString_c: u32 = 0x8010087e
+pub const Asn1.decodeString_f: V = V { r: 7449 }
 /// Word8VectorSlice.slice -> string
 pub fn Asn1.decodeString(t: V, mut vm: VM) -> V fails { Ex } {
     Word8VectorSlice.vector(t, mut vm)?
 }
 
-pub fn Asn1.encodeItem_encodeTag(tagType: V, tagValue: V, mut vm: VM) -> V fails { Ex } {
+pub fn Asn1.encodeItem_encodeTag(tagType: V, tagValue: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if Int.lt(tagValue, num(31), vm) {
-        cons(Word.orb(tagType, Word.andb(wordFromInt(tagValue, mut vm), vm.g(Word8.maxWordAsWord))), nil, mut vm)
+        cons(
+            Word.orb(tagType, Word.andb(wordFromInt(tagValue, mut vm), global(Word8.maxWordAsWord, mem))),
+            nil,
+            mem,
+            mut vm
+        )
     } else {
-        let sf = enter2(tagType, tagValue, mut vm)
+        let sf = enter2(tagType, tagValue, mem, mut vm)?
         leave(
             cons(
-                keep(Word.orb(tagType, word(31)), sf + 2, mut vm),
+                keep(Word.orb(tagType, word(31)), sf, 2, mem, mut vm),
                 Asn1.encodeItem_encode(tagValue, nil, mut vm)?,
+                mem,
                 mut vm
             ),
             sf,
@@ -309,14 +334,20 @@ pub fn Asn1.encodeItem_encodeTag(tagType: V, tagValue: V, mut vm: VM) -> V fails
 }
 
 pub fn Asn1.encodeItem_addToList(n: V, t: V, mut vm: VM) -> V {
+    let mem = vm.w.memory()
     if t == nil {
-        cons(Word.andb(wordFromInt(n, mut vm), vm.g(Word8.maxWordAsWord)), nil, mut vm)
+        cons(Word.andb(wordFromInt(n, mut vm), global(Word8.maxWordAsWord, mem)), nil, mem, mut vm)
     } else {
-        cons(Word.andb(wordFromInt(Int.add(num(128), n, mut vm), mut vm), vm.g(Word8.maxWordAsWord)), t, mut vm)
+        cons(
+            Word.andb(wordFromInt(Int.add(num(128), n, mut vm), mut vm), global(Word8.maxWordAsWord, mem)),
+            t,
+            mem,
+            mut vm
+        )
     }
 }
 
-pub fn Asn1.encodeItem_encode(n: V, t: V, mut vm: VM) -> V fails { Ex } {
+pub fn Asn1.encodeItem_encode(n: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = n
     let t = t
     loop {
@@ -334,16 +365,24 @@ pub fn Asn1.encodeItem_encode(n: V, t: V, mut vm: VM) -> V fails { Ex } {
     }
 }
 
-pub const Asn1.encodeItem_fn_c: u32 = 0x8020001d
-pub const Asn1.encodeItem_fn_f: V = V { r: 5565 }
+pub const Asn1.encodeItem_fn_c: u32 = 0x80200133
+pub const Asn1.encodeItem_fn_f: V = V { r: 7451 }
 pub fn Asn1.encodeItem_fn(a: V, b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(a, b, mut vm)
-    leave(Int.add(ap_1(vm.g(Word.toInt), load_untagged(a, word(0), vm), mut vm)?, b, mut vm), sf, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(a, b, mem, mut vm)?
+    leave(Int.add(ap_1(global(Word.toInt, mem), load_untagged(a, word(0), vm), mut vm)?, b, mut vm), sf, mut vm)
 }
 
-pub fn Asn1.encodeItem_encodeLength(v2: V, t: V, mut vm: VM) -> V fails { Ex } {
+pub fn Asn1.encodeItem_encodeLength(v2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if v2 == num(0) {
+        return t
+    }
+    Asn1.encodeItem_encodeLength_rest(v2, t, mut vm)?
+}
+@inline(never) pub fn Asn1.encodeItem_encodeLength_rest(v2: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let v2 = v2
     let t = t
+    let mem = vm.w.memory()
     loop {
         if poll2(v2, t, mut vm) {
             fail interrupted(mut vm)
@@ -353,8 +392,9 @@ pub fn Asn1.encodeItem_encodeLength(v2: V, t: V, mut vm: VM) -> V fails { Ex } {
         } else {
             let t2 = LargeInt.div(v2, num(256), mut vm)?
             t = cons(
-                Word.andb(wordFromInt(LargeInt.mod(v2, num(256), mut vm)?, mut vm), vm.g(Word8.maxWordAsWord)),
+                Word.andb(wordFromInt(LargeInt.mod(v2, num(256), mut vm)?, mut vm), global(Word8.maxWordAsWord, mem)),
                 t,
+                mem,
                 mut vm
             )
             v2 = t2
@@ -365,78 +405,87 @@ pub fn Asn1.encodeItem_encodeLength(v2: V, t: V, mut vm: VM) -> V fails { Ex } {
 
 /// tagType * Word8Vector.vector list -> Word8Vector.vector list
 pub fn Asn1.encodeItem(tag: V, value: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
+    let tag2 = tag.tag(mem)
     // Set the top bit on all bytes except the last.
-    let tagCode = if (tag.tag(vm) == Asn1.Universal) && (tag.a(1, vm) == Asn1.Primitive) {
-        let t = tag.a(0, vm)
-        let sf = enter2(t, value, mut vm)
+    let tagCode = if (tag2 == Asn1.Universal) && (tag.a(1, mem) == Asn1.Primitive) {
+        let t = tag.a(0, mem)
+        let sf = enter2(t, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(0), t, mut vm)?, sf, mut vm)
-    } else if (tag.tag(vm) == Asn1.Universal) && (tag.a(1, vm) == Asn1.Constructed) {
-        let t2 = tag.a(0, vm)
-        let sf = enter2(t2, value, mut vm)
+    } else if (tag2 == Asn1.Universal) && (tag.a(1, mem) == Asn1.Constructed) {
+        let t2 = tag.a(0, mem)
+        let sf = enter2(t2, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(32), t2, mut vm)?, sf, mut vm)
-    } else if (tag.tag(vm) == Asn1.Application) && (tag.a(1, vm) == Asn1.Primitive) {
-        let t3 = tag.a(0, vm)
-        let sf = enter2(t3, value, mut vm)
+    } else if (tag2 == Asn1.Application) && (tag.a(1, mem) == Asn1.Primitive) {
+        let t3 = tag.a(0, mem)
+        let sf = enter2(t3, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(64), t3, mut vm)?, sf, mut vm)
-    } else if (tag.tag(vm) == Asn1.Application) && (tag.a(1, vm) == Asn1.Constructed) {
-        let t4 = tag.a(0, vm)
-        let sf = enter2(t4, value, mut vm)
+    } else if (tag2 == Asn1.Application) && (tag.a(1, mem) == Asn1.Constructed) {
+        let t4 = tag.a(0, mem)
+        let sf = enter2(t4, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(96), t4, mut vm)?, sf, mut vm)
-    } else if (tag.tag(vm) == Asn1.Context) && (tag.a(1, vm) == Asn1.Primitive) {
-        let t5 = tag.a(0, vm)
-        let sf = enter2(t5, value, mut vm)
+    } else if (tag2 == Asn1.Context) && (tag.a(1, mem) == Asn1.Primitive) {
+        let t5 = tag.a(0, mem)
+        let sf = enter2(t5, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(128), t5, mut vm)?, sf, mut vm)
-    } else if (tag.tag(vm) == Asn1.Context) && (tag.a(1, vm) == Asn1.Constructed) {
-        let t6 = tag.a(0, vm)
-        let sf = enter2(t6, value, mut vm)
+    } else if (tag2 == Asn1.Context) && (tag.a(1, mem) == Asn1.Constructed) {
+        let t6 = tag.a(0, mem)
+        let sf = enter2(t6, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(160), t6, mut vm)?, sf, mut vm)
-    } else if (tag.tag(vm) == Asn1.Private) && (tag.a(1, vm) == Asn1.Primitive) {
-        let t7 = tag.a(0, vm)
-        let sf = enter2(t7, value, mut vm)
+    } else if (tag2 == Asn1.Private) && (tag.a(1, mem) == Asn1.Primitive) {
+        let t7 = tag.a(0, mem)
+        let sf = enter2(t7, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(192), t7, mut vm)?, sf, mut vm)
     } else {
-        let t8 = tag.a(0, vm)
-        let sf = enter2(t8, value, mut vm)
+        let t8 = tag.a(0, mem)
+        let sf = enter2(t8, value, mem, mut vm)?
         leave(Asn1.encodeItem_encodeTag(word(224), t8, mut vm)?, sf, mut vm)
     }
-    let sf = enter2(tagCode, value, mut vm)
+    let sf = enter2(tagCode, value, mem, mut vm)?
     // Encode the length the argument.
     let length2 = List.foldl(Asn1.encodeItem_fn_f, num(0), value, mut vm)?
     let lengthCode = if Int.lt(length2, num(128), vm) {
-        cons(Word.andb(wordFromInt(length2, mut vm), vm.g(Word8.maxWordAsWord)), nil, mut vm)
+        cons(Word.andb(wordFromInt(length2, mut vm), global(Word8.maxWordAsWord, mem)), nil, mem, mut vm)
     } else {
-        let encodedLength = keep(Asn1.encodeItem_encodeLength(length2, nil, mut vm)?, sf + 2, mut vm)
+        let encodedLength = keep(Asn1.encodeItem_encodeLength(length2, nil, mut vm)?, sf, 2, mem, mut vm)
         cons(
             Word.orb(
                 word(128),
-                Word.andb(wordFromInt(length(encodedLength, mut vm), mut vm), vm.g(Word8.maxWordAsWord))
+                Word.andb(wordFromInt(length(encodedLength, mut vm), mut vm), global(Word8.maxWordAsWord, mem))
             ),
             encodedLength,
+            mem,
             mut vm
         )
     }
     leave(
-        cons(ap_1(vm.g(Word8Vector.fromList), List.at(tagCode, lengthCode, mut vm), mut vm)?, value, mut vm),
+        cons(
+            ap_1(global(Word8Vector.fromList, mem), List.at(tagCode, lengthCode, mut vm), mut vm)?,
+            value,
+            mem,
+            mut vm
+        ),
         sf,
         mut vm
     )
 }
 
-pub fn Asn1.encodeInt_encode(n: V, t: V, mut vm: VM) -> V fails { Ex } {
+pub fn Asn1.encodeInt_encode(n: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = n
     let t = t
+    let mem = vm.w.memory()
     loop {
         if poll2(n, t, mut vm) {
             fail interrupted(mut vm)
         }
-        let lo = Word.andb(wordFromInt(n, mut vm), vm.g(Word8.maxWordAsWord))
+        let lo = Word.andb(wordFromInt(n, mut vm), global(Word8.maxWordAsWord, mem))
         // Bottom byte
         let hi = LargeInt.div(n, num(256), mut vm)?
         if ((hi == num(0)) && Word.lt(lo, word(128))) || ((hi == num(-1)) && Word.ge(lo, word(128))) {
-            return cons(lo, t, mut vm)
+            return cons(lo, t, mem, mut vm)
         } else {
             n = hi
-            t = cons(lo, t, mut vm)
+            t = cons(lo, t, mem, mut vm)
             continue
         }
     }
@@ -444,7 +493,8 @@ pub fn Asn1.encodeInt_encode(n: V, t: V, mut vm: VM) -> V fails { Ex } {
 
 /// Int.int -> Word8Vector.vector
 pub fn Asn1.encodeInt(n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    ap_1(vm.g(Word8Vector.fromList), Asn1.encodeInt_encode(n, nil, mut vm)?, mut vm)?
+    let mem = vm.w.memory()
+    look_ap_1(global(Word8Vector.fromList, mem), Asn1.encodeInt_encode(n, nil, mut vm)?, mut vm)?
 }
 
 // If the high byte is 0 or -1 and the sign bit is already
@@ -456,9 +506,10 @@ pub fn Asn1.encodeBool(b: bool, mut vm: VM) -> V needs { Os } fails { Ex } {
 }
 
 pub fn Init.ASN1_sml_375(mut vm: VM) {
-    set_g(Asn1.asn1Boolean, con2(Asn1.Universal, num(1), Asn1.Primitive, mut vm), vm)
-    set_g(Asn1.asn1Integer, con2(Asn1.Universal, num(2), Asn1.Primitive, mut vm), vm)
-    set_g(Asn1.asn1BitString, con2(Asn1.Universal, num(3), Asn1.Primitive, mut vm), vm)
-    set_g(Asn1.asn1OctetString, con2(Asn1.Universal, num(4), Asn1.Primitive, mut vm), vm)
+    let mem = vm.w.memory()
+    set_g(Asn1.asn1Boolean, con2(Asn1.Universal, num(1), Asn1.Primitive, mem, mut vm), vm)
+    set_g(Asn1.asn1Integer, con2(Asn1.Universal, num(2), Asn1.Primitive, mem, mut vm), vm)
+    set_g(Asn1.asn1BitString, con2(Asn1.Universal, num(3), Asn1.Primitive, mem, mut vm), vm)
+    set_g(Asn1.asn1OctetString, con2(Asn1.Universal, num(4), Asn1.Primitive, mem, mut vm), vm)
 }
 

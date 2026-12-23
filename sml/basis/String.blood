@@ -32,14 +32,15 @@ pub const charMap: u32 = 49
 
 // We haven't defined Vector at this stage.
 /// int -> unit
-pub fn setEntries(i: V, mut vm: VM) fails { Ex } {
+pub fn setEntries(i: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if poll1(i, mut vm) {
             fail interrupted(mut vm)
         }
         if Int.lt(i, num(256), vm) {
-            store_word(vm.g(charMap), i, singleCharString(i, mut vm)?, mut vm)
+            store_word(global(charMap, mem), i, singleCharString(i, mut vm)?, mut vm)
             i = Int.add(i, num(1), mut vm)
             continue
         } else {
@@ -49,23 +50,25 @@ pub fn setEntries(i: V, mut vm: VM) fails { Ex } {
 }
 
 // Since we've covered the full range from 0 to 255 we don't need a bounds check.
-pub const charAsString_c: u32 = 0x80102472
-pub const charAsString_f: V = V { r: 16077 }
+pub const charAsString_c: u32 = 0x8010079f
+pub const charAsString_f: V = V { r: 7203 }
 /// char -> string
 @inline(always) pub fn charAsString(ch: V, mut vm: VM) -> V {
-    load_word(vm.g(charMap), ch, vm)
+    let mem = vm.w.memory()
+    load_word(global(charMap, mem), ch, vm)
 }
 
 // This can be used where we have already checked the range.
 /// string * word * word -> string
 pub fn unsafeSubstring(s: V, i: V, l: V, mut vm: VM) -> V fails { Ex } {
     let baseLen = load_untagged(s, word(0), vm)
+    let mem = vm.w.memory()
     if (i == word(0)) && (l == baseLen) {
         s
     } else if l == word(0) {
         S_empty
     } else if l == word(1) {
-        load_word(vm.g(charMap), load_byte(s, Word.add(i, word(4)), vm), vm)
+        load_word(global(charMap, mem), load_byte(s, Word.add(i, word(4)), vm), vm)
     } else {
         // Length of base string.
         // Empty string.
@@ -111,18 +114,25 @@ pub fn hat(a: V, b: V, mut vm: VM) -> V fails { Ex } {
 }
 
 // We use stringExplode in String and Substring.
-pub fn stringExplode_exp_str(s: V, i: V, num_: V, res: V, mut vm: VM) -> V fails { Ex } {
+pub fn stringExplode_exp_str(s: V, i: V, num_: V, res: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if num_ == word(0) {
+        return res
+    }
+    stringExplode_exp_str_rest(s, i, num_, res, mut vm)?
+}
+@inline(never) pub fn stringExplode_exp_str_rest(s: V, i: V, num_: V, res: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let num_ = num_
     let res = res
+    let mem = vm.w.memory()
     loop {
-        if poll2(s, res, mut vm) {
+        if poll4(s, i, num_, res, mut vm) {
             fail interrupted(mut vm)
         }
         if num_ == word(0) {
             return res
         } else {
             let t = Word.sub(num_, word(1))
-            res = cons(load_byte(s, Word.add(Word.sub(Word.add(num_, i), word(1)), word(4)), vm), res, mut vm)
+            res = cons(load_byte(s, Word.add(Word.sub(Word.add(num_, i), word(1)), word(4)), vm), res, mem, mut vm)
             num_ = t
             continue
         }
@@ -130,7 +140,7 @@ pub fn stringExplode_exp_str(s: V, i: V, num_: V, res: V, mut vm: VM) -> V fails
 }
 
 /// string * word * word -> char list
-pub fn stringExplode(s: V, i: V, l: V, mut vm: VM) -> V fails { Ex } {
+pub fn stringExplode(s: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     stringExplode_exp_str(s, i, l, nil, mut vm)?
 }
 
@@ -147,8 +157,9 @@ pub const Char.maxOrd: u32 = 50
 // to check the argument and then convert it.
 /// int -> char
 pub fn Char.chr_(i: V, mut vm: VM) -> V fails { Ex } {
-    if Int.lt(i, num(0), vm) || Int.gt(i, vm.g(Char.maxOrd), vm) {
-        fail exn0(Chr, S_Chr, L_String_sml_144, vm)
+    let mem = vm.w.memory()
+    if Int.lt(i, num(0), vm) || Int.gt(i, global(Char.maxOrd, mem), vm) {
+        fail exn0(Chr, S_Chr, L_String_sml_144)
     } else {
         i
     }
@@ -191,8 +202,8 @@ pub const Char.maxChar: u32 = 52
     (Char.le(chr(9), c) && Char.le(c, chr(13))) || (c == chr(' '))
 }
 
-pub const Char.toLower_c: u32 = 0x801001ee
-pub const Char.toLower_f: V = V { r: 6041 }
+pub const Char.toLower_c: u32 = 0x80100987
+pub const Char.toLower_f: V = V { r: 7805 }
 /// char -> char
 pub fn Char.toLower(c: V, mut vm: VM) -> V fails { Ex } {
     if Char.isUpper(c, mut vm) { Char.chr_(Int.add(c, num(32), mut vm), mut vm)? } else { c }
@@ -206,11 +217,17 @@ pub fn Char.toUpper(c: V, mut vm: VM) -> V fails { Ex } {
 // TODO: More efficient versions.
 // Probably best to use comparison for short strings and table
 // look-up for longer ones.
-pub const Char.contains_match__c1: u32 = 0x801001eb
-pub fn Char.contains_match_(s: V, i: V, c: V, mut vm: VM) -> bool fails { Ex } {
+pub const Char.contains_match__c1: u32 = 0x8010038b
+pub fn Char.contains_match_(s: V, i: V, c: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if i == word(0) {
+        return false
+    }
+    Char.contains_match__rest(s, i, c, mut vm)?
+}
+@inline(never) pub fn Char.contains_match__rest(s: V, i: V, c: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
     let i = i
     loop {
-        if poll1(s, mut vm) {
+        if poll2(s, i, mut vm) {
             fail interrupted(mut vm)
         }
         if i == word(0) {
@@ -226,7 +243,8 @@ pub fn Char.contains_match_(s: V, i: V, c: V, mut vm: VM) -> bool fails { Ex } {
 
 /// string -> char -> bool
 @inline(always) pub fn Char.contains(s: V, mut vm: VM) -> V {
-    closure2(Char.contains_match__c1, s, load_untagged(s, word(0), vm), mut vm)
+    let mem = vm.w.memory()
+    closure2(Char.contains_match__c1, s, load_untagged(s, word(0), vm), mem, mut vm)
 }
 
 // structure Char
@@ -237,8 +255,8 @@ pub fn Char.contains_match_(s: V, i: V, c: V, mut vm: VM) -> bool fails { Ex } {
 //         and char = char
 
 // We don't have Word.toInt yet so we have to use casts in these next two.
-pub const String_.size_c: u32 = 0x80101c2b
-pub const String_.size_f: V = V { r: 13427 }
+pub const String_.size_c: u32 = 0x80101ec5
+pub const String_.size_f: V = V { r: 14043 }
 /// string -> int
 @inline(always) pub fn String_.size(t: V, mut vm: VM) -> V {
     load_untagged(t, word(0), vm)
@@ -247,18 +265,24 @@ pub const String_.size_f: V = V { r: 13427 }
 pub const String_.maxSize: u32 = 53
 
 // Concatentate a list of strings.
-pub fn String_.concat_total(n: V, x2: V, mut vm: VM) -> V {
+pub fn String_.concat_total(n: V, x2: V, mut vm: VM) -> V needs { Os } {
+    if x2 == nil {
+        return n
+    }
+    String_.concat_total_rest(n, x2, mut vm)
+}
+@inline(never) pub fn String_.concat_total_rest(n: V, x2: V, mut vm: VM) -> V needs { Os } {
     let n = n
     let x2 = x2
+    let mem = vm.w.memory()
     loop {
-        let _ = poll2(n, x2, mut vm)
         if x2 == nil {
             return n
         } else {
             // Handle special case to reduce copying.
             // Could also handle the case of concat(""::s) = concat s
-            let H = x2.a(0, vm)
-            let T = x2.a(1, vm)
+            let H = x2.a(0, mem)
+            let T = x2.a(1, mem)
             n = Int.add(n, load_untagged(H, word(0), vm), mut vm)
             x2 = T
             continue
@@ -269,6 +293,7 @@ pub fn String_.concat_total(n: V, x2: V, mut vm: VM) -> V {
 pub fn String_.concat_copy_(vec: V, i: V, x2: V, mut vm: VM) {
     let i = i
     let x2 = x2
+    let mem = vm.w.memory()
     loop {
         if x2 == nil {
             return ()
@@ -279,8 +304,8 @@ pub fn String_.concat_copy_(vec: V, i: V, x2: V, mut vm: VM) {
             // and then raise an exception if it's not short.
             // Normal case
             // Check it's short.
-            let H = x2.a(0, vm)
-            let T = x2.a(1, vm)
+            let H = x2.a(0, mem)
+            let T = x2.a(1, mem)
             let src_len = load_untagged(H, word(0), vm)
             move_bytes(H, vec, word(4), i, src_len, vm)
             i = Word.add(i, src_len)
@@ -290,17 +315,18 @@ pub fn String_.concat_copy_(vec: V, i: V, x2: V, mut vm: VM) {
     }
 }
 
-pub const String_.concat_c: u32 = 0x80101c24
-pub const String_.concat_f: V = V { r: 13417 }
+pub const String_.concat_c: u32 = 0x801004b7
+pub const String_.concat_f: V = V { r: 6559 }
 /// string list -> string
-pub fn String_.concat(L: V, mut vm: VM) -> V fails { Ex } {
+pub fn String_.concat(L: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if L == nil {
         S_empty
-    } else if L.ptr() && (L.a(1, vm) == nil) {
-        let s = L.a(0, vm)
+    } else if L.ptr() && (L.a(1, mem) == nil) {
+        let s = L.a(0, mem)
         s
     } else {
-        let sf = enter1(L, mut vm)
+        let sf = enter1(L, mem, mut vm)?
         let chars = String_.concat_total(num(0), L, mut vm)
         if chars == num(0) {
             leave(S_empty, sf, mut vm)
@@ -315,30 +341,38 @@ pub fn String_.concat(L: V, mut vm: VM) -> V fails { Ex } {
 }
 
 // concat
-pub fn String_.concatWith_mk(s: V, x1: V, mut vm: VM) -> V {
+pub fn String_.concatWith_mk(s: V, x1: V, mut vm: VM) -> V needs { Os } {
+    if x1 == nil {
+        return nil
+    }
+    String_.concatWith_mk_rest(s, x1, mut vm)
+}
+@inline(never) pub fn String_.concatWith_mk_rest(s: V, x1: V, mut vm: VM) -> V needs { Os } {
+    let mem = vm.w.memory()
     if x1 == nil {
         nil
     } else {
-        let h2 = x1.a(0, vm)
-        let t = x1.a(1, vm)
-        let sf = enter3(h2, s, t, mut vm)
-        leave(cons(s, cons(h2, String_.concatWith_mk(s, t, mut vm), mut vm), mut vm), sf, mut vm)
+        let h2 = x1.a(0, mem)
+        let t = x1.a(1, mem)
+        let sf = enter_quiet3(h2, s, t, mem, mut vm)
+        leave(cons(s, cons(h2, String_.concatWith_mk(s, t, mut vm), mem, mut vm), mem, mut vm), sf, mut vm)
     }
 }
 
-pub const String_.concatWith_c1: u32 = 0x80101c25
+pub const String_.concatWith_c1: u32 = 0x80101ec0
 /// string -> string list -> string
-pub fn String_.concatWith(s: V, x2: V, mut vm: VM) -> V fails { Ex } {
+pub fn String_.concatWith(s: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if x2 == nil {
         S_empty
-    } else if x2.ptr() && (x2.a(1, vm) == nil) {
-        let one = x2.a(0, vm)
+    } else if x2.ptr() && (x2.a(1, mem) == nil) {
+        let one = x2.a(0, mem)
         one
     } else {
-        let hd = x2.a(0, vm)
-        let tl = x2.a(1, vm)
-        let sf = enter3(hd, s, tl, mut vm)
-        let t = cons(hd, String_.concatWith_mk(s, tl, mut vm), mut vm)
+        let hd = x2.a(0, mem)
+        let tl = x2.a(1, mem)
+        let sf = enter3(hd, s, tl, mem, mut vm)?
+        let t = cons(hd, String_.concatWith_mk(s, tl, mut vm), mem, mut vm)
         vm.sp = sf
         String_.concat(t, mut vm)?
     }
@@ -349,6 +383,7 @@ pub fn String_.concatWith(s: V, x2: V, mut vm: VM) -> V fails { Ex } {
 pub fn String_.implode_copy_(dest: V, i: V, x2: V, mut vm: VM) {
     let i = i
     let x2 = x2
+    let mem = vm.w.memory()
     loop {
         if x2 == nil {
             return ()
@@ -357,8 +392,8 @@ pub fn String_.implode_copy_(dest: V, i: V, x2: V, mut vm: VM) {
             // In practice we could never make a list with a
             // combined length which was a long integer but
             // we still check it here in unsignedShortOrRaiseSize.
-            let H = x2.a(0, vm)
-            let T = x2.a(1, vm)
+            let H = x2.a(0, mem)
+            let T = x2.a(1, mem)
             store_byte(dest, i, H, vm)
             i = Word.add(i, word(1))
             x2 = T
@@ -367,19 +402,20 @@ pub fn String_.implode_copy_(dest: V, i: V, x2: V, mut vm: VM) {
     }
 }
 
-pub const String_.implode_c: u32 = 0x80101c26
-pub const String_.implode_f: V = V { r: 13419 }
+pub const String_.implode_c: u32 = 0x80101ec1
+pub const String_.implode_f: V = V { r: 14035 }
 /// char list -> string
-pub fn String_.implode(L: V, mut vm: VM) -> V fails { Ex } {
+pub fn String_.implode(L: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if L == nil {
         S_empty
     } else {
-        let H = L.a(0, vm)
-        let sf = enter1(L, mut vm)
+        let H = L.a(0, mem)
+        let sf = enter1(L, mem, mut vm)?
         let listLength = length(L, mut vm)
         let chars = LibrarySupport.unsignedShortOrRaiseSize(listLength, mut vm)?
         if chars == word(1) {
-            leave(load_word(vm.g(charMap), H, vm), sf, mut vm)
+            leave(load_word(global(charMap, mem), H, vm), sf, mut vm)
         } else {
             let dest = LibrarySupport.allocString(chars, mut vm)?
             String_.implode_copy_(dest, word(4), L, mut vm)
@@ -393,8 +429,8 @@ pub fn String_.implode(L: V, mut vm: VM) -> V fails { Ex } {
 // This was previously built-in because of the way it worked in
 // the Poly language.  It could be defined as concat[a,b] but we
 // define it separately for efficiency.
-pub const String_.sub_c: u32 = 0x802005bc
-pub const String_.sub_f: V = V { r: 13429 }
+pub const String_.sub_c: u32 = 0x80200609
+pub const String_.sub_f: V = V { r: 14045 }
 /// string * int -> char
 pub fn String_.sub(s: V, i: V, mut vm: VM) -> V fails { Ex } {
     if Int.lt(i, num(0), vm) || Int.ge(i, load_untagged(s, word(0), vm), vm) {
@@ -406,7 +442,7 @@ pub fn String_.sub(s: V, i: V, mut vm: VM) -> V fails { Ex } {
 
 // Explode a string into a list of characters.
 /// string -> char list
-pub fn String_.explode(s: V, mut vm: VM) -> V fails { Ex } {
+pub fn String_.explode(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     stringExplode(s, word(0), load_untagged(s, word(0), vm), mut vm)?
 }
 
@@ -416,15 +452,22 @@ pub fn String_.explode(s: V, mut vm: VM) -> V fails { Ex } {
 // do with toString but we need to be careful to call f only once
 // for each character in case it has a side-effect.
 pub fn String_.translate_mapChars(len: V, f: V, s: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if i == len {
+        return l
+    }
+    String_.translate_mapChars_rest(len, f, s, i, l, mut vm)?
+}
+@inline(never) pub fn String_.translate_mapChars_rest(len: V, f: V, s: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
     let l = l
+    let mem = vm.w.memory()
     loop {
         if i == len {
             return l
         } else {
-            let sf = enter3(f, l, s, mut vm)
-            let t = keep(Word.add(i, word(1)), sf + 3, mut vm)
-            l = cons(ap_1(f, load_byte(s, Word.add(i, word(4)), vm), mut vm)?, l, mut vm)
+            let sf = enter5(f, i, l, len, s, mem, mut vm)?
+            let t = keep(Word.add(i, word(1)), sf, 5, mem, mut vm)
+            l = cons(ap_1(f, load_byte(s, Word.add(i, word(4)), vm), mut vm)?, l, mem, mut vm)
             i = t
             vm.sp = sf
             continue
@@ -432,20 +475,26 @@ pub fn String_.translate_mapChars(len: V, f: V, s: V, i: V, l: V, mut vm: VM) ->
     }
 }
 
-pub fn String_.translate_revAppend(x1: V, a: V, mut vm: VM) -> V {
+pub fn String_.translate_revAppend(x1: V, a: V, mut vm: VM) -> V needs { Os } {
+    if x1 == nil {
+        return a
+    }
+    String_.translate_revAppend_rest(x1, a, mut vm)
+}
+@inline(never) pub fn String_.translate_revAppend_rest(x1: V, a: V, mut vm: VM) -> V needs { Os } {
     let x1 = x1
     let a = a
+    let mem = vm.w.memory()
     loop {
-        let _ = poll2(x1, a, mut vm)
         if x1 == nil {
             return a
         } else {
             // Accumulate the characters into a list.
             // Reverse has not yet been defined.
-            let x = x1.a(0, vm)
-            let y = x1.a(1, vm)
+            let x = x1.a(0, mem)
+            let y = x1.a(1, mem)
             x1 = y
-            a = cons(x, a, mut vm)
+            a = cons(x, a, mem, mut vm)
             continue
         }
     }
@@ -476,10 +525,11 @@ pub fn String_.substring(s: V, i: V, j: V, mut vm: VM) -> V fails { Ex } {
 
 /// string * int * int option -> string
 pub fn String_.extract(s: V, i: V, x3: V, mut vm: VM) -> V fails { Ex } {
+    let mem = vm.w.memory()
     if x3 == NONE {
         String_.substring(s, i, Int.sub(load_untagged(s, word(0), vm), i, mut vm), mut vm)?
     } else {
-        let j = x3.a(0, vm)
+        let j = x3.a(0, mem)
         String_.substring(s, i, j, mut vm)?
     }
 }
@@ -489,15 +539,16 @@ pub fn String_.extract(s: V, i: V, x3: V, mut vm: VM) -> V fails { Ex } {
 pub fn String_.tokens_tok_(length2: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
     let l = l
+    let mem = vm.w.memory()
     loop {
         if Int.eq(i, length2, vm) {
             if Int.eq(l, i, vm) {
                 return nil
             } else {
-                return cons(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, nil, mut vm)
+                return cons(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, nil, mem, mut vm)
             }
         } else {
-            let sf = enter5(i, l, length2, p, s, mut vm)
+            let sf = enter5(i, l, length2, p, s, mem, mut vm)?
             if ap_1(p, String_.sub(s, i, mut vm)?, mut vm)?.b() {
                 if Int.eq(l, i, vm) {
                     let t = Int.add(i, num(1), mut vm)
@@ -508,7 +559,7 @@ pub fn String_.tokens_tok_(length2: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V 
                 } else {
                     return leave(
                         cons(
-                            keep(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, sf + 5, mut vm),
+                            keep(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, sf, 5, mem, mut vm),
                             String_.tokens_tok_(
                                 length2,
                                 s,
@@ -517,6 +568,7 @@ pub fn String_.tokens_tok_(length2: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V 
                                 Int.add(i, num(1), mut vm),
                                 mut vm
                             )?,
+                            mem,
                             mut vm
                         ),
                         sf,
@@ -546,15 +598,16 @@ pub fn String_.tokens(p: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // Token: Keep accumulating characters.
 pub fn String_.fields_field_(length2: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if Int.eq(i, length2, vm) {
-            return cons(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, nil, mut vm)
+            return cons(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, nil, mem, mut vm)
         } else {
-            let sf = enter5(i, l, length2, p, s, mut vm)
+            let sf = enter5(i, l, length2, p, s, mem, mut vm)?
             if ap_1(p, load_byte(s, Word.add(i, word(4)), vm), mut vm)?.b() {
                 return leave(
                     cons(
-                        keep(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, sf + 5, mut vm),
+                        keep(String_.substring(s, l, Int.sub(i, l, mut vm), mut vm)?, sf, 5, mem, mut vm),
                         String_.fields_field_(
                             length2,
                             s,
@@ -563,6 +616,7 @@ pub fn String_.fields_field_(length2: V, s: V, p: V, i: V, l: V, mut vm: VM) -> 
                             Int.add(i, num(1), mut vm),
                             mut vm
                         )?,
+                        mem,
                         mut vm
                     ),
                     sf,
@@ -590,7 +644,7 @@ pub fn String_.fields(p: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // Field: Keep accumulating characters.
 // True if s1 is a prefix of s2
 // G&R now says that a string is a prefix of itself.
-pub const String_.isPrefix_c1: u32 = 0x80101c27
+pub const String_.isPrefix_c1: u32 = 0x80100166
 /// string -> string -> bool
 pub fn String_.isPrefix(s1: V, s2: V, mut vm: VM) -> bool {
     let size_s1 = load_untagged(s1, word(0), vm)
@@ -612,15 +666,16 @@ pub fn String_.isSuffix(s1: V, s2: V, mut vm: VM) -> bool {
 // Functions specific to CharVector, apart from map which is common.
 pub fn String_.tabulate_init(len: V, vec: V, f: V, i: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if Word.le(len, i) {
             return ()
         } else {
-            let sf = enter2(f, vec, mut vm)
+            let sf = enter4(f, i, len, vec, mem, mut vm)?
             // Must not try to lock it.
             // Raises Size if length < 0
             // Initialise it to the function values.
-            store_byte(vec, keep(Word.add(i, word(4)), sf + 2, mut vm), ap_1(f, i, mut vm)?, vm)
+            store_byte(vec, keep(Word.add(i, word(4)), sf, 4, mem, mut vm), ap_1(f, i, mut vm)?, vm)
             i = Word.add(i, word(1))
             vm.sp = sf
             continue
@@ -628,18 +683,19 @@ pub fn String_.tabulate_init(len: V, vec: V, f: V, i: V, mut vm: VM) needs { Os 
     }
 }
 
-pub const String_.tabulate_c: u32 = 0x802005bd
-pub const String_.tabulate_f: V = V { r: 13431 }
+pub const String_.tabulate_c: u32 = 0x8020060a
+pub const String_.tabulate_f: V = V { r: 14047 }
 /// int * (int -> char) -> vector
 pub fn String_.tabulate(length2: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if length2 == num(0) {
         S_empty
     } else if length2 == num(1) {
-        load_word(vm.g(charMap), ap_1(f, num(0), mut vm)?, vm)
+        load_word(global(charMap, mem), look_ap_1(f, num(0), mut vm)?, vm)
     } else {
         let len = LibrarySupport.unsignedShortOrRaiseSize(length2, mut vm)?
         let vec = LibrarySupport.allocString(len, mut vm)?
-        let sf = enter2(f, vec, mut vm)
+        let sf = enter3(f, len, vec, mem, mut vm)?
         String_.tabulate_init(len, vec, f, word(0), mut vm)?
         freeze(vec, vm)
         leave(vec, sf, mut vm)
@@ -649,8 +705,8 @@ pub fn String_.tabulate(length2: V, f: V, mut vm: VM) -> V needs { Os } fails { 
 // Create the other functions.
 //                     type vector = vector and elem = elem
 
-pub const String_.VectorOps.unsafeSub_c: u32 = 0x802005ba
-pub const String_.VectorOps.unsafeSub_f: V = V { r: 13413 }
+pub const String_.VectorOps.unsafeSub_c: u32 = 0x80200608
+pub const String_.VectorOps.unsafeSub_f: V = V { r: 14033 }
 /// 'a * word -> 'b
 @inline(always) pub fn String_.VectorOps.unsafeSub(s: V, i: V, mut vm: VM) -> V {
     load_byte(s, Word.add(i, word(4)), vm)
@@ -668,17 +724,18 @@ pub struct String_.VectorOps {}
 impl VectorOperations.ARG for String_.VectorOps {
     fn number() -> u32 { 2 }
     fn base() -> u32 { 3558 }
-    fn code(i: u32) -> u32 { match i { 0 => 0x8010238f, _ => 0 } }
+    fn code(i: u32) -> u32 { match i { 0 => 0x801023b5, _ => 0 } }
     fn fun_(i: u32) -> V { V { r: 0 } }
 }
 
 pub fn String_.map_domap(byte_limit: V, new_vec: V, f: V, vec: V, i: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if Word.ge(i, byte_limit) {
             return ()
         } else {
-            let sf = enter3(f, new_vec, vec, mut vm)
+            let sf = enter5(byte_limit, f, i, new_vec, vec, mem, mut vm)?
             // len > 1
             // Allocate a new vector.
             store_byte(new_vec, i, ap_1(f, load_byte(vec, i, vm), mut vm)?, vm)
@@ -689,18 +746,19 @@ pub fn String_.map_domap(byte_limit: V, new_vec: V, f: V, vec: V, i: V, mut vm: 
     }
 }
 
-pub const String_.map_c: u32 = 0x80a002f6
-pub const String_.map_f: V = V { r: 13421 }
-pub const String_.map_c1: u32 = 0x80101c28
+pub const String_.map_c: u32 = 0x80a0031e
+pub const String_.map_f: V = V { r: 14037 }
+pub const String_.map_c1: u32 = 0x80101ec2
 /// ('a -> 'b) -> string -> string
 pub fn String_.map(f: V, vec: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let len = load_untagged(vec, word(0), vm)
+    let mem = vm.w.memory()
     if len == word(0) {
         S_empty
     } else {
         let new_vec = LibrarySupport.allocString(len, mut vm)?
         let byte_limit = Word.add(len, word(4))
-        let sf = enter3(f, new_vec, vec, mut vm)
+        let sf = enter4(byte_limit, f, new_vec, vec, mem, mut vm)?
         String_.map_domap(byte_limit, new_vec, f, vec, word(4), mut vm)?
         freeze(new_vec, vm)
         leave(new_vec, sf, mut vm)
@@ -719,8 +777,8 @@ pub fn String_.compareString(s1: V, s2: V, mut vm: VM) -> V {
 
 // If the strings are the same up to the shorter length ...
 // The result depends on the lengths.
-pub const String_.compare_c: u32 = 0x802005bb
-pub const String_.compare_f: V = V { r: 13415 }
+pub const String_.compare_c: u32 = 0x80200060
+pub const String_.compare_f: V = V { r: 6219 }
 /// string * string -> General.order
 pub fn String_.compare(s1: V, s2: V, mut vm: VM) -> V {
     let c = String_.compareString(s1, s2, mut vm)
@@ -791,15 +849,16 @@ pub const StringCvt.SCI: u32 = 2
 /// ('a -> (char * 'a) option) -> 'a -> 'a
 pub fn StringCvt.skipWS(f: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let src = src
+    let mem = vm.w.memory()
     loop {
-        let sf = enter2(f, src, mut vm)
+        let sf = enter2(f, src, mem, mut vm)?
         let t = ap_1(f, src, mut vm)?
         if t == NONE {
             return leave(src, sf, mut vm)
         } else {
             // Not available.
-            let ch = t.a(0, vm).a(0, vm)
-            let src_ = t.a(0, vm).a(1, vm)
+            let ch = t.a(0, mem).a(0, mem)
+            let src_ = t.a(0, mem).a(1, mem)
             if (Char.le(chr(9), ch) && Char.le(ch, chr(13))) || (ch == chr(' ')) {
                 src = src_
                 vm.sp = sf
@@ -817,14 +876,21 @@ pub fn StringCvt.skipWS(f: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex }
 pub const StringCvt.Index: u32 = 0
 
 // Index into the string.
-pub const StringCvt.scanString_rdr_c: u32 = 0x80101c23
+pub const StringCvt.scanString_rdr_c: u32 = 0x801004e9
 @inline(always) pub fn StringCvt.scanString_rdr(len: V, s: V, x1: V, mut vm: VM) -> V {
-    let i = x1.a(0, vm)
+    let mem = vm.w.memory()
+    let i = x1.a(0, mem)
     if i == len {
         NONE
     } else {
         some(
-            tup2(load_byte(s, Word.add(i, word(4)), vm), con1(StringCvt.Index, Word.add(i, word(1)), mut vm), mut vm),
+            tup2(
+                load_byte(s, Word.add(i, word(4)), vm),
+                con1(StringCvt.Index, Word.add(i, word(1)), mem, mut vm),
+                mem,
+                mut vm
+            ),
+            mem,
             mut vm
         )
     }
@@ -833,10 +899,11 @@ pub const StringCvt.scanString_rdr_c: u32 = 0x80101c23
 /// ((cs -> (char * cs) option) -> cs -> ('a * 'b) option) -> string -> 'a option
 pub fn StringCvt.scanString(cvt: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let len = load_untagged(s, word(0), vm)
-    let t = ap_1_1(
+    let mem = vm.w.memory()
+    let t = look_ap_1_1(
         cvt,
-        closure2(StringCvt.scanString_rdr_c, len, s, mut vm),
-        con1(StringCvt.Index, word(0), mut vm),
+        closure2(StringCvt.scanString_rdr_c, len, s, mem, mut vm),
+        con1(StringCvt.Index, word(0), mem, mut vm),
         mut vm
     )?
     if t == NONE {
@@ -844,8 +911,8 @@ pub fn StringCvt.scanString(cvt: V, s: V, mut vm: VM) -> V needs { Os } fails { 
     } else {
         // Since we know the index is between 0 and len-1 we can use
         // the unsafe subscript function here.
-        let res = t.a(0, vm).a(0, vm)
-        some(res, mut vm)
+        let res = t.a(0, mem).a(0, mem)
+        some(res, mem, mut vm)
     }
 }
 
@@ -856,29 +923,30 @@ pub fn readHex_(getc: V, str_: V, i: V, res: V, mut vm: VM) -> V needs { Os } fa
     let str_ = str_
     let i = i
     let res = res
+    let mem = vm.w.memory()
     loop {
         if i == num(0) {
-            if Int.gt(res, vm.g(Char.maxOrd), vm) {
+            if Int.gt(res, global(Char.maxOrd, mem), vm) {
                 return NONE
             } else {
-                return some(tup2(Char.chr_(res, mut vm)?, str_, mut vm), mut vm)
+                return some(tup2(Char.chr_(res, mut vm)?, str_, mem, mut vm), mem, mut vm)
             }
         } else {
-            let sf = enter4(getc, i, res, str_, mut vm)
+            let sf = enter4(getc, i, res, str_, mem, mut vm)?
             let t = ap_1(getc, str_, mut vm)?
             if t == NONE {
-                if Int.ge(i, num(-1), vm) || Int.gt(res, vm.g(Char.maxOrd), vm) {
+                if Int.ge(i, num(-1), vm) || Int.gt(res, global(Char.maxOrd, mem), vm) {
                     return leave(NONE, sf, mut vm)
                 } else {
-                    return leave(some(tup2(Char.chr_(res, mut vm)?, str_, mut vm), mut vm), sf, mut vm)
+                    return leave(some(tup2(Char.chr_(res, mut vm)?, str_, mem, mut vm), mem, mut vm), sf, mut vm)
                 }
             } else {
                 // No char available.  That's ok if we are converting
                 // as many chars as we can and have already converted one
                 // but not if we are converting n chars and haven't got
                 // them
-                let ch = t.a(0, vm).a(0, vm)
-                let str_2 = t.a(0, vm).a(1, vm)
+                let ch = t.a(0, mem).a(0, mem)
+                let str_2 = t.a(0, mem).a(1, mem)
                 if Char.le(chr('0'), ch) && Char.le(ch, chr('9')) {
                     str_ = str_2
                     i = Int.sub(i, num(1), mut vm)
@@ -905,10 +973,10 @@ pub fn readHex_(getc: V, str_: V, i: V, res: V, mut vm: VM) -> V needs { Os } fa
                     )
                     vm.sp = sf
                     continue
-                } else if Int.ge(i, num(-1), vm) || Int.gt(res, vm.g(Char.maxOrd), vm) {
+                } else if Int.ge(i, num(-1), vm) || Int.gt(res, global(Char.maxOrd, mem), vm) {
                     return leave(NONE, sf, mut vm)
                 } else {
-                    return leave(some(tup2(Char.chr_(res, mut vm)?, str_, mut vm), mut vm), sf, mut vm)
+                    return leave(some(tup2(Char.chr_(res, mut vm)?, str_, mem, mut vm), mem, mut vm), sf, mut vm)
                 }
             }
         }
@@ -927,26 +995,27 @@ pub fn readDec(getc: V, str_: V, i: V, res: V, mut vm: VM) -> V needs { Os } fai
     let str_ = str_
     let i = i
     let res = res
+    let mem = vm.w.memory()
     loop {
         if i == num(0) {
-            if Int.gt(res, vm.g(Char.maxOrd), vm) {
+            if Int.gt(res, global(Char.maxOrd, mem), vm) {
                 return NONE
             } else {
-                return some(tup2(Char.chr_(res, mut vm)?, str_, mut vm), mut vm)
+                return some(tup2(Char.chr_(res, mut vm)?, str_, mem, mut vm), mem, mut vm)
             }
         } else {
-            let sf = enter4(getc, i, res, str_, mut vm)
+            let sf = enter4(getc, i, res, str_, mem, mut vm)?
             let t = ap_1(getc, str_, mut vm)?
             if t == NONE {
-                if Int.gt(res, vm.g(Char.maxOrd), vm) || Int.gt(i, num(0), vm) {
+                if Int.gt(res, global(Char.maxOrd, mem), vm) || Int.gt(i, num(0), vm) {
                     return leave(NONE, sf, mut vm)
                 } else {
-                    return leave(some(tup2(Char.chr_(res, mut vm)?, str_, mut vm), mut vm), sf, mut vm)
+                    return leave(some(tup2(Char.chr_(res, mut vm)?, str_, mem, mut vm), mem, mut vm), sf, mut vm)
                 }
             } else {
                 // not enough chars
-                let ch = t.a(0, vm).a(0, vm)
-                let str_2 = t.a(0, vm).a(1, vm)
+                let ch = t.a(0, mem).a(0, mem)
+                let str_2 = t.a(0, mem).a(1, mem)
                 if Char.le(chr('0'), ch) && Int.ge(chr('9'), ch, vm) {
                     str_ = str_2
                     i = Int.sub(i, num(1), mut vm)
@@ -973,67 +1042,74 @@ pub fn readDec(getc: V, str_: V, i: V, res: V, mut vm: VM) -> V needs { Os } fai
 // format sequence.
 /// ('a -> (char * 'a) option) -> 'a -> (string * 'a) option
 pub fn scanBase(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(getc, str_, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(getc, str_, mem, mut vm)?
     let t = ap_1(getc, str_, mut vm)?
     if t == NONE {
-        leave(some(tup2(S_empty, str_, mut vm), mut vm), sf, mut vm)
+        leave(some(tup2(S_empty, str_, mem, mut vm), mem, mut vm), sf, mut vm)
     } else {
         // Read the first character.
         // Just end-of-stream.
-        let ch = t.a(0, vm).a(0, vm)
-        let str_2 = keep(t.a(0, vm).a(1, vm), sf + 2, mut vm)
+        let ch = t.a(0, mem).a(0, mem)
+        let str_2 = keep(t.a(0, mem).a(1, mem), sf, 2, mem, mut vm)
         if Char.lt(ch, Char.chr_(num(32), mut vm)?) || Char.lt(Char.chr_(num(126), mut vm)?, ch) {
             leave(NONE, sf, mut vm)
         } else if ch == chr(92) {
             let t2 = ap_1(getc, str_2, mut vm)?
             if t2 == NONE {
                 leave(NONE, sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('a')) {
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('a')) {
                 // Non-printable character.
                 // escape
-                let str__ = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_07, str__, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('b')) {
-                let str__2 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_08, str__2, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('t')) {
-                let str__3 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_09, str__3, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('n')) {
-                let str__4 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_0A, str__4, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('v')) {
-                let str__5 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_0B, str__5, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('f')) {
-                let str__6 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_0C, str__6, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('r')) {
-                let str__7 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_0D, str__7, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr(92)) {
-                let str__8 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_5C, str__8, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('"')) {
-                let str__9 = t2.a(0, vm).a(1, vm)
-                leave(some(tup2(S_22, str__9, mut vm), mut vm), sf, mut vm)
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('^')) {
-                let str__10 = t2.a(0, vm).a(1, vm)
+                let str__ = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_07, str__, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('b')) {
+                let str__2 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_08, str__2, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('t')) {
+                let str__3 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_09, str__3, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('n')) {
+                let str__4 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_0A, str__4, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('v')) {
+                let str__5 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_0B, str__5, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('f')) {
+                let str__6 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_0C, str__6, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('r')) {
+                let str__7 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_0D, str__7, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr(92)) {
+                let str__8 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_5C, str__8, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('"')) {
+                let str__9 = t2.a(0, mem).a(1, mem)
+                leave(some(tup2(S_22, str__9, mem, mut vm), mem, mut vm), sf, mut vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('^')) {
+                let str__10 = t2.a(0, mem).a(1, mem)
                 let t3 = ap_1(getc, str__10, mut vm)?
                 if t3 == NONE {
                     leave(NONE, sf, mut vm)
                 } else {
                     // Control char
-                    let ch__ = t3.a(0, vm).a(0, vm)
-                    let str___ = t3.a(0, vm).a(1, vm)
+                    let ch__ = t3.a(0, mem).a(0, mem)
+                    let str___ = t3.a(0, mem).a(1, mem)
                     if Int.ge(ch__, num(64), vm) && Int.ge(num(95), ch__, vm) {
                         leave(
                             some(
                                 tup2(
-                                    load_word(vm.g(charMap), Char.chr_(Int.sub(ch__, num(64), mut vm), mut vm)?, vm),
+                                    load_word(
+                                        global(charMap, mem),
+                                        Char.chr_(Int.sub(ch__, num(64), mut vm), mut vm)?,
+                                        vm
+                                    ),
                                     str___,
+                                    mem,
                                     mut vm
                                 ),
+                                mem,
                                 mut vm
                             ),
                             sf,
@@ -1043,8 +1119,8 @@ pub fn scanBase(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
                         leave(NONE, sf, mut vm)
                     }
                 }
-            } else if t2.ptr() && (t2.a(0, vm).a(0, vm) == chr('u')) {
-                let str__11 = t2.a(0, vm).a(1, vm)
+            } else if t2.ptr() && (t2.a(0, mem).a(0, mem) == chr('u')) {
+                let str__11 = t2.a(0, mem).a(1, mem)
                 let t4 = readHexN(getc, str__11, num(4), mut vm)?
                 if t4 == NONE {
                     leave(NONE, sf, mut vm)
@@ -1053,25 +1129,29 @@ pub fn scanBase(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
                     // NOTE: There's a contradiction in the web page:
                     // It says both 4 hex digits and also "the longest
                     // sequence of such characters"
-                    let s = t4.a(0, vm).a(0, vm)
-                    let str_3 = t4.a(0, vm).a(1, vm)
-                    leave(some(tup2(load_word(vm.g(charMap), s, vm), str_3, mut vm), mut vm), sf, mut vm)
+                    let s = t4.a(0, mem).a(0, mem)
+                    let str_3 = t4.a(0, mem).a(1, mem)
+                    leave(
+                        some(tup2(load_word(global(charMap, mem), s, vm), str_3, mem, mut vm), mem, mut vm),
+                        sf,
+                        mut vm
+                    )
                 }
             } else {
-                let ch_ = t2.a(0, vm).a(0, vm)
-                let str__12 = t2.a(0, vm).a(1, vm)
+                let ch_ = t2.a(0, mem).a(0, mem)
+                let str__12 = t2.a(0, mem).a(1, mem)
                 if Char.isSpace(ch_, mut vm) {
                     let t5 = ap_1(getc, StringCvt.skipWS(getc, str__12, mut vm)?, mut vm)?
                     if t5 == NONE {
                         leave(NONE, sf, mut vm)
                     } else {
                         // Remove \f...f\ and then recurse.
-                        let ch__2 = t5.a(0, vm).a(0, vm)
-                        let str___2 = t5.a(0, vm).a(1, vm)
+                        let ch__2 = t5.a(0, mem).a(0, mem)
+                        let str___2 = t5.a(0, mem).a(1, mem)
                         if ch__2 != chr(92) {
                             leave(NONE, sf, mut vm)
                         } else {
-                            leave(some(tup2(S_empty, str___2, mut vm), mut vm), sf, mut vm)
+                            leave(some(tup2(S_empty, str___2, mem, mut vm), mem, mut vm), sf, mut vm)
                         }
                     }
                 } else if Char.le(chr('0'), ch_) && Char.le(ch_, chr('2')) {
@@ -1087,16 +1167,20 @@ pub fn scanBase(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
                         // sequence of such characters".
                         // The tests insist on 3 digits so we go with
                         // that.
-                        let s2 = t6.a(0, vm).a(0, vm)
-                        let str_4 = t6.a(0, vm).a(1, vm)
-                        leave(some(tup2(load_word(vm.g(charMap), s2, vm), str_4, mut vm), mut vm), sf, mut vm)
+                        let s2 = t6.a(0, mem).a(0, mem)
+                        let str_4 = t6.a(0, mem).a(1, mem)
+                        leave(
+                            some(tup2(load_word(global(charMap, mem), s2, vm), str_4, mem, mut vm), mem, mut vm),
+                            sf,
+                            mut vm
+                        )
                     }
                 } else {
                     leave(NONE, sf, mut vm)
                 }
             }
         } else {
-            leave(some(tup2(load_word(vm.g(charMap), ch, vm), str_2, mut vm), mut vm), sf, mut vm)
+            leave(some(tup2(load_word(global(charMap, mem), ch, vm), str_2, mem, mut vm), mem, mut vm), sf, mut vm)
         }
     }
 }
@@ -1123,15 +1207,16 @@ pub fn scanBase(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // At this point we can start to add conversion functions.
 pub fn CharVector.mapi_domap(len: V, new_vec: V, f: V, vec: V, j: V, mut vm: VM) needs { Os } fails { Ex } {
     let j = j
+    let mem = vm.w.memory()
     loop {
         if Word.ge(j, len) {
             return ()
         } else {
-            let sf = enter3(f, new_vec, vec, mut vm)
+            let sf = enter5(f, j, len, new_vec, vec, mem, mut vm)?
             // Allocate a new vector.
             store_byte(
                 new_vec,
-                keep(Word.add(j, word(4)), sf + 3, mut vm),
+                keep(Word.add(j, word(4)), sf, 5, mem, mut vm),
                 ap_2(f, j, load_byte(vec, Word.add(j, word(4)), vm), mut vm)?,
                 vm
             )
@@ -1142,17 +1227,18 @@ pub fn CharVector.mapi_domap(len: V, new_vec: V, f: V, vec: V, j: V, mut vm: VM)
     }
 }
 
-pub const CharVector.mapi_c: u32 = 0x80a00042
-pub const CharVector.mapi_f: V = V { r: 6059 }
-pub const CharVector.mapi_c1: u32 = 0x801001f4
+pub const CharVector.mapi_c: u32 = 0x80a000b1
+pub const CharVector.mapi_f: V = V { r: 7823 }
+pub const CharVector.mapi_c1: u32 = 0x8010098d
 /// (int * 'a -> 'b) -> string -> string
 pub fn CharVector.mapi(f: V, vec: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let len = load_untagged(vec, word(0), vm)
+    let mem = vm.w.memory()
     if len == word(0) {
         S_empty
     } else {
         let new_vec = LibrarySupport.allocString(len, mut vm)?
-        let sf = enter3(f, new_vec, vec, mut vm)
+        let sf = enter4(f, len, new_vec, vec, mem, mut vm)?
         CharVector.mapi_domap(len, new_vec, f, vec, word(0), mut vm)?
         freeze(new_vec, vm)
         leave(new_vec, sf, mut vm)
@@ -1160,36 +1246,38 @@ pub fn CharVector.mapi(f: V, vec: V, mut vm: VM) -> V needs { Os } fails { Ex } 
 }
 
 // Return a copy of the string with a particular character replaced
-pub const CharVector.update_fn_c: u32 = 0x8020008c
+pub const CharVector.update_fn_c: u32 = 0x8020017a
 @inline(always) pub fn CharVector.update_fn(i: V, c: V, j: V, s: V, mut vm: VM) -> V {
     if Int.eq(j, i, vm) { c } else { s }
 }
 
-pub const CharVector.update_c: u32 = 0x8030000e
-pub const CharVector.update_f: V = V { r: 6061 }
+pub const CharVector.update_c: u32 = 0x80300021
+pub const CharVector.update_f: V = V { r: 7825 }
 /// string * int * 'a -> string
 pub fn CharVector.update(v2: V, i: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if Int.lt(i, num(0), vm) || Int.ge(i, load_untagged(v2, word(0), vm), vm) {
         fail exn(num(8), S_Subscript, unit, L_String_sml_851, mut vm)
     } else {
-        CharVector.mapi(closure2(CharVector.update_fn_c, i, c, mut vm), v2, mut vm)?
+        CharVector.mapi(closure2(CharVector.update_fn_c, i, c, mem, mut vm), v2, mut vm)?
     }
 }
 
 // Name changes needed for CharVector.
-pub const Char.scan_c: u32 = 0x80a00040
-pub const Char.scan_f: V = V { r: 6039 }
-pub const Char.scan_c1: u32 = 0x801001ed
+pub const Char.scan_c: u32 = 0x80a000af
+pub const Char.scan_f: V = V { r: 7803 }
+pub const Char.scan_c1: u32 = 0x80100986
 /// ('a -> (char * 'a) option) -> 'a -> (char * 'a) option
 pub fn Char.scan(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let str_ = str_
+    let mem = vm.w.memory()
     loop {
-        let sf = enter2(getc, str_, mut vm)
+        let sf = enter2(getc, str_, mem, mut vm)?
         let t = scanBase(getc, str_, mut vm)?
         if t == NONE {
             return leave(NONE, sf, mut vm)
-        } else if t.ptr() && str_eq(t.a(0, vm).a(0, vm), S_empty, vm) {
-            let strm_ = keep(t.a(0, vm).a(1, vm), sf + 2, mut vm)
+        } else if t.ptr() && str_eq(t.a(0, mem).a(0, mem), S_empty, vm) {
+            let strm_ = keep(t.a(0, mem).a(1, mem), sf, 2, mem, mut vm)
             let t2 = ap_1(getc, strm_, mut vm)?
             if t2 == NONE {
                 return leave(NONE, sf, mut vm)
@@ -1201,9 +1289,13 @@ pub fn Char.scan(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
         } else {
             // May be end-of-string or we may have read a format sequence.
             // end-of-string
-            let s = t.a(0, vm).a(0, vm)
-            let strm_2 = t.a(0, vm).a(1, vm)
-            return leave(some(tup2(load_byte(s, Word.add(word(0), word(4)), vm), strm_2, mut vm), mut vm), sf, mut vm)
+            let s = t.a(0, mem).a(0, mem)
+            let strm_2 = t.a(0, mem).a(1, mem)
+            return leave(
+                some(tup2(load_byte(s, Word.add(word(0), word(4)), vm), strm_2, mem, mut vm), mem, mut vm),
+                sf,
+                mut vm
+            )
         }
     }
 }
@@ -1217,14 +1309,15 @@ pub fn Char.scan(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // three octal digits in the same way as conversion to
 // integer.
 /// int -> int -> int -> string
-pub fn Char.octIntRepr(base: V, digs: V, i: V, mut vm: VM) -> V fails { Ex } {
+pub fn Char.octIntRepr(base: V, digs: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if equal(digs, num(0), vm) {
         S_empty
     } else {
-        let sf = enter3(base, digs, i, mut vm)
+        let sf = enter3(base, digs, i, mem, mut vm)?
         let t = Char.octIntRepr(base, Int.sub(digs, num(1), mut vm), LargeInt.div(i, base, mut vm)?, mut vm)?
         let t2 = load_word(
-            vm.g(charMap),
+            global(charMap, mem),
             Char.chr_(Int.add(LargeInt.mod(i, base, mut vm)?, chr('0'), mut vm), mut vm)?,
             vm
         )
@@ -1234,16 +1327,17 @@ pub fn Char.octIntRepr(base: V, digs: V, i: V, mut vm: VM) -> V fails { Ex } {
 }
 
 // Conversion to ML escapes.
-pub const Char.toString_c: u32 = 0x801001ef
-pub const Char.toString_f: V = V { r: 6043 }
+pub const Char.toString_c: u32 = 0x80100988
+pub const Char.toString_f: V = V { r: 7807 }
 /// char -> string
-pub fn Char.toString(ch: V, mut vm: VM) -> V fails { Ex } {
+pub fn Char.toString(ch: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if ch == chr(92) {
         S_5C5C
     } else if ch == chr('"') {
         S_5C22
     } else if Char.isPrint(ch, mut vm) {
-        load_word(vm.g(charMap), ch, vm)
+        load_word(global(charMap, mem), ch, vm)
     } else if ch == Char.chr_(num(7), mut vm)? {
         S_a
     } else if ch == Char.chr_(num(8), mut vm)? {
@@ -1259,7 +1353,7 @@ pub fn Char.toString(ch: V, mut vm: VM) -> V fails { Ex } {
     } else if ch == Char.chr_(num(13), mut vm)? {
         S_r
     } else if Char.lt(ch, Char.chr_(num(32), mut vm)?) {
-        hat(S_5C5E, load_word(vm.g(charMap), Char.chr_(Int.add(ch, num(64), mut vm), mut vm)?, vm), mut vm)?
+        hat(S_5C5E, load_word(global(charMap, mem), Char.chr_(Int.add(ch, num(64), mut vm), mut vm)?, vm), mut vm)?
     } else {
         hat(S_5C, Char.octIntRepr(num(10), num(3), ch, mut vm)?, mut vm)?
     }
@@ -1282,13 +1376,14 @@ pub fn Char.toString(ch: V, mut vm: VM) -> V fails { Ex } {
 // a string argument so we can pass back information about
 // why an escape code was invalid.
 // Check that we have converted all the string.
-pub const Char.print_char_c: u32 = 0x81900009
-pub const Char.print_char_f: V = V { r: 6037 }
-pub const Char.print_char_c1: u32 = 0x80a0003f
-pub const Char.print_char_c2: u32 = 0x801001ec
+pub const Char.print_char_c: u32 = 0x8190000d
+pub const Char.print_char_f: V = V { r: 7801 }
+pub const Char.print_char_c1: u32 = 0x80a000ae
+pub const Char.print_char_c2: u32 = 0x80100985
 /// 'a -> 'b -> char -> pretty
-pub fn Char.print_char(x1: V, x2: V, c: V, mut vm: VM) -> V fails { Ex } {
-    con1(PolyML.PrettyString, hat(hat(S_2322, Char.toString(c, mut vm)?, mut vm)?, S_22, mut vm)?, mut vm)
+pub fn Char.print_char(x1: V, x2: V, c: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
+    con1(PolyML.PrettyString, hat(hat(S_2322, Char.toString(c, mut vm)?, mut vm)?, S_22, mut vm)?, mem, mut vm)
 }
 
 // Define the type-specific inequalities.
@@ -1305,14 +1400,21 @@ pub fn Char.print_char(x1: V, x2: V, c: V, mut vm: VM) -> V fails { Ex } {
 
 // Generate escape characters.
 pub fn String_.toStrings_getSize(len: V, convert: V, s: V, i: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if i == len {
+        return n
+    }
+    String_.toStrings_getSize_rest(len, convert, s, i, n, mut vm)?
+}
+@inline(never) pub fn String_.toStrings_getSize_rest(len: V, convert: V, s: V, i: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
     let n = n
+    let mem = vm.w.memory()
     loop {
         if i == len {
             return n
         } else {
-            let sf = enter3(convert, n, s, mut vm)
-            let t = keep(Word.add(i, word(1)), sf + 3, mut vm)
+            let sf = enter5(convert, i, len, n, s, mem, mut vm)?
+            let t = keep(Word.add(i, word(1)), sf, 5, mem, mut vm)
             n = Int.add(
                 n,
                 load_untagged(ap_1(convert, load_byte(s, Word.add(i, word(4)), vm), mut vm)?, word(0), vm),
@@ -1328,11 +1430,12 @@ pub fn String_.toStrings_getSize(len: V, convert: V, s: V, i: V, n: V, mut vm: V
 pub fn String_.toStrings_copyToOut(len: V, convert: V, s: V, newVec: V, i: V, j: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
     let j = j
+    let mem = vm.w.memory()
     loop {
         if i == len {
             return ()
         } else {
-            let sf = enter3(convert, newVec, s, mut vm)
+            let sf = enter6(convert, i, j, len, newVec, s, mem, mut vm)?
             // First pass - find out the size of the result string.
             // The result could possibly be long so we add the lengths
             // as integers and convert and check when we've finished.
@@ -1354,7 +1457,8 @@ pub fn String_.toStrings_copyToOut(len: V, convert: V, s: V, newVec: V, i: V, j:
 /// ('a -> string) -> string -> string
 pub fn String_.toStrings(convert: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let len = load_untagged(s, word(0), vm)
-    let sf = enter2(convert, s, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter3(convert, len, s, mem, mut vm)?
     let newSize = LibrarySupport.unsignedShortOrRaiseSize(
         String_.toStrings_getSize(len, convert, s, word(0), num(0), mut vm)?,
         mut vm
@@ -1362,7 +1466,7 @@ pub fn String_.toStrings(convert: V, s: V, mut vm: VM) -> V needs { Os } fails {
     if newSize == len {
         leave(s, sf, mut vm)
     } else {
-        let newVec = keep(LibrarySupport.allocString(newSize, mut vm)?, sf + 2, mut vm)
+        let newVec = keep(LibrarySupport.allocString(newSize, mut vm)?, sf, 3, mem, mut vm)
         String_.toStrings_copyToOut(len, convert, s, newVec, word(0), word(4), mut vm)?
         freeze(newVec, vm)
         leave(newVec, sf, mut vm)
@@ -1374,26 +1478,31 @@ pub fn String_.scan_scanString(getc: V, str_: V, l: V, haveRead: bool, mut vm: V
     let str_ = str_
     let l = l
     let haveRead = haveRead
+    let mem = vm.w.memory()
     loop {
-        let sf = enter3(getc, l, str_, mut vm)
+        let sf = enter3(getc, l, str_, mem, mut vm)?
         let t = scanBase(getc, str_, mut vm)?
         if t == NONE {
             if haveRead {
                 return leave(
-                    some(tup2(String_.concat(List.revAppend(l, nil, mut vm), mut vm)?, str_, mut vm), mut vm),
+                    some(tup2(String_.concat(List.revAppend(l, nil, mut vm), mut vm)?, str_, mem, mut vm), mem, mut vm),
                     sf,
                     mut vm
                 )
             } else {
                 return leave(NONE, sf, mut vm)
             }
-        } else if t.ptr() && str_eq(t.a(0, vm).a(0, vm), S_empty, vm) {
+        } else if t.ptr() && str_eq(t.a(0, mem).a(0, mem), S_empty, vm) {
             // Invalid escape sequence
-            let strm_ = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+            let strm_ = keep(t.a(0, mem).a(1, mem), sf, 3, mem, mut vm)
             let t2 = ap_1(getc, strm_, mut vm)?
             if t2 == NONE {
                 return leave(
-                    some(tup2(String_.concat(List.revAppend(l, nil, mut vm), mut vm)?, strm_, mut vm), mut vm),
+                    some(
+                        tup2(String_.concat(List.revAppend(l, nil, mut vm), mut vm)?, strm_, mem, mut vm),
+                        mem,
+                        mut vm
+                    ),
                     sf,
                     mut vm
                 )
@@ -1405,10 +1514,10 @@ pub fn String_.scan_scanString(getc: V, str_: V, l: V, haveRead: bool, mut vm: V
             }
         } else {
             // End of input or read a format sequence.
-            let s = t.a(0, vm).a(0, vm)
-            let strm_2 = t.a(0, vm).a(1, vm)
+            let s = t.a(0, mem).a(0, mem)
+            let strm_2 = t.a(0, mem).a(1, mem)
             str_ = strm_2
-            l = cons(s, l, mut vm)
+            l = cons(s, l, mem, mut vm)
             haveRead = true
             vm.sp = sf
             continue
@@ -1416,9 +1525,9 @@ pub fn String_.scan_scanString(getc: V, str_: V, l: V, haveRead: bool, mut vm: V
     }
 }
 
-pub const String_.scan_c: u32 = 0x80a002f8
-pub const String_.scan_f: V = V { r: 13425 }
-pub const String_.scan_c1: u32 = 0x80101c2a
+pub const String_.scan_c: u32 = 0x80a00320
+pub const String_.scan_f: V = V { r: 14041 }
+pub const String_.scan_c1: u32 = 0x80101ec4
 /// ('a -> (char * 'a) option) -> 'a -> (string * 'a) option
 pub fn String_.scan(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     String_.scan_scanString(getc, str_, nil, false, mut vm)?
@@ -1441,15 +1550,17 @@ pub fn String_.scan(getc: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex }
 // results in a list.
 // Finished
 // Bad conversion
-pub const String_.print_string_c: u32 = 0x819000a8
-pub const String_.print_string_f: V = V { r: 13423 }
-pub const String_.print_string_c1: u32 = 0x80a002f7
-pub const String_.print_string_c2: u32 = 0x80101c29
+pub const String_.print_string_c: u32 = 0x819000a9
+pub const String_.print_string_f: V = V { r: 14039 }
+pub const String_.print_string_c1: u32 = 0x80a0031f
+pub const String_.print_string_c2: u32 = 0x80101ec3
 /// 'a -> 'b -> string -> pretty
 pub fn String_.print_string(x1: V, x2: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     con1(
         PolyML.PrettyString,
-        String_.concat(list([S_22, String_.toStrings(Char.toString_f, s, mut vm)?, S_22], mut vm), mut vm)?,
+        String_.concat(list3(S_22, String_.toStrings(Char.toString_f, s, mut vm)?, S_22, mem, mut vm), mut vm)?,
+        mem,
         mut vm
     )
 }
@@ -1473,18 +1584,19 @@ pub fn String_.print_string(x1: V, x2: V, s: V, mut vm: VM) -> V needs { Os } fa
 //         infix 9 sub (* For what it's worth *)
 
 // Use the same maximum as string.
-pub const CharArray.length_c: u32 = 0x801001f0
-pub const CharArray.length_f: V = V { r: 6049 }
+pub const CharArray.length_c: u32 = 0x80100989
+pub const CharArray.length_f: V = V { r: 7813 }
 /// array -> int
 @inline(always) pub fn CharArray.length(x1: V, mut vm: VM) -> V {
-    let l = x1.a(0, vm)
+    let mem = vm.w.memory()
+    let l = x1.a(0, mem)
     l
 }
 
-pub fn CharArray.array_init(len: V, vec: V, ini: V, i: V, mut vm: VM) fails { Ex } {
+pub fn CharArray.array_init(len: V, vec: V, ini: V, i: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
     loop {
-        if poll2(vec, ini, mut vm) {
+        if poll4(len, vec, ini, i, mut vm) {
             fail interrupted(mut vm)
         }
         if Word.le(len, i) {
@@ -1498,15 +1610,16 @@ pub fn CharArray.array_init(len: V, vec: V, ini: V, i: V, mut vm: VM) fails { Ex
     }
 }
 
-pub const CharArray.array_c: u32 = 0x8020008b
-pub const CharArray.array_f: V = V { r: 6045 }
+pub const CharArray.array_c: u32 = 0x80200179
+pub const CharArray.array_f: V = V { r: 7809 }
 /// int * 'a -> array
-pub fn CharArray.array(length2: V, ini: V, mut vm: VM) -> V fails { Ex } {
+pub fn CharArray.array(length2: V, ini: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let len = LibrarySupport.unsignedShortOrRaiseSize(length2, mut vm)?
     let vec = LibrarySupport.allocBytes(len, mut vm)?
-    let sf = enter2(ini, vec, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter3(ini, len, vec, mem, mut vm)?
     CharArray.array_init(len, vec, ini, word(0), mut vm)?
-    leave(con2(LibrarySupport.CharArray.Array, len, vec, mut vm), sf, mut vm)
+    leave(con2(LibrarySupport.CharArray.Array, len, vec, mem, mut vm), sf, mut vm)
 }
 
 // Negative values will always be >= l when compared unsigned.
@@ -1518,12 +1631,13 @@ pub fn CharArray.array(length2: V, ini: V, mut vm: VM) -> V fails { Ex } {
 // Initialise it to the function values.
 /// array -> string
 pub fn CharArray.vector(x1: V, mut vm: VM) -> V fails { Ex } {
-    let len = x1.a(0, vm)
-    let vec = x1.a(1, vm)
+    let mem = vm.w.memory()
+    let len = x1.a(0, mem)
+    let vec = x1.a(1, mem)
     if len == word(0) {
         S_empty
     } else if len == word(1) {
-        load_word(vm.g(charMap), load_byte(vec, word(0), vm), vm)
+        load_word(global(charMap, mem), load_byte(vec, word(0), vm), vm)
     } else {
         // Single character string.
         // Make an array initialised to zero.
@@ -1539,12 +1653,13 @@ pub fn CharArray.vector(x1: V, mut vm: VM) -> V fails { Ex } {
 // Copy a vector into an array.
 // Since the source is actually a string we have to start the
 // copy from si+wordSize.
-pub const CharArray.copyVec_c: u32 = 0x8030000c
-pub const CharArray.copyVec_f: V = V { r: 6047 }
+pub const CharArray.copyVec_c: u32 = 0x8030001f
+pub const CharArray.copyVec_f: V = V { r: 7811 }
 /// {di: int, dst: array, src: string} -> unit
 pub fn CharArray.copyVec(di: V, x2: V, src: V, mut vm: VM) fails { Ex } {
-    let dlen = x2.a(0, vm)
-    let d = x2.a(1, vm)
+    let mem = vm.w.memory()
+    let dlen = x2.a(0, mem)
+    let d = x2.a(1, mem)
     let len = load_untagged(src, word(0), vm)
     let diW = LibrarySupport.unsignedShortOrRaiseSubscript(di, mut vm)?
     if Word.gt(Word.add(diW, len), dlen) {
@@ -1568,18 +1683,20 @@ impl VectorOperations.ARG for CharArray.ArrayOps {
 // Install the pretty printer for CharArray.array
 // We may have to do this outside the structure if we
 // have opaque signature matching.
-pub const CharArray.pretty_c: u32 = 0x8190000a
-pub const CharArray.pretty_f: V = V { r: 6051 }
-pub const CharArray.pretty_c1: u32 = 0x80a00041
-pub const CharArray.pretty_c2: u32 = 0x801001f1
+pub const CharArray.pretty_c: u32 = 0x8190000e
+pub const CharArray.pretty_f: V = V { r: 7815 }
+pub const CharArray.pretty_c1: u32 = 0x80a000b0
+pub const CharArray.pretty_c2: u32 = 0x8010098a
 /// 'a -> 'b -> array -> pretty
 pub fn CharArray.pretty(x1: V, x2: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     con1(
         PolyML.PrettyString,
         String_.concat(
-            list([S_22, String_.toStrings(Char.toString_f, CharArray.vector(x, mut vm)?, mut vm)?, S_22], mut vm),
+            list3(S_22, String_.toStrings(Char.toString_f, CharArray.vector(x, mut vm)?, mut vm)?, S_22, mem, mut vm),
             mut vm
         )?,
+        mem,
         mut vm
     )
 }
@@ -1599,21 +1716,22 @@ pub struct Substring_.VectorSliceOps {}
 impl VectorSliceOperations.ARG for Substring_.VectorSliceOps {
     fn number() -> u32 { 4 }
     fn base() -> u32 { 3564 }
-    fn code(i: u32) -> u32 { match i { 0 => 0x8010239a, 1 => 0x80102396, 2 => 0x803000bf, 3 => 0x80102393, _ => 0 } }
-    fn fun_(i: u32) -> V { V { r: match i { 0 => 15815, 1 => 15807, 2 => 15819, 3 => 15801, _ => 0 } } }
+    fn code(i: u32) -> u32 { match i { 0 => 0x801023c0, 1 => 0x801023bc, 2 => 0x803000bf, 3 => 0x801023b9, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 0 => 15859, 1 => 15851, 2 => 15863, 3 => 15845, _ => 0 } } }
 }
 
 // Not applicable
 // vector: get the slice out.  Since the underlying vector is implemented using the basic
 // string type we can use substring here.
-pub const Substring_.vector_c: u32 = 0x80101c45
-pub const Substring_.vector_f: V = V { r: 13459 }
+pub const Substring_.vector_c: u32 = 0x80101edc
+pub const Substring_.vector_f: V = V { r: 14073 }
 /// VectorSliceOps.slice -> vector
 pub fn Substring_.vector(slice: V, mut vm: VM) -> V fails { Ex } {
     let t = VectorSliceOperations.base<Substring_.VectorSliceOps>(slice, mut vm)
-    let vector = t.a(0, vm)
-    let start = t.a(1, vm)
-    let length2 = t.a(2, vm)
+    let mem = vm.w.memory()
+    let vector = t.a(0, mem)
+    let start = t.a(1, mem)
+    let length2 = t.a(2, mem)
     unsafeSubstring(vector, start, length2, mut vm)?
 }
 
@@ -1626,19 +1744,21 @@ pub fn Substring_.vector(slice: V, mut vm: VM) -> V fails { Ex } {
 //         type string = vector
 
 // Since we've already checked the bounds we don't need to do it here.
-pub const Substring_.string_c: u32 = 0x80101c42
-pub const Substring_.string_f: V = V { r: 13457 }
+pub const Substring_.string_c: u32 = 0x801000cf
+pub const Substring_.string_f: V = V { r: 5637 }
 /// VectorSliceOps.slice -> string
 pub fn Substring_.string(x1: V, mut vm: VM) -> V fails { Ex } {
-    let i = x1.a(0, vm)
-    let l = x1.a(1, vm)
-    let s = x1.a(2, vm)
+    let mem = vm.w.memory()
+    let i = x1.a(0, mem)
+    let l = x1.a(1, mem)
+    let s = x1.a(2, mem)
     unsafeSubstring(s, i, l, mut vm)?
 }
 
 // Check that the index and length are valid.
 /// String.string * int * int -> VectorSliceOps.slice
 pub fn Substring_.substring(s: V, i: V, j: V, mut vm: VM) -> V fails { Ex } {
+    let mem = vm.w.memory()
     if Int.lt(i, num(0), vm)
         || Int.lt(j, num(0), vm)
         || Int.lt(load_untagged(s, word(0), vm), Int.add(i, j, mut vm), vm) {
@@ -1646,41 +1766,44 @@ pub fn Substring_.substring(s: V, i: V, j: V, mut vm: VM) -> V fails { Ex } {
     } else {
         let start = i
         let length2 = j
-        con3(VectorSliceOperations.Slice, start, length2, s, mut vm)
+        con3(VectorSliceOperations.Slice, start, length2, s, mem, mut vm)
     }
 }
 
 /// String.string * int * int option -> VectorSliceOps.slice
 pub fn Substring_.extract(s: V, i: V, x3: V, mut vm: VM) -> V fails { Ex } {
+    let mem = vm.w.memory()
     if x3 == NONE {
         Substring_.substring(s, i, Int.sub(load_untagged(s, word(0), vm), i, mut vm), mut vm)?
     } else {
-        let j = x3.a(0, vm)
+        let j = x3.a(0, mem)
         Substring_.substring(s, i, j, mut vm)?
     }
 }
 
-pub const Substring_.triml_fn_c: u32 = 0x80101c44
+pub const Substring_.triml_fn_c: u32 = 0x80101edb
 pub fn Substring_.triml_fn(k: V, x1: V, mut vm: VM) -> V {
-    let i = x1.a(0, vm)
-    let l = x1.a(1, vm)
-    let s = x1.a(2, vm)
+    let mem = vm.w.memory()
+    let i = x1.a(0, mem)
+    let l = x1.a(1, mem)
+    let s = x1.a(2, mem)
     if Int.gt(k, l, vm) {
         let start = Word.add(i, l)
-        con3(VectorSliceOperations.Slice, start, word(0), s, mut vm)
+        con3(VectorSliceOperations.Slice, start, word(0), s, mem, mut vm)
     } else {
         let start2 = Word.add(i, k)
         let length2 = Word.sub(l, k)
-        con3(VectorSliceOperations.Slice, start2, length2, s, mut vm)
+        con3(VectorSliceOperations.Slice, start2, length2, s, mem, mut vm)
     }
 }
 
 /// int -> VectorSliceOps.slice -> VectorSliceOps.slice
 pub fn Substring_.triml(k: V, mut vm: VM) -> V fails { Ex } {
+    let mem = vm.w.memory()
     if Int.lt(k, num(0), vm) {
         fail exn(num(8), S_Subscript, unit, L_String_sml_1374, mut vm)
     } else {
-        closure1(Substring_.triml_fn_c, k, mut vm)
+        closure1(Substring_.triml_fn_c, k, mem, mut vm)
     }
 }
 
@@ -1698,24 +1821,30 @@ pub fn Substring_.triml(k: V, mut vm: VM) -> V fails { Ex } {
 // character in a string.
 pub fn Substring_.splitl_find(i: V, l: V, s: V, f: V, j: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let j = j
+    let mem = vm.w.memory()
     loop {
         if j == Word.add(i, l) {
             return tup2(
-                con3(VectorSliceOperations.Slice, i, l, s, mut vm),
-                con3(VectorSliceOperations.Slice, j, word(0), s, mut vm),
+                con3(VectorSliceOperations.Slice, i, l, s, mem, mut vm),
+                con3(VectorSliceOperations.Slice, j, word(0), s, mem, mut vm),
+                mem,
                 mut vm
             )
         } else {
-            let sf = enter2(f, s, mut vm)
+            let sf = enter5(f, i, j, l, s, mem, mut vm)?
             if ap_1(f, load_byte(s, Word.add(j, word(4)), vm), mut vm)?.b() {
                 j = Word.add(j, word(1))
                 vm.sp = sf
                 continue
             } else {
                 let length2 = Word.sub(j, i)
-                let t = con3(VectorSliceOperations.Slice, i, length2, s, mut vm)
+                let t = con3(VectorSliceOperations.Slice, i, length2, s, mem, mut vm)
                 let length3 = Word.sub(Word.add(l, i), j)
-                return leave(tup2(t, con3(VectorSliceOperations.Slice, j, length3, s, mut vm), mut vm), sf, mut vm)
+                return leave(
+                    tup2(t, con3(VectorSliceOperations.Slice, j, length3, s, mem, mut vm), mem, mut vm),
+                    sf,
+                    mut vm
+                )
             }
         }
     }
@@ -1723,9 +1852,10 @@ pub fn Substring_.splitl_find(i: V, l: V, s: V, f: V, j: V, mut vm: VM) -> V nee
 
 /// (char -> bool) -> VectorSliceOps.slice -> VectorSliceOps.slice * VectorSliceOps.slice
 pub fn Substring_.splitl(f: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let i = x2.a(0, vm)
-    let l = x2.a(1, vm)
-    let s = x2.a(2, vm)
+    let mem = vm.w.memory()
+    let i = x2.a(0, mem)
+    let l = x2.a(1, mem)
+    let s = x2.a(2, mem)
     Substring_.splitl_find(i, l, s, f, i, mut vm)?
 }
 
@@ -1740,7 +1870,8 @@ pub fn Substring_.splitl(f: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex }
 /// (char -> bool) -> VectorSliceOps.slice -> VectorSliceOps.slice
 pub fn Substring_.takel(p: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let r = Substring_.splitl(p, s, mut vm)?
-    r.a(0, vm)
+    let mem = vm.w.memory()
+    r.a(0, mem)
 }
 
 // NOTE: There's an error in the web page.  The example function uses "trim"
@@ -1757,18 +1888,28 @@ pub fn Substring_.takel(p: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 // of the original base string?  That's important if we want to be able to
 // use "span" to join them up again.
 pub fn Substring_.tokens_tok_(ends: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if i == ends {
+        if l == i {
+            return nil
+        }
+        return Substring_.tokens_tok__rest(ends, s, p, i, l, mut vm)?
+    }
+    Substring_.tokens_tok__rest(ends, s, p, i, l, mut vm)?
+}
+@inline(never) pub fn Substring_.tokens_tok__rest(ends: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
     let l = l
+    let mem = vm.w.memory()
     loop {
         if i == ends {
             if l == i {
                 return nil
             } else {
                 let length2 = Word.sub(i, l)
-                return cons(con3(VectorSliceOperations.Slice, l, length2, s, mut vm), nil, mut vm)
+                return cons(con3(VectorSliceOperations.Slice, l, length2, s, mem, mut vm), nil, mem, mut vm)
             }
         } else {
-            let sf = enter2(p, s, mut vm)
+            let sf = enter5(ends, i, l, p, s, mem, mut vm)?
             if ap_1(p, load_byte(s, Word.add(i, word(4)), vm), mut vm)?.b() {
                 if l == i {
                     let t = Word.add(i, word(1))
@@ -1780,8 +1921,9 @@ pub fn Substring_.tokens_tok_(ends: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V 
                     let length3 = Word.sub(i, l)
                     return leave(
                         cons(
-                            keep(con3(VectorSliceOperations.Slice, l, length3, s, mut vm), sf + 2, mut vm),
+                            keep(con3(VectorSliceOperations.Slice, l, length3, s, mem, mut vm), sf, 5, mem, mut vm),
                             Substring_.tokens_tok_(ends, s, p, Word.add(i, word(1)), Word.add(i, word(1)), mut vm)?,
+                            mem,
                             mut vm
                         ),
                         sf,
@@ -1797,12 +1939,13 @@ pub fn Substring_.tokens_tok_(ends: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V 
     }
 }
 
-pub const Substring_.tokens_c1: u32 = 0x80101c43
+pub const Substring_.tokens_c1: u32 = 0x80100209
 /// (char -> bool) -> VectorSliceOps.slice -> VectorSliceOps.slice list
 pub fn Substring_.tokens(p: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let j = x2.a(0, vm)
-    let length2 = x2.a(1, vm)
-    let s = x2.a(2, vm)
+    let mem = vm.w.memory()
+    let j = x2.a(0, mem)
+    let length2 = x2.a(1, mem)
+    let s = x2.a(2, mem)
     let ends = Word.add(j, length2)
     Substring_.tokens_tok_(ends, s, p, j, j, mut vm)?
 }
@@ -1814,18 +1957,20 @@ pub fn Substring_.tokens(p: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex }
 // Token: Keep accumulating characters.
 pub fn Substring_.fields_field_(ends: V, s: V, p: V, i: V, l: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if i == ends {
             let length2 = Word.sub(i, l)
-            return cons(con3(VectorSliceOperations.Slice, l, length2, s, mut vm), nil, mut vm)
+            return cons(con3(VectorSliceOperations.Slice, l, length2, s, mem, mut vm), nil, mem, mut vm)
         } else {
-            let sf = enter2(p, s, mut vm)
+            let sf = enter5(ends, i, l, p, s, mem, mut vm)?
             if ap_1(p, load_byte(s, Word.add(i, word(4)), vm), mut vm)?.b() {
                 let length3 = Word.sub(i, l)
                 return leave(
                     cons(
-                        keep(con3(VectorSliceOperations.Slice, l, length3, s, mut vm), sf + 2, mut vm),
+                        keep(con3(VectorSliceOperations.Slice, l, length3, s, mem, mut vm), sf, 5, mem, mut vm),
                         Substring_.fields_field_(ends, s, p, Word.add(i, word(1)), Word.add(i, word(1)), mut vm)?,
+                        mem,
                         mut vm
                     ),
                     sf,
@@ -1840,12 +1985,13 @@ pub fn Substring_.fields_field_(ends: V, s: V, p: V, i: V, l: V, mut vm: VM) -> 
     }
 }
 
-pub const Substring_.fields_c1: u32 = 0x80101c41
+pub const Substring_.fields_c1: u32 = 0x80100147
 /// (char -> bool) -> VectorSliceOps.slice -> VectorSliceOps.slice list
 pub fn Substring_.fields(p: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let j = x2.a(0, vm)
-    let length2 = x2.a(1, vm)
-    let s = x2.a(2, vm)
+    let mem = vm.w.memory()
+    let j = x2.a(0, mem)
+    let length2 = x2.a(1, mem)
+    let s = x2.a(2, mem)
     let ends = Word.add(j, length2)
     Substring_.fields_field_(ends, s, p, j, j, mut vm)?
 }
@@ -1869,17 +2015,19 @@ pub fn Substring_.fields(p: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex }
 // We may have to do this outside the structure if we
 // have opaque signature matching.
 pub const pretty_c: u32 = 0x819000c1
-pub const pretty_f: V = V { r: 16103 }
+pub const pretty_f: V = V { r: 16113 }
 pub const pretty_c1: u32 = 0x80a003cc
-pub const pretty_c2: u32 = 0x80102489
+pub const pretty_c2: u32 = 0x8010248b
 /// 'a -> 'b -> Substring.substring -> pretty
 pub fn pretty(x1: V, x2: V, s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     con1(
         PolyML.PrettyString,
         String_.concat(
-            list([S_22, String_.toStrings(Char.toString_f, Substring_.string(s, mut vm)?, mut vm)?, S_22], mut vm),
+            list3(S_22, String_.toStrings(Char.toString_f, Substring_.string(s, mut vm)?, mut vm)?, S_22, mem, mut vm),
             mut vm
         )?,
+        mem,
         mut vm
     )
 }
@@ -1898,39 +2046,42 @@ pub const Printer.Substring.substring: u32 = 55
 
 //                     type vector = array and elem = char
 
-pub const CharArraySlice.ArraySliceOps.vecLength_c: u32 = 0x801001f2
-pub const CharArraySlice.ArraySliceOps.vecLength_f: V = V { r: 6053 }
+pub const CharArraySlice.ArraySliceOps.vecLength_c: u32 = 0x8010098b
+pub const CharArraySlice.ArraySliceOps.vecLength_f: V = V { r: 7817 }
 /// array -> word
 @inline(always) pub fn CharArraySlice.ArraySliceOps.vecLength(x1: V, mut vm: VM) -> V {
-    let l = x1.a(0, vm)
+    let mem = vm.w.memory()
+    let l = x1.a(0, mem)
     l
 }
 
 @inline(always) pub fn CharArraySlice.ArraySliceOps.arg_vecLength(a: V, mut vm: VM) -> V {
-    a.a(0, vm)
+    let mem = vm.w.memory()
+    a.a(0, mem)
 }
 
 pub struct CharArraySlice.ArraySliceOps {}
 impl VectorSliceOperations.ARG for CharArraySlice.ArraySliceOps {
     fn number() -> u32 { 5 }
     fn base() -> u32 { 3570 }
-    fn code(i: u32) -> u32 { match i { 1 => 0x80102397, 2 => 0x803000c0, 3 => 0x80102394, _ => 0 } }
-    fn fun_(i: u32) -> V { V { r: match i { 1 => 15809, 2 => 15821, 3 => 15803, _ => 0 } } }
+    fn code(i: u32) -> u32 { match i { 1 => 0x801023bd, 2 => 0x803000c0, 3 => 0x801023ba, _ => 0 } }
+    fn fun_(i: u32) -> V { V { r: match i { 1 => 15853, 2 => 15865, 3 => 15847, _ => 0 } } }
 }
 
 // vector: get the slice out.
-pub const CharArraySlice.vector_c: u32 = 0x801001f3
-pub const CharArraySlice.vector_f: V = V { r: 6057 }
+pub const CharArraySlice.vector_c: u32 = 0x8010098c
+pub const CharArraySlice.vector_f: V = V { r: 7821 }
 /// ArraySliceOps.slice -> vector
 pub fn CharArraySlice.vector(slice: V, mut vm: VM) -> V fails { Ex } {
     let t = VectorSliceOperations.base<CharArraySlice.ArraySliceOps>(slice, mut vm)
-    let vec = t.a(0, vm).a(1, vm)
-    let start = t.a(1, vm)
-    let length2 = t.a(2, vm)
+    let mem = vm.w.memory()
+    let vec = t.a(0, mem).a(1, mem)
+    let start = t.a(1, mem)
+    let length2 = t.a(2, mem)
     if length2 == num(0) {
         S_empty
     } else if length2 == num(1) {
-        load_word(vm.g(charMap), load_byte(vec, start, vm), vm)
+        load_word(global(charMap, mem), load_byte(vec, start, vm), vm)
     } else {
         // Optimise single character strings.
         let len = length2
@@ -1947,16 +2098,17 @@ pub fn CharArraySlice.vector(slice: V, mut vm: VM) -> V fails { Ex } {
 // Instead we use explicit copying choosing to copy up or down depending
 // on the index whether the source and destination are the same or not.
 // Copy a vector slice into an array.
-pub const CharArraySlice.copyVec_c: u32 = 0x8030000d
-pub const CharArraySlice.copyVec_f: V = V { r: 6055 }
+pub const CharArraySlice.copyVec_c: u32 = 0x80300020
+pub const CharArraySlice.copyVec_f: V = V { r: 7819 }
 /// {di: int, dst: array, src: CharVectorSlice.slice} -> unit
 pub fn CharArraySlice.copyVec(di: V, x2: V, src: V, mut vm: VM) fails { Ex } {
-    let dlen = x2.a(0, vm)
-    let d = x2.a(1, vm)
+    let mem = vm.w.memory()
+    let dlen = x2.a(0, mem)
+    let d = x2.a(1, mem)
     let t = VectorSliceOperations.base<Substring_.VectorSliceOps>(src, mut vm)
-    let source = t.a(0, vm)
-    let i = t.a(1, vm)
-    let l = t.a(2, vm)
+    let source = t.a(0, mem)
+    let i = t.a(1, mem)
+    let l = t.a(2, mem)
     let len = l
     let offset = i
     let diW = LibrarySupport.unsignedShortOrRaiseSubscript(di, mut vm)?
@@ -1973,28 +2125,31 @@ pub fn CharArraySlice.copyVec(di: V, x2: V, src: V, mut vm: VM) fails { Ex } {
 // We may have to do this outside the structure if we
 // have opaque signature matching.
 pub const pretty_2_c: u32 = 0x819000cf
-pub const pretty_2_f: V = V { r: 16135 }
+pub const pretty_2_f: V = V { r: 16145 }
 pub const pretty_2_c1: u32 = 0x80a003da
-pub const pretty_2_c2: u32 = 0x8010249c
+pub const pretty_2_c2: u32 = 0x8010249e
 /// 'a -> 'b -> CharArraySlice.slice -> pretty
-pub fn pretty_2(x1: V, x2: V, x: V, mut vm: VM) -> V fails { Ex } {
+pub fn pretty_2(x1: V, x2: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     con1(
         PolyML.PrettyString,
-        String_.concat(list([S_22, CharArraySlice.vector(x, mut vm)?, S_22], mut vm), mut vm)?,
+        String_.concat(list3(S_22, CharArraySlice.vector(x, mut vm)?, S_22, mem, mut vm), mut vm)?,
+        mem,
         mut vm
     )
 }
 
 pub const Printer.CharArraySlice.slice: u32 = 56
 
-pub fn Init.String_sml_64_part1(mut vm: VM) fails { Ex } {
+pub fn Init.String_sml_64_part1(mut vm: VM) needs { Os } fails { Ex } {
     set_g(charMap, new_words(word(256), word(64), word(0), mut vm), vm)
     setEntries(num(0), mut vm)?
-    freeze(vm.g(charMap), vm)
+    let mem = vm.w.memory()
+    freeze(global(charMap, mem), vm)
     set_g(Char.maxOrd, num(255), vm)
     set_g(Char.minChar, Char.chr_(num(0), mut vm)?, vm)
-    set_g(Char.maxChar, Char.chr_(vm.g(Char.maxOrd), mut vm)?, vm)
-    set_g(String_.maxSize, vm.g(LibrarySupport.maxString), vm)
+    set_g(Char.maxChar, Char.chr_(global(Char.maxOrd, mem), mut vm)?, vm)
+    set_g(String_.maxSize, global(LibrarySupport.maxString, mem), vm)
     set_g(Printer.char, Char.print_char_f, vm)
     set_g(Printer.string, String_.print_string_f, vm)
     set_g(Printer.array, CharArray.pretty_f, vm)
@@ -2005,7 +2160,7 @@ pub fn Init.String_sml_64_part1(mut vm: VM) fails { Ex } {
     set_g(Printer.CharArraySlice.slice, pretty_2_f, vm)
 }
 
-pub fn Init.String_sml_64(mut vm: VM) fails { Ex } {
+pub fn Init.String_sml_64(mut vm: VM) needs { Os } fails { Ex } {
     Init.String_sml_64_part1(mut vm)?
     Init.String_sml_64_part2(mut vm)
 }

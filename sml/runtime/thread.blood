@@ -18,8 +18,10 @@ pub const T_REQUEST: u32 = 3
 pub const T_WAITS: u32 = 4
 /// The mutex for which it waits.
 pub const T_MUTEX: u32 = 5
-/// See `VM.limit`.
-pub const T_LIMIT: u32 = 6
+
+/// The segment of its second stack in which the top is, and the first one, which stays with this number.
+pub const T_SEGMENT: u32 = 7
+pub const T_STACK: u32 = 8
 
 pub const FREE: u32 = 0
 pub const RUNNING: u32 = 1
@@ -56,23 +58,96 @@ pub fn World.nap(w: World, micros: i64) { let _ = w.gates[GATE_NEVER].acquire_ti
 pub fn World.lock(w: World, l: u32) { let spins: u32 = 0; while !cas_at(w.ctl, l, 0, 1) { spins += 1; if spins > 1000 { w.nap(5) } } }
 pub fn World.unlock(w: World, l: u32) { seq_set(w.ctl, l, 0) }
 
-/// Where the second stack is full, or 0 to look at everything every time.
-pub fn World.usual_limit(w: World) -> u32 { if w.stress != 0 { 0 } else { w.stack_words - 2 * MARGIN } }
+pub fn World.set_limit(w: World, id: u32, x: u32) { w.limits[id].set(x) }
+
+// ---------------------------------------------------------------- the second stack
+
+// It consists of segments. The next one is taken when one is full, from the end of the memory, so it lies below the older ones.
+// Functions that return go back into an old segment without knowing it: their top is above the limit then, and the next look
+// at the limit finds out.
+
+// The first words of a segment: the one before it, the top of that one, the end of this one, and the one after it.
+const S_BEFORE: u32 = 0
+pub const S_TOP: u32 = 1
+const S_END: u32 = 2
+const S_AFTER: u32 = 3
+pub const S_WORDS: u32 = 4
+
+/// A segment of n words, or 0 if the heap has come too near. Nobody else does this at the same time.
+@overflow(wrap) pub fn World.new_segment(w: World, n: u32) -> u32 {
+    let low = seq_at(w.ctl, G_LOW)
+    if low <= n / BLOCK { return 0 }
+    low -= n / BLOCK
+    let end = seq_at(w.ctl, G_END)
+    if low < end {
+        seq_set(w.ctl, G_END, low)
+        if seq_at(w.ctl, G_TOP) > low { seq_set(w.ctl, G_END, end); return 0 }
+    }
+    seq_set(w.ctl, G_LOW, low)
+    let s = low * BLOCK
+    set_at(w.mem, s + S_BEFORE, 0)
+    set_at(w.mem, s + S_END, s + n)
+    set_at(w.mem, s + S_AFTER, 0)
+    s
+}
+/// Goes on in the next segment, to which the last n words move: the frame of the function that is about to start. Answers whether
+/// that was possible.
+@overflow(wrap) fn VM.next_segment(mut vm: VM, n: u32) -> bool {
+    let s = vm.ld(vm.stack + S_AFTER)
+    if s == 0 {
+        let size = vm.stack_end - vm.stack
+        vm.w.lock(G_THREAD_LOCK)
+        s = vm.w.new_segment(8 * size)
+        if s == 0 { s = vm.w.new_segment(2 * size) }
+        vm.w.unlock(G_THREAD_LOCK)
+        if s == 0 { return false }
+        vm.st(vm.stack + S_AFTER, s)
+    }
+    let top = vm.sp - n
+    vm.st(s + S_BEFORE, vm.stack)
+    vm.st(s + S_TOP, top)
+    let i: u32 = 0
+    while i < n { vm.st(s + S_WORDS + i, vm.ld(top + i)); i += 1 }
+    vm.stack = s
+    vm.stack_end = vm.ld(s + S_END)
+    vm.sp = s + S_WORDS + n
+    true
+}
+/// Goes back to the segment in which the top is.
+@overflow(wrap) fn VM.settle(mut vm: VM) {
+    while vm.sp < vm.stack || vm.sp > vm.stack_end {
+        vm.stack = vm.ld(vm.stack + S_BEFORE)
+        if vm.stack == 0 { let _ = panic("lost the second stack") }
+        vm.stack_end = vm.ld(vm.stack + S_END)
+    }
+}
+
+// Recursion of ML functions uses the second stack and the real one, and only the first has a limit that is looked at. So this
+// limit goes up in steps, and at each of them the real stack is measured: no function takes more than 2 KB of it for each
+// word on the second stack. When 15 of 16 parts are used the thread is interrupted, as in Poly/ML.
+
+/// Where the real stack ends now: the address of something on it.
+fn stack_address() -> u64 needs { Os } { let b: [u8; 8] = [1; 8]; Os.memchr(b, 1, 8) }
+/// Bytes that are left before the reserve.
+fn VM.room(vm: VM) -> u64 needs { Os } { let used = vm.base - std.num.min<u64>(stack_address(), vm.base); let all = vm.native / 16 * 15; if used >= all { 0 } else { all - used } }
+/// In tests with a collection at every look the limit stays at 0.
+pub fn VM.next_limit(vm: VM) -> u32 needs { Os } {
+    if vm.w.stress != 0 { return 0 }
+    std.num.min<u64>(vm.sp.to_u64() + vm.room() / 2048 + 64, (vm.stack_end - 2 * MARGIN).to_u64()).to_u32()
+}
 
 /// A thread from its start to its end: the first one, with a file for its state, or one that ML code started.
-@overflow(wrap) pub fn thread_main(id: u32, image: str, w: World) -> i32 needs { Os } {
-    let base = id.to_u64() * w.stack_words.to_u64()
-    let l = (id * T_WORDS + T_LIMIT).to_u64()
-    w.set_t(id, T_LIMIT, w.usual_limit())
+@overflow(wrap) pub fn thread_main(id: u32, image: str, native: u64, w: World) -> i32 needs { Os } {
     // What it has for itself.
     let vm = VM {
-        mem: w.mem.view_of(), stack: w.stacks.view_of()[base..base + w.stack_words.to_u64()], limit: w.threads.view_of()[l..l + 1]
-        sp: w.t(id, T_SP), hp: 0, hl: 0, line: 0, line_end: 0, big: 0, big_end: 0, start: at(w.ctl, G_FIRST) * BLOCK, marks: w.marks.view_of()
-        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, program: 0
+        limit: w.limits[id], stack: w.t(id, T_STACK), stack_end: w.t(id, T_STACK) + STACK
+        sp: w.t(id, T_SP), hp: 0, hl: 0, line: 0, line_end: 0, spent: 0, big: 0, big_end: 0, start: at(w.ctl, G_FIRST) * BLOCK
+        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, program: 0, base: stack_address(), native: native, deep: false
     }
     any_thread(image, mut vm)
 }
 fn any_thread(image: str, mut vm: VM) -> i32 needs { Os } {
+    vm.set_limit(vm.next_limit())
     vm.inside()
     if vm.id == 0 { first_thread(image, mut vm) } else { other_thread(mut vm); 0 }
 }
@@ -80,7 +155,7 @@ fn any_thread(image: str, mut vm: VM) -> i32 needs { Os } {
 // ---------------------------------------------------------------- stopping for a collection
 
 /// From here on the thread does not touch the heap. All its references are on the second stack.
-pub fn VM.outside(mut vm: VM) { vm.w.set_t(vm.id, T_SP, vm.sp); vm.w.set_t(vm.id, T_STATE, OUTSIDE) }
+pub fn VM.outside(mut vm: VM) { vm.settle(); vm.w.set_t(vm.id, T_SEGMENT, vm.stack); vm.w.set_t(vm.id, T_SP, vm.sp); vm.w.set_t(vm.id, T_STATE, OUTSIDE) }
 /// Back to the heap, after a collection that is under way.
 pub fn VM.inside(mut vm: VM) {
     loop {
@@ -91,17 +166,17 @@ pub fn VM.inside(mut vm: VM) {
         while seq_at(vm.w.ctl, G_STOP) != 0 { spins += 1; if spins > 2000 { vm.w.nap(20) } }
     }
     if vm.round != at(vm.w.ctl, G_ROUNDS) { vm.fresh_gaps() }
-    // The end of a collection puts the limit back, whoever set it.
-    if vm.w.t(vm.id, T_REQUEST) != R_NONE { vm.limit[0].store(0, std.sync.Ordering.SeqCst) }
 }
 
 /// The rare part of looking at the limit: another thread wants to collect, this one has to do it, or somebody interrupts it.
 /// Answers whether there is an interrupt to be raised. The next function that can do so will: until then this is called at
-/// every look.
-@cold @overflow(wrap) pub fn VM.pause(mut vm: VM) -> bool {
-    if vm.sp > vm.w.stack_words - 2 * MARGIN { let _ = panic("the second stack is full") }
+/// every look. The last n words of the second stack are the frame of a function that starts now, and may be moved.
+@cold @overflow(wrap) pub fn VM.pause(mut vm: VM, n: u32) -> bool needs { Os } {
+    vm.settle()
+    if vm.sp > vm.stack_end - MARGIN { let _ = panic("the second stack is full") }
+    let stuck = n != 0 && vm.sp >= vm.stack_end - 2 * MARGIN && !vm.next_segment(n)
     loop {
-        vm.limit[0].store(vm.w.usual_limit(), std.sync.Ordering.SeqCst)
+        vm.set_limit(vm.next_limit())
         if seq_at(vm.w.ctl, G_STOP) == 0 { break }
         vm.outside()
         vm.inside()
@@ -110,14 +185,21 @@ pub fn VM.inside(mut vm: VM) {
         vm.count += 1
         if vm.count >= vm.w.stress { vm.count = 0; vm.collect() }
     } else if at(vm.w.ctl, G_SPENT) >= at(vm.w.ctl, G_BUDGET) { vm.collect() }
-    if vm.w.t(vm.id, T_REQUEST) != R_INTERRUPT || (vm.flags() & P_ASYNCH) == 0 { return false }
-    vm.limit[0].store(0, std.sync.Ordering.SeqCst)
+    vm.deep = stuck || vm.room() == 0
+    if !vm.deep && (vm.w.t(vm.id, T_REQUEST) != R_INTERRUPT || (vm.flags() & P_ASYNCH) == 0) { return false }
+    vm.set_limit(0)
     true
 }
-fn VM.flags(vm: VM) -> u32 { vm.self_.a(O_FLAGS, vm).w() }
+fn VM.flags(vm: VM) -> u32 { vm.self_.field(O_FLAGS, vm).w() }
 
 /// The exception for an interrupt, which is over with that.
-@cold @overflow(wrap) pub fn interrupted(mut vm: VM) -> Ex {
+@cold @overflow(wrap) pub fn interrupted(mut vm: VM) -> Ex needs { Os } {
+    if vm.deep {
+        vm.deep = false
+        say(2, "Warning - Unable to increase stack - interrupting thread\n")
+        vm.set_limit(vm.next_limit())
+        return fault(EX_INTERRUPT, S_Interrupt, unit, mut vm)
+    }
     vm.w.lock(G_THREAD_LOCK)
     vm.w.set_t(vm.id, T_REQUEST, R_NONE)
     let o = vm.self_.r
@@ -125,8 +207,8 @@ fn VM.flags(vm: VM) -> u32 { vm.self_.a(O_FLAGS, vm).w() }
     // One interrupt at any time: from now on it is asked for.
     if (vm.flags() & P_STATE) == P_ASYNCH_ONCE { vm.st(o + 1 + O_FLAGS, word((vm.flags() & ~P_STATE) | P_SYNCH).r) }
     vm.w.unlock(G_THREAD_LOCK)
-    vm.limit[0].store(vm.w.usual_limit(), std.sync.Ordering.SeqCst)
-    if seq_at(vm.w.ctl, G_STOP) != 0 { vm.limit[0].store(0, std.sync.Ordering.SeqCst) }
+    vm.set_limit(vm.next_limit())
+    if seq_at(vm.w.ctl, G_STOP) != 0 { vm.set_limit(0) }
     fault(EX_INTERRUPT, S_Interrupt, unit, mut vm)
 }
 
@@ -160,11 +242,11 @@ fn World.wake_waiters(w: World, m: V) {
 }
 
 /// A thread wants a mutex that another one has.
-pub fn Rts.PolyThreadMutexBlock(m: V, mut vm: VM) -> V {
-    let sf = enter1(m, mut vm)
+pub fn Rts.PolyThreadMutexBlock(m: V, mut vm: VM) -> V needs { Os } {
+    let sf = enter_quiet1(m, vm.w.memory(), mut vm)
     vm.w.lock(G_THREAD_LOCK)
     // Its owner may have given it back in the meantime.
-    let taken = V { r: vm.mem[m.r + 1].load(std.sync.Ordering.SeqCst) }.w() > 1
+    let taken = V { r: seq_at(vm.w.mem, m.r + 1) }.w() > 1
     let asked = vm.w.t(vm.id, T_REQUEST) == R_INTERRUPT && (vm.flags() & P_ASYNCH) != 0
     if taken && !asked {
         vm.w.set_t(vm.id, T_MUTEX, m.r)
@@ -183,15 +265,15 @@ pub fn Rts.PolyThreadMutexUnlock(m: V, mut vm: VM) -> V {
 }
 
 /// Gives the mutex back and waits, in one step: nobody can signal in between.
-fn VM.wait_with(mut vm: VM, m: V, nanos: i64) {
-    let sf = enter1(m, mut vm)
+fn VM.wait_with(mut vm: VM, m: V, nanos: i64) needs { Os } {
+    let sf = enter_quiet1(m, vm.w.memory(), mut vm)
     let w: view World = vm.w
     w.lock(G_THREAD_LOCK)
     if !unlock_mutex(m, vm) { w.wake_waiters(m) }
     if w.t(vm.id, T_REQUEST) == R_NONE { vm.sit(nanos) } else { w.unlock(G_THREAD_LOCK) }
     vm.sp = sf
 }
-pub fn Rts.PolyThreadCondVarWait(m: V, mut vm: VM) -> V { vm.wait_with(m, -1); unit }
+pub fn Rts.PolyThreadCondVarWait(m: V, mut vm: VM) -> V needs { Os } { vm.wait_with(m, -1); unit }
 /// The time is in microseconds since 1970.
 pub fn Rts.PolyThreadCondVarWaitUntil(m: V, t: V, mut vm: VM) -> V needs { Os } {
     let left = Int.low64(t, vm).to_i64() - now(0) / 1000
@@ -206,7 +288,7 @@ pub fn Rts.PolyThreadCondVarWake(t: V, mut vm: VM) -> V {
     let ok = false
     if id < THREADS {
         let r = w.t(id, T_REQUEST)
-        ok = r == R_NONE || r == R_INTERRUPT && (t.a(O_FLAGS, vm).w() & P_STATE) == 0
+        ok = r == R_NONE || r == R_INTERRUPT && (t.field(O_FLAGS, vm).w() & P_STATE) == 0
         if ok { w.signal(id) }
     }
     w.unlock(G_THREAD_LOCK)
@@ -226,7 +308,7 @@ fn World.find(w: World, t: V) -> u32 {
     if vm.w.t(id, T_REQUEST) != R_NONE { return () }
     vm.w.set_t(id, T_REQUEST, R_INTERRUPT)
     vm.st(vm.w.t(id, T_OBJ) + 1 + O_REQUEST, num(1).r)
-    vm.w.set_t(id, T_LIMIT, 0)
+    vm.w.set_limit(id, 0)
     vm.w.signal(id)
 }
 pub fn Rts.PolyThreadInterruptThread(t: V, mut vm: VM) -> V {
@@ -240,34 +322,34 @@ pub fn Rts.PolyThreadInterruptThread(t: V, mut vm: VM) -> V {
     vm.w.lock(G_THREAD_LOCK)
     let i: u32 = 0
     while i < THREADS {
-        if vm.w.t(i, T_STATE) != FREE && (V { r: vm.w.t(i, T_OBJ) }.a(O_FLAGS, vm).w() & P_BROADCAST) != 0 { vm.request(i) }
+        if vm.w.t(i, T_STATE) != FREE && (V { r: vm.w.t(i, T_OBJ) }.field(O_FLAGS, vm).w() & P_BROADCAST) != 0 { vm.request(i) }
         i += 1
     }
     vm.w.unlock(G_THREAD_LOCK)
     unit
 }
 /// Raises an interrupt that waits, unless the thread does not want any now.
-pub fn Rts.PolyThreadTestInterrupt(mut vm: VM) -> V fails { Ex } {
+pub fn Rts.PolyThreadTestInterrupt(mut vm: VM) -> V needs { Os } fails { Ex } {
     if vm.w.t(vm.id, T_REQUEST) == R_INTERRUPT && (vm.flags() & P_STATE) != 0 { fail interrupted(mut vm) }
     unit
 }
 
 /// The same for a thread that is about to wait for something else, or has done so.
-pub fn VM.test_requests(mut vm: VM) fails { Ex } {
+pub fn VM.test_requests(mut vm: VM) needs { Os } fails { Ex } {
     if vm.w.t(vm.id, T_REQUEST) == R_INTERRUPT && (vm.flags() & P_STATE) != 0 { fail interrupted(mut vm) }
 }
 
 /// Waits for files that can be read or written, or only for some time. The answer has the same bits: input, output, urgent input.
 @overflow(wrap) pub fn Rts.PolyPollIODescriptors(streams: V, bits: V, millis: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(streams, bits, mut vm)
+    let sf = enter_quiet2(streams, bits, vm.w.memory(), mut vm)
     vm.test_requests()?
     let n = if streams.ptr() { words_of(vm.ld(streams.r)) } else { 0 }
     let fds: Vec<u64> = Vec.new()
     let i: u32 = 0
     while i < n {
-        let b = bits.a(i, vm).w()
+        let b = bits.field(i, vm).w()
         let events: u32 = (b & 1) | ((b & 2) << 1) | ((b & 4) >> 1)
-        fds.push((streams.a(i, vm).a(0, vm).n() - 1).to_u32().to_u64() | (events.to_u64() << 32))
+        fds.push((streams.field(i, vm).field(0, vm).n() - 1).to_u32().to_u64() | (events.to_u64() << 32))
         i += 1
     }
     vm.outside()
@@ -312,24 +394,32 @@ pub fn VM.test_requests(mut vm: VM) fails { Ex } {
     w.lock(G_THREAD_LOCK)
     let id: u32 = 0
     while id < THREADS && w.t(id, T_STATE) != FREE { id += 1 }
-    if id == THREADS { w.unlock(G_THREAD_LOCK); return id }
-    let s: [std.sync.Atomic<u32>] = w.stacks.view_of()
-    s[id.to_u64() * w.stack_words.to_u64()].store(f.r, std.sync.Ordering.SeqCst)
-    w.set_t(id, T_SP, 1)
+    if id == THREADS || w.t(id, T_STACK) == 0 && !w.add_stack(id) { w.unlock(G_THREAD_LOCK); return THREADS }
+    let s = w.t(id, T_STACK)
+    seq_set(w.mem, s + S_WORDS, f.r)
+    w.set_t(id, T_SEGMENT, s)
+    w.set_t(id, T_SP, s + S_WORDS + 1)
     w.set_t(id, T_OBJ, t.r)
     w.set_t(id, T_REQUEST, R_NONE)
     w.set_t(id, T_WAITS, 0)
     w.set_t(id, T_MUTEX, 0)
     w.set_t(id, T_STATE, OUTSIDE)
-    if id >= seq_at(w.ctl, G_THREADS) { seq_set(w.ctl, G_THREADS, id + 1) }
     let _ = add_at(w.ctl, G_ACTIVE, 1)
     let i = add_at(w.ctl, G_FRESH, 1)
     w.set_t(i % THREADS, T_FRESH, id + 1)
     w.unlock(G_THREAD_LOCK)
     id
 }
+/// The first segment for the thread with this number.
+pub fn World.add_stack(w: World, id: u32) -> bool {
+    let s = w.new_segment(STACK)
+    if s == 0 { return false }
+    w.set_t(id, T_STACK, s)
+    if id >= seq_at(w.ctl, G_THREADS) { seq_set(w.ctl, G_THREADS, id + 1) }
+    true
+}
 /// The list of new threads: number i is in the row i of the table.
-pub const T_FRESH: u32 = 7
+pub const T_FRESH: u32 = 6
 
 /// Starts threads: only code inside of a `scope` can do that.
 pub fn starter(w: World) needs { std.tasks.Tasks, Os } {
@@ -343,7 +433,7 @@ pub fn starter(w: World) needs { std.tasks.Tasks, Os } {
             w.set_t(i % THREADS, T_FRESH, 0)
             i += 1
             if id > THREADS { break }
-            tasks.push_linear(fork { let _ = thread_main(id - 1, "", w) })
+            tasks.push_linear(fork { let _ = thread_main(id - 1, "", w.native, w) })
         }
         tasks.drain_with() { move t => t.join_ok() }
     }
@@ -351,7 +441,7 @@ pub fn starter(w: World) needs { std.tasks.Tasks, Os } {
 
 /// Calls the first thing on the second stack.
 fn other_thread(mut vm: VM) needs { Os } {
-    let f = V { r: vm.stack[0].load(std.sync.Ordering.SeqCst) }
+    let f = V { r: seq_at(vm.w.mem, vm.stack + S_WORDS) }
     let _ = try { ap_0(f, mut vm)? } catch { Ex { .. } => unit }
     vm.w.remove_thread(vm.id)
 }

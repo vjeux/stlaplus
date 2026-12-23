@@ -109,7 +109,7 @@ fun other name nargs =
   | "neq.bool" => SOME (special [RB, RB] RB (fn es => Op ("!=", hd es, List.last es)))
   | "eq" => SOME (reads "equal" VV RB)
   | "neq" => SOME (special VV RB (fn es => Not (Call ("equal", es @ [vm], false))))
-  | "ref.get" => SOME (reads "get" [RV] RV)
+  | "ref.get" => SOME (special [RV] RV (fn es => Call ("get", es @ [T "mem"], false)))
   | "not" => SOME (special [RB] RB (fn es => Not (hd es)))
   | "add" => SOME (drop_third (allocs "Int.add" VV RV))
   | "subtract" => SOME (drop_third (allocs "Int.sub" VV RV))

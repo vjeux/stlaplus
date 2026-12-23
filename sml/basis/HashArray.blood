@@ -31,17 +31,18 @@ pub const HashArray.Deleted: V = V { r: 0x80000000 }
 pub const HashArray.Empty: V = V { r: 0x80000001 }
 pub const HashArray.Used: u32 = 0
 
-pub const HashArray.hashValue_fn_c: u32 = 0x80200248
-pub const HashArray.hashValue_fn_f: V = V { r: 7597 }
+pub const HashArray.hashValue_fn_c: u32 = 0x80200300
+pub const HashArray.hashValue_fn_f: V = V { r: 9143 }
 @inline(always) pub fn HashArray.hashValue_fn(ch: V, n: V, mut vm: VM) -> V {
     Word.add(wordFromInt(ch, mut vm), Word.mul(word(7), n))
 }
 
-pub const HashArray.hashValue_c1: u32 = 0x8010081c
+pub const HashArray.hashValue_c1: u32 = 0x80100eb0
 /// Int.int -> CharVector.vector -> Int.int
 pub fn HashArray.hashValue(vecLen: V, str_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t = vm.g(Word.toInt)
-    let sf = enter2(str_, vecLen, mut vm)
+    let mem = vm.w.memory()
+    let t = global(Word.toInt, mem)
+    let sf = enter2(str_, vecLen, mem, mut vm)?
     let t2 = Word.mod(
         VectorOperations.foldr<String_.VectorOps>(HashArray.hashValue_fn_f, word(0), str_, mut vm)?,
         wordFromInt(vecLen, mut vm),
@@ -66,11 +67,19 @@ pub const HashArray.Hash: u32 = 0
 // Create an empty table.
 /// int -> 'a hash
 pub fn HashArray.hash(size: V, mut vm: VM) -> V fails { Ex } {
-    con2(HashArray.Hash, ref_(num(0), mut vm), ref_(Array.array(size, HashArray.Empty, mut vm)?, mut vm), mut vm)
+    let mem = vm.w.memory()
+    con2(
+        HashArray.Hash,
+        ref_(num(0), mem, mut vm),
+        ref_(Array.array(size, HashArray.Empty, mut vm)?, mem, mut vm),
+        mem,
+        mut vm
+    )
 }
 
-pub fn HashArray.sub_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) -> V fails { Ex } {
+pub fn HashArray.sub_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if poll4(arr, vecLen, name, i, mut vm) {
             fail interrupted(mut vm)
@@ -88,10 +97,10 @@ pub fn HashArray.sub_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) -> V fai
             i = Int.sub(t, num(1), mut vm)
             continue
         } else {
-            let n = h2.a(0, vm)
-            let v2 = h2.a(1, vm)
+            let n = h2.a(0, mem)
+            let v2 = h2.a(1, mem)
             if str_eq(name, n, vm) {
-                return some(v2, mut vm)
+                return some(v2, mem, mut vm)
             } else {
                 let t2 = if i == num(0) { vecLen } else { i }
                 i = Int.sub(t2, num(1), mut vm)
@@ -103,21 +112,23 @@ pub fn HashArray.sub_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) -> V fai
 
 /// 'a hash * string -> 'a option
 pub fn HashArray.sub(x1: V, name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let arr = get(x1.a(1, vm), vm)
+    let mem = vm.w.memory()
+    let arr = get(x1.a(1, mem), mem)
     let vecLen = cell_length(arr, vm)
-    let sf = enter3(arr, name, vecLen, mut vm)
+    let sf = enter3(arr, name, vecLen, mem, mut vm)?
     let t = HashArray.hashValue(vecLen, name, mut vm)?
     vm.sp = sf
     HashArray.sub_find(arr, vecLen, name, t, mut vm)?
 }
 
-pub fn HashArray.update_enter(a: V, i: V, entry: V, mut vm: VM) -> bool fails { Ex } {
+pub fn HashArray.update_enter(a: V, i: V, entry: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if poll3(a, i, entry, mut vm) {
             fail interrupted(mut vm)
         }
-        let name = entry.a(0, vm)
+        let name = entry.a(0, mem)
         let t = Array.sub(a, i, mut vm)?
         if t == HashArray.Empty {
             // Loops until it either finds an empty entry - in which case it
@@ -125,19 +136,19 @@ pub fn HashArray.update_enter(a: V, i: V, entry: V, mut vm: VM) -> bool fails { 
             // If it finds a deleted entry it can reuse that but it must check
             // that we haven't also got the same string further along.
             // Empty.  Add the entry and increment "used".
-            Array.update(a, i, con2(HashArray.Used, entry.a(0, vm), entry.a(1, vm), mut vm), mut vm)?
+            Array.update(a, i, con2(HashArray.Used, entry.a(0, mem), entry.a(1, mem), mem, mut vm), mut vm)?
             return true
         } else if t == HashArray.Deleted {
-            let sf = enter4(a, entry, i, name, mut vm)
+            let sf = enter4(a, entry, i, name, mem, mut vm)?
             // Deleted.  Use this entry.
             HashArray.update_checkEntry(a, name, i, mut vm)?
-            Array.update(a, i, con2(HashArray.Used, entry.a(0, vm), entry.a(1, vm), mut vm), mut vm)?
+            Array.update(a, i, con2(HashArray.Used, entry.a(0, mem), entry.a(1, mem), mem, mut vm), mut vm)?
             return leave(false, sf, mut vm)
         } else {
-            let n = t.a(0, vm)
+            let n = t.a(0, mem)
             if str_eq(n, name, vm) {
                 // In use.  Overwrite if it's the same name.
-                Array.update(a, i, con2(HashArray.Used, entry.a(0, vm), entry.a(1, vm), mut vm), mut vm)?
+                Array.update(a, i, con2(HashArray.Used, entry.a(0, mem), entry.a(1, mem), mem, mut vm), mut vm)?
                 return false
             } else {
                 let t2 = if i == num(0) { cell_length(a, vm) } else { i }
@@ -148,8 +159,9 @@ pub fn HashArray.update_enter(a: V, i: V, entry: V, mut vm: VM) -> bool fails { 
     }
 }
 
-pub fn HashArray.update_checkEntry(a: V, name: V, i: V, mut vm: VM) fails { Ex } {
+pub fn HashArray.update_checkEntry(a: V, name: V, i: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if poll3(a, name, i, mut vm) {
             fail interrupted(mut vm)
@@ -162,7 +174,7 @@ pub fn HashArray.update_checkEntry(a: V, name: V, i: V, mut vm: VM) fails { Ex }
             i = Int.sub(t2, num(1), mut vm)
             continue
         } else {
-            let n = t.a(0, vm)
+            let n = t.a(0, mem)
             if str_eq(n, name, vm) {
                 Array.update(a, i, HashArray.Deleted, mut vm)?
                 return ()
@@ -175,19 +187,20 @@ pub fn HashArray.update_checkEntry(a: V, name: V, i: V, mut vm: VM) fails { Ex }
     }
 }
 
-pub const HashArray.update_copyOver_c: u32 = 0x8010081d
+pub const HashArray.update_copyOver_c: u32 = 0x80100eb1
 pub fn HashArray.update_copyOver(newA: V, hashNewN: V, used_: V, x1: V, mut vm: VM) needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if x1.ptr() {
         // Same name as previous - overwrite it
         // Do we need to rehash ?
         // More than 80% full so rehash
         // Double the size
-        let name = x1.a(0, vm)
-        let entry2 = x1.a(1, vm)
-        let entry = tup2(name, entry2, mut vm)
-        let sf = enter5(entry, hashNewN, name, newA, used_, mut vm)
+        let name = x1.a(0, mem)
+        let entry2 = x1.a(1, mem)
+        let entry = tup2(name, entry2, mem, mut vm)
+        let sf = enter5(entry, hashNewN, name, newA, used_, mem, mut vm)?
         if HashArray.update_enter(newA, ap_1(hashNewN, name, mut vm)?, entry, mut vm)? {
-            set(used_, Int.add(get(used_, vm), num(1), mut vm), mut vm)
+            set(used_, Int.add(get(used_, mem), num(1), mut vm), mut vm)
             vm.sp = sf
         } else {
             vm.sp = sf
@@ -197,30 +210,31 @@ pub fn HashArray.update_copyOver(newA: V, hashNewN: V, used_: V, x1: V, mut vm: 
 
 /// 'a hash * CharVector.vector * 'a -> unit
 pub fn HashArray.update(x1: V, name: V, value: V, mut vm: VM) needs { Os } fails { Ex } {
-    let used_ = x1.a(0, vm)
-    let entries = x1.a(1, vm)
-    let currentArray = get(entries, vm)
-    let sf = enter5(currentArray, entries, name, used_, value, mut vm)
+    let mem = vm.w.memory()
+    let used_ = x1.a(0, mem)
+    let entries = x1.a(1, mem)
+    let currentArray = get(entries, mem)
+    let sf = enter5(currentArray, entries, name, used_, value, mem, mut vm)?
     if HashArray.update_enter(
         currentArray,
         HashArray.hashValue(cell_length(currentArray, vm), name, mut vm)?,
-        tup2(name, value, mut vm),
+        tup2(name, value, mem, mut vm),
         mut vm
     )? {
-        set(used_, Int.add(get(used_, vm), num(1), mut vm), mut vm)
+        set(used_, Int.add(get(used_, mem), num(1), mut vm), mut vm)
     } else {
         ()
     }
     let currentSize = cell_length(currentArray, vm)
-    if Int.gt(Int.mul(get(used_, vm), num(5), mut vm), Int.mul(currentSize, num(4), mut vm), vm) {
+    if Int.gt(Int.mul(get(used_, mem), num(5), mut vm), Int.mul(currentSize, num(4), mut vm), vm) {
         let newN = Int.mul(currentSize, num(2), mut vm)
-        let newA = keep(Array.array(newN, HashArray.Empty, mut vm)?, sf + 5, mut vm)
-        let hashNewN = closure1(HashArray.hashValue_c1, newN, mut vm)
+        let newA = keep(Array.array(newN, HashArray.Empty, mut vm)?, sf, 5, mem, mut vm)
+        let hashNewN = closure1(HashArray.hashValue_c1, newN, mem, mut vm)
         // Reset the count to include only non-deleted entries.
         // Copy into the new array
         set(used_, num(0), mut vm)
         PolyVectorOperations.app<Array.VectorOps>(
-            closure3(HashArray.update_copyOver_c, newA, hashNewN, used_, mut vm),
+            closure3(HashArray.update_copyOver_c, newA, hashNewN, used_, mem, mut vm),
             currentArray,
             mut vm
         )?
@@ -231,12 +245,13 @@ pub fn HashArray.update(x1: V, name: V, value: V, mut vm: VM) needs { Os } fails
     }
 }
 
-pub const HashArray.fold_getEntry_c: u32 = 0x80200247
+pub const HashArray.fold_getEntry_c: u32 = 0x802002ff
 pub fn HashArray.fold_getEntry(f: V, x1: V, acc: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if x1.ptr() {
-        let name = x1.a(0, vm)
-        let alpha = x1.a(1, vm)
-        ap_3(f, name, alpha, acc, mut vm)?
+        let name = x1.a(0, mem)
+        let alpha = x1.a(1, mem)
+        look_ap_3(f, name, alpha, acc, mut vm)?
     } else {
         acc
     }
@@ -244,12 +259,14 @@ pub fn HashArray.fold_getEntry(f: V, x1: V, acc: V, mut vm: VM) -> V needs { Os 
 
 /// (string * 'a * 'b -> 'b) -> 'b -> 'a hash -> 'b
 pub fn HashArray.fold(f: V, init: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let e = get(x3.a(1, vm), vm)
-    PolyVectorOperations.foldl<Array.VectorOps>(closure1(HashArray.fold_getEntry_c, f, mut vm), init, e, mut vm)?
+    let mem = vm.w.memory()
+    let e = get(x3.a(1, mem), mem)
+    PolyVectorOperations.foldl<Array.VectorOps>(closure1(HashArray.fold_getEntry_c, f, mem, mut vm), init, e, mut vm)?
 }
 
-pub fn HashArray.delete_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) fails { Ex } {
+pub fn HashArray.delete_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) needs { Os } fails { Ex } {
     let i = i
+    let mem = vm.w.memory()
     loop {
         if poll4(arr, vecLen, name, i, mut vm) {
             fail interrupted(mut vm)
@@ -264,7 +281,7 @@ pub fn HashArray.delete_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) fails
             continue
         } else {
             // Not there
-            let n = h2.a(0, vm)
+            let n = h2.a(0, mem)
             if str_eq(name, n, vm) {
                 Array.update(arr, i, HashArray.Deleted, mut vm)?
                 return ()
@@ -279,9 +296,10 @@ pub fn HashArray.delete_find(arr: V, vecLen: V, name: V, i: V, mut vm: VM) fails
 
 /// 'a hash * string -> unit
 pub fn HashArray.delete(x1: V, name: V, mut vm: VM) needs { Os } fails { Ex } {
-    let arr = get(x1.a(1, vm), vm)
+    let mem = vm.w.memory()
+    let arr = get(x1.a(1, mem), mem)
     let vecLen = cell_length(arr, vm)
-    let sf = enter3(arr, name, vecLen, mut vm)
+    let sf = enter3(arr, name, vecLen, mem, mut vm)?
     let t = HashArray.hashValue(vecLen, name, mut vm)?
     vm.sp = sf
     HashArray.delete_find(arr, vecLen, name, t, mut vm)?

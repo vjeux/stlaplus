@@ -23,7 +23,8 @@ pub const Single_Assignment.Unset: u32 = 1
 @inline(always) pub fn Single_Assignment.init_state(mut vm: VM) -> V {
     let lock = new_mutex(mut vm)
     let cond = Thread.ConditionVar.conditionVar(mut vm)
-    con2(Single_Assignment.Unset, cond, lock, mut vm)
+    let mem = vm.w.memory()
+    con2(Single_Assignment.Unset, cond, lock, mem, mut vm)
 }
 
 // abstype 'a var = Var of {name: string, state: 'a state Unsynchronized.ref}
@@ -73,15 +74,17 @@ pub const Single_Assignment.Var: u32 = 0
 
 /// string -> 'a var
 @inline(always) pub fn Single_Assignment.var(name: V, mut vm: VM) -> V {
-    con2(Single_Assignment.Var, name, ref_(Single_Assignment.init_state(mut vm), mut vm), mut vm)
+    let mem = vm.w.memory()
+    con2(Single_Assignment.Var, name, ref_(Single_Assignment.init_state(mut vm), mem, mut vm), mem, mut vm)
 }
 
-pub const Single_Assignment.peek_fn_c: u32 = 0x80000189
+pub const Single_Assignment.peek_fn_c: u32 = 0x800001a3
 pub fn Single_Assignment.peek_fn(state: V, mut vm: VM) -> V {
-    let t = get(state, vm)
-    if t.tag(vm) == Single_Assignment.Set {
-        let x = t.a(0, vm)
-        some(x, mut vm)
+    let mem = vm.w.memory()
+    let t = get(state, mem)
+    if t.tag(mem) == Single_Assignment.Set {
+        let x = t.a(0, mem)
+        some(x, mem, mut vm)
     } else {
         NONE
     }
@@ -89,39 +92,41 @@ pub fn Single_Assignment.peek_fn(state: V, mut vm: VM) -> V {
 
 /// 'a var -> 'a option
 pub fn Single_Assignment.peek(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let name = x1.a(0, vm)
-    let state = x1.a(1, vm)
-    let t = get(state, vm)
-    if t.tag(vm) == Single_Assignment.Set {
-        let x = t.a(0, vm)
-        some(x, mut vm)
+    let mem = vm.w.memory()
+    let name = x1.a(0, mem)
+    let state = x1.a(1, mem)
+    let t = get(state, mem)
+    if t.tag(mem) == Single_Assignment.Set {
+        let x = t.a(0, mem)
+        some(x, mem, mut vm)
     } else {
-        let lock = t.a(1, vm)
-        Multithreading.synchronized(name, lock, closure1(Single_Assignment.peek_fn_c, state, mut vm), mut vm)?
+        let lock = t.a(1, mem)
+        Multithreading.synchronized(name, lock, closure1(Single_Assignment.peek_fn_c, state, mem, mut vm), mut vm)?
     }
 }
 
-pub const Single_Assignment.await_fn_c: u32 = 0x80000188
+pub const Single_Assignment.await_fn_c: u32 = 0x800001a2
 pub fn Single_Assignment.await_fn(state: V, cond: V, lock: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Single_Assignment.await_wait(state, cond, lock, mut vm)?
 }
 
 pub fn Single_Assignment.await_wait(state: V, cond: V, lock: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     loop {
-        let t = get(state, vm)
-        if t.tag(vm) == Single_Assignment.Unset {
-            let sf = enter3(cond, lock, state, mut vm)
+        let t = get(state, mem)
+        if t.tag(mem) == Single_Assignment.Unset {
+            let sf = enter3(cond, lock, state, mem, mut vm)?
             let t2 = Multithreading.sync_wait(NONE, cond, lock, mut vm)?
-            if t2.tag(vm) == Exn.Res {
+            if t2.tag(mem) == Exn.Res {
                 vm.sp = sf
                 continue
             } else {
-                let exn_ = t2.a(0, vm)
+                let exn_ = t2.a(0, mem)
                 vm.sp = sf
                 return PolyML.Exception.reraise_(exn_, mut vm)?
             }
         } else {
-            let x = t.a(0, vm)
+            let x = t.a(0, mem)
             return x
         }
     }
@@ -129,19 +134,20 @@ pub fn Single_Assignment.await_wait(state: V, cond: V, lock: V, mut vm: VM) -> V
 
 /// 'a var -> 'a
 pub fn Single_Assignment.await(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let name = x1.a(0, vm)
-    let state = x1.a(1, vm)
-    let t = get(state, vm)
-    if t.tag(vm) == Single_Assignment.Set {
-        let x = t.a(0, vm)
+    let mem = vm.w.memory()
+    let name = x1.a(0, mem)
+    let state = x1.a(1, mem)
+    let t = get(state, mem)
+    if t.tag(mem) == Single_Assignment.Set {
+        let x = t.a(0, mem)
         x
     } else {
-        let cond = t.a(0, vm)
-        let lock = t.a(1, vm)
+        let cond = t.a(0, mem)
+        let lock = t.a(1, mem)
         Multithreading.synchronized(
             name,
             lock,
-            closure3(Single_Assignment.await_fn_c, state, cond, lock, mut vm),
+            closure3(Single_Assignment.await_fn_c, state, cond, lock, mem, mut vm),
             mut vm
         )?
     }
@@ -152,23 +158,25 @@ pub fn Single_Assignment.assign_fail(name: V, mut vm: VM) -> V fails { Ex } {
     fail exn(num(2), S_Fail, hat(S_Duplicate_assignment_to, name, mut vm)?, L_single_assignment_55, mut vm)
 }
 
-pub const Single_Assignment.assign_fn_c: u32 = 0x80000187
+pub const Single_Assignment.assign_fn_c: u32 = 0x80000005
 pub fn Single_Assignment.assign_fn(state: V, name: V, x: V, cond: V, mut vm: VM) needs { Os } fails { Ex } {
-    let t = get(state, vm)
-    if t.tag(vm) == Single_Assignment.Set {
+    let mem = vm.w.memory()
+    let t = get(state, mem)
+    if t.tag(mem) == Single_Assignment.Set {
         let _ = Single_Assignment.assign_fail(name, mut vm)?
     } else {
         let _ = Thread_Attributes.with_attributes(
-            vm.g(Thread_Attributes.no_interrupts),
-            closure3(Single_Assignment.assign_fn_2_c, state, x, cond, mut vm),
+            global(Thread_Attributes.no_interrupts, mem),
+            closure3(Single_Assignment.assign_fn_2_c, state, x, cond, mem, mut vm),
             mut vm
         )?
     }
 }
 
-pub const Single_Assignment.assign_fn_2_c: u32 = 0x80101b84
+pub const Single_Assignment.assign_fn_2_c: u32 = 0x801000a2
 pub fn Single_Assignment.assign_fn_2(state: V, x: V, cond: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    set(state, con1(Single_Assignment.Set, x, mut vm), mut vm)
+    let mem = vm.w.memory()
+    set(state, con1(Single_Assignment.Set, x, mem, mut vm), mut vm)
     freeze(state, vm)
     Thread.ConditionVar.signalOrBroadcast(cond, Thread.ConditionVar.wakeAll_f, mut vm)?
     unit
@@ -176,18 +184,19 @@ pub fn Single_Assignment.assign_fn_2(state: V, x: V, cond: V, t: V, mut vm: VM) 
 
 /// 'a var -> 'a -> unit
 pub fn Single_Assignment.assign(x1: V, x: V, mut vm: VM) needs { Os } fails { Ex } {
-    let name = x1.a(0, vm)
-    let state = x1.a(1, vm)
-    let t = get(state, vm)
-    if t.tag(vm) == Single_Assignment.Set {
+    let mem = vm.w.memory()
+    let name = x1.a(0, mem)
+    let state = x1.a(1, mem)
+    let t = get(state, mem)
+    if t.tag(mem) == Single_Assignment.Set {
         let _ = Single_Assignment.assign_fail(name, mut vm)?
     } else {
-        let cond = t.a(0, vm)
-        let lock = t.a(1, vm)
+        let cond = t.a(0, mem)
+        let lock = t.a(1, mem)
         let _ = Multithreading.synchronized(
             name,
             lock,
-            closure4(Single_Assignment.assign_fn_c, state, name, x, cond, mut vm),
+            closure4(Single_Assignment.assign_fn_c, state, name, x, cond, mem, mut vm),
             mut vm
         )?
     }

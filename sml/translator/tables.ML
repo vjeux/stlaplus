@@ -8,8 +8,6 @@ struct
 
 open Core Files;
 
-val group = 128;
-
 fun params_text n = map (fn i => "a" ^ string_of_int i) (1 upto n);
 fun typed xs = map (fn x => x ^ ": V") xs;
 val effects = " needs { Os } fails { Ex }";
@@ -22,11 +20,12 @@ fun call_text ({code, inst, given}: entry) =
     val (stored, passed) = chop n params;
     fun arg (v: var) x = (case #rep v of RB => x ^ ".b()" | RU => "()" | RV => x);
     val args =
-      map_index (fn (j, v) => arg v ("f.a(" ^ string_of_int (j + 1) ^ ", vm)")) stored @
+      map_index (fn (j, v) => arg v ("f.a(" ^ string_of_int (j + 1) ^ ", mem)")) stored @
       map_index (fn (j, v) => arg v ("a" ^ string_of_int (j + 1))) passed;
     val {fails, ...} = Analysis.code_props code;
     val call = Gen.code_text code inst ^ "(" ^ commas (args @ ["mut vm"]) ^ ")" ^ (if fails then "?" else "");
   in
+    (if null stored then "" else "let mem = vm.w.memory(); ") ^
     (case code_ret code of
       RV => call
     | RB => "vbool(" ^ call ^ ")"
@@ -35,45 +34,46 @@ fun call_text ({code, inst, given}: entry) =
 
 fun shape_size ns = Integer.sum ns;
 
+(*Larger tables take the compiler too long: the functions that are called most often are in the first one, see `often` in files.ML.*)
+val first_size = 512;
+val group = 128;
 fun chunk [] = []
   | chunk es = let val (a, b) = chop group es in a :: chunk b end;
 
-(*call_S: calls the function with a number among those of shape S. Each case is a jump to a function of its own with the same
-  arguments, so that nothing has to be saved here.*)
+fun shape_id name = the (Symtab.lookup (! shape_ids) name);
+
+(*The way from the number of a function to its call: a function of its own for each, with the same arguments as the table, so
+  that nothing has to be saved in the table.*)
 fun call_functions name ns =
   let
-    val es = Symtab.lookup_list (! shape_entries) name;
-    val xs = params_text (shape_size ns);
-    val params = commas ("f: V" :: typed xs) ^ ", mut vm: VM";
-    val sign = "(" ^ params ^ ", i: u32) -> V" ^ effects ^ " {";
-    val args = commas ("f" :: xs @ ["mut vm"]);
+    val params = commas ("f: V" :: typed (params_text (shape_size ns))) ^ ", mut vm: VM";
     fun entry_fn (i, e) = "@inline(never) fn call_" ^ name ^ "_n" ^ string_of_int i ^ "(" ^ params ^ ") -> V" ^ effects ^ " { " ^ call_text e ^ " }";
+    val es = Symtab.lookup_list (! shape_entries) name;
+    val call_args = commas ("f" :: params_text (shape_size ns) @ ["mut vm"]);
     fun group_fn (g, es) =
-      ["fn call_" ^ name ^ "_g" ^ string_of_int g ^ sign, "    match i {"] @
-      map_index (fn (i, _) => "        " ^ string_of_int i ^ " => return call_" ^ name ^ "_n" ^ string_of_int (g * group + i) ^ "(" ^ args ^ ")?,") es @
-      ["        _ => fail no_function(f, mut vm),", "    }", "}"];
-    val groups = map_index I (chunk es);
-    val top =
-      ["pub fn call_" ^ name ^ sign] @
-      (case groups of
-        [] => ["    fail no_function(f, mut vm)"]
-      | [(_, es)] => tl (group_fn (0, es)) |> (fn ls => take (length ls - 1) ls)
-      | _ =>
-          ["    match i / " ^ string_of_int group ^ " {"] @
-          map (fn (g, _) => "        " ^ string_of_int g ^ " => return call_" ^ name ^ "_g" ^ string_of_int g ^ "(" ^ args ^ ", i % " ^ string_of_int group ^ ")?,") groups @
-          ["        _ => fail no_function(f, mut vm),", "    }"]) @ ["}"];
-  in map_index entry_fn es @ (if length groups < 2 then [] else maps group_fn groups) @ top @ [""] end;
+      ["@inline(never) fn call_" ^ name ^ "_g" ^ string_of_int g ^ "(" ^ params ^ ", i: u32) -> V" ^ effects ^ " {", "    match i {"] @
+      map_index (fn (i, _) => "        " ^ string_of_int i ^ " => return call_" ^ name ^ "_n" ^ string_of_int (first_size + g * group + i) ^ "(" ^ call_args ^ ")?") es @
+      ["        _ => fail no_function(f, mut vm)", "    }", "}"];
+    val groups = map_index I (chunk (drop first_size es));
+    val more =
+      if null groups then []
+      else
+        ["@inline(never) @overflow(wrap) fn ap_" ^ name ^ "_more(" ^ params ^ ") -> V" ^ effects ^ " {",
+         "    let i = f.field(0, vm).r - " ^ hex (base_codes + shape_id name * 1048576 + first_size),
+         "    match i / " ^ string_of_int group ^ " {"] @
+        map (fn (g, _) => "        " ^ string_of_int g ^ " => return call_" ^ name ^ "_g" ^ string_of_int g ^ "(" ^ call_args ^ ", i % " ^ string_of_int group ^ ")?") groups @
+        ["        _ => fail no_function(f, mut vm)", "    }", "}"];
+  in more @ maps group_fn groups @ map_index entry_fn es @ [""] end;
 
-fun shape_id name = the (Symtab.lookup (! shape_ids) name);
-fun shape_const name = "SHAPE_" ^ name;
-
-(*Shapes of calls, and what is left of them when the function takes fewer arguments.*)
+(*Every shape for which the program has calls, and the remaining shapes of such calls.*)
 fun all_ap_shapes () =
   let
-    fun add ns = if null ns then I else Symtab.update (Gen.shape_text ns, ns) #> add (tl ns);
-  in Symtab.dest (Symtab.fold (add o #2) (! Gen.ap_shapes) Symtab.empty) end;
+    fun suffixes [] = [] | suffixes (n :: ns) = (n :: ns) :: suffixes ns;
+    val shapes = maps (fn (_, ns) => suffixes ns) (Symtab.dest (! Gen.ap_shapes)) @ map #2 (Symtab.dest (! Gen.shapes));
+  in Symtab.dest (Symtab.build (fold (fn ns => Symtab.update (Gen.shape_text ns, ns)) shapes)) end;
 
-(*ap_S: an unknown function with arguments of shape S.*)
+(*ap_S: calls a closure with arguments of shape S. Functions of just this shape are in its table; those of another shape S' go
+  through ap_S_other, which only jumps, to ap_S_as_S' if there is more to do than to load some fields.*)
 fun ap_functions shapes name ns =
   let
     val n = shape_size ns;
@@ -82,53 +82,73 @@ fun ap_functions shapes name ns =
     fun split _ [] = []
       | split i (k :: ks) = map (fn j => "a" ^ string_of_int j) (i upto i + k - 1) :: split (i + k) ks;
     val parts = split 1 ns;
-    fun packed xs = Gen.arity "tup" (length xs) ^ "(" ^ commas (xs @ ["mut vm"]) ^ ")";
-    (*an argument in the form that the function takes*)
-    fun convert [] 1 = SOME ["unit"]
-      | convert xs 1 = SOME (if length xs = 1 then xs else [packed xs])
+    val call_args = commas (args @ ["mut vm"]);
+    val sign = "(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {";
+    fun packed xs = Gen.arity "tup" (length xs) ^ "(" ^ commas (xs @ ["vm.w.memory()", "mut vm"]) ^ ")";
+    (*an argument in the form that the function takes, and whether it is a new object*)
+    fun convert [] 1 = SOME (["unit"], false)
+      | convert xs 1 = SOME (if length xs = 1 then (xs, false) else ([packed xs], true))
       | convert xs k =
-          if length xs = k then SOME xs
-          else (case xs of [x] => SOME (map (fn i => x ^ ".a(" ^ string_of_int i ^ ", vm)") (0 upto k - 1)) | _ => NONE);
+          if length xs = k then SOME (xs, false)
+          else (case xs of [x] => SOME (map (fn i => x ^ ".field(" ^ string_of_int i ^ ", vm)") (0 upto k - 1), false) | _ => NONE);
     fun case_of (name', ns') =
       let
         val m = Int.min (length ns, length ns');
         val given = map2 convert (take m parts) (take m ns');
         val later = flat (drop m parts);
       in
-        if exists is_none given then NONE
+        if name' = name orelse exists is_none given then NONE
         else
           let
-            val vs = maps the given;
-            val call = "call_" ^ name' ^ "(" ^ commas ("f" :: vs @ ["mut vm"]) ^ ", c & 0xfffff)?";
-            val body =
-              if length ns' > length ns then "extend(f, " ^ string_of_int m ^ ", [" ^ commas vs ^ "], mut vm)"
-              else if length ns' = length ns then "return " ^ call
-              else if null later then "return ap_" ^ Gen.shape_text (drop m ns) ^ "(" ^ call ^ ", mut vm)?"
+            val vs = maps (#1 o the) given;
+            val call = "ap_" ^ name' ^ "(" ^ commas ("f" :: vs @ ["mut vm"]) ^ ")?";
+            val rest = "ap_" ^ Gen.shape_text (drop m ns);
+            val jump = not (exists (#2 o the) given) andalso length ns' >= length ns;
+            val lines =
+              if length ns' > length ns then ["return " ^ Gen.arity "extend" (length vs) ^ "(" ^ commas (["f", string_of_int m] @ vs @ ["mut vm"]) ^ ")"]
+              else if length ns' = length ns then ["return " ^ call]
+              else if null later then ["let g = " ^ call, "return " ^ rest ^ "(g, mut vm)?"]
               else
-                (*without a look at the collector, which does not know the function and the first arguments here*)
-                "{ let s = vm.sp; " ^
-                implode (map_index (fn (i, x) => "let _ = keep(" ^ x ^ ", s + " ^ string_of_int i ^ ", mut vm); ") later) ^
-                "let g = " ^ call ^ "; vm.sp = s; return ap_" ^ Gen.shape_text (drop m ns) ^ "(" ^ commas ("g" :: later @ ["mut vm"]) ^ ")? }";
-          in SOME ("        " ^ string_of_int (shape_id name') ^ " => " ^ body ^ ",") end
+                ["let s = vm.sp"] @ map_index (fn (i, x) => "let _ = vm.keep(" ^ x ^ ", s, " ^ string_of_int i ^ ")") later @
+                ["let g = " ^ call, "vm.sp = s", "return " ^ rest ^ "(" ^ commas ("g" :: later @ ["mut vm"]) ^ ")?"];
+          in SOME (name', if jump then (hd lines, []) else ("return ap_" ^ name ^ "_as_" ^ name' ^ "(" ^ call_args ^ ")?", lines)) end
       end;
+    val cases = map_filter case_of shapes;
+    val es = Symtab.lookup_list (! shape_entries) name;
+    val cases = if length es > first_size then (name, ("return ap_" ^ name ^ "_more(" ^ call_args ^ ")?", [])) :: cases else cases;
+    (*what comes most often: a function that gives a function for its first argument; a pair for a function of two; one more argument*)
+    val often =
+      (case ns of
+        [1] => (if length es > first_size then ["1"] else []) @ ["2", "1_1"]
+      | [_] => ["1"]
+      | k :: _ => [string_of_int k]
+      | [] => []) |> map_filter (fn s => AList.lookup (op =) cases s |> Option.map (pair s));
   in
-    ["pub fn ap_" ^ name ^ "(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
-     "    if " ^ Gen.arity "poll" (length args) ^ "(" ^ commas (args @ ["mut vm"]) ^ ") { fail interrupted(mut vm) }",
-     "    let c = f.a(0, vm).r",
-     "    if CHECKS {",
-     "        let before = vm.sp",
-     "        let r = ap_" ^ name ^ "_other(" ^ commas args ^ ", mut vm)?",
-     "        if vm.sp != before { let _ = wrong_frame(c, before, vm) }",
-     "        return r",
-     "    }"] @
-    (if Symtab.defined (! shape_ids) name then
-      ["    if (c >> 20) == " ^ string_of_int (2048 + shape_id name) ^ " { return call_" ^ name ^ "(" ^ commas args ^ ", mut vm, c & 0xfffff)? }"] else []) @
-    ["    ap_" ^ name ^ "_other(" ^ commas args ^ ", mut vm)?",
+    ["@overflow(wrap) pub fn ap_" ^ name ^ sign] @
+    (if null es then ["    return ap_" ^ name ^ "_other(" ^ call_args ^ ")?"]
+     else
+      ["    match f.field(0, vm).r - " ^ hex (base_codes + shape_id name * 1048576) ^ " {"] @
+      map_index (fn (i, _) => "        " ^ string_of_int i ^ " => return call_" ^ name ^ "_n" ^ string_of_int i ^ "(" ^ call_args ^ ")?") (take first_size es) @
+      ["        _ => return ap_" ^ name ^ "_other(" ^ call_args ^ ")?", "    }"]) @
+    ["}",
+     "/// The same after a look at the limit, for functions that have not done that themselves.",
+     "pub fn look_ap_" ^ name ^ sign,
+     "    if vm.full() { return ap_" ^ name ^ "_wait(" ^ call_args ^ ")? }",
+     "    return ap_" ^ name ^ "(" ^ call_args ^ ")?",
+     "}",
+     "@cold fn ap_" ^ name ^ "_wait" ^ sign,
+     "    if " ^ Gen.arity "poll" (length args) ^ "(" ^ call_args ^ ") { fail interrupted(mut vm) }",
+     "    ap_" ^ name ^ "(" ^ call_args ^ ")?",
      "}",
      "/// A function that takes them in another shape, more of them, or fewer.",
-     "fn ap_" ^ name ^ "_other(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
-     "    let c = f.a(0, vm).r",
-     "    match (c >> 20) & 0x7ff {"] @ map_filter case_of shapes @ ["        _ => fail no_function(f, mut vm),", "    }", "}", ""]
+     "@inline(never) fn ap_" ^ name ^ "_other" ^ sign,
+     "    let c = f.field(0, vm).r"] @
+    map (fn (name', (jump, _)) => "    if (c >> 20) == " ^ string_of_int (2048 + shape_id name') ^ " { " ^ jump ^ " }") often @
+    ["    match (c >> 20) & 0x7ff {"] @
+    map (fn (name', (jump, _)) => "        " ^ string_of_int (shape_id name') ^ " => " ^ jump ^ ",") (filter_out (fn (s, _) => AList.defined (op =) often s) cases) @
+    ["        _ => fail no_function(f, mut vm),", "    }", "}"] @
+    maps (fn (name', (_, lines)) =>
+      if null lines then [] else ["@inline(never) fn ap_" ^ name ^ "_as_" ^ name' ^ sign] @ map (prefix "    ") lines @ ["}"]) cases @ [""]
   end;
 
 (*apply: one argument for a function of any shape.*)
@@ -137,16 +157,16 @@ fun apply_function shapes =
     fun case_of (name, ns) =
       let
         val k = hd ns;
-        val fields = if k = 1 then ["x"] else map (fn i => "x.a(" ^ string_of_int i ^ ", vm)") (0 upto k - 1);
+        val fields = if k = 1 then ["x"] else map (fn i => "x.field(" ^ string_of_int i ^ ", vm)") (0 upto k - 1);
       in
         "        " ^ string_of_int (shape_id name) ^ " => " ^
-        (if length ns = 1 then "return call_" ^ name ^ "(" ^ commas ("f" :: fields @ ["mut vm"]) ^ ", c & 0xfffff)?,"
-         else "extend(f, 1, [" ^ commas fields ^ "], mut vm),")
+        (if length ns = 1 then "return ap_" ^ name ^ "(" ^ commas ("f" :: fields @ ["mut vm"]) ^ ")?,"
+         else "return " ^ Gen.arity "extend" (length fields) ^ "(" ^ commas (["f", "1"] @ fields @ ["mut vm"]) ^ "),")
       end;
   in
     ["/// Gives a function its first argument, which is one value here.",
      "pub fn apply(f: V, x: V, mut vm: VM) -> V" ^ effects ^ " {",
-     "    let c = f.a(0, vm).r",
+     "    let c = f.field(0, vm).r",
      "    match (c >> 20) & 0x7ff {"] @ map case_of shapes @ ["        _ => fail no_function(f, mut vm),", "    }", "}", ""]
   end;
 
@@ -157,43 +177,80 @@ fun numbers name = sort int_ord (Inttab.keys (the_default Inttab.empty (Symtab.l
 
 fun object_function name first header n =
   let val xs = params_text n in
-    ["@inline(always) @overflow(wrap) pub fn " ^ name ^ string_of_int n ^ "(" ^ commas (first @ typed xs @ ["mut vm: VM"]) ^ ") -> V {",
+    ["@inline(always) @overflow(wrap) pub fn " ^ name ^ string_of_int n ^ "(" ^ commas (first @ typed xs @ ["mem: [std.sync.Atomic<u32>]", "mut vm: VM"]) ^ ") -> V {",
      "    let p = vm.alloc(" ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
-     "    let m = vm.words(p, " ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
+     "    let m = words(p, " ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ", mem)",
      "    put(m, 0, " ^ header n ^ ")"] @
     (if name = "closure" then ["    put(m, 1, c)"] @ map_index (fn (i, x) => "    put(m, " ^ string_of_int (i + 2) ^ ", " ^ x ^ ".r)") xs
      else map_index (fn (i, x) => "    put(m, " ^ string_of_int (i + 1) ^ ", " ^ x ^ ".r)") xs) @
     ["    V { r: p }", "}"]
   end;
 
-fun enter_function n =
+(*A closure that has more values than the old one: a function that got some of its arguments.*)
+fun extend_function n =
   let val xs = params_text n in
-    ["@inline(always) @overflow(wrap) pub fn enter" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> u32 {",
-     "    let sf = vm.sp",
-     "    let m = vm.frame(sf, " ^ string_of_int n ^ ")"] @
+    ["@inline(never) @overflow(wrap) pub fn extend" ^ string_of_int n ^ "(" ^ commas (["f: V", "args: u32"] @ typed xs @ ["mut vm: VM"]) ^ ") -> V {",
+     "    let n = vm.ld(f.r) >> 16",
+     "    let p = vm.longer(f, args, n, " ^ string_of_int n ^ ")",
+     "    let m = vm.words(p + n + 1, " ^ string_of_int n ^ ")"] @
     map_index (fn (i, x) => "    put(m, " ^ string_of_int i ^ ", " ^ x ^ ".r)") xs @
-    ["    vm.sp = sf + " ^ string_of_int n,
-     "    vm.look()",
-     "    sf",
-     "}"]
+    ["    V { r: p }", "}"]
   end;
 
-fun enter_if_function n =
+fun list_function n =
   let val xs = params_text n in
-    ["@inline(always) pub fn enter_if" ^ string_of_int n ^ "(on: bool, " ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> u32 { if on { enter" ^
-       string_of_int n ^ "(" ^ commas (xs @ ["mut vm"]) ^ ") } else { vm.sp } }"]
+    ["@overflow(wrap) pub fn list" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mem: [std.sync.Atomic<u32>]", "mut vm: VM"]) ^ ") -> V {",
+     "    let p = vm.alloc(" ^ string_of_int (3 * n) ^ ")",
+     "    let m = words(p, " ^ string_of_int (3 * n) ^ ", mem)"] @
+    maps (fn (i, x) =>
+      ["    put(m, " ^ string_of_int (3 * i) ^ ", header(0, 2))",
+       "    put(m, " ^ string_of_int (3 * i + 1) ^ ", " ^ x ^ ".r)",
+       "    put(m, " ^ string_of_int (3 * i + 2) ^ ", " ^ (if i = n - 1 then "nil.r" else "p + " ^ string_of_int (3 * i + 3)) ^ ")"]) (map_index I xs) @
+    ["    V { r: p }", "}"]
+  end;
+
+(*With an interrupt that waits, a function that can fail does so here. A look can move the frame.*)
+fun enter_functions n =
+  let
+    val xs = params_text n;
+    val n' = string_of_int n;
+    fun lines kind effect act =
+      ["@inline(always) @overflow(wrap) pub fn enter" ^ kind ^ n' ^ "(" ^ commas (typed xs @ ["mem: [std.sync.Atomic<u32>]", "mut vm: VM"]) ^ ") -> u32 needs { Os }" ^ effect ^ " {",
+       "    let sf = vm.sp"] @
+      (if n = 0 then []
+       else
+        ["    let m = words(sf, " ^ n' ^ ", mem)"] @
+        map_index (fn (i, x) => "    put(m, " ^ string_of_int i ^ ", " ^ x ^ ".r)") xs @
+        ["    vm.sp = sf + " ^ n']) @
+      ["    if vm.full() { " ^ act ^ "; sf = vm.sp - " ^ n' ^ " }",
+       "    sf",
+       "}"];
+  in
+    lines "" " fails { Ex }" ("if vm.pause(" ^ n' ^ ") { fail interrupted(mut vm) }") @
+    lines "_quiet" "" ("let _ = vm.pause(" ^ n' ^ ")")
+  end;
+
+fun enter_if_functions n =
+  let
+    val xs = params_text n;
+    val ps = "(on: bool, " ^ commas (typed xs @ ["mem: [std.sync.Atomic<u32>]", "mut vm: VM"]) ^ ") -> u32 needs { Os }";
+    val n' = string_of_int n;
+    val args = commas (xs @ ["mem", "mut vm"]);
+  in
+    ["@inline(always) pub fn enter_if" ^ n' ^ ps ^ " fails { Ex } { if on { enter" ^ n' ^ "(" ^ args ^ ")? } else { 0 } }",
+     "@inline(always) pub fn enter_if_quiet" ^ n' ^ ps ^ " { if on { enter_quiet" ^ n' ^ "(" ^ args ^ ") } else { 0 } }"]
   end;
 
 (*Answers whether an interrupt has to be raised.*)
 fun poll_function n =
   let val xs = params_text n in
-    ["@inline(always) pub fn poll" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> bool { vm.full() && poll" ^
+    ["@inline(always) pub fn poll" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> bool needs { Os } { vm.full() && poll" ^
        string_of_int n ^ "_slow(" ^ commas (xs @ ["mut vm"]) ^ ") }",
-     "@cold @overflow(wrap) fn poll" ^ string_of_int n ^ "_slow(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> bool {",
+     "@cold @overflow(wrap) fn poll" ^ string_of_int n ^ "_slow(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> bool needs { Os } {",
      "    let sf = vm.sp"] @
-    map_index (fn (i, x) => "    vm.put(sf + " ^ string_of_int i ^ ", " ^ x ^ ")") xs @
+    map_index (fn (i, x) => "    vm.st(sf + " ^ string_of_int i ^ ", " ^ x ^ ".r)") xs @
     ["    vm.sp = sf + " ^ string_of_int n,
-     "    let r = vm.pause()",
+     "    let r = vm.pause(0)",
      "    vm.sp = sf",
      "    r",
      "}"]
@@ -214,11 +271,13 @@ fun calls_file namespace =
 
 fun objects_file namespace =
   ["namespace " ^ namespace, "",
-   "// Tuples, constructors, closures and frames, one function for each size that the program uses.", ""] @
+   "// Tuples, constructors, closures, lists and frames, one function for each size that the program uses.", ""] @
   maps (fn n => object_function "tup" [] (fn n => "header(0, " ^ string_of_int n ^ ")") n) (numbers "tup") @
   maps (fn n => object_function "con" ["tag: u32"] (fn n => "header(tag, " ^ string_of_int n ^ ")") n) (numbers "con") @
   maps (fn n => object_function "closure" ["c: u32"] (fn n => "closure_header(" ^ string_of_int (n + 1) ^ ")") n) (numbers "closure") @
-  maps enter_function (sort_distinct int_ord (numbers "enter" @ numbers "enter_if")) @ maps enter_if_function (numbers "enter_if") @ maps poll_function (numbers "poll");
+  maps extend_function (numbers "extend") @ maps list_function (numbers "list") @
+  maps enter_functions (sort_distinct int_ord (maps numbers ["enter", "enter_quiet", "enter_if", "enter_if_quiet"])) @
+  maps enter_if_functions (sort_distinct int_ord (maps numbers ["enter_if", "enter_if_quiet"])) @ maps poll_function (numbers "poll");
 
 
 (* constants *)
@@ -312,6 +371,10 @@ fun constants_file namespace =
     data_consts "string_data" (map (escape o #2) strings) @ [""] @
     data_consts "place_data" (map (fn (_, l: Dump.loc) =>
       space_implode " " (map string_of_int [the (Symtab.lookup address_of (#file l)), #l1 l, #p1 l, #l2 l, #p2 l])) places) @ [""] @
+    data_consts "packet_data" (map_filter (fn (i, (n, _)) => Symtab.lookup (! Gen.packets) n |> Option.map (fn (t, name, _) =>
+      space_implode " " (map string_of_int
+        [first_slot + (case top_def t of Slot k => k | _ => raise Fail "packet_data"), the (Symtab.lookup address_of name), i])))
+      (map_index I places)) @ [""] @
     data_consts "int_data" (map (Static.signed o #2) ints) @ [""] @
     data_consts "closure_data" (map (unprefix "0x" o word_of o entry_key) (! static_list)) @ [""] @
     data_consts "next_data" (map (fn w => if w = "DEAD" then "fff00000" else unprefix "0x" w) (flat next)) @

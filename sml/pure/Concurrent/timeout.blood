@@ -18,8 +18,8 @@ namespace isabelle
 //   val message: Time.time -> string
 // end;
 
-pub const Init.timeout_ML_TIMEOUT_print_c: u32 = 0x80200338
-pub const Init.timeout_ML_TIMEOUT_print_f: V = V { r: 10063 }
+pub const Init.timeout_ML_TIMEOUT_print_c: u32 = 0x802003db
+pub const Init.timeout_ML_TIMEOUT_print_f: V = V { r: 11355 }
 @inline(always) pub fn Init.timeout_ML_TIMEOUT_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     pretty_type(num(72), x, depth, mut vm)?
 }
@@ -33,25 +33,29 @@ pub fn Timeout.ignored(timeout: V, mut vm: VM) -> bool fails { Ex } {
 
 /// Time.time -> Time.time
 pub fn Timeout.scale_time(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter1(t, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter1(t, mem, mut vm)?
     let t2 = Options.default_real(S_timeout_scale, mut vm)?
     vm.sp = sf
     Time.scale_(t2, t, mut vm)?
 }
 
-pub const Timeout.apply__fn_c: u32 = 0x8010220c
+pub const Timeout.apply__fn_c: u32 = 0x801022de
 pub fn Timeout.apply__fn(physical: V, timeout: V, f: V, x: V, orig_atts: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter4(f, orig_atts, timeout, x, mut vm)
-    let self_ = keep(Isabelle_Thread.self_(mut vm)?, sf + 4, mut vm)
-    let start = keep(Time.now_(mut vm), sf + 5, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter4(f, orig_atts, timeout, x, mem, mut vm)?
+    let self_ = keep(Isabelle_Thread.self_(mut vm)?, sf, 4, mem, mut vm)
+    let start = keep(Time.now_(mut vm), sf, 5, mem, mut vm)
     let request = keep(
         Event_Timer.request(
             physical,
             Int.add(start, Timeout.scale_time(timeout, mut vm)?, mut vm),
-            closure1(Timeout.apply__fn_2_c, self_, mut vm),
+            closure1(Timeout.apply__fn_2_c, self_, mem, mut vm),
             mut vm
         )?,
-        sf + 6,
+        sf,
+        6,
+        mem,
         mut vm
     )
     let h1 = vm.sp
@@ -59,23 +63,30 @@ pub fn Timeout.apply__fn(physical: V, timeout: V, f: V, x: V, orig_atts: V, mut 
         try {
             con1(
                 Exn.Res,
-                Thread_Attributes.with_attributes(orig_atts, closure2(Timeout.apply__fn_3_c, f, x, mut vm), mut vm)?,
+                Thread_Attributes.with_attributes(
+                    orig_atts,
+                    closure2(Timeout.apply__fn_3_c, f, x, mem, mut vm),
+                    mut vm
+                )?,
+                mem,
                 mut vm
             )
         } catch { Ex { v } => {
             vm.sp = h1
             let exn2 = closed(v)
-            con1(Exn.Exn, Isabelle_Thread.check_interrupt(exn2, mut vm)?, mut vm)
+            con1(Exn.Exn, Isabelle_Thread.check_interrupt(exn2, mut vm)?, mem, mut vm)
         } },
-        sf + 7,
+        sf,
+        7,
+        mem,
         mut vm
     )
-    let stop = keep(Time.now_(mut vm), sf + 8, mut vm)
+    let stop = keep(Time.now_(mut vm), sf, 8, mem, mut vm)
     let was_timeout = !Event_Timer.cancel(request, mut vm)?
-    let test_ = keep(Isabelle_Thread.expose_interrupt_result(mut vm)?, sf + 9, mut vm)
+    let test_ = keep(Isabelle_Thread.expose_interrupt_result(mut vm)?, sf, 9, mem, mut vm)
     let was_interrupt = Exn.is_interrupt_proper_exn(result, mut vm)? || Exn.is_interrupt_proper_exn(test_, mut vm)?
     if was_timeout && was_interrupt {
-        fail exn(vm.g(Timeout.TIMEOUT), S_TIMEOUT, Int.sub(stop, start, mut vm), L_timeout_55, mut vm)
+        fail exn(global(Timeout.TIMEOUT, mem), S_TIMEOUT, Int.sub(stop, start, mut vm), L_timeout_55, mut vm)
     } else {
         let _ = Exn.release(test_, mut vm)?
         vm.sp = sf
@@ -83,24 +94,25 @@ pub fn Timeout.apply__fn(physical: V, timeout: V, f: V, x: V, orig_atts: V, mut 
     }
 }
 
-pub const Timeout.apply__fn_2_c: u32 = 0x800001da
+pub const Timeout.apply__fn_2_c: u32 = 0x800001e5
 pub fn Timeout.apply__fn_2(self_: V, mut vm: VM) needs { Os } fails { Ex } {
     Isabelle_Thread.interrupt_thread(self_, mut vm)?
 }
 
-pub const Timeout.apply__fn_3_c: u32 = 0x8010220d
+pub const Timeout.apply__fn_3_c: u32 = 0x801022df
 pub fn Timeout.apply__fn_3(f: V, x: V, x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    ap_1(f, x, mut vm)?
+    look_ap_1(f, x, mut vm)?
 }
 
 /// {timeout: Time.time, physical: bool} -> ('a -> 'b) -> 'a -> 'b
 pub fn Timeout.apply_(timeout: V, physical: V, f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if Timeout.ignored(timeout, mut vm)? {
-        ap_1(f, x, mut vm)?
+        look_ap_1(f, x, mut vm)?
     } else {
         Thread_Attributes.with_attributes(
-            vm.g(Thread_Attributes.no_interrupts),
-            closure4(Timeout.apply__fn_c, physical, timeout, f, x, mut vm),
+            global(Thread_Attributes.no_interrupts, mem),
+            closure4(Timeout.apply__fn_c, physical, timeout, f, x, mem, mut vm),
             mut vm
         )?
     }
@@ -117,6 +129,7 @@ pub fn Timeout.message(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 }
 
 @inline(always) pub fn Init.timeout_ML_796(mut vm: VM) {
-    set_g(Timeout.TIMEOUT, ref_(some(Init.timeout_ML_TIMEOUT_print_f, mut vm), mut vm), vm)
+    let mem = vm.w.memory()
+    set_g(Timeout.TIMEOUT, ref_(some(Init.timeout_ML_TIMEOUT_print_f, mem, mut vm), mem, mut vm), vm)
 }
 

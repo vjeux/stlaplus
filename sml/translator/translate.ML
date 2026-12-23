@@ -1,12 +1,15 @@
 (*  Title:      translate.ML
 
-The whole translation. The environment says where things are:
+The whole translation. The files are loaded in this order: dump, core, elab, types, simp, lift, unused, program, blood, static,
+prim, analysis, gen, whole, files, tables, translate; often.txt has to be in the current directory. The environment says where
+things are:
 
   SML_DUMPS   files with typed trees, in the order in which their programs are loaded
   SML_ROOTS   for the names of files in them: prefix=directory of the result=directory of the source, separated by ;
   SML_BOOT    the number of the first program that is not loaded at the start but when a theory asks for it
   SML_RUNTIME the directory of the runtime, whose names are taken
   SML_OUT     the directory for the result
+  SML_CLOSURES  if it is there: a file for the names of the functions in the tables of tables/calls.blood
 *)
 
 structure Translate =
@@ -42,7 +45,7 @@ fun read_runtime dir =
     fun numbers s = map_filter Int.fromString (String.fields (fn c => c = #"_") s);
     fun note w =
       (case try (unprefix "ap_") w of
-        SOME s => if forall_string (fn c => c = "_" orelse Symbol.is_ascii_digit c) s then ignore (Gen.ap_text (numbers s)) else ()
+        SOME s => if forall_string (fn c => c = "_" orelse Symbol.is_ascii_digit c) s then Gen.note_ap (numbers s) else ()
       | NONE => ["tup", "con", "closure", "enter", "poll"] |> List.app (fn p =>
           (case try (unprefix p) w of
             SOME s => if s <> "" andalso forall_string Symbol.is_ascii_digit s then ignore (Gen.arity p (hd (numbers s))) else ()
@@ -130,9 +133,15 @@ fun main () =
       maps (fn p: program => maps Whole.item_codes (#items p)) ps @ map #2 (Symtab.dest (! Lift.shared)) @
       maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes)) @ map #2 (Inttab.dest (! Whole.fctor_inits)) @ inits @ maps #2 (Inttab.dest (! Whole.init_parts));
     val _ = List.app (fn Code {body, ...} => body := Lift.short_cut (! body)) codes;
+    val _ = Unused.run codes;
     val main_code = (case find_first (fn c => code_name c = "Main.run") codes of SOME c => c | NONE => raise Fail "no function Main.run");
     val _ = by_id := Inttab.build (fold (fn c => Inttab.update (code_id c, c)) codes);
     val _ = message (string_of_int (length ps) ^ " programs, " ^ string_of_int (length codes) ^ " functions");
+    fun fixed e =
+      (case e of
+        XSet (t, _, XExnId _) => if is_none (top_owner t) then Unsynchronized.change Gen.fixed_exns (Inttab.update (top_id t, ())) else ()
+      | _ => fold_cx (fn e => fn () => fixed e) e ());
+    val _ = List.app (fixed o code_body) codes;
     val _ = Analysis.analyze codes;
     (*what can be reached*)
     val _ = Unsynchronized.change Lift.shared (Symtab.update ("pretty argument", argument));
@@ -148,6 +157,7 @@ fun main () =
     val _ = note_params ();
     val _ = note_markers ms;
     val _ = place_instances ms;
+    val _ = read_often "often.txt";
     val _ = number_closures ();
     val _ = message (string_of_int (Symtab.size (! words)) ^ " closures of " ^ string_of_int (Symtab.size (! Gen.shapes)) ^ " shapes");
     (*programs without a file belong to the next one that has one*)

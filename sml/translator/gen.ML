@@ -11,6 +11,8 @@ open Core Blood;
 
 val vm = T "vm";
 val mvm = T "mut vm";
+(*The memory, which a function looks up once.*)
+val memory = T "mem";
 
 
 (* names *)
@@ -80,7 +82,9 @@ fun shape_text ns = space_implode "_" (map string_of_int ns);
 val shapes = Unsynchronized.ref (Symtab.empty: int list Symtab.table);
 fun note_shape ns = (Unsynchronized.change shapes (Symtab.update (shape_text ns, ns)); shape_text ns);
 val ap_shapes = Unsynchronized.ref (Symtab.empty: int list Symtab.table);
-fun ap_text ns = (Unsynchronized.change ap_shapes (Symtab.update (shape_text ns, ns)); note_shape ns; "ap_" ^ shape_text ns);
+fun note_ap ns = (Unsynchronized.change ap_shapes (Symtab.update (shape_text ns, ns)); ignore (note_shape ns));
+(*A function that has opened a frame has looked at the limit.*)
+fun ap_text looked ns = (note_ap ns; (if looked then "ap_" else "look_ap_") ^ shape_text ns);
 
 
 fun call_shape es = map (fn XTuple es => length es | XUnit => 0 | _ => 1) es;
@@ -179,7 +183,7 @@ type st =
   group: int,
   handlers: int Unsynchronized.ref};
 
-val reserved = Symtab.make_set ["h", "v", "vm", "sf"];
+val reserved = Symtab.make_set ["h", "v", "vm", "sf", "mem"];
 
 fun fresh_name ({used, ...}: st) base =
   let
@@ -203,6 +207,12 @@ fun name_var (st: st) (v: var) =
 
 fun is_text (T _) = true | is_text _ = false;
 
+(*Exceptions that are declared at the top level: their identity is a constant.*)
+val fixed_exns = Unsynchronized.ref (Inttab.empty: Inttab.set);
+fun is_fixed t = Inttab.defined (! fixed_exns) (top_id t);
+(*Packets for those without a value: slot, name, place.*)
+val packets = Unsynchronized.ref (Symtab.empty: (top * string * Dump.loc) Symtab.table);
+
 fun conv x from to =
   if from = to then x
   else
@@ -216,8 +226,6 @@ fun conv x from to =
 
 fun is_block e = (case e of If _ => true | Try _ => true | Raise _ => true | _ => false);
 
-fun slot_at d = "sf + " ^ string_of_int d;
-
 (*Frames of a function that only needs them if the functions given to its functor collect garbage.*)
 val conditional = Unsynchronized.ref false;
 val opened = Unsynchronized.ref false;
@@ -225,9 +233,14 @@ val opened = Unsynchronized.ref false;
 fun keep (st: st) x =
   let val d = ! (#depth st) in
     #depth st := d + 1;
-    if ! conditional then Call ("keep_if", [T "K.collects()", x, T (slot_at d), mvm], false)
-    else Call ("keep", [x, T (slot_at d), mvm], false)
+    if ! conditional then Call ("keep_if", [T "K.collects()", x, T "sf", T (string_of_int d), memory, mvm], false)
+    else Call ("keep", [x, T "sf", T (string_of_int d), memory, mvm], false)
   end;
+
+(*The end of a frame, for a value that is computed before or for a call that comes next.*)
+fun leave x =
+  if ! conditional then Call ("leave_if", [T "K.collects()", x, T "sf", mvm], false) else Call ("leave", [x, T "sf", mvm], false);
+fun back () = if ! conditional then Do (Call ("back_if", [T "K.collects()", T "sf", mvm], false), 0) else Set ("vm.sp", T "sf");
 
 (*Opens a frame with everything that is needed from here on.*)
 fun open_frame (st: st) (live: vset) =
@@ -235,15 +248,18 @@ fun open_frame (st: st) (live: vset) =
   else
     let
       val vs = map #2 (Inttab.dest live);
-      val names = sort_strings (map (name_var st) vs);
+      (*at least one word, so that deep recursion is noticed*)
+      val names = (case sort_strings (map (name_var st) vs) of [] => ["unit"] | ns => ns);
       val n = length names;
     in
       #frame st := true;
       #depth st := n;
       opened := true;
-      [Let ("sf",
-        if ! conditional then Call (arity "enter_if" n, T "K.collects()" :: map T names @ [mvm], false)
-        else Call (arity "enter" n, map T names @ [mvm], false), 0)]
+      let val (kind, fails) = if #fails (Analysis.code_props (#code st)) then ("", true) else ("_quiet", false) in
+        [Let ("sf",
+          if ! conditional then Call (arity ("enter_if" ^ kind) n, T "K.collects()" :: map T names @ [memory, mvm], fails)
+          else Call (arity ("enter" ^ kind) n, map T names @ [memory, mvm], fails), 0)]
+      end
     end;
 
 fun scoped (st: st) f =
@@ -265,7 +281,7 @@ fun result s x from want =
 (*Tests and variables of a pattern for the value x.*)
 fun pattern (st: st) used gen_id p x =
   let
-    fun field i = Meth (x, "a", [T (string_of_int i), vm]);
+    fun field i = Meth (x, "a", [T (string_of_int i), memory]);
     fun fields ps =
       let val rs = map_index (fn (i, p) => pattern st used gen_id p (field i)) ps
       in (maps #1 rs, maps #2 rs) end;
@@ -284,8 +300,8 @@ fun pattern (st: st) used gen_id p x =
             val test =
               if nullaries = 0 andalso blocks = 1 then []
               else if blocks = 1 then [Meth (x, "ptr", [])]
-              else if nullaries = 0 then [Op ("==", Meth (x, "tag", [vm]), T name)]
-              else [Meth (x, "is", [T name, vm])];
+              else if nullaries = 0 then [Op ("==", Meth (x, "tag", [memory]), T name)]
+              else [Meth (x, "is", [T name, memory])];
             val (ts, bs) = fields ps;
             val _ = if is_some whole andalso used (the whole) then raise Error ("layered pattern", no_loc) else ();
           in (test @ ts, bs) end
@@ -300,10 +316,10 @@ fun pattern (st: st) used gen_id p x =
     | PBool false => ([Not (Meth (x, "b", []))], [])
     | PExn (id, _, arg) =>
         let
-          val test = Op ("==", Meth (x, "a", [T "0", vm]), gen_id id);
+          val test = Op ("==", Meth (x, "a", [T "0", memory]), gen_id id);
           val (ts, bs) = (case arg of SOME p => pattern st used gen_id p (field 2) | NONE => ([], []));
         in (test :: ts, bs) end
-    | PRef p => pattern st used gen_id p (Call ("get", [x, vm], false)))
+    | PRef p => pattern st used gen_id p (Call ("get", [x, memory], false)))
   end
 
 and char_text n =
@@ -319,7 +335,7 @@ fun find_clause conds = (case conds of [] => NONE | c :: cs => SOME (fold (fn d 
 fun value (st: st) (live: vset) e want : bs list * bx =
   (case e of
     XVar v => ([], if #rep v = RU then conv (T "()") RU want else conv (T (name_var st v)) (#rep v) want)
-  | XTop (t, i) => ([], conv (Call ("vm.g", [T (slot_text t i)], false)) RV want)
+  | XTop (t, i) => ([], conv (if is_fixed t then Call ("exn_id", [T (slot_text t i)], false) else Call ("global", [T (slot_text t i), memory], false)) RV want)
   | XParam (Param {name, ...}) =>
       (case code_owner (#code st) of
         SOME g => ([], conv (Call (q (fctor_name g) ^ ".val_" ^ name ^ "<K>", [mvm], false)) RV want)
@@ -337,36 +353,45 @@ fun value (st: st) (live: vset) e want : bs list * bx =
   | XExnId _ => ([], conv (Call ("new_exn", [mvm], false)) RV want)
   | XSel (i, e) =>
       let val (s, x) = value st live e RV
-      in result s (Meth (x, "a", [T (string_of_int i), vm])) RV want end
+      in result s (Meth (x, "a", [T (string_of_int i), memory])) RV want end
   | XCon (c, es) =>
       let
         val (s, xs) = args st live (map (rpair RV) es);
         val x =
           (case (#name c, xs) of
-            ("cons", [a, b]) => Call ("cons", [a, b, mvm], false)
-          | ("SOME", [a]) => Call ("some", [a, mvm], false)
-          | ("ref", [a]) => Call ("ref_", [a, mvm], false)
-          | (n, _) => Call (arity "con" (length xs), T (q n) :: xs @ [mvm], false));
+            ("cons", [a, b]) => Call ("cons", [a, b, memory, mvm], false)
+          | ("SOME", [a]) => Call ("some", [a, memory, mvm], false)
+          | ("ref", [a]) => Call ("ref_", [a, memory, mvm], false)
+          | (n, _) => Call (arity "con" (length xs), T (q n) :: xs @ [memory, mvm], false));
       in result s x RV want end
   | XTuple es =>
       let val (s, xs) = args st live (map (rpair RV) es)
-      in result s (Call (arity "tup" (length xs), xs @ [mvm], false)) RV want end
+      in result s (Call (arity "tup" (length xs), xs @ [memory, mvm], false)) RV want end
   | XList es =>
-      let val (s, xs) = args st live (map (rpair RV) es)
-      in result s (if length xs = 1 then Call ("cons", [hd xs, T "nil", mvm], false) else Call ("list", [Arr xs, mvm], false)) RV want end
+      let
+        val (s, xs) = args st live (map (rpair RV) es);
+        val n = length xs;
+      in
+        result s
+          (if n = 1 then Call ("cons", [hd xs, T "nil", memory, mvm], false)
+           else if n <= 8 then Call (arity "list" n, xs @ [memory, mvm], false)
+           else Call ("list", [Arr xs, memory, mvm], false)) RV want
+      end
   | XFun (c, i, _, []) => ([], T (code_value c i))
   | XFun (c, i, k, es) =>
       let
         val vars = code_params c;
         val (s, xs) = args st live (map (rpair RV) es);
-      in (s, Call (arity "closure" (length xs), T (code_word c i k) :: xs @ [mvm], false)) end
+      in (s, Call (arity "closure" (length xs), T (code_word c i k) :: xs @ [memory, mvm], false)) end
   | XExn (i, n, e) =>
       let val (s, xs) = args st live [(i, RV), (e, RV)]
       in result s (Call ("exn_value", [hd xs, T (Static.string n), List.last xs, mvm], false)) RV want end
   | XCall (c, i, es) =>
       let
         val {fails, ...} = Analysis.code_props c;
-        val s0 = if Analysis.call_gc c i andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
+        val deeper = Analysis.is_endless c andalso Analysis.is_endless (#code st) andalso
+          (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (g, _) => g = #group st | NONE => false);
+        val s0 = if Analysis.call_gc c i andalso (deeper orelse not (is_empty live)) then open_frame st (union live (fv e)) else [];
         val _ = note_call st c;
         val reps = map (fn v: var => #rep v) (code_params c);
         val (s, xs) = args st live (es ~~ reps);
@@ -387,7 +412,7 @@ fun value (st: st) (live: vset) e want : bs list * bx =
         val flat = f :: maps (fn XTuple es => es | XUnit => [] | e => [e]) es;
         val s0 = if not (is_empty live) then open_frame st (union live (fv e)) else [];
         val (s, xs) = args st live (map (rpair RV) flat);
-      in result (s0 @ s) (Call (ap_text sizes, xs @ [mvm], true)) RV want end
+      in result (s0 @ s) (Call (ap_text (! (#frame st) andalso not (! conditional)) sizes, xs @ [mvm], true)) RV want end
   | XPrim (n, ty, es) =>
       let
         val {args = reps, ret, gen, ...} = Analysis.prim_info (n, ty);
@@ -431,9 +456,10 @@ fun value (st: st) (live: vset) e want : bs list * bx =
   | XRaise (e, l) =>
       (case e of
         XExn (i, n, a) =>
-          (case (i, a, case i of XTop (t, _) => is_none (top_owner t) | _ => false) of
+          (case (i, a, case i of XTop (t, _) => is_fixed t | _ => false) of
             (XTop (t, inst), XUnit, true) =>
-              ([], Raise (Call ("exn0", [T (slot_text t inst), T (Static.string n), T (Static.location l), vm], false)))
+             (Unsynchronized.change packets (Symtab.update (Static.location l, (t, n, l)));
+              ([], Raise (Call ("exn0", [T (slot_text t inst), T (Static.string n), T (Static.location l)], false))))
           | _ =>
               let val (s, xs) = args st live [(i, RV), (a, RV)]
               in (s, Raise (Call ("exn", [hd xs, T (Static.string n), List.last xs, T (Static.location l), mvm], false))) end)
@@ -463,6 +489,9 @@ fun value (st: st) (live: vset) e want : bs list * bx =
             val s2 = effect st live' b 0;
           in Do (Call ("vm.look", [], false), 0) :: s1 @ [Do (If (negate x, [Break], []), 0)] @ s2 end);
       in (s0 @ [Loop body], conv (T "()") RU want) end
+  | XSet (t, i, XExnId _) =>
+      let val x = if is_fixed t then Call ("exn_id", [T (slot_text t i)], false) else Call ("new_exn", [mvm], false)
+      in ([Do (Call ("set_g", [T (slot_text t i), x, vm], false), 0)], conv (T "()") RU want) end
   | XSet (t, i, e) =>
       let val (s, x) = value st live e RV
       in (s @ [Do (Call ("set_g", [T (slot_text t i), x, vm], false), 0)], conv (T "()") RU want) end
@@ -563,11 +592,11 @@ and block st live e want : bs list =
     in
       (case x of
         Raise _ => s @ [Do (x, 0)]
-      | T "()" => if opened then s @ [Set ("vm.sp", T "sf")] else s @ (if want = RU andalso not (null s) then [] else [Val x])
+      | T "()" => if opened then s @ [back ()] else s @ (if want = RU andalso not (null s) then [] else [Val x])
       | _ =>
           if not opened then s @ [Val x]
-          else if want = RU then s @ [Do (x, 0), Set ("vm.sp", T "sf")]
-          else s @ [Val (Call ("leave", [x, T "sf", mvm], false))])
+          else if want = RU then s @ [Do (x, 0), back ()]
+          else s @ [Val (leave x)])
     end)
 
 (*body: how to go on with a clause*)
@@ -576,6 +605,22 @@ and match st live es (cs: clause list) k l body =
     val (s, xs) = args st live (map (fn e => (e, RV)) es);
     fun gen_id e = (case value st live e RV of ([], x) => x | _ => raise Error ("exception in a pattern", l));
     val complete = exhaustive (map #pats cs);
+    val unused = (fn _: var => false);
+    (*the tag of a value is read once if several clauses look at it*)
+    val all_tests = scoped st (fn () => maps (fn {pats, ...} => maps #1 (map2 (pattern st unused gen_id) pats xs)) (if complete then #1 (split_last cs) else cs));
+    fun tag_test (Op ("==", Meth (T x, "tag", _), c)) = SOME (x, false, c)
+      | tag_test (Meth (T x, "is", [c, _])) = SOME (x, true, c)
+      | tag_test _ = NONE;
+    val tagged = map_filter tag_test all_tests;
+    val tags = distinct (op =) (map #1 tagged) |> map_filter (fn x =>
+      let val ts = filter (fn t => #1 t = x) tagged in
+        if length ts < 2 then NONE else SOME (x, (fresh_name st "tag", exists #2 ts))
+      end);
+    val s = s @ map (fn (x, (n, may_be_plain)) => Let (n, Meth (T x, if may_be_plain then "kind" else "tag", [memory]), 0)) tags;
+    fun with_tag test =
+      (case tag_test test of
+        SOME (x, _, c) => (case AList.lookup (op =) tags x of SOME (n, _) => Op ("==", T n, c) | NONE => test)
+      | NONE => test);
     fun fallthrough () =
       (case k of
         Match_Fail => Raise (Call ("match_failure", [T (Static.location l), mvm], false))
@@ -588,7 +633,7 @@ and match st live es (cs: clause list) k l body =
               val occ = Simp.count_occs b;
               fun used (v: var) = Inttab.defined occ (#id v);
               val rs = map2 (pattern st used gen_id) pats xs;
-              val tests = if complete andalso null rest then [] else maps #1 rs;
+              val tests = if complete andalso null rest then [] else map with_tag (maps #1 rs);
               fun binds () = maps (fn (v, x) => define st v x b line) (maps #2 rs);
             in
               (case find_clause tests of
@@ -618,9 +663,9 @@ fun tail (st: st) e : bs list =
       | _ =>
           let val framed = ! (#frame st) in
             if ret = RU then
-              s @ (if is_text x then [] else [Do (x, 0)]) @ (if framed then [Set ("vm.sp", T "sf")] else []) @ (if loop then [Return] else [])
+              s @ (if is_text x then [] else [Do (x, 0)]) @ (if framed then [back ()] else []) @ (if loop then [Return] else [])
             else
-              let val x' = if framed then Call ("leave", [x, T "sf", mvm], false) else x
+              let val x' = if framed then leave x else x
               in s @ [if loop then Ret x' else Val x'] end
           end);
     (*frames are left before the last call, which does not need them*)
@@ -629,12 +674,12 @@ fun tail (st: st) e : bs list =
         (case x of
           Call (f, xs, fails) =>
             if String.isPrefix "keep" f then finish s x
-            else if forall is_text xs then s @ [Set ("vm.sp", T "sf")] @ [if loop then Ret x else Val x]
+            else if forall is_text xs then s @ [back ()] @ [if loop then Ret x else Val x]
             else
               let
                 val (bs, xs') = fold_map (fn y => fn bs =>
                   if is_text y then (y, bs) else let val t = fresh_name st "t" in (T t, bs @ [Let (t, y, 0)]) end) xs [];
-              in s @ xs' @ [Set ("vm.sp", T "sf"), if loop then Ret (Call (f, bs, fails)) else Val (Call (f, bs, fails))] end
+              in s @ xs' @ [back (), if loop then Ret (Call (f, bs, fails)) else Val (Call (f, bs, fails))] end
         | _ => finish s x)
       else finish s x;
     fun branch e = scoped st (fn () => tail st e);
@@ -687,7 +732,7 @@ and is_self (st: st) e =
 and again st es =
   let
     val params = code_params (#code st);
-    val (same, pairs) = List.partition (fn (v, e) => (case e of XVar w => eq_var (v, w) | _ => false)) (params ~~ es);
+    val (same, pairs) = filter (Unused.is_used o #1) (params ~~ es) |> List.partition (fn (v, e) => (case e of XVar w => eq_var (v, w) | _ => false));
     val live = fold (add o #1) same Inttab.empty;  (*needed in the next round*)
     val changed = map #1 pairs;
     val framed = ! (#frame st);
@@ -705,7 +750,7 @@ and again st es =
           end;
     val (now, later) = assign (map2 (fn (v, e) => fn x => (v, e, x)) pairs xs);
     val _ = if ! (#frame st) then () else #polls st := true;
-  in s @ now @ later @ (if ! (#frame st) then [Set ("vm.sp", T "sf")] else []) @ [Continue] end;
+  in s @ now @ later @ (if ! (#frame st) then [back ()] else []) @ [Continue] end;
 
 
 (* functions *)
@@ -730,10 +775,82 @@ fun is_tiny c =
     and go e () =
       (case e of
         XCall (d, _, es) => (check d; fold go es ())
-      | XApp _ => raise No | XArg _ => raise No | XHandle _ => raise No | XWhile _ => raise No | XRaise _ => raise No
+      | XApp _ => raise No | XHandle _ => raise No | XWhile _ => raise No | XRaise _ => raise No
       | XMatch _ => raise No
       | _ => fold_cx go e ());
-  in is_none (code_owner c) andalso (check c; true) handle No => false end;
+  in (check c; true) handle No => false end;
+
+(*A recursive function is often called where there is nothing to do: for the leaves of a tree, or an empty list. It gets a head
+that answers what needs no call, and saves no registers for that; the rest is another function.*)
+fun is_recursive c = (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (_, b) => b | NONE => false);
+
+fun is_quick e =
+  (case e of
+    T _ => true
+  | Op (_, a, b) => is_quick a andalso is_quick b
+  | Not a => is_quick a
+  | Meth (a, m, _) => member (op =) ["a", "tag", "kind", "is", "ptr", "b"] m andalso is_quick a
+  | Call (f, es, _) => member (op =) ["vbool", "exn_id", "exn0"] f andalso forall is_quick es
+  | Raise a => is_quick a
+  | _ => false);
+
+fun quick_part call stmts =
+  let
+    val rest = [Val call];
+    fun is_rest b = (b = rest);
+    fun answer b =
+      (case split_last b of
+        (bs, Val x) => bs @ [Ret x]
+      | _ => b);
+    fun branch c a b =
+      if is_rest a andalso is_rest b then rest
+      else if is_rest a then
+        (case b of
+          Do (If (c', a', []), _) :: b' => if a' = answer rest then Do (If (Op ("||", c, c'), a', []), 0) :: b' else Do (If (c, answer a, []), 0) :: b
+        | _ => Do (If (c, answer a, []), 0) :: b)
+      else Do (If (c, answer a, []), 0) :: b;
+    fun go stmts =
+      (case stmts of
+        [Val (If (c, a, b))] => if is_quick c then branch c (go a) (go b) else rest
+      | [Do (If (c, a, b), _)] => if is_quick c then branch c (go a) (go b) else rest
+      | [Val x] => if is_quick x then [Val x] else rest
+      | [Ret x] => if is_quick x then [Val x] else rest
+      | [Do (Raise x, _)] => if is_quick x then stmts else rest
+      | Let (n, x, l) :: b =>
+          if is_quick x then let val b' = go b in if is_rest b' then rest else Let (n, x, l) :: b' end else rest
+      | _ => rest);
+    val b = go stmts;
+    fun calls_rest b = exists (fn Ret x => x = call | Val x => x = call | Do (If (_, a, b), _) => calls_rest a orelse calls_rest b | _ => false) b;
+  in if calls_rest b andalso not (is_rest b) then SOME b else NONE end;
+
+(*The memory is looked up before the first statement that needs it.*)
+local
+
+fun in_bx e =
+  e = memory orelse
+  (case e of
+    Call (_, es, _) => exists in_bx es
+  | Meth (x, _, es) => in_bx x orelse exists in_bx es
+  | Op (_, a, b) => in_bx a orelse in_bx b
+  | Not a => in_bx a
+  | If (c, a, b) => in_bx c orelse exists in_bs a orelse exists in_bs b
+  | Try (a, b) => exists in_bs a orelse exists in_bs b
+  | Arr es => exists in_bx es
+  | Raise a => in_bx a
+  | T _ => false)
+and in_bs b =
+  (case b of
+    Let (_, x, _) => in_bx x | Set (_, x) => in_bx x | Do (x, _) => in_bx x | Val x => in_bx x | Ret x => in_bx x
+  | Loop b => exists in_bs b
+  | _ => false);
+
+in
+
+fun with_memory b =
+  let val (before, after) = chop_prefix (not o in_bs) b
+  in if null after then b else before @ [Let ("mem", Call ("vm.w.memory", [], false), 0)] @ after end;
+
+end;
 
 (*The lines of a function.*)
 fun function c =
@@ -766,14 +883,15 @@ fun function c =
     val props = Analysis.code_props c;
     val roots = filter is_root params';
     val poll =
-      if ! (#polls st) andalso #alloc props then
+      if ! (#polls st) andalso #alloc props andalso (Analysis.is_endless c orelse Analysis.in_bulk body) then
         let val look = Call (arity "poll" (length roots), map (T o name_var st) roots @ [mvm], false) in
           if #fails props then [Do (If (look, [Do (Raise (Call ("interrupted", [mvm], false)), 0)], []), 0)] else [Let ("_", look, 0)]
         end
       else [];
     val changed = if looping then changed_params c else [];
-    val head =
-      (if is_tiny c then "@inline(always) " else "") ^ "pub fn " ^ code_name c ^ generics c ^ "(" ^
+    val quick = if code_ret c <> RU andalso is_recursive c then quick_part (Call (q (code_name c) ^ "_rest" ^ (case code_owner c of SOME _ => "<K>" | NONE => ""), map T names @ [mvm], #fails props)) stmts else NONE;
+    fun head_line name =
+      (if is_tiny c then "@inline(always) " else "") ^ "pub fn " ^ name ^ generics c ^ "(" ^
       commas (map2 (fn n => fn v => n ^ ": " ^ rep_text (#rep v)) names params' @ ["mut vm: VM"]) ^ ")" ^
       (case code_ret c of RU => "" | r => " -> " ^ rep_text r) ^ effects props ^ " {";
     val copies = map (fn v => Let (name_var st v, T (name_var st v), 0)) (filter (fn v => #rep v <> RU) changed);
@@ -784,7 +902,11 @@ fun function c =
       if not looping orelse leaves stmts then []
       else [Do (If (T "NEVER", [(case code_ret c of RU => Return | RB => Ret (T "false") | RV => Ret (T "unit"))], []), 0)];
     val stmts' = if looping then copies @ [Loop (poll @ way_out @ stmts)] else poll @ stmts;
-  in head :: block_lines stmts' @ ["}"] end
+  in
+    (case quick of
+      SOME b => head_line (code_name c) :: block_lines (with_memory b) @ ["}", "@inline(never) " ^ head_line (code_name c ^ "_rest")]
+    | NONE => [head_line (code_name c)]) @ block_lines (with_memory stmts') @ ["}"]
+  end
 
 and changed_params c =
   let
@@ -793,7 +915,7 @@ and changed_params c =
       (case e of
         XCall (d, i, es) =>
           if code_id d = code_id c andalso is_own i then
-            fold (fn (v, e) => (case e of XVar w => if eq_var (v, w) then I else insert eq_var v | _ => insert eq_var v)) (params ~~ es) acc
+            fold (fn (v, e) => (case e of XVar w => if eq_var (v, w) then I else insert eq_var v | _ => insert eq_var v)) (filter (Unused.is_used o #1) (params ~~ es)) acc
           else acc
       | XLet (_, _, b, _) => go b acc
       | XSeq (_, b, _) => go b acc

@@ -165,6 +165,8 @@ fun report name f =
 fun fib n = if n < 2 then n else fib (n - 1) + fib (n - 2);
 fun forever n = forever (n + 1);
 fun depth n = if n = 0 then 0 else 1 + depth (n - 1);
+fun deeper n = 1 + deeper (n + 1);
+fun deeper_list xs = 0 :: deeper_list (1 :: xs);
 fun repeat 0 _ = () | repeat n f = (f (); repeat (n - 1) f);
 fun thread name = Isabelle_Thread.params name |> Isabelle_Thread.interrupts;
 fun result_text (Exn.Res _) = "ended" | result_text (Exn.Exn exn) = if Exn.is_interrupt exn then "interrupt" else "exception";
@@ -243,7 +245,9 @@ fun check_threads () =
       val _ = Event_Timer.request {physical = false} (Time.now () + seconds 0.1) (fn () => Synchronized.change fired (K true));
       val _ = Synchronized.timed_access fired (fn _ => SOME (Time.now () + seconds 10.0)) (fn b => if b then SOME ((), b) else NONE);
     in Bool.toString (Synchronized.value fired) end);
-  report "deep recursion" (fn () => string_of_int (Integer.sum (Par_List.map depth (replicate 4 1000000)))));
+  report "deep recursion" (fn () => string_of_int (Integer.sum (Par_List.map depth (replicate 4 1000000))));
+  report "endless recursion" (fn () => result_text (Future.join_result (Future.fork (fn () => deeper 0))));
+  report "endless list" (fn () => result_text (Future.join_result (Future.fork (fn () => deeper_list [])))));
 
 end;
 

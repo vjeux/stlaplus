@@ -83,6 +83,22 @@ fun can_gc e =
   | XArg (p, es) => arg_gc p orelse exists can_gc es
   | _ => fold_cx (fn e => fn b => b orelse can_gc e) e false);
 
+(*Functions that can make objects of any size without a look at the collector. A loop that ends by itself needs no look as long as
+  each round makes only a few small ones.*)
+val bulk = Unsynchronized.ref (Inttab.empty: Inttab.set);
+fun is_bulk c = Inttab.defined (! bulk) (code_id c);
+fun makes_bulk n = member (op =) ["allocateByteMemory", "allocateWordMemory", "*", "multiply"] (List.last (Elab.split_path n)) orelse String.isPrefix "Poly" n;
+fun in_bulk e =
+  (case e of
+    XPrim (n, _, es) => makes_bulk n orelse exists in_bulk es
+  | XCall (c, _, es) => is_bulk c orelse exists in_bulk es
+  | XArg (p, es) => exists is_bulk (Symtab.lookup_list (! impls) (param_key p)) orelse exists in_bulk es
+  | _ => fold_cx (fn e => fn b => b orelse in_bulk e) e false);
+fun find_bulk codes =
+  let val new = filter (fn c => not (is_bulk c) andalso in_bulk (code_body c)) codes in
+    if null new then () else (Unsynchronized.change bulk (fold (fn c => Inttab.update (code_id c, ())) new); find_bulk codes)
+  end;
+
 (*Expressions that are only there as identities of exceptions count too.*)
 fun callees e =
   let
@@ -179,6 +195,9 @@ fun goes_down group =
             (0 upto length (code_params c) - 1);
   in length group <= 8 andalso choose group Inttab.empty end;
 
+val endless_codes = Unsynchronized.ref (Inttab.empty: Inttab.set);
+fun is_endless c = Inttab.defined (! endless_codes) (code_id c);
+
 fun analyze codes =
   let
     val _ = fixpoint codes (fn c => fn {fails, os, alloc, gc} =>
@@ -198,6 +217,7 @@ fun analyze codes =
     val endless = Int_Graph.strong_conn graph
       |> filter (fn ns => (case ns of [n] => member (op =) (Int_Graph.immediate_succs graph n) n | _ => true))
       |> map (map (the o Inttab.lookup table)) |> filter_out goes_down |> flat;
+    val _ = endless_codes := Inttab.make_set (map code_id endless);
     val _ = List.app (fn c => Unsynchronized.change props (Inttab.map_default (code_id c, none) (join {fails = true, os = false, alloc = true, gc = true}))) endless;
     val _ = fixpoint codes (fn c => fn {fails, os, alloc, gc} =>
       let val e = code_body c
@@ -207,6 +227,8 @@ fun analyze codes =
         val e = code_body c;
         val cyc = (case Inttab.lookup (! groups) (code_id c) of SOME (_, b) => b | NONE => false);
       in {fails = fails, os = os, alloc = alloc, gc = gc orelse alloc andalso cyc orelse can_gc e} end);
+    (*a look at the collector may use the system*)
+    val _ = Unsynchronized.change props (Inttab.map (fn _ => fn {fails, os, alloc, gc} => {fails = fails, os = os orelse gc, alloc = alloc, gc = gc}));
     (*the same for functions of functors in the quiet case*)
     val inner = filter (is_some o code_owner) codes;
     fun again () =
@@ -221,6 +243,7 @@ fun analyze codes =
     val _ = quiet := true;
     val _ = again ();
     val _ = quiet := false;
+    val _ = find_bulk codes;
   in () end;
 
 (*Whether some instance of a functor gets functions that collect garbage.*)

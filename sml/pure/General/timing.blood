@@ -67,40 +67,48 @@ pub fn Timing.start(mut vm: VM) -> V needs { Os } {
     let real_timer = Rts.PolyTimingGetReal(mut vm)
     let real_time = Int.sub(Rts.PolyTimingGetReal(mut vm), real_timer, mut vm)
     let cpu_timer = Timer.startCPUTimer(mut vm)
+    let mem = vm.w.memory()
     let cpu_times = Timer.checkCPUTimes(
-        cpu_timer.a(0, vm),
-        cpu_timer.a(1, vm),
-        cpu_timer.a(2, vm),
-        cpu_timer.a(3, vm),
+        cpu_timer.a(0, mem),
+        cpu_timer.a(1, mem),
+        cpu_timer.a(2, mem),
+        cpu_timer.a(3, mem),
         mut vm
     )
-    con4(Timing.Start, real_timer, real_time, cpu_timer, cpu_times, mut vm)
+    con4(Timing.Start, real_timer, real_time, cpu_timer, cpu_times, mem, mut vm)
 }
 
 /// start -> {gc: Time.time, cpu: Time.time, elapsed: Time.time}
 pub fn Timing.result(x1: V, mut vm: VM) -> V needs { Os } {
-    let real_timer = x1.a(0, vm)
-    let real_time = x1.a(1, vm)
-    let cpu_timer = x1.a(2, vm)
-    let cpu_times = x1.a(3, vm)
+    let mem = vm.w.memory()
+    let real_timer = x1.a(0, mem)
+    let real_time = x1.a(1, mem)
+    let cpu_timer = x1.a(2, mem)
+    let cpu_times = x1.a(3, mem)
     let real_time2 = Int.sub(Rts.PolyTimingGetReal(mut vm), real_timer, mut vm)
-    let t = cpu_times.a(0, vm)
-    let gc_sys = t.a(0, vm)
-    let gc_usr = t.a(1, vm)
-    let t2 = cpu_times.a(1, vm)
-    let sys = t2.a(0, vm)
-    let usr = t2.a(1, vm)
-    let t3 = Timer.checkCPUTimes(cpu_timer.a(0, vm), cpu_timer.a(1, vm), cpu_timer.a(2, vm), cpu_timer.a(3, vm), mut vm)
-    let t4 = t3.a(0, vm)
-    let gc_sys2 = t4.a(0, vm)
-    let gc_usr2 = t4.a(1, vm)
-    let t5 = t3.a(1, vm)
-    let sys2 = t5.a(0, vm)
-    let usr2 = t5.a(1, vm)
+    let t = cpu_times.a(0, mem)
+    let gc_sys = t.a(0, mem)
+    let gc_usr = t.a(1, mem)
+    let t2 = cpu_times.a(1, mem)
+    let sys = t2.a(0, mem)
+    let usr = t2.a(1, mem)
+    let t3 = Timer.checkCPUTimes(
+        cpu_timer.a(0, mem),
+        cpu_timer.a(1, mem),
+        cpu_timer.a(2, mem),
+        cpu_timer.a(3, mem),
+        mut vm
+    )
+    let t4 = t3.a(0, mem)
+    let gc_sys2 = t4.a(0, mem)
+    let gc_usr2 = t4.a(1, mem)
+    let t5 = t3.a(1, mem)
+    let sys2 = t5.a(0, mem)
+    let usr2 = t5.a(1, mem)
     let elapsed = Int.sub(real_time2, real_time, mut vm)
     let gc = Int.sub(Int.add(Int.sub(gc_usr2, gc_usr, mut vm), gc_sys2, mut vm), gc_sys, mut vm)
     let cpu = Int.add(Int.sub(Int.add(Int.sub(usr2, usr, mut vm), sys2, mut vm), sys, mut vm), gc, mut vm)
-    tup3(gc, cpu, elapsed, mut vm)
+    tup3(gc, cpu, elapsed, mem, mut vm)
 }
 
 pub const Timing.min_time: u32 = 1382
@@ -108,30 +116,34 @@ pub const Timing.min_time: u32 = 1382
 // timing messages
 /// {gc: Time.time, cpu: Time.time, elapsed: Time.time} -> bool
 @inline(always) pub fn Timing.is_relevant(gc: V, cpu: V, elapsed: V, mut vm: VM) -> bool {
-    Int.ge(elapsed, vm.g(Timing.min_time), vm)
-        || Int.ge(cpu, vm.g(Timing.min_time), vm)
-        || Int.ge(gc, vm.g(Timing.min_time), vm)
+    let mem = vm.w.memory()
+    Int.ge(elapsed, global(Timing.min_time, mem), vm)
+        || Int.ge(cpu, global(Timing.min_time, mem), vm)
+        || Int.ge(gc, global(Timing.min_time, mem), vm)
 }
 
 /// {gc: Time.time, cpu: Time.time, elapsed: Time.time} -> string
 pub fn Timing.message(gc: V, cpu: V, elapsed: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let h1 = vm.sp
+    let mem = vm.w.memory()
     try {
-        let sf = enter3(cpu, elapsed, gc, mut vm)
+        let sf = enter3(cpu, elapsed, gc, mem, mut vm)?
         leave(
             hat(
                 hat(
                     keep(
                         hat(
                             hat(
-                                keep(hat(Time.message(elapsed, mut vm)?, S_elapsed_time, mut vm)?, sf + 3, mut vm),
+                                keep(hat(Time.message(elapsed, mut vm)?, S_elapsed_time, mut vm)?, sf, 3, mem, mut vm),
                                 Time.message(cpu, mut vm)?,
                                 mut vm
                             )?,
                             S_cpu_time,
                             mut vm
                         )?,
-                        sf + 3,
+                        sf,
+                        3,
+                        mem,
                         mut vm
                     ),
                     Time.message(gc, mut vm)?,
@@ -146,46 +158,52 @@ pub fn Timing.message(gc: V, cpu: V, elapsed: V, mut vm: VM) -> V needs { Os } f
     } catch { Ex { v } => {
         vm.sp = h1
         let exn2 = closed(v)
-        if exn2.a(0, vm) == vm.g(Time.Time) { S_empty } else { fail reraise(exn2) }
+        if exn2.a(0, mem) == exn_id(Time.Time) { S_empty } else { fail reraise(exn2) }
     } }
 }
 
 /// bool -> string -> (unit -> 'a) -> 'a
 pub fn Timing.cond_timeit(enabled: bool, msg: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if enabled {
         let t = Timing.start(mut vm)
-        let sf = enter3(e, msg, t, mut vm)
-        let t2 = keep(Exn.result(e, unit, mut vm)?, sf + 3, mut vm)
+        let sf = enter3(e, msg, t, mem, mut vm)?
+        let t2 = keep(Exn.result(e, unit, mut vm)?, sf, 3, mem, mut vm)
         let t3 = Timing.result(t, mut vm)
-        if Timing.is_relevant(t3.a(0, vm), t3.a(1, vm), t3.a(2, vm), mut vm) {
-            let end_msg = Timing.message(t3.a(0, vm), t3.a(1, vm), t3.a(2, vm), mut vm)?
+        if Timing.is_relevant(t3.a(0, mem), t3.a(1, mem), t3.a(2, mem), mut vm) {
+            let end_msg = Timing.message(t3.a(0, mem), t3.a(1, mem), t3.a(2, mem), mut vm)?
             let t4 = if str_eq(msg, S_empty, vm) { end_msg } else { hat(hat(msg, S_0A, mut vm)?, end_msg, mut vm)? }
-            let _ = ap_1(get(vm.g(Private_Output.warning_fn), vm), cons(t4, nil, mut vm), mut vm)?
+            let _ = ap_1(get(global(Private_Output.warning_fn, mem), mem), cons(t4, nil, mem, mut vm), mut vm)?
         } else {
             ()
         }
         vm.sp = sf
         Exn.release(t2, mut vm)?
     } else {
-        ap_0(e, mut vm)?
+        look_ap_0(e, mut vm)?
     }
 }
 
 /// string -> Position.T -> {gc: Time.time, cpu: Time.time, elapsed: Time.time} -> unit
 pub fn Timing.protocol_message(name: V, pos: V, t1: V, t2: V, t3: V, mut vm: VM) needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if Timing.is_relevant(t1, t2, t3, mut vm) {
-        let sf = enter5(name, pos, t1, t2, t3, mut vm)
+        let sf = enter5(name, pos, t1, t2, t3, mem, mut vm)?
         let props = keep(
             cons(
-                vm.g(Markup.command_timing),
+                global(Markup.command_timing, mem),
                 cons(
-                    keep(tup2(vm.g(Markup.nameN), name, mut vm), sf + 5, mut vm),
+                    keep(tup2(global(Markup.nameN, mem), name, mem, mut vm), sf, 5, mem, mut vm),
                     Position.properties_of(pos, mut vm)?,
+                    mem,
                     mut vm
                 ),
+                mem,
                 mut vm
             ),
-            sf + 5,
+            sf,
+            5,
+            mem,
             mut vm
         )
         let t = List.at(props, Markup.timing_properties(t1, t2, t3, mut vm)?, mut vm)
@@ -194,20 +212,26 @@ pub fn Timing.protocol_message(name: V, pos: V, t1: V, t2: V, t3: V, mut vm: VM)
     }
 }
 
-pub const Timing.protocol_c3: u32 = 0x8010220e
+pub const Timing.protocol_c3: u32 = 0x801003c8
 /// string -> Position.T -> ('a -> 'b) -> 'a -> 'b
 pub fn Timing.protocol(name: V, pos: V, f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = Timing.start(mut vm)
-    let sf = enter5(f, name, pos, t, x, mut vm)
-    let t2 = keep(Exn.result(f, x, mut vm)?, sf + 5, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter5(f, name, pos, t, x, mem, mut vm)?
+    let t2 = keep(Exn.result(f, x, mut vm)?, sf, 5, mem, mut vm)
     let t3 = Timing.result(t, mut vm)
-    Timing.protocol_message(name, pos, t3.a(0, vm), t3.a(1, vm), t3.a(2, vm), mut vm)?
+    Timing.protocol_message(name, pos, t3.a(0, mem), t3.a(1, mem), t3.a(2, mem), mut vm)?
     vm.sp = sf
     Exn.release(t2, mut vm)?
 }
 
 pub fn Init.timing_ML_690(mut vm: VM) fails { Ex } {
-    set_g(Timing.zero, tup3(vm.g(Time.zeroTime), vm.g(Time.zeroTime), vm.g(Time.zeroTime), mut vm), vm)
+    let mem = vm.w.memory()
+    set_g(
+        Timing.zero,
+        tup3(global(Time.zeroTime, mem), global(Time.zeroTime, mem), global(Time.zeroTime, mem), mem, mut vm),
+        vm
+    )
     set_g(Timing.min_time, Time.fromMilliseconds(num(1), mut vm)?, vm)
 }
 

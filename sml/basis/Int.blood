@@ -77,11 +77,12 @@ pub const LargeInt.zero_2: u32 = 60
 // Avoids repeated use of fromInt.
 /// int -> int
 @inline(always) pub fn LargeInt.abs(i: V, mut vm: VM) -> V {
-    if Int.ge(i, vm.g(LargeInt.zero_2), vm) { i } else { Int.sub(num(0), i, mut vm) }
+    let mem = vm.w.memory()
+    if Int.ge(i, global(LargeInt.zero_2, mem), vm) { i } else { Int.sub(num(0), i, mut vm) }
 }
 
-pub const LargeInt.compare_c: u32 = 0x80200351
-pub const LargeInt.compare_f: V = V { r: 10277 }
+pub const LargeInt.compare_c: u32 = 0x802000a2
+pub const LargeInt.compare_f: V = V { r: 6731 }
 /// int * int -> General.order
 @inline(always) pub fn LargeInt.compare(i: V, j: V, mut vm: VM) -> V {
     if Int.lt(i, j, vm) {
@@ -93,8 +94,8 @@ pub const LargeInt.compare_f: V = V { r: 10277 }
     }
 }
 
-pub const LargeInt.min_c: u32 = 0x80200352
-pub const LargeInt.min_f: V = V { r: 10279 }
+pub const LargeInt.min_c: u32 = 0x802003f3
+pub const LargeInt.min_f: V = V { r: 11529 }
 /// int * int -> int
 @inline(always) pub fn LargeInt.min(i: V, j: V, mut vm: VM) -> V {
     if Int.lt(i, j, vm) { i } else { j }
@@ -110,9 +111,10 @@ pub const LargeInt.min_f: V = V { r: 10279 }
 // process values in groups.
 // Return the largest short value and the number of digits.
 /// int * int * int -> int * word
-pub fn LargeInt.maxShort(n: V, radix: V, acc: V, mut vm: VM) -> V fails { Ex } {
+pub fn LargeInt.maxShort(n: V, radix: V, acc: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = n
     let acc = acc
+    let mem = vm.w.memory()
     loop {
         if poll2(radix, acc, mut vm) {
             fail interrupted(mut vm)
@@ -122,7 +124,7 @@ pub fn LargeInt.maxShort(n: V, radix: V, acc: V, mut vm: VM) -> V fails { Ex } {
             acc = Int.mul(acc, radix, mut vm)
             continue
         } else {
-            return tup2(acc, n, mut vm)
+            return tup2(acc, n, mem, mut vm)
         }
     }
 }
@@ -142,14 +144,15 @@ pub const LargeInt.lenH: u32 = 68
 // Local function
 /// StringCvt.radix -> int * int * word
 pub fn LargeInt.baseOf(x1: V, mut vm: VM) -> V {
+    let mem = vm.w.memory()
     if x1 == StringCvt.BIN {
-        tup3(num(2), vm.g(LargeInt.maxB), vm.g(LargeInt.lenB), mut vm)
+        tup3(num(2), global(LargeInt.maxB, mem), global(LargeInt.lenB, mem), mem, mut vm)
     } else if x1 == StringCvt.OCT {
-        tup3(num(8), vm.g(LargeInt.maxO), vm.g(LargeInt.lenO), mut vm)
+        tup3(num(8), global(LargeInt.maxO, mem), global(LargeInt.lenO, mem), mem, mut vm)
     } else if x1 == StringCvt.DEC {
-        tup3(num(10), vm.g(LargeInt.maxD), vm.g(LargeInt.lenD), mut vm)
+        tup3(num(10), global(LargeInt.maxD, mem), global(LargeInt.lenD, mem), mem, mut vm)
     } else {
-        tup3(num(16), vm.g(LargeInt.maxH), vm.g(LargeInt.lenH), mut vm)
+        tup3(num(16), global(LargeInt.maxH, mem), global(LargeInt.lenH, mem), mem, mut vm)
     }
 }
 
@@ -171,22 +174,21 @@ pub fn LargeInt.toChar(digit_: V, mut vm: VM) -> V fails { Ex } {
 }
 
 // Hex
-pub fn LargeInt.fmt_toChars(negative: bool, base: V, maxShort: V, shortChars: V, i: V, chars: V, continuation: V, pad: V, mut vm: VM) -> V fails { Ex } {
-    if poll4(base, maxShort, i, continuation, mut vm) {
-        fail interrupted(mut vm)
-    }
+pub fn LargeInt.fmt_toChars(negative: bool, base: V, maxShort: V, shortChars: V, i: V, chars: V, continuation: V, pad: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if i == num(0) {
-        if Int.eq(continuation, vm.g(LargeInt.zero_2), vm) {
+        if Int.eq(continuation, global(LargeInt.zero_2, mem), vm) {
             if negative {
                 // Finished the group.
                 // Really finished.  Allocate the string.
                 let res = LibrarySupport.allocString(Word.add(chars, word(1)), mut vm)?
                 store_byte(res, word(4), chr('~'), vm)
-                tup2(res, Word.add(word(4), word(1)), mut vm)
+                tup2(res, Word.add(word(4), word(1)), mem, mut vm)
             } else {
-                tup2(LibrarySupport.allocString(chars, mut vm)?, word(4), mut vm)
+                tup2(LibrarySupport.allocString(chars, mut vm)?, word(4), mem, mut vm)
             }
         } else {
+            let sf = enter6(base, chars, continuation, maxShort, pad, shortChars, mem, mut vm)?
             // Positive
             // Finished this group but have at least one more group.
             let t = LargeInt.fmt_toCharGroup(
@@ -198,17 +200,17 @@ pub fn LargeInt.fmt_toChars(negative: bool, base: V, maxShort: V, shortChars: V,
                 Word.add(chars, pad),
                 mut vm
             )?
-            let result = t.a(0, vm)
-            let pos = t.a(1, vm)
-            let sf = enter1(result, mut vm)
+            let result = keep(t.a(0, mem), sf, 6, mem, mut vm)
+            let pos = keep(t.a(1, mem), sf, 7, mem, mut vm)
             LargeInt.fmt_addZeros(pad, result, pos, word(0), mut vm)?
-            leave(tup2(result, Word.add(pos, pad), mut vm), sf, mut vm)
+            leave(tup2(result, Word.add(pos, pad), mem, mut vm), sf, mut vm)
         }
     } else {
         // More to do in this group.
         // TODO: We haven't defined Int.quot and Int.rem yet although they
         // would be faster since we know this is short.
         let ch = LargeInt.toChar(LargeInt.mod(i, base, mut vm)?, mut vm)?
+        let sf = enter7(base, chars, continuation, i, maxShort, pad, shortChars, mem, mut vm)?
         // Get the string.
         let t2 = LargeInt.fmt_toChars(
             negative,
@@ -221,53 +223,38 @@ pub fn LargeInt.fmt_toChars(negative: bool, base: V, maxShort: V, shortChars: V,
             Word.sub(pad, word(1)),
             mut vm
         )?
-        let result2 = t2.a(0, vm)
-        let pos2 = t2.a(1, vm)
+        let result2 = t2.a(0, mem)
+        let pos2 = t2.a(1, mem)
         store_byte(result2, pos2, ch, vm)
-        tup2(result2, Word.add(pos2, word(1)), mut vm)
+        leave(tup2(result2, Word.add(pos2, word(1)), mem, mut vm), sf, mut vm)
     }
 }
 
-pub fn LargeInt.fmt_toCharGroup(maxShort: V, shortChars: V, negative: bool, base: V, i: V, chars: V, mut vm: VM) -> V fails { Ex } {
-    if poll3(maxShort, base, i, mut vm) {
-        fail interrupted(mut vm)
-    }
+pub fn LargeInt.fmt_toCharGroup(maxShort: V, shortChars: V, negative: bool, base: V, i: V, chars: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if !i.ptr() {
-        LargeInt.fmt_toChars(
-            negative,
-            base,
-            maxShort,
-            shortChars,
-            LargeInt.toInt(i, mut vm)?,
-            chars,
-            vm.g(LargeInt.zero_2),
-            word(0),
-            mut vm
-        )?
+        let sf = enter5(base, chars, i, maxShort, shortChars, mem, mut vm)?
+        let t = LargeInt.toInt(i, mut vm)?
+        let t2 = global(LargeInt.zero_2, mem)
+        vm.sp = sf
+        LargeInt.fmt_toChars(negative, base, maxShort, shortChars, t, chars, t2, word(0), mut vm)?
     } else {
         // Process a group of characters that will fit in a short
         // precision number.
-        let t = LargeInt.quotRem(i, maxShort, mut vm)?
-        let q = t.a(0, vm)
-        let r = t.a(1, vm)
-        LargeInt.fmt_toChars(
-            negative,
-            base,
-            maxShort,
-            shortChars,
-            LargeInt.toInt(r, mut vm)?,
-            chars,
-            q,
-            shortChars,
-            mut vm
-        )?
+        let t3 = LargeInt.quotRem(i, maxShort, mut vm)?
+        let q = t3.a(0, mem)
+        let r = t3.a(1, mem)
+        let sf = enter6(base, chars, maxShort, q, r, shortChars, mem, mut vm)?
+        let t4 = LargeInt.toInt(r, mut vm)?
+        vm.sp = sf
+        LargeInt.fmt_toChars(negative, base, maxShort, shortChars, t4, chars, q, shortChars, mut vm)?
     }
 }
 
-pub fn LargeInt.fmt_addZeros(pad: V, result: V, pos: V, n: V, mut vm: VM) fails { Ex } {
+pub fn LargeInt.fmt_addZeros(pad: V, result: V, pos: V, n: V, mut vm: VM) needs { Os } fails { Ex } {
     let n = n
     loop {
-        if poll1(result, mut vm) {
+        if poll4(pad, result, pos, n, mut vm) {
             fail interrupted(mut vm)
         }
         if n == pad {
@@ -281,13 +268,14 @@ pub fn LargeInt.fmt_addZeros(pad: V, result: V, pos: V, n: V, mut vm: VM) fails 
 }
 
 /// StringCvt.radix -> int -> string
-pub fn LargeInt.fmt(radix: V, i: V, mut vm: VM) -> V fails { Ex } {
+pub fn LargeInt.fmt(radix: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = LargeInt.baseOf(radix, mut vm)
-    let base = t.a(0, vm)
-    let maxShort = t.a(1, vm)
-    let shortChars = t.a(2, vm)
-    let negative = Int.lt(i, vm.g(LargeInt.zero_2), vm)
-    if Int.eq(i, vm.g(LargeInt.zero_2), vm) {
+    let mem = vm.w.memory()
+    let base = t.a(0, mem)
+    let maxShort = t.a(1, mem)
+    let shortChars = t.a(2, mem)
+    let negative = Int.lt(i, global(LargeInt.zero_2, mem), vm)
+    if Int.eq(i, global(LargeInt.zero_2, mem), vm) {
         S_0
     } else {
         // This is the only case where we print a leading zero.
@@ -299,16 +287,16 @@ pub fn LargeInt.fmt(radix: V, i: V, mut vm: VM) -> V fails { Ex } {
             LargeInt.abs(i, mut vm),
             word(0),
             mut vm
-        )?.a(0, vm)
+        )?.a(0, mem)
         freeze(result, vm)
         result
     }
 }
 
-pub const LargeInt.toString_c: u32 = 0x801010fa
-pub const LargeInt.toString_f: V = V { r: 10281 }
+pub const LargeInt.toString_c: u32 = 0x801004e8
+pub const LargeInt.toString_f: V = V { r: 6603 }
 /// int -> string
-pub fn LargeInt.toString(i: V, mut vm: VM) -> V fails { Ex } {
+pub fn LargeInt.toString(i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     LargeInt.fmt(StringCvt.DEC, i, mut vm)?
 }
 
@@ -316,20 +304,21 @@ pub fn LargeInt.scan_read_digits(getc: V, base: V, baseAsLarge: V, src: V, acc: 
     let src = src
     let acc = acc
     let isOk = isOk
+    let mem = vm.w.memory()
     loop {
-        let sf = enter5(acc, base, baseAsLarge, getc, src, mut vm)
+        let sf = enter5(acc, base, baseAsLarge, getc, src, mem, mut vm)?
         let t = ap_1(getc, src, mut vm)?
         if t == NONE {
             if isOk {
-                return leave(some(tup2(acc, src, mut vm), mut vm), sf, mut vm)
+                return leave(some(tup2(acc, src, mem, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 return leave(NONE, sf, mut vm)
             }
         } else {
             // Read the digits, accumulating the result in acc.  isOk is true
             // once we have read a valid digit.
-            let ch = t.a(0, vm).a(0, vm)
-            let src_ = t.a(0, vm).a(1, vm)
+            let ch = t.a(0, mem).a(0, mem)
+            let src_ = t.a(0, mem).a(1, mem)
             if Int.ge(ch, chr('0'), vm) && Int.lt(ch, Int.add(chr('0'), base, mut vm), vm) {
                 src = src_
                 acc = Int.add(Int.mul(acc, baseAsLarge, mut vm), Int.sub(ch, chr('0'), mut vm), mut vm)
@@ -337,7 +326,7 @@ pub fn LargeInt.scan_read_digits(getc: V, base: V, baseAsLarge: V, src: V, acc: 
                 vm.sp = sf
                 continue
             } else if isOk {
-                return leave(some(tup2(acc, src, mut vm), mut vm), sf, mut vm)
+                return leave(some(tup2(acc, src, mem, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 return leave(NONE, sf, mut vm)
             }
@@ -349,19 +338,20 @@ pub fn LargeInt.scan_read_hex_digits(getc: V, sixteen: V, src: V, acc: V, isOk: 
     let src = src
     let acc = acc
     let isOk = isOk
+    let mem = vm.w.memory()
     loop {
-        let sf = enter4(acc, getc, sixteen, src, mut vm)
+        let sf = enter4(acc, getc, sixteen, src, mem, mut vm)?
         let t = ap_1(getc, src, mut vm)?
         if t == NONE {
             if isOk {
-                return leave(some(tup2(acc, src, mut vm), mut vm), sf, mut vm)
+                return leave(some(tup2(acc, src, mem, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 return leave(NONE, sf, mut vm)
             }
         } else {
             // Invalid character - either end of number or bad no.
-            let ch = t.a(0, vm).a(0, vm)
-            let src_ = t.a(0, vm).a(1, vm)
+            let ch = t.a(0, mem).a(0, mem)
+            let src_ = t.a(0, mem).a(1, mem)
             if Int.ge(ch, chr('0'), vm) && Int.le(ch, chr('9'), vm) {
                 src = src_
                 acc = Int.add(Int.mul(acc, sixteen, mut vm), Int.sub(ch, chr('0'), mut vm), mut vm)
@@ -389,7 +379,7 @@ pub fn LargeInt.scan_read_hex_digits(getc: V, sixteen: V, src: V, acc: V, isOk: 
                 vm.sp = sf
                 continue
             } else if isOk {
-                return leave(some(tup2(acc, src, mut vm), mut vm), sf, mut vm)
+                return leave(some(tup2(acc, src, mem, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 return leave(NONE, sf, mut vm)
             }
@@ -398,8 +388,9 @@ pub fn LargeInt.scan_read_hex_digits(getc: V, sixteen: V, src: V, acc: V, isOk: 
 }
 
 pub fn LargeInt.scan_read_number(base: V, getc: V, sixteen: V, baseAsLarge: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if base == num(16) {
-        let sf = enter3(getc, sixteen, src, mut vm)
+        let sf = enter3(getc, sixteen, src, mem, mut vm)?
         let t = ap_1(getc, src, mut vm)?
         if t == NONE {
             leave(NONE, sf, mut vm)
@@ -410,36 +401,36 @@ pub fn LargeInt.scan_read_number(base: V, getc: V, sixteen: V, baseAsLarge: V, s
             // both valid and represent the value 0 with "x " and "xg" as the
             // continuations of the input.
             // Hex.
-            let ch = t.a(0, vm).a(0, vm)
-            let src_ = keep(t.a(0, vm).a(1, vm), sf + 3, mut vm)
+            let ch = t.a(0, mem).a(0, mem)
+            let src_ = keep(t.a(0, mem).a(1, mem), sf, 3, mem, mut vm)
             if ch != chr('0') {
-                let t2 = vm.g(LargeInt.zero_2)
+                let t2 = global(LargeInt.zero_2, mem)
                 vm.sp = sf
                 LargeInt.scan_read_hex_digits(getc, sixteen, src, t2, false, mut vm)?
             } else {
                 let t3 = ap_1(getc, src_, mut vm)?
                 if t3 == NONE {
-                    leave(some(tup2(vm.g(LargeInt.zero_2), src_, mut vm), mut vm), sf, mut vm)
+                    leave(some(tup2(global(LargeInt.zero_2, mem), src_, mem, mut vm), mem, mut vm), sf, mut vm)
                 } else {
                     // Accept the 0
-                    let ch2 = t3.a(0, vm).a(0, vm)
-                    let src__ = t3.a(0, vm).a(1, vm)
+                    let ch2 = t3.a(0, mem).a(0, mem)
+                    let src__ = t3.a(0, mem).a(1, mem)
                     if (ch2 == chr('x')) || (ch2 == chr('X')) {
                         let t4 = LargeInt.scan_read_hex_digits(
                             getc,
                             sixteen,
                             src__,
-                            vm.g(LargeInt.zero_2),
+                            global(LargeInt.zero_2, mem),
                             false,
                             mut vm
                         )?
                         if t4 == NONE {
-                            leave(some(tup2(vm.g(LargeInt.zero_2), src_, mut vm), mut vm), sf, mut vm)
+                            leave(some(tup2(global(LargeInt.zero_2, mem), src_, mem, mut vm), mem, mut vm), sf, mut vm)
                         } else {
                             leave(t4, sf, mut vm)
                         }
                     } else {
-                        let t5 = vm.g(LargeInt.zero_2)
+                        let t5 = global(LargeInt.zero_2, mem)
                         vm.sp = sf
                         LargeInt.scan_read_hex_digits(getc, sixteen, src, t5, false, mut vm)?
                     }
@@ -447,20 +438,21 @@ pub fn LargeInt.scan_read_number(base: V, getc: V, sixteen: V, baseAsLarge: V, s
             }
         }
     } else {
-        LargeInt.scan_read_digits(getc, base, baseAsLarge, src, vm.g(LargeInt.zero_2), false, mut vm)?
+        LargeInt.scan_read_digits(getc, base, baseAsLarge, src, global(LargeInt.zero_2, mem), false, mut vm)?
     }
 }
 
-pub const LargeInt.scan_c1: u32 = 0x80a001a6
-pub const LargeInt.scan_c2: u32 = 0x801010f9
+pub const LargeInt.scan_c1: u32 = 0x80a001fa
+pub const LargeInt.scan_c2: u32 = 0x80101681
 /// StringCvt.radix -> ('a -> (Char.char * 'a) option) -> 'a -> (int * 'a) option
 pub fn LargeInt.scan(radix: V, getc: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let src = src
+    let mem = vm.w.memory()
     loop {
-        let base = LargeInt.baseOf(radix, mut vm).a(0, vm)
+        let base = LargeInt.baseOf(radix, mut vm).a(0, mem)
         let baseAsLarge = base
         let sixteen = num(16)
-        let sf = enter5(base, baseAsLarge, getc, sixteen, src, mut vm)
+        let sf = enter5(base, baseAsLarge, getc, sixteen, src, mem, mut vm)?
         let t = ap_1(getc, src, mut vm)?
         if t == NONE {
             return leave(NONE, sf, mut vm)
@@ -473,8 +465,8 @@ pub fn LargeInt.scan(radix: V, getc: V, src: V, mut vm: VM) -> V needs { Os } fa
             // Accept the 0
             // Start from the 0.
             // Binary, octal and decimal
-            let ch = t.a(0, vm).a(0, vm)
-            let src_ = t.a(0, vm).a(1, vm)
+            let ch = t.a(0, mem).a(0, mem)
+            let src_ = t.a(0, mem).a(1, mem)
             if Char.isSpace(ch, mut vm) {
                 src = src_
                 vm.sp = sf
@@ -490,9 +482,9 @@ pub fn LargeInt.scan(radix: V, getc: V, src: V, mut vm: VM) -> V needs { Os } fa
                     // Skip white space.
                     // Recurse
                     // Remove the + sign
-                    let i = t2.a(0, vm).a(0, vm)
-                    let r = t2.a(0, vm).a(1, vm)
-                    return leave(some(tup2(Int.sub(num(0), i, mut vm), r, mut vm), mut vm), sf, mut vm)
+                    let i = t2.a(0, mem).a(0, mem)
+                    let r = t2.a(0, mem).a(1, mem)
+                    return leave(some(tup2(Int.sub(num(0), i, mut vm), r, mem, mut vm), mem, mut vm), sf, mut vm)
                 }
             } else {
                 vm.sp = sf
@@ -506,32 +498,34 @@ pub fn LargeInt.scan(radix: V, getc: V, src: V, mut vm: VM) -> V needs { Os } fa
 // TODO: Implement this directly?
 /// string -> int option
 pub fn LargeInt.fromString(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    StringCvt.scanString(closure1(LargeInt.scan_c1, StringCvt.DEC, mut vm), s, mut vm)?
+    let mem = vm.w.memory()
+    StringCvt.scanString(closure1(LargeInt.scan_c1, StringCvt.DEC, mem, mut vm), s, mut vm)?
 }
 
-pub fn Init.Int_sml_77(mut vm: VM) fails { Ex } {
+pub fn Init.Int_sml_77(mut vm: VM) needs { Os } fails { Ex } {
     set_g(LargeInt.precision, NONE, vm)
     set_g(LargeInt.minInt, NONE, vm)
     set_g(LargeInt.maxInt, NONE, vm)
     set_g(LargeInt.zero_2, num(0), vm)
     let t = LargeInt.maxShort(num(0), num(2), num(1), mut vm)?
-    let maxB = t.a(0, vm)
-    let lenB = t.a(1, vm)
+    let mem = vm.w.memory()
+    let maxB = t.a(0, mem)
+    let lenB = t.a(1, mem)
     set_g(LargeInt.maxB, maxB, vm)
     set_g(LargeInt.lenB, lenB, vm)
     let t2 = LargeInt.maxShort(num(0), num(8), num(1), mut vm)?
-    let maxO = t2.a(0, vm)
-    let lenO = t2.a(1, vm)
+    let maxO = t2.a(0, mem)
+    let lenO = t2.a(1, mem)
     set_g(LargeInt.maxO, maxO, vm)
     set_g(LargeInt.lenO, lenO, vm)
     let t3 = LargeInt.maxShort(num(0), num(10), num(1), mut vm)?
-    let maxD = t3.a(0, vm)
-    let lenD = t3.a(1, vm)
+    let maxD = t3.a(0, mem)
+    let lenD = t3.a(1, mem)
     set_g(LargeInt.maxD, maxD, vm)
     set_g(LargeInt.lenD, lenD, vm)
     let t4 = LargeInt.maxShort(num(0), num(16), num(1), mut vm)?
-    let maxH = t4.a(0, vm)
-    let lenH = t4.a(1, vm)
+    let maxH = t4.a(0, mem)
+    let lenH = t4.a(1, mem)
     set_g(LargeInt.maxH, maxH, vm)
     set_g(LargeInt.lenH, lenH, vm)
 }
@@ -561,7 +555,13 @@ pub fn FixedInt.fromLarge(i: V, mut vm: VM) -> V fails { Ex } {
 }
 
 /// LargeInt.int -> int -> LargeInt.int
-pub fn FixedInt.power2_(n: V, i: V, mut vm: VM) -> V fails { Ex } {
+pub fn FixedInt.power2_(n: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    if i == num(0) {
+        return n
+    }
+    FixedInt.power2__rest(n, i, mut vm)?
+}
+@inline(never) pub fn FixedInt.power2__rest(n: V, i: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = n
     let i = i
     loop {
@@ -593,17 +593,18 @@ pub const FixedInt.smallestInt_2: u32 = 74
 pub const FixedInt.minInt: u32 = 75
 
 // 31 or 63 bits
-pub const FixedInt.scan_c1: u32 = 0x80a000cc
-pub const FixedInt.scan_c2: u32 = 0x801006ec
+pub const FixedInt.scan_c1: u32 = 0x80a00132
+pub const FixedInt.scan_c2: u32 = 0x80100daf
 /// StringCvt.radix -> ('a -> (char * 'a) option) -> 'a -> (int * 'a) option
 pub fn FixedInt.scan(radix: V, rdr: V, src: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = LargeInt.scan(radix, rdr, src, mut vm)?
+    let mem = vm.w.memory()
     if t == NONE {
         NONE
     } else {
-        let i = t.a(0, vm).a(0, vm)
-        let c = t.a(0, vm).a(1, vm)
-        some(tup2(FixedInt.fromLarge(i, mut vm)?, c, mut vm), mut vm)
+        let i = t.a(0, mem).a(0, mem)
+        let c = t.a(0, mem).a(1, mem)
+        some(tup2(FixedInt.fromLarge(i, mut vm)?, c, mem, mut vm), mem, mut vm)
     }
 }
 
@@ -627,21 +628,31 @@ pub fn FixedInt.scan(radix: V, rdr: V, src: V, mut vm: VM) -> V needs { Os } fai
 // i > 0
 /// string -> int option
 pub fn FixedInt.fromString(s: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    StringCvt.scanString(closure1(FixedInt.scan_c1, StringCvt.DEC, mut vm), s, mut vm)?
+    let mem = vm.w.memory()
+    StringCvt.scanString(closure1(FixedInt.scan_c1, StringCvt.DEC, mem, mut vm), s, mut vm)?
 }
 
-pub fn Init.Int_sml_78(mut vm: VM) fails { Ex } {
+pub fn Init.Int_sml_78(mut vm: VM) needs { Os } fails { Ex } {
     set_g(FixedInt.bitsInWord, Fixed.mul(word(4), num(8), mut vm)?, vm)
-    set_g(FixedInt.wordSize, Fixed.sub(vm.g(FixedInt.bitsInWord), num(1), mut vm)?, vm)
-    set_g(FixedInt.maxIntP1, FixedInt.power2_(num(1), Fixed.sub(vm.g(FixedInt.wordSize), num(1), mut vm)?, mut vm)?, vm)
-    set_g(FixedInt.precision, some(vm.g(FixedInt.wordSize), mut vm), vm)
+    let mem = vm.w.memory()
+    set_g(FixedInt.wordSize, Fixed.sub(global(FixedInt.bitsInWord, mem), num(1), mut vm)?, vm)
     set_g(
-        FixedInt.maxInt,
-        some(FixedInt.fromLarge(Int.sub(vm.g(FixedInt.maxIntP1), num(1), mut vm), mut vm)?, mut vm),
+        FixedInt.maxIntP1,
+        FixedInt.power2_(num(1), Fixed.sub(global(FixedInt.wordSize, mem), num(1), mut vm)?, mut vm)?,
         vm
     )
-    set_g(FixedInt.smallestInt_2, FixedInt.fromLarge(Int.sub(num(0), vm.g(FixedInt.maxIntP1), mut vm), mut vm)?, vm)
-    set_g(FixedInt.minInt, some(vm.g(FixedInt.smallestInt_2), mut vm), vm)
+    set_g(FixedInt.precision, some(global(FixedInt.wordSize, mem), mem, mut vm), vm)
+    set_g(
+        FixedInt.maxInt,
+        some(FixedInt.fromLarge(Int.sub(global(FixedInt.maxIntP1, mem), num(1), mut vm), mut vm)?, mem, mut vm),
+        vm
+    )
+    set_g(
+        FixedInt.smallestInt_2,
+        FixedInt.fromLarge(Int.sub(num(0), global(FixedInt.maxIntP1, mem), mut vm), mut vm)?,
+        vm
+    )
+    set_g(FixedInt.minInt, some(global(FixedInt.smallestInt_2, mem), mem, mut vm), vm)
 }
 
 // These are overloaded functions and are treated specially.
@@ -657,21 +668,23 @@ pub fn Init.Int_sml_78(mut vm: VM) fails { Ex } {
 // Add extra overloadings for arbitrary precision.
 // Install the pretty printer for int
 pub const prettyFixed_c: u32 = 0x819000c4
-pub const prettyFixed_f: V = V { r: 16109 }
+pub const prettyFixed_f: V = V { r: 16119 }
 pub const prettyFixed_c1: u32 = 0x80a003cf
-pub const prettyFixed_c2: u32 = 0x8010248c
+pub const prettyFixed_c2: u32 = 0x8010248e
 /// 'a -> 'b -> FixedInt.int -> pretty
-pub fn prettyFixed(x1: V, x2: V, x: V, mut vm: VM) -> V fails { Ex } {
-    con1(PolyML.PrettyString, LargeInt.fmt(StringCvt.DEC, x, mut vm)?, mut vm)
+pub fn prettyFixed(x1: V, x2: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
+    con1(PolyML.PrettyString, LargeInt.fmt(StringCvt.DEC, x, mut vm)?, mem, mut vm)
 }
 
 pub const prettyLarge_c: u32 = 0x819000c5
-pub const prettyLarge_f: V = V { r: 16111 }
+pub const prettyLarge_f: V = V { r: 16121 }
 pub const prettyLarge_c1: u32 = 0x80a003d0
-pub const prettyLarge_c2: u32 = 0x8010248d
+pub const prettyLarge_c2: u32 = 0x8010248f
 /// 'a -> 'b -> LargeInt.int -> pretty
-pub fn prettyLarge(x1: V, x2: V, x: V, mut vm: VM) -> V fails { Ex } {
-    con1(PolyML.PrettyString, LargeInt.fmt(StringCvt.DEC, x, mut vm)?, mut vm)
+pub fn prettyLarge(x1: V, x2: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
+    con1(PolyML.PrettyString, LargeInt.fmt(StringCvt.DEC, x, mut vm)?, mem, mut vm)
 }
 
 pub const Printer.FixedInt.int: u32 = 76

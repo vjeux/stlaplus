@@ -40,7 +40,7 @@ pub fn Rts.PolyCompareArbitrary(a: V, b: V, mut vm: VM) -> V { num(Int.order(a, 
 fn nonzero(b: V, mut vm: VM) fails { Ex } { if b == num(0) { fail fault(EX_DIV, S_Div, unit, mut vm) } }
 pub fn Rts.PolyDivideArbitrary(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (q, _) = Int.divide(a, b, mut vm); q }
 pub fn Rts.PolyRemainderArbitrary(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (_, r) = Int.divide(a, b, mut vm); r }
-pub fn Rts.PolyQuotRemArbitraryPair(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (q, r) = Int.divide(a, b, mut vm); pair(q, r, mut vm) }
+pub fn Rts.PolyQuotRemArbitraryPair(a: V, b: V, mut vm: VM) -> V fails { Ex } { nonzero(b, mut vm)?; let (q, r) = Int.divide(a, b, mut vm); vm.pair(q, r) }
 pub fn Rts.PolyGCDArbitrary(a: V, b: V, mut vm: VM) -> V {
     let x = Int.abs(a, mut vm)
     let y = Int.abs(b, mut vm)
@@ -125,7 +125,7 @@ pub fn Rts.PolyRealCopySign(a: V, b: V, mut vm: VM) -> V { real(std.f64.copysign
 @overflow(wrap) pub fn Rts.PolyRealFrexp(a: V, mut vm: VM) -> V {
     let b = vm.u64(a)
     let e = ((b >> 52) & 0x7ff).to_i32()
-    if (b << 1) == 0 || e == 0x7ff { return pair(num(0), a, mut vm) }
+    if (b << 1) == 0 || e == 0x7ff { return vm.pair(num(0), a) }
     let adjust: i32 = 0
     if e == 0 {
         // Below the smallest normal number: scaled by 2^54 first.
@@ -134,7 +134,7 @@ pub fn Rts.PolyRealCopySign(a: V, b: V, mut vm: VM) -> V { real(std.f64.copysign
         adjust = 54
     }
     let m = large((b & 0x800fffffffffffff) | 0x3fe0000000000000, mut vm)
-    pair(num(e - 1022 - adjust), m, mut vm)
+    vm.pair(num(e - 1022 - adjust), m)
 }
 pub fn Rts.PolyRealLdexp(a: V, e: V, mut vm: VM) -> V { real(scale(vm.f64(a), e.n()), mut vm) }
 fn scale(x: f64, n: i32) -> f64 {
@@ -255,8 +255,9 @@ pub fn Rts.PolyTimingGetChildSystem(mut vm: VM) -> V { num(0) }
 /// An error of the system: SysErr with the text and the number.
 @cold pub fn sys_err(what: str, code: i32, mut vm: VM) -> Ex {
     let s = vm.string(what)
-    let n = some(large(code.to_u64(), mut vm), mut vm)
-    let a = pair(s, n, mut vm)
+    let v = large(code.to_u64(), mut vm)
+    let n = vm.some(v)
+    let a = vm.pair(s, n)
     fault(EX_SYSERR, S_SysErr, a, mut vm)
 }
 /// Text for C: with a zero at the end.
@@ -265,7 +266,7 @@ pub fn VM.path(vm: VM, s: V) -> Vec<u8> { let b = vm.bytes(s); b.push(0); b }
 pub fn Rts.PolyGetCommandlineArguments(mut vm: VM) -> V {
     let r = nil
     let i = vm.w.args.len()
-    while i > 0 { i -= 1; let s = vm.string(vm.w.args[i].clone()); r = cons(s, r, mut vm) }
+    while i > 0 { i -= 1; let s = vm.string(vm.w.args[i].clone()); r = vm.cons(s, r) }
     r
 }
 pub fn Rts.PolyGetProcessName(mut vm: VM) -> V { vm.string("poly") }
@@ -277,7 +278,7 @@ pub fn Rts.PolyGetEnv(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 pub fn Rts.PolyGetEnvironment(mut vm: VM) -> V {
     let r = nil
     let i = vm.w.env.len()
-    while i > 0 { i -= 1; let s = vm.string(vm.w.env[i].clone()); r = cons(s, r, mut vm) }
+    while i > 0 { i -= 1; let s = vm.string(vm.w.env[i].clone()); r = vm.cons(s, r) }
     r
 }
 pub fn Rts.PolyFinish(code: V, mut vm: VM) -> V needs { Os } { Os.exit(code.n()); unit }
@@ -298,7 +299,7 @@ pub fn Rts.PolySetSignalHandler(signal: V, action: V, mut vm: VM) -> V { num(0) 
 
 // ---------------------------------------------------------------- memory
 
-pub fn Rts.PolyFullGC(mut vm: VM) -> V { set_at(vm.w.ctl, G_ALL, 1); let _ = add_at(vm.w.ctl, G_SPENT, at(vm.w.ctl, G_BUDGET)); vm.limit[0].store(0, std.sync.Ordering.SeqCst); unit }
+pub fn Rts.PolyFullGC(mut vm: VM) -> V { set_at(vm.w.ctl, G_ALL, 1); let _ = add_at(vm.w.ctl, G_SPENT, at(vm.w.ctl, G_BUDGET)); vm.set_limit(0); unit }
 pub fn Rts.PolyShareCommonData(x: V, mut vm: VM) -> V { unit }
 pub fn Rts.PolyObjSize(x: V, mut vm: VM) -> V { num(0) }
 pub fn Rts.PolyShowSize(x: V, mut vm: VM) -> V { num(0) }
@@ -307,7 +308,7 @@ pub fn Rts.PolyShowSize(x: V, mut vm: VM) -> V { num(0) }
 
 /// A stream is a cell with the number of a descriptor and one more; 0 when it is closed, as in every saved state.
 fn stream(fd: i32, mut vm: VM) -> V { let s = new_words(word(1), word(0x48), num(fd + 1), mut vm); s }
-fn fd_of(s: V, mut vm: VM) -> i32 fails { Ex } { let v = s.a(0, vm); if v.n() <= 0 { fail sys_err("Stream is closed", 9, mut vm) }; v.n() - 1 }
+fn fd_of(s: V, mut vm: VM) -> i32 fails { Ex } { let v = s.field(0, vm); if v.n() <= 0 { fail sys_err("Stream is closed", 9, mut vm) }; v.n() - 1 }
 
 pub fn Rts.PolyPosixCreatePersistentFD(fd: V, mut vm: VM) -> V { new_words(word(1), word(0x40), num(fd.n() + 1), mut vm) }
 
@@ -318,16 +319,16 @@ pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs {
     if c == 5 || c == 6 { return open_file(arg, 0x241, mut vm)? }
     if c == 13 || c == 14 { return open_file(arg, 0x441, mut vm)? }
     if c == 7 {
-        let fd = strm.a(0, vm).n() - 1
+        let fd = strm.field(0, vm).n() - 1
         if fd > 2 { let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }; vm.st(strm.r + 1, num(0).r) }
         return num(0)
     }
     if c == 8 || c == 9 {
-        let n = arg.a(2, vm).w()
+        let n = arg.field(2, vm).w()
         let t: Vec<u8> = std.Vec.zeroed_u8(n.to_u64())
         let k = read_some(fd_of(strm, mut vm)?, mut t, arg, mut vm)?
-        let base = arg.a(0, vm).r
-        let at = arg.a(1, vm).w()
+        let base = arg.field(0, vm).r
+        let at = arg.field(1, vm).w()
         let i: u32 = 0
         while i < k.to_u32() { vm.set_byte(base, at + i, t[i.to_u64()].to_u32()); i += 1 }
         return num(k)
@@ -340,9 +341,9 @@ pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs {
     }
     if c == 11 || c == 12 {
         let fd = fd_of(strm, mut vm)?
-        let base = arg.a(0, vm).r
-        let at = arg.a(1, vm).w()
-        let n = arg.a(2, vm).w()
+        let base = arg.field(0, vm).r
+        let at = arg.field(1, vm).w()
+        let n = arg.field(2, vm).w()
         let t: Vec<u8> = Vec.with_capacity(n.to_u64())
         let i: u32 = 0
         while i < n { t.push(vm.byte(base, at + i).to_u8()); i += 1 }
@@ -379,10 +380,10 @@ pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs {
     if c == 30 || c == 69 { return num(fd_of(strm, mut vm)?) }
     if c == 50 { return open_directory(arg, mut vm)? }
     if c == 51 {
-        let l = strm.a(0, vm)
+        let l = strm.field(0, vm)
         if !l.ptr() { return vm.string("") }
-        set(strm, l.a(1, vm), mut vm)
-        return l.a(0, vm)
+        set(strm, l.field(1, vm), mut vm)
+        return l.field(0, vm)
     }
     if c == 52 { return num(0) }
     if c == 54 { let s = current_directory(mut vm)?; return vm.string(s) }
@@ -403,7 +404,7 @@ pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs {
         return num(try { let _ = Os.access(p, m)?; 1 } catch { std.os.Errno { .. } => 0 })
     }
     if c == 68 { let s = file_status(arg, true, mut vm)?; return Int.of_u64(s.ino, mut vm) }
-    if c == 70 { return open_file(arg.a(0, vm), arg.a(1, vm).n(), mut vm)? }
+    if c == 70 { return open_file(arg.field(0, vm), arg.field(1, vm).n(), mut vm)? }
     fail fail_with("Unknown io function: ${c}", mut vm)
 }
 fn open_file(name: V, flags: i32, mut vm: VM) -> V needs { Os } fails { Ex } {
@@ -413,7 +414,7 @@ fn open_file(name: V, flags: i32, mut vm: VM) -> V needs { Os } fails { Ex } {
 }
 /// Reads up to the size of b. The input may take a while, and others may collect garbage in that time.
 fn read_some(fd: i32, mut b: Vec<u8>, a: V, mut vm: VM) -> i32 needs { Os } fails { Ex } {
-    let sf = enter1(a, mut vm)
+    let sf = enter_quiet1(a, vm.w.memory(), mut vm)
     vm.outside()
     let code: i32 = 4
     let n: i64 = -1
@@ -453,8 +454,8 @@ fn open_directory(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
     let l = nil
     let i = names.len()
-    while i > 0 { i -= 1; l = cons(names[i], l, mut vm) }
-    ref_(l, mut vm)
+    while i > 0 { i -= 1; l = vm.cons(names[i], l) }
+    vm.new_ref(l)
 }
 /// Everything in a file, or nothing.
 fn whole_file(name: str) -> Vec<u8> needs { Os } {

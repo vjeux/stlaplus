@@ -178,7 +178,7 @@ fun rep_of ty =
   | TRec [] => RU
   | _ => RV);
 
-(*values of this type are never references*)
+(*values of this type are equal when they are the same word*)
 fun imm_ty ty =
   (case ty of
     TCon (_, d, _) =>
@@ -186,6 +186,9 @@ fun imm_ty ty =
         (case Symtab.lookup (! datatypes) d of SOME (_, 0) => true | _ => false)
   | TRec [] => true
   | _ => false);
+
+(*Values of this type are never references. The library of ML has vectors as words while it fills them, so a word can be one.*)
+fun no_ref ty = (case ty of TCon (_, "word", _) => false | _ => imm_ty ty);
 
 (*The number of fields of a function's argument: 1 unless the type is a tuple, record or unit.*)
 fun ty_size (TRec fs) = length fs

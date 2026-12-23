@@ -121,21 +121,23 @@ pub const Lazy.Value: u32 = 1
 
 /// string -> (unit -> 'a) -> 'a lazy
 @inline(always) pub fn Lazy.lazy_name(name: V, e: V, mut vm: VM) -> V {
-    con1(Lazy.Lazy, Synchronized.var(S_lazy, con2(Lazy.Expr, name, e, mut vm), mut vm), mut vm)
+    let mem = vm.w.memory()
+    con1(Lazy.Lazy, Synchronized.var(S_lazy, con2(Lazy.Expr, name, e, mem, mut vm), mut vm), mem, mut vm)
 }
 
 /// 'a lazy -> 'a Exn.result option
 pub fn Lazy.peek(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if x1.tag(vm) == Lazy.Value {
-        let a = x1.a(0, vm)
-        some(con1(Exn.Res, a, mut vm), mut vm)
+    let mem = vm.w.memory()
+    if x1.tag(mem) == Lazy.Value {
+        let a = x1.a(0, mem)
+        some(con1(Exn.Res, a, mem, mut vm), mem, mut vm)
     } else {
-        let var = x1.a(0, vm)
+        let var = x1.a(0, mem)
         let t = Synchronized.value(var, mut vm)?
-        if t.tag(vm) == Lazy.Expr {
+        if t.tag(mem) == Lazy.Expr {
             NONE
         } else {
-            let res = t.a(0, vm)
+            let res = t.a(0, mem)
             Future.peek(res, mut vm)?
         }
     }
@@ -143,20 +145,22 @@ pub fn Lazy.peek(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 
 /// 'a lazy -> bool
 pub fn Lazy.is_value(x1: V, mut vm: VM) -> bool {
-    if x1.tag(vm) == Lazy.Value { true } else { false }
+    let mem = vm.w.memory()
+    if x1.tag(mem) == Lazy.Value { true } else { false }
 }
 
 /// 'a lazy -> bool
 pub fn Lazy.is_running(x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
-    if x1.tag(vm) == Lazy.Value {
+    let mem = vm.w.memory()
+    if x1.tag(mem) == Lazy.Value {
         false
     } else {
-        let var = x1.a(0, vm)
+        let var = x1.a(0, mem)
         let t = Synchronized.value(var, mut vm)?
-        if t.tag(vm) == Lazy.Expr {
+        if t.tag(mem) == Lazy.Expr {
             false
         } else {
-            let res = t.a(0, vm)
+            let res = t.a(0, mem)
             !Basics.is_some(Future.peek(res, mut vm)?, mut vm)
         }
     }
@@ -164,7 +168,8 @@ pub fn Lazy.is_running(x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
 
 /// 'a Future.future -> bool
 pub fn Lazy.is_finished_future(res: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
-    let sf = enter1(res, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter1(res, mem, mut vm)?
     leave(
         Basics.is_some(Future.peek(res, mut vm)?, mut vm)
             && !Exn.is_interrupt_proper_exn(Future.join_result(res, mut vm)?, mut vm)?,
@@ -175,37 +180,40 @@ pub fn Lazy.is_finished_future(res: V, mut vm: VM) -> bool needs { Os } fails { 
 
 /// 'a lazy -> bool
 pub fn Lazy.is_finished(x1: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
-    if x1.tag(vm) == Lazy.Value {
+    let mem = vm.w.memory()
+    if x1.tag(mem) == Lazy.Value {
         true
     } else {
-        let var = x1.a(0, vm)
+        let var = x1.a(0, mem)
         let t = Synchronized.value(var, mut vm)?
-        if t.tag(vm) == Lazy.Expr {
+        if t.tag(mem) == Lazy.Expr {
             false
         } else {
-            let res = t.a(0, vm)
+            let res = t.a(0, mem)
             Lazy.is_finished_future(res, mut vm)?
         }
     }
 }
 
 @inline(always) pub fn Lazy.finished_result_fail_(mut vm: VM) -> V {
-    con1(Exn.Exn, exn_value(num(2), S_Fail, S_Unfinished_lazy, mut vm), mut vm)
+    let mem = vm.w.memory()
+    con1(Exn.Exn, exn_value(num(2), S_Fail, S_Unfinished_lazy, mut vm), mem, mut vm)
 }
 
 /// 'a lazy -> 'a Exn.result
 pub fn Lazy.finished_result(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if x1.tag(vm) == Lazy.Value {
-        let a = x1.a(0, vm)
-        con1(Exn.Res, a, mut vm)
+    let mem = vm.w.memory()
+    if x1.tag(mem) == Lazy.Value {
+        let a = x1.a(0, mem)
+        con1(Exn.Res, a, mem, mut vm)
     } else {
-        let var = x1.a(0, vm)
+        let var = x1.a(0, mem)
         let t = Synchronized.value(var, mut vm)?
-        if t.tag(vm) == Lazy.Expr {
+        if t.tag(mem) == Lazy.Expr {
             Lazy.finished_result_fail_(mut vm)
         } else {
-            let res = t.a(0, vm)
-            let sf = enter1(res, mut vm)
+            let res = t.a(0, mem)
+            let sf = enter1(res, mem, mut vm)?
             if Lazy.is_finished_future(res, mut vm)? {
                 vm.sp = sf
                 Future.join_result(res, mut vm)?
@@ -217,129 +225,143 @@ pub fn Lazy.finished_result(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     }
 }
 
-pub const Lazy.force_result_fn_c: u32 = 0x8010110a
+pub const Lazy.force_result_fn_c: u32 = 0x801005bc
 pub fn Lazy.force_result_fn(var: V, strict: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(t, var, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(t, var, mem, mut vm)?
     let h1 = vm.sp
     let t3 = try {
         Synchronized.guarded_access(var, Lazy.force_result_o_f, mut vm)?
     } catch { Ex { v } => {
         vm.sp = h1
-        let exn2 = keep(closed(v), sf + 2, mut vm)
-        if exn2.a(0, vm) == num(2) {
+        let exn2 = keep(closed(v), sf, 2, mem, mut vm)
+        if exn2.a(0, mem) == num(2) {
             let t2 = Synchronized.value(var, mut vm)?
-            if t2.tag(vm) == Lazy.Expr {
+            if t2.tag(mem) == Lazy.Expr {
                 PolyML.Exception.reraise_(exn2, mut vm)?
             } else {
-                let x = t2.a(0, vm)
-                tup2(NONE, x, mut vm)
+                let x = t2.a(0, mem)
+                tup2(NONE, x, mem, mut vm)
             }
         } else {
             fail reraise(exn2)
         }
     } }
-    let expr = t3.a(0, vm)
-    let x2 = keep(t3.a(1, vm), sf + 2, mut vm)
+    let expr = t3.a(0, mem)
+    let x2 = keep(t3.a(1, mem), sf, 2, mem, mut vm)
     if expr.ptr() {
-        let name = keep(expr.a(0, vm).a(0, vm), sf + 3, mut vm)
-        let e = keep(expr.a(0, vm).a(1, vm), sf + 4, mut vm)
-        let res0 = Isabelle_Thread.Exn.capture(closure2(Lazy.force_result_run_c1, t, e, mut vm), unit, mut vm)?
+        let name = keep(expr.a(0, mem).a(0, mem), sf, 3, mem, mut vm)
+        let e = keep(expr.a(0, mem).a(1, mem), sf, 4, mem, mut vm)
+        let res0 = Isabelle_Thread.Exn.capture(closure2(Lazy.force_result_run_c1, t, e, mem, mut vm), unit, mut vm)?
         let h1_2 = vm.sp
         try {
             Future.fulfill_result(x2, res0, mut vm)?
-            let _ = con1(Exn.Res, unit, mut vm)
+            let _ = con1(Exn.Res, unit, mem, mut vm)
         } catch { Ex { v } => {
             vm.sp = h1_2
             let exn3 = closed(v)
-            let _ = con1(Exn.Exn, Isabelle_Thread.check_interrupt(exn3, mut vm)?, mut vm)
+            let _ = con1(Exn.Exn, Isabelle_Thread.check_interrupt(exn3, mut vm)?, mem, mut vm)
         } }
-        let res = keep(Future.get_result(x2, mut vm)?, sf + 5, mut vm)
+        let res = keep(Future.get_result(x2, mut vm)?, sf, 5, mem, mut vm)
         if !Exn.is_interrupt_proper_exn(res, mut vm)? {
-            Synchronized.assign(var, con1(Lazy.Result, Future.value_result(res, mut vm)?, mut vm), mut vm)?
+            Synchronized.assign(var, con1(Lazy.Result, Future.value_result(res, mut vm)?, mem, mut vm), mut vm)?
         } else if strict.b() {
             Synchronized.assign(
                 var,
                 con1(
                     Lazy.Result,
-                    Future.value_result(con1(Exn.Exn, exn_value(num(2), S_Fail, S_Interrupt, mut vm), mut vm), mut vm)?,
+                    Future.value_result(
+                        con1(Exn.Exn, exn_value(num(2), S_Fail, S_Interrupt, mut vm), mem, mut vm),
+                        mut vm
+                    )?,
+                    mem,
                     mut vm
                 ),
                 mut vm
             )?
         } else {
-            let _ = Synchronized.guarded_access(var, closure2(Lazy.force_result_o_2_c, name, e, mut vm), mut vm)?
+            let _ = Synchronized.guarded_access(var, closure2(Lazy.force_result_o_2_c, name, e, mem, mut vm), mut vm)?
         }
         leave(res, sf, mut vm)
     } else {
-        let t4 = closure2(Lazy.force_result_run_c1, t, closure1(Lazy.force_result_fn_3_c, x2, mut vm), mut vm)
+        let t4 = closure2(Lazy.force_result_run_c1, t, closure1(Lazy.force_result_fn_3_c, x2, mem, mut vm), mem, mut vm)
         vm.sp = sf
         Isabelle_Thread.Exn.capture(t4, unit, mut vm)?
     }
 }
 
-pub const Lazy.force_result_run_c1: u32 = 0x8010110e
+pub const Lazy.force_result_run_c1: u32 = 0x801005c6
 pub fn Lazy.force_result_run(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Thread_Attributes.with_attributes(t, closure2(Lazy.force_result_fn_2_c, t2, t3, mut vm), mut vm)?
+    let mem = vm.w.memory()
+    Thread_Attributes.with_attributes(t, closure2(Lazy.force_result_fn_2_c, t2, t3, mem, mut vm), mut vm)?
 }
 
-pub const Lazy.force_result_fn_2_c: u32 = 0x8010110b
+pub const Lazy.force_result_fn_2_c: u32 = 0x801005c4
 pub fn Lazy.force_result_fn_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    ap_1(t, t2, mut vm)?
+    look_ap_1(t, t2, mut vm)?
 }
 
-pub const Lazy.force_result_o_c: u32 = 0x8010110c
-pub const Lazy.force_result_o_f: V = V { r: 10311 }
+pub const Lazy.force_result_o_c: u32 = 0x801005bd
+pub const Lazy.force_result_o_f: V = V { r: 6781 }
 pub fn Lazy.force_result_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let t2 = if t.tag(vm) == Lazy.Expr {
-        let name = t.a(0, vm)
-        let e = t.a(1, vm)
-        let sf = enter2(e, name, mut vm)
+    let mem = vm.w.memory()
+    let t2 = if t.tag(mem) == Lazy.Expr {
+        let name = t.a(0, mem)
+        let e = t.a(1, mem)
+        let sf = enter2(e, name, mem, mut vm)?
         let x = Future.promise_name(name, Library.I_f, mut vm)?
         leave(
-            tup2(tup2(some(tup2(name, e, mut vm), mut vm), x, mut vm), con1(Lazy.Result, x, mut vm), mut vm),
+            tup2(
+                tup2(some(tup2(name, e, mem, mut vm), mem, mut vm), x, mem, mut vm),
+                con1(Lazy.Result, x, mem, mut vm),
+                mem,
+                mut vm
+            ),
             sf,
             mut vm
         )
     } else {
-        let x2 = t.a(0, vm)
-        tup2(tup2(NONE, x2, mut vm), con1(Lazy.Result, x2, mut vm), mut vm)
+        let x2 = t.a(0, mem)
+        tup2(tup2(NONE, x2, mem, mut vm), con1(Lazy.Result, x2, mem, mut vm), mem, mut vm)
     }
-    some(t2, mut vm)
+    some(t2, mem, mut vm)
 }
 
-pub const Lazy.force_result_o_2_c: u32 = 0x8010110d
+pub const Lazy.force_result_o_2_c: u32 = 0x8010168a
 @inline(always) pub fn Lazy.force_result_o_2(name: V, e: V, t: V, mut vm: VM) -> V {
-    some(tup2(unit, con2(Lazy.Expr, name, e, mut vm), mut vm), mut vm)
+    let mem = vm.w.memory()
+    some(tup2(unit, con2(Lazy.Expr, name, e, mem, mut vm), mem, mut vm), mem, mut vm)
 }
 
-pub const Lazy.force_result_fn_3_c: u32 = 0x800000d2
+pub const Lazy.force_result_fn_3_c: u32 = 0x800000fa
 pub fn Lazy.force_result_fn_3(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Exn.release(Future.join_result(x, mut vm)?, mut vm)?
 }
 
 /// {strict: bool} -> 'a lazy -> 'a Exn.result
 pub fn Lazy.force_result(strict: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if x2.tag(vm) == Lazy.Value {
-        let a = x2.a(0, vm)
-        con1(Exn.Res, a, mut vm)
+    let mem = vm.w.memory()
+    if x2.tag(mem) == Lazy.Value {
+        let a = x2.a(0, mem)
+        con1(Exn.Res, a, mem, mut vm)
     } else {
-        let var = x2.a(0, vm)
-        let sf = enter2(strict, var, mut vm)
-        let t = Lazy.peek(con1(Lazy.Lazy, var, mut vm), mut vm)?
+        let var = x2.a(0, mem)
+        let sf = enter2(strict, var, mem, mut vm)?
+        let t = Lazy.peek(con1(Lazy.Lazy, var, mem, mut vm), mut vm)?
         if t.ptr() {
-            let res = t.a(0, vm)
+            let res = t.a(0, mem)
             leave(res, sf, mut vm)
         } else {
-            let t2 = vm.g(Thread_Attributes.no_interrupts)
-            let t3 = closure2(Lazy.force_result_fn_c, var, strict, mut vm)
+            let t2 = global(Thread_Attributes.no_interrupts, mem)
+            let t3 = closure2(Lazy.force_result_fn_c, var, strict, mem, mut vm)
             vm.sp = sf
             Thread_Attributes.with_attributes(t2, t3, mut vm)?
         }
     }
 }
 
-pub const Lazy.force_c: u32 = 0x80101109
-pub const Lazy.force_f: V = V { r: 10309 }
+pub const Lazy.force_c: u32 = 0x80100231
+pub const Lazy.force_f: V = V { r: 5941 }
 /// 'a lazy -> 'a
 pub fn Lazy.force(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Exn.release(Lazy.force_result(vfalse, x, mut vm)?, mut vm)?
@@ -347,37 +369,40 @@ pub fn Lazy.force(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 
 /// 'a lazy -> 'a lazy
 pub fn Lazy.force_value(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if Lazy.is_value(x, mut vm) { x } else { con1(Lazy.Value, Lazy.force(x, mut vm)?, mut vm) }
+    let mem = vm.w.memory()
+    if Lazy.is_value(x, mut vm) { x } else { con1(Lazy.Value, Lazy.force(x, mut vm)?, mem, mut vm) }
 }
 
 // map
 // consolidate in parallel
-pub const Lazy.consolidate_fn_c: u32 = 0x80101107
-pub const Lazy.consolidate_fn_f: V = V { r: 10305 }
+pub const Lazy.consolidate_fn_c: u32 = 0x80100239
+pub const Lazy.consolidate_fn_f: V = V { r: 5947 }
 pub fn Lazy.consolidate_fn(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter1(x, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter1(x, mem, mut vm)?
     if Lazy.is_finished(x, mut vm)? {
         leave(NONE, sf, mut vm)
     } else {
-        leave(some(closure1(Lazy.consolidate_fn_2_c, x, mut vm), mut vm), sf, mut vm)
+        leave(some(closure1(Lazy.consolidate_fn_2_c, x, mem, mut vm), mem, mut vm), sf, mut vm)
     }
 }
 
-pub const Lazy.consolidate_fn_2_c: u32 = 0x800000d1
+pub const Lazy.consolidate_fn_2_c: u32 = 0x8000002a
 pub fn Lazy.consolidate_fn_2(x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Lazy.force_result(vfalse, x, mut vm)?
 }
 
-pub const Lazy.consolidate_fn_3_c: u32 = 0x80101108
-pub const Lazy.consolidate_fn_3_f: V = V { r: 10307 }
+pub const Lazy.consolidate_fn_3_c: u32 = 0x801005a3
+pub const Lazy.consolidate_fn_3_f: V = V { r: 6757 }
 pub fn Lazy.consolidate_fn_3(e: V, mut vm: VM) needs { Os } fails { Ex } {
-    let _ = ap_0(e, mut vm)?
+    let _ = look_ap_0(e, mut vm)?
 }
 
 /// 'a lazy list -> 'a lazy list
 pub fn Lazy.consolidate(xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter1(xs, mut vm)
-    let unfinished = keep(List.mapPartial(Lazy.consolidate_fn_f, xs, mut vm)?, sf + 1, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter1(xs, mem, mut vm)?
+    let unfinished = keep(List.mapPartial(Lazy.consolidate_fn_f, xs, mut vm)?, sf, 1, mem, mut vm)
     if Future.relevant(unfinished, mut vm)? {
         let _ = Future.forked_results(nil, S_Lazy_consolidate, unfinished, mut vm)?
     } else {
@@ -386,21 +411,22 @@ pub fn Lazy.consolidate(xs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     leave(xs, sf, mut vm)
 }
 
-pub const Init.lazy_ML_fn_c: u32 = 0x8190003b
-pub const Init.lazy_ML_fn_f: V = V { r: 8993 }
-pub const Init.lazy_ML_fn_c1: u32 = 0x80a00144
-pub const Init.lazy_ML_fn_c2: u32 = 0x80100c9c
+pub const Init.lazy_ML_fn_c: u32 = 0x8190003d
+pub const Init.lazy_ML_fn_f: V = V { r: 10453 }
+pub const Init.lazy_ML_fn_c1: u32 = 0x80a001a1
+pub const Init.lazy_ML_fn_c2: u32 = 0x801012eb
 pub fn Init.lazy_ML_fn(depth: V, pretty2: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(pretty2, x, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(pretty2, x, mem, mut vm)?
     let t = Lazy.peek(x, mut vm)?
     if t == NONE {
-        leave(con1(PolyML.PrettyString, S_lazy_2, mut vm), sf, mut vm)
-    } else if t.ptr() && (t.a(0, vm).tag(vm) == Exn.Exn) {
-        leave(con1(PolyML.PrettyString, S_failed_2, mut vm), sf, mut vm)
+        leave(con1(PolyML.PrettyString, S_lazy_2, mem, mut vm), sf, mut vm)
+    } else if t.ptr() && (t.a(0, mem).tag(mem) == Exn.Exn) {
+        leave(con1(PolyML.PrettyString, S_failed_2, mem, mut vm), sf, mut vm)
     } else {
         // future evaluation
         // toplevel pretty printing
-        let y = t.a(0, vm).a(0, vm)
+        let y = t.a(0, mem).a(0, mem)
         vm.sp = sf
         ap_2(pretty2, y, depth, mut vm)?
     }

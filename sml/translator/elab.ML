@@ -42,13 +42,13 @@ val keywords = Unsynchronized.ref (Symtab.make_set
   "false", "assert", "fail", "try", "provide", "scope", "fork", "all", "race", "quote", "race_ok", "with_timeout", "dyn",
   "buf", "simd", "String", "Substring", "is", "as", "in", "where", "from", "needs", "fails", "catch", "extern", "service",
   "layer", "bundle", "default", "trait", "impl", "type", "linear", "defer", "copy", "errdefer", "shareable", "pub", "prop",
-  "vm", "sf", "str", "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "clone", "K", "V", "Ex", "VM", "apply"]);
+  "vm", "sf", "mem", "str", "bool", "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64", "clone", "K", "V", "Ex", "VM", "apply"]);
 
 (*Functions that exist for each number of values.*)
 fun is_numbered s =
   exists (fn p => String.isPrefix p s andalso
     let val rest = String.extract (s, size p, NONE) in rest <> "" andalso forall_string (fn c => c >= "0" andalso c <= "9" orelse c = "_") rest end)
-    ["tup", "con", "closure", "enter", "poll", "ap_", "call_", "h", "g", "sg", "a"];
+    ["tup", "con", "closure", "extend", "list", "enter", "enter_quiet", "enter_if", "enter_if_quiet", "poll", "ap_", "look_ap_", "call_", "h", "g", "sg", "a"];
 
 fun symbol c =
   (case c of
@@ -309,7 +309,7 @@ fun simple e =
   | XExn (i, _, e) => simple i andalso simple e
   | _ => false);
 
-fun let_var name ty = new_var (ident name) (rep_of ty) (imm_ty ty);
+fun let_var name ty = new_var (ident name) (rep_of ty) (no_ref ty);
 
 fun record_index fs lab loc =
   (case find_index (fn (l, _) => l = lab) (sort (fn ((a, _), (b, _)) => label_ord (a, b)) fs) of
@@ -394,7 +394,7 @@ fun elab_pat env p (acc: (string * ent) list) =
       | (_, CExn _) =>
           (case find_val env n v ty loc of EExn (i, m, _) => (PExn (i, m, NONE), acc) | _ => raise Error ("exception " ^ n, loc))
       | _ =>
-          let val x = new_var (ident n) RV (imm_ty ty)  (*fields have the general representation*)
+          let val x = new_var (ident n) RV (no_ref ty)  (*fields have the general representation*)
           in (PVar x, (n, EVar x) :: acc) end)
   | Lit (loc, conv, s, ty) =>
       ((case literal conv s ty loc of
@@ -475,7 +475,7 @@ fun column_var i ty rep pats =
   let
     fun name p = (case p of PVar v => SOME (#name v) | PAs (v, _) => SOME (#name v) | _ => NONE);
     val n = the_default ("x" ^ string_of_int i) (get_first name pats);
-  in new_var n rep (imm_ty ty) end;
+  in new_var n rep (no_ref ty) end;
 
 (*Parameters for the columns of a list of clauses, and the clauses on them.*)
 fun make_params tys (clauses0: clause list) =

@@ -33,7 +33,7 @@ fun note_closures codes =
     fun go e () =
       (case e of
         XFun (c, _, k, es) => (use c k; fold go es ())
-      | XApp (f, es) => (Gen.ap_text (Gen.call_shape es); fold go (f :: es) ())
+      | XApp (f, es) => (Gen.note_ap (Gen.call_shape es); fold go (f :: es) ())
       | _ => fold_cx go e ());
   in
     List.app (fn c => go (code_body c) ()) codes;
@@ -83,6 +83,14 @@ val statics = Unsynchronized.ref (Symtab.empty: int Symtab.table);        (*entr
 val static_list = Unsynchronized.ref ([]: entry list);
 val shape_ids = Unsynchronized.ref (Symtab.empty: int Symtab.table);
 
+(*What is called most often as a value comes first in the tables: a list from measurements, one name in each line.*)
+fun entry_text ({code, inst, given}: entry) = Gen.code_text code inst ^ " " ^ string_of_int given;
+val often = Unsynchronized.ref (Symtab.empty: int Symtab.table);
+fun read_often file =
+  often := (case try File.read (Path.explode file) of
+    SOME s => Symtab.make_distinct (map_index (fn (i, l) => (l, i)) (split_lines (perhaps (try (unsuffix "\n")) s)))
+  | NONE => Symtab.empty);
+
 fun number_closures () =
   let
     val used = map #2 (Symtab.dest (! closures));
@@ -105,8 +113,16 @@ fun number_closures () =
             static_list := e :: ! static_list)
         else ()
       end;
-    val _ = List.app number all';
-  in shape_entries := Symtab.map (K rev) (! shape_entries); static_list := rev (! static_list) end;
+    val (first, later) = List.partition (fn e => Symtab.defined (! often) (entry_text e)) all';
+    val _ = List.app number (sort (int_ord o apply2 (fn e => the (Symtab.lookup (! often) (entry_text e)))) first @ later);
+    val _ = shape_entries := Symtab.map (K rev) (! shape_entries);
+    val _ = static_list := rev (! static_list);
+  in
+    (*for the list: names of the functions in the tables*)
+    (case OS.Process.getEnv "SML_CLOSURES" of
+      SOME file => File.write_list (Path.explode file) (maps (fn (s, es) => map_index (fn (i, e) => s ^ "_n" ^ string_of_int i ^ " " ^ entry_text e ^ "\n") es) (Symtab.dest (! shape_entries)))
+    | NONE => ())
+  end;
 
 
 (* memory: values at the top level, closures without values, strings, places, large integers *)

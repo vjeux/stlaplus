@@ -24,8 +24,9 @@ namespace isabelle
 /// unit -> Int.int
 pub fn Multithreading.num_processors(mut vm: VM) -> V needs { Os } {
     let t = Thread.Thread.numPhysicalProcessors(mut vm)
+    let mem = vm.w.memory()
     let t2 = if t.ptr() {
-        let n = t.a(0, vm)
+        let n = t.a(0, mem)
         n
     } else {
         Rts.PolyThreadNumProcessors(mut vm)
@@ -36,7 +37,8 @@ pub fn Multithreading.num_processors(mut vm: VM) -> V needs { Os } {
 // max_threads
 /// Int.int -> Int.int
 pub fn Multithreading.max_threads_result(m: V, mut vm: VM) -> V needs { Os } {
-    if vm.g(Thread_Data.is_virtual).b() {
+    let mem = vm.w.memory()
+    if global(Thread_Data.is_virtual, mem).b() {
         num(1)
     } else if Int.gt(m, num(0), vm) {
         m
@@ -49,36 +51,39 @@ pub const Multithreading.max_threads_state: u32 = 750
 
 /// Int.int -> unit
 pub fn Multithreading.max_threads_update(m: V, mut vm: VM) needs { Os } {
-    set(vm.g(Multithreading.max_threads_state), Multithreading.max_threads_result(m, mut vm), mut vm)
+    let mem = vm.w.memory()
+    set(global(Multithreading.max_threads_state, mem), Multithreading.max_threads_result(m, mut vm), mut vm)
 }
 
 pub const Multithreading.parallel_proofs: u32 = 751
 
 // parallel_proofs
 // synchronous wait
-pub const Multithreading.sync_wait_fn_c: u32 = 0x8010141d
+pub const Multithreading.sync_wait_fn_c: u32 = 0x801018ed
 pub fn Multithreading.sync_wait_fn(time: V, cond: V, lock: V, x1: V, mut vm: VM) -> V needs { Os } {
     let h1 = vm.sp
+    let mem = vm.w.memory()
     try {
         if time.ptr() {
-            let t = time.a(0, vm)
-            con1(Exn.Res, vbool(Thread.ConditionVar.waitUntil(cond, lock, t, mut vm)?), mut vm)
+            let t = time.a(0, mem)
+            con1(Exn.Res, vbool(Thread.ConditionVar.waitUntil(cond, lock, t, mut vm)?), mem, mut vm)
         } else {
             Thread.ConditionVar.wait(cond, lock, mut vm)?
-            con1(Exn.Res, vtrue, mut vm)
+            con1(Exn.Res, vtrue, mem, mut vm)
         }
     } catch { Ex { v } => {
         vm.sp = h1
         let exn2 = closed(v)
-        con1(Exn.Exn, exn2, mut vm)
+        con1(Exn.Exn, exn2, mem, mut vm)
     } }
 }
 
 /// Time.time option -> ConditionVar.conditionVar -> ConditionVar.Mutex.mutex -> bool Exn.result
 pub fn Multithreading.sync_wait(time: V, cond: V, lock: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     Thread_Attributes.with_attributes(
         Thread_Attributes.sync_interrupts(Thread_Attributes.get_attributes(mut vm), mut vm),
-        closure3(Multithreading.sync_wait_fn_c, time, cond, lock, mut vm),
+        closure3(Multithreading.sync_wait_fn_c, time, cond, lock, mem, mut vm),
         mut vm
     )?
 }
@@ -86,18 +91,19 @@ pub fn Multithreading.sync_wait(time: V, cond: V, lock: V, mut vm: VM) -> V need
 pub const Multithreading.trace: u32 = 752
 
 // tracing
-pub const Multithreading.tracing_fn_c: u32 = 0x80101422
+pub const Multithreading.tracing_fn_c: u32 = 0x801018ef
 pub fn Multithreading.tracing_fn(msg: V, t: V, mut vm: VM) -> V needs { Os } {
     let h1 = vm.sp
+    let mem = vm.w.memory()
     try {
         BasicImperativeIO.output<TextIO.ImpIO>(
-            vm.g(TextIO.stdErr),
-            hat(hat(S_3E3E3E20, ap_0(msg, mut vm)?, mut vm)?, S_0A, mut vm)?,
+            global(TextIO.stdErr, mem),
+            hat(hat(S_3E3E3E20, look_ap_0(msg, mut vm)?, mut vm)?, S_0A, mut vm)?,
             mut vm
         )?
         BasicStreamIO.protectOut<TextIO.TextStreamIO.BasicTextStreamIO>(
             BasicStreamIO.fun_<TextIO.TextStreamIO.BasicTextStreamIO>(10),
-            BasicImperativeIO.getOutstream<TextIO.ImpIO>(vm.g(TextIO.stdErr), mut vm)?,
+            BasicImperativeIO.getOutstream<TextIO.ImpIO>(global(TextIO.stdErr, mem), mut vm)?,
             mut vm
         )?
     } catch { Ex { v } => {
@@ -107,14 +113,15 @@ pub fn Multithreading.tracing_fn(msg: V, t: V, mut vm: VM) -> V needs { Os } {
     } }
 }
 
-pub const Multithreading.tracing_c1: u32 = 0x80101421
+pub const Multithreading.tracing_c1: u32 = 0x801018ee
 /// int -> (unit -> string) -> unit
 pub fn Multithreading.tracing(level: V, msg: V, mut vm: VM) needs { Os } fails { Ex } {
-    if Int.lt(get(vm.g(Multithreading.trace), vm), level, vm) {
+    let mem = vm.w.memory()
+    if Int.lt(get(global(Multithreading.trace, mem), mem), level, vm) {
     } else {
         let _ = Thread_Attributes.with_attributes(
-            vm.g(Thread_Attributes.no_interrupts),
-            closure1(Multithreading.tracing_fn_c, msg, mut vm),
+            global(Thread_Attributes.no_interrupts, mem),
+            closure1(Multithreading.tracing_fn_c, msg, mem, mut vm),
             mut vm
         )?
     }
@@ -123,10 +130,11 @@ pub fn Multithreading.tracing(level: V, msg: V, mut vm: VM) needs { Os } fails {
 // sic
 /// bool -> Time.time -> (unit -> string) -> unit
 pub fn Multithreading.tracing_time(detailed: bool, time: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     let t = if !detailed {
         num(5)
     } else {
-        let sf = enter1(time, mut vm)
+        let sf = enter1(time, mem, mut vm)?
         leave(
             if Int.ge(time, Time.fromReal(real(1.0, mut vm), mut vm)?, vm) {
                 num(1)
@@ -143,85 +151,91 @@ pub fn Multithreading.tracing_time(detailed: bool, time: V, mut vm: VM) -> V nee
             mut vm
         )
     }
-    closure1(Multithreading.tracing_c1, t, mut vm)
+    closure1(Multithreading.tracing_c1, t, mem, mut vm)
 }
 
 // synchronized evaluation
-pub const Multithreading.synchronized_fn_c: u32 = 0x8010141e
+pub const Multithreading.synchronized_fn_c: u32 = 0x8010006f
 pub fn Multithreading.synchronized_fn(lock: V, name: V, e: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if Int.gt(get(vm.g(Multithreading.trace), vm), num(0), vm) {
+    let mem = vm.w.memory()
+    if Int.gt(get(global(Multithreading.trace, mem), mem), num(0), vm) {
         let immediate = if try_lock_mutex(lock, vm) {
             true
         } else {
-            let sf = enter4(e, lock, name, t, mut vm)
-            Multithreading.tracing(num(5), closure1(Multithreading.synchronized_fn_3_c, name, mut vm), mut vm)?
-            let timer = keep(Rts.PolyTimingGetReal(mut vm), sf + 4, mut vm)
+            let sf = enter4(e, lock, name, t, mem, mut vm)?
+            Multithreading.tracing(num(5), closure1(Multithreading.synchronized_fn_3_c, name, mem, mut vm), mut vm)?
+            let timer = keep(Rts.PolyTimingGetReal(mut vm), sf, 4, mem, mut vm)
             Thread.Mutex.lock(lock, mut vm)?
-            let time = keep(Int.sub(Rts.PolyTimingGetReal(mut vm), timer, mut vm), sf + 5, mut vm)
+            let time = keep(Int.sub(Rts.PolyTimingGetReal(mut vm), timer, mut vm), sf, 5, mem, mut vm)
             let _ = ap_1(
                 Multithreading.tracing_time(true, time, mut vm)?,
-                closure2(Multithreading.synchronized_fn_4_c, name, time, mut vm),
+                closure2(Multithreading.synchronized_fn_4_c, name, time, mem, mut vm),
                 mut vm
             )?
             leave(false, sf, mut vm)
         }
-        let sf = enter4(e, lock, name, t, mut vm)
+        let sf = enter4(e, lock, name, t, mem, mut vm)?
         let result = keep(
-            Exn.capture0(closure2(Multithreading.synchronized_run_c1, t, e, mut vm), unit, mut vm),
-            sf + 4,
+            Exn.capture0(closure2(Multithreading.synchronized_run_c1, t, e, mem, mut vm), unit, mut vm),
+            sf,
+            4,
+            mem,
             mut vm
         )
         if immediate {
             ()
         } else {
-            Multithreading.tracing(num(5), closure1(Multithreading.synchronized_fn_5_c, name, mut vm), mut vm)?
+            Multithreading.tracing(num(5), closure1(Multithreading.synchronized_fn_5_c, name, mem, mut vm), mut vm)?
         }
         Thread.Mutex.unlock(lock, mut vm)
         leave(result, sf, mut vm)
     } else {
-        let sf = enter3(e, lock, t, mut vm)
+        let sf = enter3(e, lock, t, mem, mut vm)?
         Thread.Mutex.lock(lock, mut vm)?
-        let result2 = Exn.capture0(closure2(Multithreading.synchronized_run_c1, t, e, mut vm), unit, mut vm)
+        let result2 = Exn.capture0(closure2(Multithreading.synchronized_run_c1, t, e, mem, mut vm), unit, mut vm)
         Thread.Mutex.unlock(lock, mut vm)
         leave(result2, sf, mut vm)
     }
 }
 
-pub const Multithreading.synchronized_run_c1: u32 = 0x80101420
+pub const Multithreading.synchronized_run_c1: u32 = 0x8010006e
 pub fn Multithreading.synchronized_run(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    Thread_Attributes.with_attributes(t, closure2(Multithreading.synchronized_fn_2_c, t2, t3, mut vm), mut vm)?
+    let mem = vm.w.memory()
+    Thread_Attributes.with_attributes(t, closure2(Multithreading.synchronized_fn_2_c, t2, t3, mem, mut vm), mut vm)?
 }
 
-pub const Multithreading.synchronized_fn_2_c: u32 = 0x8010141f
+pub const Multithreading.synchronized_fn_2_c: u32 = 0x80100070
 pub fn Multithreading.synchronized_fn_2(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    ap_1(t, t2, mut vm)?
+    look_ap_1(t, t2, mut vm)?
 }
 
-pub const Multithreading.synchronized_fn_3_c: u32 = 0x8000011e
+pub const Multithreading.synchronized_fn_3_c: u32 = 0x80000148
 pub fn Multithreading.synchronized_fn_3(name: V, mut vm: VM) -> V fails { Ex } {
     hat(name, S_locking, mut vm)?
 }
 
-pub const Multithreading.synchronized_fn_4_c: u32 = 0x8000011f
+pub const Multithreading.synchronized_fn_4_c: u32 = 0x80000149
 pub fn Multithreading.synchronized_fn_4(name: V, time: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter2(name, time, mut vm)
-    let t = keep(hat(name, S_locked_after, mut vm)?, sf + 2, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter2(name, time, mem, mut vm)?
+    let t = keep(hat(name, S_locked_after, mut vm)?, sf, 2, mem, mut vm)
     let t2 = Time.fmt(num(3), time, mut vm)?
     vm.sp = sf
     hat(t, t2, mut vm)?
 }
 
-pub const Multithreading.synchronized_fn_5_c: u32 = 0x80000120
+pub const Multithreading.synchronized_fn_5_c: u32 = 0x8000014a
 pub fn Multithreading.synchronized_fn_5(name: V, mut vm: VM) -> V fails { Ex } {
     hat(name, S_unlocking, mut vm)?
 }
 
 /// string -> Mutex.mutex -> (unit -> 'a) -> 'a
 pub fn Multithreading.synchronized(name: V, lock: V, e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     Exn.release(
         Thread_Attributes.with_attributes(
-            vm.g(Thread_Attributes.no_interrupts),
-            closure3(Multithreading.synchronized_fn_c, lock, name, e, mut vm),
+            global(Thread_Attributes.no_interrupts, mem),
+            closure3(Multithreading.synchronized_fn_c, lock, name, e, mem, mut vm),
             mut vm
         )?,
         mut vm
@@ -229,8 +243,9 @@ pub fn Multithreading.synchronized(name: V, lock: V, e: V, mut vm: VM) -> V need
 }
 
 @inline(always) pub fn Init.multithreading_ML_465(mut vm: VM) {
-    set_g(Multithreading.max_threads_state, ref_(num(1), mut vm), vm)
-    set_g(Multithreading.parallel_proofs, ref_(num(1), mut vm), vm)
-    set_g(Multithreading.trace, ref_(num(0), mut vm), vm)
+    let mem = vm.w.memory()
+    set_g(Multithreading.max_threads_state, ref_(num(1), mem, mut vm), vm)
+    set_g(Multithreading.parallel_proofs, ref_(num(1), mem, mut vm), vm)
+    set_g(Multithreading.trace, ref_(num(0), mem, mut vm), vm)
 }
 

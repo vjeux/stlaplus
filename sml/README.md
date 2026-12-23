@@ -25,14 +25,29 @@ The only C is `runtime/stacks.c`, one function that gives threads larger stacks 
 ## Use
 
 ```
-blood build -o stla_isabelle
+blood build --lto thin --pgo use=isabelle.profdata -o stla_isabelle
 ./stla_isabelle --build isabelle --save tla.state
 ./stla_isabelle --image tla.state --theory Example
 ```
 
-The second line proves everything in Pure and in the TLA+ theory (ten seconds) and saves all values into a file of 5 MB. The
+The second line proves everything in Pure and in the TLA+ theory (ten seconds) and saves all values into a file of 6 MB. The
 file has no addresses and no code in it, and it belongs to the program that wrote it. The third line loads it and checks
 `Example.thy`, which can say `theory Example imports Constant Zenon`.
+
+The file `isabelle.profdata` says how often each function ran in some typical proofs, so that the compiler knows what to make
+quick. The program takes a quarter less time with it. It needs LLD and Clang 23, which wrote it; without both,
+`blood build -o stla_isabelle` works too. After a change it has to be made again:
+
+```
+blood build --lto thin --pgo generate -o stla_isabelle
+export LLVM_PROFILE_FILE=%8m.profraw
+./stla_isabelle -o threads=1 --build isabelle --save tla.state
+./stla_isabelle --image tla.state -o threads=1 --theory Example      # and other theories
+llvm-profdata merge -sparse -o isabelle.profdata *.profraw
+```
+
+The memory is one array of 4 GiB of addresses, so the memory and the swap space of the machine have to be larger than that
+together, and `ulimit -v` must leave room for it. What is not needed is never touched: a small proof takes 0.2 to 0.5 GB.
 
 `tlapm` starts Poly/ML with two texts, and this program takes them as well:
 
@@ -56,12 +71,14 @@ axioms and theorems, `--threads` checks the functions for threads, `--options FR
 - **What tlapm asks.** The original `tlapm` ran on the 573 modules of its tests, examples and library with every theory file
   kept that it wrote for Isabelle: 1,059 different ones, from a single obligation to a whole module of 7 MB. Isabelle came to
   an end for 941 of them, most within the time that `tlapm` gives it and some with more. All 941 end in the same way here: 532
-  are proved, 409 fail, with the same exit code. What is written is the same for 940 of them, apart from times and the order of
-  the lines. In the other one, a line that announces a proof is missing; whether the original writes it depends on how far its
-  other threads are when a proof fails. The remaining 118 were stopped in the original after a minute, so there is nothing to
-  compare.
+  are proved, 409 fail, with the same exit code. What is written is the same, apart from times and the order of the lines, for
+  938 to 940 of them, from run to run. In the others, a line that announces a proof comes or does not come. Several proofs run
+  at the same time, and whether such a line is still written when another proof fails is a matter of luck: with 12 at a time on
+  one machine, the original leaves it out in 76 of 600 runs of one of these theories, this program in 41 of 600. The remaining
+  118 were stopped in the original after a minute, so there is nothing to compare.
 - **One thread and several.** The facts are identical with `-o threads=1` and with 8 threads, build after build. `--threads`
-  runs 15 checks of locks, waiting, timeouts, interrupts, cancelled proofs and deep recursion; the original prints the same.
+  runs 17 checks of locks, waiting, timeouts, interrupts, cancelled proofs and deep or endless recursion; the original prints
+  the same.
 - **Memory.** `SML_STRESS=N` in the environment collects at every Nth occasion and overwrites what is free. The answers stay the
   same, with one thread and with several.
 
@@ -71,27 +88,32 @@ On a machine with 40 cores, both with 8 threads:
 
 | | this program | original |
 |---|---|---|
-| building the two sessions | 10 s | 31 s |
-| 941 theories from `tlapm`, together | 1,519 s | 1,042 s |
-| the largest of them, 7 MB | 41 s | 26 s |
-| a module of 3.9 MB | 72 s | 34 s |
+| building the two sessions | 8 s | 31 s |
+| 941 theories from `tlapm`, together | 1,104 s | 1,042 s |
+| the largest of them, 7 MB | 32 s | 26 s |
+| a module of 3.9 MB | 54 s | 34 s |
 
-It starts in 20 milliseconds, so most theories are checked faster than by the original; long proofs take about one and a half
-times as long, some large modules twice.
+It starts in 20 milliseconds, so 782 of the 941 theories are checked faster than by the original. Long proofs take 1.2 to 1.6
+times as long.
 
 ## Reading the translation
 
-- `V` is an ML value: a number of 31 bits with the highest bit of the word set, or an index into the memory. `vm` has the memory,
-  `x.a(0, vm)` reads the first field.
+- `V` is an ML value: a number of 31 bits with the highest bit of the word set, or an index into the memory. `vm` is what the
+  thread has for itself. `let mem = vm.w.memory()` is the memory, which all threads share, and `x.a(0, mem)` reads the first
+  field of an object there.
 - `nil`, `false`, `NONE` and `()` are all 0. A constructor with an argument is an object with the fields of its argument and the
   number of the constructor.
 - `bool` is `bool` inside of functions, and `unit` disappears. Everything else is a `V`, integers too: they become objects when
   they are too large for 31 bits.
 - Functions take all arguments at once if they are written that way: `fun f x y` is `fn f(x, y, mut vm)`. `f_c1` is the
   number under which a value of a function knows its code, `closureN` makes one that keeps N values, and `ap_1_1(f, x, y, ..)`
-  calls an unknown function with one argument and then with another.
-- `let sf = enter2(x, y, mut vm)` puts two values where the collector looks for them because they are needed after a call that
-  may allocate. `keep` adds one, `leave` and `vm.sp = sf` remove them.
+  calls an unknown function with one argument and then with another. `look_ap_1_1` looks first whether the collector or another
+  thread wants something. An argument that a function does not use is given as `unit`.
+- `let sf = enter2(x, y, mem, mut vm)` puts two values where the collector looks for them because they are needed after a call
+  that may allocate. `keep` adds one, `leave` and `vm.sp = sf` remove them. In functors, `K.collects()` says whether the
+  functions of the instance can lead to a collection at all.
+- A recursive function `f` can have two parts: `f` answers what is known at once, such as the result for an empty list, and
+  `f_rest` does everything else.
 - A failure `Ex` is an exception. Operands are evaluated from left to right, as ML says.
 - A local function is a toplevel function whose name starts with that of the function around it. The names of operators are
   written out: `gt_gt` is `>>`.
@@ -110,6 +132,9 @@ threads where they look for requests: at the start of recursive functions that a
 Interrupts, which end proofs that take too long, arrive at the same places. So unlike in Poly/ML, a loop that neither allocates
 nor calls a function that it got as a value cannot be interrupted; Isabelle has none that could run for ever.
 
+Recursion that never ends uses up the stack. Poly/ML interrupts such a thread, and the proof that it worked on fails. The same
+happens here, with the same message; a thread has 1 GiB for it, the original a quarter of that.
+
 ## Making the files again
 
 1. `translator/polyml` says how to build the Poly/ML that writes syntax trees. With `POLY_DUMP=FILE` in its environment it adds
@@ -119,4 +144,5 @@ nor calls a function that it got as a value cannot be interrupted; Isabelle has 
    `src/TLA+`. Then `isabelle build -o threads=1 -o document=false -b -f -d '~~/src/TLA+' TLA+`.
 4. Trees of the main program: start that Poly/ML with the saved state of Pure and let it `use "main/main.ML"`.
 5. Load the files of `translator` into the original Isabelle/ML and call `Translate.main ()`. The head of `translate.ML` says
-   which variables it wants and in which order the files belong.
+   which variables it wants and in which order the files belong. `often.txt` has the functions that are called most often as
+   values, from a compiler profile; they come first in the tables of `tables/calls.blood`.

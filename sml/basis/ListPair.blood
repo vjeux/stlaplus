@@ -40,14 +40,25 @@ namespace isabelle
 pub const ListPair.UnequalLengths: u32 = 99
 
 /// 'a list * 'b list -> ('a * 'b) list
-pub fn ListPair.zip(x1: V, x2: V, mut vm: VM) -> V {
+pub fn ListPair.zip(x1: V, x2: V, mut vm: VM) -> V needs { Os } {
     if x1.ptr() && x2.ptr() {
-        let h2 = x1.a(0, vm)
-        let t = x1.a(1, vm)
-        let h__ = x2.a(0, vm)
-        let t_ = x2.a(1, vm)
-        let sf = enter4(h2, h__, t, t_, mut vm)
-        leave(cons(keep(tup2(h2, h__, mut vm), sf + 4, mut vm), ListPair.zip(t, t_, mut vm), mut vm), sf, mut vm)
+        return ListPair.zip_rest(x1, x2, mut vm)
+    }
+    nil
+}
+@inline(never) pub fn ListPair.zip_rest(x1: V, x2: V, mut vm: VM) -> V needs { Os } {
+    let mem = vm.w.memory()
+    if x1.ptr() && x2.ptr() {
+        let h2 = x1.a(0, mem)
+        let t = x1.a(1, mem)
+        let h__ = x2.a(0, mem)
+        let t_ = x2.a(1, mem)
+        let sf = enter_quiet4(h2, h__, t, t_, mem, mut vm)
+        leave(
+            cons(keep(tup2(h2, h__, mem, mut vm), sf, 4, mem, mut vm), ListPair.zip(t, t_, mut vm), mem, mut vm),
+            sf,
+            mut vm
+        )
     } else {
         nil
     }
@@ -55,34 +66,42 @@ pub fn ListPair.zip(x1: V, x2: V, mut vm: VM) -> V {
 
 // Stop as soon as either list is exhausted.
 /// ('a * 'b) list -> 'a list * 'b list
-pub fn ListPair.unzip(x1: V, mut vm: VM) -> V {
+pub fn ListPair.unzip(x1: V, mut vm: VM) -> V needs { Os } {
+    let mem = vm.w.memory()
     if x1.ptr() {
-        let a = x1.a(0, vm).a(0, vm)
-        let b = x1.a(0, vm).a(1, vm)
-        let l = x1.a(1, vm)
-        let sf = enter3(a, b, l, mut vm)
+        let a = x1.a(0, mem).a(0, mem)
+        let b = x1.a(0, mem).a(1, mem)
+        let l = x1.a(1, mem)
+        let sf = enter_quiet3(a, b, l, mem, mut vm)
         // TODO: This is quite inefficient in Poly/ML.  It might be
         // better to unzip each of the lists separately.
         let t = ListPair.unzip(l, mut vm)
-        let x = t.a(0, vm)
-        let y = t.a(1, vm)
-        leave(tup2(cons(a, x, mut vm), cons(b, y, mut vm), mut vm), sf, mut vm)
+        let x = t.a(0, mem)
+        let y = t.a(1, mem)
+        leave(tup2(cons(a, x, mem, mut vm), cons(b, y, mem, mut vm), mem, mut vm), sf, mut vm)
     } else {
-        tup2(nil, nil, mut vm)
+        tup2(nil, nil, mem, mut vm)
     }
 }
 
-pub const ListPair.map_c1: u32 = 0x80200369
+pub const ListPair.map_c1: u32 = 0x80200402
 /// ('a * 'b -> 'c) -> 'a list * 'b list -> 'c list
 pub fn ListPair.map(f: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     if x2.ptr() && x3.ptr() {
-        let h2 = x2.a(0, vm)
-        let t = x2.a(1, vm)
-        let h__ = x3.a(0, vm)
-        let t_ = x3.a(1, vm)
-        let sf = enter5(f, h2, h__, t, t_, mut vm)
+        return ListPair.map_rest(f, x2, x3, mut vm)?
+    }
+    nil
+}
+@inline(never) pub fn ListPair.map_rest(f: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
+    if x2.ptr() && x3.ptr() {
+        let h2 = x2.a(0, mem)
+        let t = x2.a(1, mem)
+        let h__ = x3.a(0, mem)
+        let t_ = x3.a(1, mem)
+        let sf = enter5(f, h2, h__, t, t_, mem, mut vm)?
         leave(
-            cons(keep(ap_2(f, h2, h__, mut vm)?, sf + 5, mut vm), ListPair.map(f, t, t_, mut vm)?, mut vm),
+            cons(keep(ap_2(f, h2, h__, mut vm)?, sf, 5, mem, mut vm), ListPair.map(f, t, t_, mut vm)?, mem, mut vm),
             sf,
             mut vm
         )
@@ -95,13 +114,14 @@ pub fn ListPair.map(f: V, x2: V, x3: V, mut vm: VM) -> V needs { Os } fails { Ex
 pub fn ListPair.app(f: V, x2: V, x3: V, mut vm: VM) needs { Os } fails { Ex } {
     let x2 = x2
     let x3 = x3
+    let mem = vm.w.memory()
     loop {
         if x2.ptr() && x3.ptr() {
-            let h2 = x2.a(0, vm)
-            let t = x2.a(1, vm)
-            let h__ = x3.a(0, vm)
-            let t_ = x3.a(1, vm)
-            let sf = enter5(f, h2, h__, t, t_, mut vm)
+            let h2 = x2.a(0, mem)
+            let t = x2.a(1, mem)
+            let h__ = x3.a(0, mem)
+            let t_ = x3.a(1, mem)
+            let sf = enter5(f, h2, h__, t, t_, mem, mut vm)?
             let _ = ap_2(f, h2, h__, mut vm)?
             x2 = t
             x3 = t_
@@ -118,15 +138,22 @@ pub fn ListPair.app(f: V, x2: V, x3: V, mut vm: VM) needs { Os } fails { Ex } {
 // allEq returns false if the lists have different lengths.
 /// ('a * 'b -> bool) -> 'a list * 'b list -> bool
 pub fn ListPair.all_(f: V, x2: V, x3: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
+    if x2.ptr() && x3.ptr() {
+        return ListPair.all__rest(f, x2, x3, mut vm)?
+    }
+    true
+}
+@inline(never) pub fn ListPair.all__rest(f: V, x2: V, x3: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
     let x2 = x2
     let x3 = x3
+    let mem = vm.w.memory()
     loop {
         if x2.ptr() && x3.ptr() {
-            let h2 = x2.a(0, vm)
-            let t = x2.a(1, vm)
-            let h__ = x3.a(0, vm)
-            let t_ = x3.a(1, vm)
-            let sf = enter5(f, h2, h__, t, t_, mut vm)
+            let h2 = x2.a(0, mem)
+            let t = x2.a(1, mem)
+            let h__ = x3.a(0, mem)
+            let t_ = x3.a(1, mem)
+            let sf = enter5(f, h2, h__, t, t_, mem, mut vm)?
             if ap_2(f, h2, h__, mut vm)?.b() {
                 x2 = t
                 x3 = t_
@@ -142,6 +169,6 @@ pub fn ListPair.all_(f: V, x2: V, x3: V, mut vm: VM) -> bool needs { Os } fails 
 }
 
 @inline(always) pub fn Init.ListPair_sml_129(mut vm: VM) {
-    set_g(ListPair.UnequalLengths, new_exn(mut vm), vm)
+    set_g(ListPair.UnequalLengths, exn_id(ListPair.UnequalLengths), vm)
 }
 

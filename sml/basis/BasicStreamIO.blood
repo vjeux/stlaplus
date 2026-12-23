@@ -36,7 +36,7 @@ pub trait BasicStreamIO.ARG {
         _ => { let _ = panic("no such instance"); unit }
     }
 }
-@inline(always) pub fn BasicStreamIO.arg_Array_array<K: BasicStreamIO.ARG>(a: V, b: V, mut vm: VM) -> V fails { Ex } {
+@inline(always) pub fn BasicStreamIO.arg_Array_array<K: BasicStreamIO.ARG>(a: V, b: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     match K.number() {
         20 => TextIO.TextStreamIO.BasicTextStreamIO.arg_Array_array(a, b, mut vm)?
         22 => BinIO.StreamIO.arg_Array_array(a, b, mut vm)?
@@ -128,12 +128,13 @@ pub trait BasicStreamIO.ARG {
 // writer to map any exception other than Io into Io.
 /// exn * string * string -> exn
 pub fn BasicStreamIO.mapToIo<K: BasicStreamIO.ARG>(io: V, name: V, caller: V, mut vm: VM) -> V {
-    if io.a(0, vm) == vm.g(IO.Io) {
+    let mem = vm.w.memory()
+    if io.a(0, mem) == global(IO.Io, mem) {
         io
-    } else if io.a(0, vm) == num(1) {
+    } else if io.a(0, mem) == num(1) {
         exn_value(num(1), S_Interrupt, unit, mut vm)
     } else {
-        exn_value(vm.g(IO.Io), S_Io, tup3(name, io, caller, mut vm), mut vm)
+        exn_value(global(IO.Io, mem), S_Io, tup3(name, io, caller, mem, mut vm), mut vm)
     }
 }
 
@@ -195,18 +196,20 @@ pub const BasicStreamIO.OutPos: u32 = 0
 
 // Create a new stream from the vector and the reader.
 /// reader * vector -> instream
-pub fn BasicStreamIO.mkInstream<K: BasicStreamIO.ARG>(r: V, v2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+@inline(always) pub fn BasicStreamIO.mkInstream<K: BasicStreamIO.ARG>(r: V, v2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     let readRest = con2(
         BasicStreamIO.Uncommitted,
-        ref_(con1(BasicStreamIO.ToRead, r, mut vm), mut vm),
+        ref_(con1(BasicStreamIO.ToRead, r, mem, mut vm), mem, mut vm),
         new_mutex(mut vm),
+        mem,
         mut vm
     )
-    let sf = enter_if2(K.collects(), readRest, v2, mut vm)
+    let sf = enter_if2(K.collects(), readRest, v2, mem, mut vm)?
     if BasicStreamIO.arg_Vector_length<K>(v2, mut vm)? == num(0) {
-        leave(readRest, sf, mut vm)
+        leave_if(K.collects(), readRest, sf, mut vm)
     } else {
-        leave(con4(BasicStreamIO.Committed, v2, readRest, num(0), NONE, mut vm), sf, mut vm)
+        leave_if(K.collects(), con4(BasicStreamIO.Committed, v2, readRest, num(0), NONE, mem, mut vm), sf, mut vm)
     }
 }
 
@@ -214,49 +217,57 @@ pub fn BasicStreamIO.mkInstream<K: BasicStreamIO.ARG>(r: V, v2: V, mut vm: VM) -
 // vector had been read otherwise it's just the reader.
 /// streamState ref * Mutex.mutex -> vector * instream
 pub fn BasicStreamIO.input_<K: BasicStreamIO.ARG>(s: V, locker: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if get(s, vm).is(BasicStreamIO.HaveRead, vm) {
-        let vec = get(s, vm).a(0, vm)
-        let rest = get(s, vm).a(1, vm)
-        tup2(vec, con2(BasicStreamIO.Uncommitted, rest, locker, mut vm), mut vm)
-    } else if get(s, vm) == BasicStreamIO.Truncated {
+    let mem = vm.w.memory()
+    if get(s, mem).is(BasicStreamIO.HaveRead, mem) {
+        let vec = get(s, mem).a(0, mem)
+        let rest = get(s, mem).a(1, mem)
+        tup2(vec, con2(BasicStreamIO.Uncommitted, rest, locker, mem, mut vm), mem, mut vm)
+    } else if get(s, mem) == BasicStreamIO.Truncated {
         tup2(
-            vm.g(BasicStreamIO.at<K>(BasicStreamIO.emptyVec)),
-            con2(BasicStreamIO.Uncommitted, s, locker, mut vm),
+            global(BasicStreamIO.at<K>(BasicStreamIO.emptyVec), mem),
+            con2(BasicStreamIO.Uncommitted, s, locker, mem, mut vm),
+            mem,
             mut vm
         )
-    } else if get(s, vm).is(BasicStreamIO.ToRead, vm) && get(s, vm).a(0, vm).a(9, vm).ptr() {
+    } else if get(s, mem).is(BasicStreamIO.ToRead, mem) && get(s, mem).a(0, mem).a(9, mem).ptr() {
         // TODO: If we have already read further on we could convert
         // these entries to Committed.
         // Truncated: return end-of-stream
-        let readMore = get(s, vm)
-        let getPos = get(s, vm).a(0, vm).a(5, vm)
-        let readVec = get(s, vm).a(0, vm).a(9, vm).a(0, vm)
-        let chunkSize = get(s, vm).a(0, vm).a(11, vm)
+        let readMore = get(s, mem)
+        let getPos = get(s, mem).a(0, mem).a(5, mem)
+        let readVec = get(s, mem).a(0, mem).a(9, mem).a(0, mem)
+        let chunkSize = get(s, mem).a(0, mem).a(11, mem)
         // We've not yet read this.  Try reading from the reader.
         let startPos = if getPos.ptr() {
-            let g = getPos.a(0, vm)
-            let sf = enter6(chunkSize, g, locker, readMore, readVec, s, mut vm)
-            leave(some(ap_0(g, mut vm)?, mut vm), sf, mut vm)
+            let g = getPos.a(0, mem)
+            let sf = enter6(chunkSize, g, locker, readMore, readVec, s, mem, mut vm)?
+            leave(some(ap_0(g, mut vm)?, mem, mut vm), sf, mut vm)
         } else {
             NONE
         }
-        let sf = enter6(chunkSize, locker, readMore, readVec, s, startPos, mut vm)
+        let sf = enter6(chunkSize, locker, readMore, readVec, s, startPos, mem, mut vm)?
         let data = ap_1(readVec, chunkSize, mut vm)?
         // Create a reference to the reader which will be updated by
         // the next read.  The ref is shared between the existing stream
         // and the new one so reading on either adds to the same chain.
-        let nextLink = ref_(readMore, mut vm)
-        let nextChunk = con3(BasicStreamIO.HaveRead, data, nextLink, startPos, mut vm)
+        let nextLink = ref_(readMore, mem, mut vm)
+        let nextChunk = con3(BasicStreamIO.HaveRead, data, nextLink, startPos, mem, mut vm)
         // Extend the stream by adding this vector to the list of chunks read so far.
         // Return a new stream which continues reading.
         set(s, nextChunk, mut vm)
-        leave(tup2(data, con2(BasicStreamIO.Uncommitted, nextLink, locker, mut vm), mut vm), sf, mut vm)
+        leave(tup2(data, con2(BasicStreamIO.Uncommitted, nextLink, locker, mem, mut vm), mem, mut vm), sf, mut vm)
     } else {
-        let name = get(s, vm).a(0, vm).a(0, vm)
+        let name = get(s, mem).a(0, mem).a(0, mem)
         fail exn(
-            vm.g(IO.Io),
+            global(IO.Io, mem),
             S_Io,
-            tup3(name, exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm), S_input, mut vm),
+            tup3(
+                name,
+                exn_value(exn_id(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+                S_input,
+                mem,
+                mut vm
+            ),
             L_BasicStreamIO_sml_149,
             mut vm
         )
@@ -266,37 +277,49 @@ pub fn BasicStreamIO.input_<K: BasicStreamIO.ARG>(s: V, locker: V, mut vm: VM) -
 // readVec missing in reader.
 /// streamState ref * Mutex.mutex * int -> vector list * instream
 pub fn BasicStreamIO.inputNList_<K: BasicStreamIO.ARG>(s: V, locker: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     loop {
-        if get(s, vm).is(BasicStreamIO.HaveRead, vm) {
-            let vec = get(s, vm).a(0, vm)
-            let rest = get(s, vm).a(1, vm)
-            let startPos = get(s, vm).a(2, vm)
-            let sf = enter5(locker, n, rest, startPos, vec, mut vm)
+        if get(s, mem).is(BasicStreamIO.HaveRead, mem) {
+            let vec = get(s, mem).a(0, mem)
+            let rest = get(s, mem).a(1, mem)
+            let startPos = get(s, mem).a(2, mem)
+            let sf = enter5(locker, n, rest, startPos, vec, mem, mut vm)?
             let vecLength2 = BasicStreamIO.arg_Vector_length<K>(vec, mut vm)?
             if vecLength2 == num(0) {
                 return leave(
-                    tup2(cons(vec, nil, mut vm), con2(BasicStreamIO.Uncommitted, rest, locker, mut vm), mut vm),
+                    tup2(
+                        cons(vec, nil, mem, mut vm),
+                        con2(BasicStreamIO.Uncommitted, rest, locker, mem, mut vm),
+                        mem,
+                        mut vm
+                    ),
                     sf,
                     mut vm
                 )
             } else if Int.lt(n, vecLength2, vm) {
                 let t = cons(
                     BasicStreamIO.arg_VectorSlice_vector<K>(
-                        BasicStreamIO.arg_VectorSlice_slice<K>(vec, num(0), some(n, mut vm), mut vm)?,
+                        BasicStreamIO.arg_VectorSlice_slice<K>(vec, num(0), some(n, mem, mut vm), mut vm)?,
                         mut vm
                     )?,
                     nil,
+                    mem,
                     mut vm
                 )
-                let rest2 = con2(BasicStreamIO.Uncommitted, rest, locker, mut vm)
+                let rest2 = con2(BasicStreamIO.Uncommitted, rest, locker, mem, mut vm)
                 return leave(
-                    tup2(t, con4(BasicStreamIO.Committed, vec, rest2, n, startPos, mut vm), mut vm),
+                    tup2(t, con4(BasicStreamIO.Committed, vec, rest2, n, startPos, mem, mut vm), mem, mut vm),
                     sf,
                     mut vm
                 )
             } else if Int.eq(n, vecLength2, vm) {
                 return leave(
-                    tup2(cons(vec, nil, mut vm), con2(BasicStreamIO.Uncommitted, rest, locker, mut vm), mut vm),
+                    tup2(
+                        cons(vec, nil, mem, mut vm),
+                        con2(BasicStreamIO.Uncommitted, rest, locker, mem, mut vm),
+                        mem,
+                        mut vm
+                    ),
                     sf,
                     mut vm
                 )
@@ -307,25 +330,26 @@ pub fn BasicStreamIO.inputNList_<K: BasicStreamIO.ARG>(s: V, locker: V, n: V, mu
                 // Exactly uses up the buffer.  New stream state is the next entry.
                 // Have to get the next item
                 let t2 = BasicStreamIO.inputNList_<K>(rest, locker, Int.sub(n, vecLength2, mut vm), mut vm)?
-                let nextVecs = t2.a(0, vm)
-                let nextStream = t2.a(1, vm)
-                return leave(tup2(cons(vec, nextVecs, mut vm), nextStream, mut vm), sf, mut vm)
+                let nextVecs = t2.a(0, mem)
+                let nextStream = t2.a(1, mem)
+                return leave(tup2(cons(vec, nextVecs, mem, mut vm), nextStream, mem, mut vm), sf, mut vm)
             }
-        } else if get(s, vm) == BasicStreamIO.Truncated {
+        } else if get(s, mem) == BasicStreamIO.Truncated {
             return tup2(
-                cons(vm.g(BasicStreamIO.at<K>(BasicStreamIO.emptyVec)), nil, mut vm),
-                con2(BasicStreamIO.Uncommitted, s, locker, mut vm),
+                cons(global(BasicStreamIO.at<K>(BasicStreamIO.emptyVec), mem), nil, mem, mut vm),
+                con2(BasicStreamIO.Uncommitted, s, locker, mem, mut vm),
+                mem,
                 mut vm
             )
         } else {
-            let sf = enter3(locker, n, s, mut vm)
+            let sf = enter3(locker, n, s, mem, mut vm)?
             // Truncated: return end-of-stream
             // ToRead
             let t3 = BasicStreamIO.input_<K>(s, locker, mut vm)?
-            let vec2 = keep(t3.a(0, vm), sf + 3, mut vm)
-            let f_ = keep(t3.a(1, vm), sf + 4, mut vm)
+            let vec2 = keep(t3.a(0, mem), sf, 3, mem, mut vm)
+            let f_ = keep(t3.a(1, mem), sf, 4, mem, mut vm)
             if BasicStreamIO.arg_Vector_length<K>(vec2, mut vm)? == num(0) {
-                return leave(tup2(cons(vec2, nil, mut vm), f_, mut vm), sf, mut vm)
+                return leave(tup2(cons(vec2, nil, mem, mut vm), f_, mem, mut vm), sf, mut vm)
             } else {
                 vm.sp = sf
                 continue
@@ -338,20 +362,22 @@ pub fn BasicStreamIO.inputNList_<K: BasicStreamIO.ARG>(s: V, locker: V, n: V, mu
 // Reread
 /// instream -> vector * instream
 pub fn BasicStreamIO.input<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if x1.tag(vm) == BasicStreamIO.Uncommitted {
-        let state = x1.a(0, vm)
-        let locker = x1.a(1, vm)
-        ThreadLib.protect(locker, BasicStreamIO.fun_<K>(0), tup2(state, locker, mut vm), mut vm)?
+    let mem = vm.w.memory()
+    if x1.tag(mem) == BasicStreamIO.Uncommitted {
+        let state = x1.a(0, mem)
+        let locker = x1.a(1, mem)
+        ThreadLib.protect(locker, BasicStreamIO.fun_<K>(0), tup2(state, locker, mem, mut vm), mut vm)?
     } else {
-        let vec = x1.a(0, vm)
-        let rest = x1.a(1, vm)
-        let offset = x1.a(2, vm)
+        let vec = x1.a(0, mem)
+        let rest = x1.a(1, mem)
+        let offset = x1.a(2, mem)
         tup2(
             BasicStreamIO.arg_VectorSlice_vector<K>(
                 BasicStreamIO.arg_VectorSlice_slice<K>(vec, offset, NONE, mut vm)?,
                 mut vm
             )?,
             rest,
+            mem,
             mut vm
         )
     }
@@ -361,30 +387,36 @@ pub fn BasicStreamIO.input<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) -> V needs {
 // had data.  We can return the result without the overhead of locking.
 /// instream * int -> VectorSlice.vector list * instream
 pub fn BasicStreamIO.inputNList<K: BasicStreamIO.ARG>(x1: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if x1.tag(vm) == BasicStreamIO.Uncommitted {
-        let state = x1.a(0, vm)
-        let locker = x1.a(1, vm)
-        ThreadLib.protect(locker, BasicStreamIO.fun_<K>(1), tup3(state, locker, n, mut vm), mut vm)?
+    let mem = vm.w.memory()
+    if x1.tag(mem) == BasicStreamIO.Uncommitted {
+        let state = x1.a(0, mem)
+        let locker = x1.a(1, mem)
+        ThreadLib.protect(locker, BasicStreamIO.fun_<K>(1), tup3(state, locker, n, mem, mut vm), mut vm)?
     } else {
-        let vec = x1.a(0, vm)
-        let rest = x1.a(1, vm)
-        let offset = x1.a(2, vm)
-        let startPos = x1.a(3, vm)
-        let sf = enter5(n, offset, rest, startPos, vec, mut vm)
+        let vec = x1.a(0, mem)
+        let rest = x1.a(1, mem)
+        let offset = x1.a(2, mem)
+        let startPos = x1.a(3, mem)
+        let sf = enter5(n, offset, rest, startPos, vec, mem, mut vm)?
         let vecLength2 = BasicStreamIO.arg_Vector_length<K>(vec, mut vm)?
         if vecLength2 == num(0) {
-            leave(tup2(cons(vec, nil, mut vm), rest, mut vm), sf, mut vm)
+            leave(tup2(cons(vec, nil, mem, mut vm), rest, mem, mut vm), sf, mut vm)
         } else if Int.lt(n, Int.sub(vecLength2, offset, mut vm), vm) {
             let t = cons(
                 BasicStreamIO.arg_VectorSlice_vector<K>(
-                    BasicStreamIO.arg_VectorSlice_slice<K>(vec, offset, some(n, mut vm), mut vm)?,
+                    BasicStreamIO.arg_VectorSlice_slice<K>(vec, offset, some(n, mem, mut vm), mut vm)?,
                     mut vm
                 )?,
                 nil,
+                mem,
                 mut vm
             )
             let offset2 = Int.add(offset, n, mut vm)
-            leave(tup2(t, con4(BasicStreamIO.Committed, vec, rest, offset2, startPos, mut vm), mut vm), sf, mut vm)
+            leave(
+                tup2(t, con4(BasicStreamIO.Committed, vec, rest, offset2, startPos, mem, mut vm), mem, mut vm),
+                sf,
+                mut vm
+            )
         } else if Int.eq(n, Int.sub(vecLength2, offset, mut vm), vm) {
             leave(
                 tup2(
@@ -394,9 +426,11 @@ pub fn BasicStreamIO.inputNList<K: BasicStreamIO.ARG>(x1: V, n: V, mut vm: VM) -
                             mut vm
                         )?,
                         nil,
+                        mem,
                         mut vm
                     ),
                     rest,
+                    mem,
                     mut vm
                 ),
                 sf,
@@ -409,8 +443,8 @@ pub fn BasicStreamIO.inputNList<K: BasicStreamIO.ARG>(x1: V, n: V, mut vm: VM) -
             // Exactly uses up the buffer.  New stream state is the next entry.
             // Have to get the next item
             let t2 = BasicStreamIO.inputNList<K>(rest, Int.sub(n, Int.sub(vecLength2, offset, mut vm), mut vm), mut vm)?
-            let nextVecs = t2.a(0, vm)
-            let nextStream = t2.a(1, vm)
+            let nextVecs = t2.a(0, mem)
+            let nextStream = t2.a(1, mem)
             leave(
                 tup2(
                     cons(
@@ -419,9 +453,11 @@ pub fn BasicStreamIO.inputNList<K: BasicStreamIO.ARG>(x1: V, n: V, mut vm: VM) -
                             mut vm
                         )?,
                         nextVecs,
+                        mem,
                         mut vm
                     ),
                     nextStream,
+                    mem,
                     mut vm
                 ),
                 sf,
@@ -433,17 +469,18 @@ pub fn BasicStreamIO.inputNList<K: BasicStreamIO.ARG>(x1: V, n: V, mut vm: VM) -
 
 /// instream * int -> Vector.vector * instream
 pub fn BasicStreamIO.inputN<K: BasicStreamIO.ARG>(f: V, n: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     if Int.lt(n, num(0), vm) {
         fail exn(num(7), S_Size, unit, L_BasicStreamIO_sml_224, mut vm)
     } else if n == num(0) {
-        tup2(vm.g(BasicStreamIO.at<K>(BasicStreamIO.emptyVec)), f, mut vm)
+        tup2(global(BasicStreamIO.at<K>(BasicStreamIO.emptyVec), mem), f, mem, mut vm)
     } else {
         // Defined to return the empty vector and f
         let t = BasicStreamIO.inputNList<K>(f, n, mut vm)?
-        let vecs = t.a(0, vm)
-        let f_ = t.a(1, vm)
-        let sf = enter_if2(K.collects(), f_, vecs, mut vm)
-        leave(tup2(BasicStreamIO.arg_Vector_concat<K>(vecs, mut vm)?, f_, mut vm), sf, mut vm)
+        let vecs = t.a(0, mem)
+        let f_ = t.a(1, mem)
+        let sf = enter_if2(K.collects(), f_, vecs, mem, mut vm)?
+        leave_if(K.collects(), tup2(BasicStreamIO.arg_Vector_concat<K>(vecs, mut vm)?, f_, mem, mut vm), sf, mut vm)
     }
 }
 
@@ -451,12 +488,13 @@ pub fn BasicStreamIO.inputN<K: BasicStreamIO.ARG>(f: V, n: V, mut vm: VM) -> V n
 pub fn BasicStreamIO.inputAll_getSize<K: BasicStreamIO.ARG>(n: V, f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = n
     let f = f
+    let mem = vm.w.memory()
     loop {
-        let sf = enter2(f, n, mut vm)
+        let sf = enter2(f, n, mem, mut vm)?
         // Find out the size of the file.
         let t = BasicStreamIO.input<K>(f, mut vm)?
-        let v2 = t.a(0, vm)
-        let f_ = keep(t.a(1, vm), sf + 2, mut vm)
+        let v2 = t.a(0, mem)
+        let f_ = keep(t.a(1, mem), sf, 2, mem, mut vm)
         let vSize = BasicStreamIO.arg_Vector_length<K>(v2, mut vm)?
         if vSize == num(0) {
             return leave(n, sf, mut vm)
@@ -471,7 +509,8 @@ pub fn BasicStreamIO.inputAll_getSize<K: BasicStreamIO.ARG>(n: V, f: V, mut vm: 
 
 /// instream -> Vector.vector * instream
 pub fn BasicStreamIO.inputAll<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter1(f, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter1(f, mem, mut vm)?
     let t = BasicStreamIO.inputAll_getSize<K>(num(0), f, mut vm)?
     vm.sp = sf
     BasicStreamIO.inputN<K>(f, t, mut vm)?
@@ -484,35 +523,51 @@ pub fn BasicStreamIO.inputAll<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V needs
 // a temporary EOF in a stream.
 /// instream -> (Vector.elem * instream) option
 pub fn BasicStreamIO.input1<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if f.tag(vm) == BasicStreamIO.Committed {
-        let vec = f.a(0, vm)
-        let rest = f.a(1, vm)
-        let offset = f.a(2, vm)
-        let startPos = f.a(3, vm)
-        let sf = enter_if4(K.collects(), offset, rest, startPos, vec, mut vm)
+    let mem = vm.w.memory()
+    if f.tag(mem) == BasicStreamIO.Committed {
+        let vec = f.a(0, mem)
+        let rest = f.a(1, mem)
+        let offset = f.a(2, mem)
+        let startPos = f.a(3, mem)
+        let sf = enter_if4(K.collects(), offset, rest, startPos, vec, mem, mut vm)?
         let vecSize = BasicStreamIO.arg_Vector_length<K>(vec, mut vm)?
         if vecSize == num(0) {
-            leave(NONE, sf, mut vm)
+            leave_if(K.collects(), NONE, sf, mut vm)
         } else if Int.eq(vecSize, Int.add(offset, num(1), mut vm), vm) {
-            leave(some(tup2(BasicStreamIO.arg_Vector_sub<K>(vec, offset, mut vm)?, rest, mut vm), mut vm), sf, mut vm)
+            leave_if(
+                K.collects(),
+                some(tup2(BasicStreamIO.arg_Vector_sub<K>(vec, offset, mut vm)?, rest, mem, mut vm), mem, mut vm),
+                sf,
+                mut vm
+            )
         } else {
             let t = BasicStreamIO.arg_Vector_sub<K>(vec, offset, mut vm)?
             let offset2 = Int.add(offset, num(1), mut vm)
-            leave(
-                some(tup2(t, con4(BasicStreamIO.Committed, vec, rest, offset2, startPos, mut vm), mut vm), mut vm),
+            leave_if(
+                K.collects(),
+                some(
+                    tup2(t, con4(BasicStreamIO.Committed, vec, rest, offset2, startPos, mem, mut vm), mem, mut vm),
+                    mem,
+                    mut vm
+                ),
                 sf,
                 mut vm
             )
         }
     } else {
         let t2 = BasicStreamIO.inputN<K>(f, num(1), mut vm)?
-        let s = t2.a(0, vm)
-        let f_ = t2.a(1, vm)
-        let sf = enter_if2(K.collects(), f_, s, mut vm)
+        let s = t2.a(0, mem)
+        let f_ = t2.a(1, mem)
+        let sf = enter_if2(K.collects(), f_, s, mem, mut vm)?
         if BasicStreamIO.arg_Vector_length<K>(s, mut vm)? == num(0) {
-            leave(NONE, sf, mut vm)
+            leave_if(K.collects(), NONE, sf, mut vm)
         } else {
-            leave(some(tup2(BasicStreamIO.arg_Vector_sub<K>(s, num(0), mut vm)?, f_, mut vm), mut vm), sf, mut vm)
+            leave_if(
+                K.collects(),
+                some(tup2(BasicStreamIO.arg_Vector_sub<K>(s, num(0), mut vm)?, f_, mem, mut vm), mem, mut vm),
+                sf,
+                mut vm
+            )
         }
     }
 }
@@ -520,21 +575,22 @@ pub fn BasicStreamIO.input1<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V needs {
 /// streamState ref -> unit
 pub fn BasicStreamIO.doClose<K: BasicStreamIO.ARG>(state: V, mut vm: VM) needs { Os } fails { Ex } {
     let state = state
+    let mem = vm.w.memory()
     loop {
         if poll1(state, mut vm) {
             fail interrupted(mut vm)
         }
-        if get(state, vm).is(BasicStreamIO.HaveRead, vm) {
-            let rest = get(state, vm).a(1, vm)
+        if get(state, mem).is(BasicStreamIO.HaveRead, mem) {
+            let rest = get(state, mem).a(1, mem)
             state = rest
             continue
-        } else if get(state, vm) == BasicStreamIO.Truncated {
+        } else if get(state, mem) == BasicStreamIO.Truncated {
             return ()
         } else {
-            let name = get(state, vm).a(0, vm).a(0, vm)
-            let close = get(state, vm).a(0, vm).a(3, vm)
+            let name = get(state, mem).a(0, mem).a(0, mem)
+            let close = get(state, mem).a(0, mem).a(3, mem)
             set(state, BasicStreamIO.Truncated, mut vm)
-            let sf = enter2(close, name, mut vm)
+            let sf = enter2(close, name, mem, mut vm)?
             let h1 = vm.sp
             try {
                 let _ = ap_0(close, mut vm)?
@@ -552,17 +608,18 @@ pub fn BasicStreamIO.doClose<K: BasicStreamIO.ARG>(state: V, mut vm: VM) needs {
 /// instream -> unit
 pub fn BasicStreamIO.closeIn<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) needs { Os } fails { Ex } {
     let x1 = x1
+    let mem = vm.w.memory()
     loop {
         if poll1(x1, mut vm) {
             fail interrupted(mut vm)
         }
-        if x1.tag(vm) == BasicStreamIO.Uncommitted {
-            let state = x1.a(0, vm)
-            let locker = x1.a(1, vm)
+        if x1.tag(mem) == BasicStreamIO.Uncommitted {
+            let state = x1.a(0, mem)
+            let locker = x1.a(1, mem)
             let _ = ThreadLib.protect(locker, BasicStreamIO.fun_<K>(2), state, mut vm)?
             return ()
         } else {
-            let rest = x1.a(1, vm)
+            let rest = x1.a(1, mem)
             x1 = rest
             continue
         }
@@ -571,26 +628,33 @@ pub fn BasicStreamIO.closeIn<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) needs { Os
 
 // Return the reader.
 /// streamState ref -> reader
-pub fn BasicStreamIO.getReader_<K: BasicStreamIO.ARG>(state: V, mut vm: VM) -> V fails { Ex } {
+pub fn BasicStreamIO.getReader_<K: BasicStreamIO.ARG>(state: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let state = state
+    let mem = vm.w.memory()
     loop {
         if poll1(state, mut vm) {
             fail interrupted(mut vm)
         }
-        if get(state, vm).is(BasicStreamIO.HaveRead, vm) {
-            let rest = get(state, vm).a(1, vm)
+        if get(state, mem).is(BasicStreamIO.HaveRead, mem) {
+            let rest = get(state, mem).a(1, mem)
             state = rest
             continue
-        } else if get(state, vm) == BasicStreamIO.Truncated {
+        } else if get(state, mem) == BasicStreamIO.Truncated {
             fail exn(
-                vm.g(IO.Io),
+                global(IO.Io, mem),
                 S_Io,
-                tup3(S_empty, exn_value(vm.g(IO.ClosedStream), S_ClosedStream, unit, mut vm), S_getReader, mut vm),
+                tup3(
+                    S_empty,
+                    exn_value(exn_id(IO.ClosedStream), S_ClosedStream, unit, mut vm),
+                    S_getReader,
+                    mem,
+                    mut vm
+                ),
                 L_BasicStreamIO_sml_292,
                 mut vm
             )
         } else {
-            let reader = get(state, vm).a(0, vm)
+            let reader = get(state, mem).a(0, mem)
             set(state, BasicStreamIO.Truncated, mut vm)
             return reader
         }
@@ -600,16 +664,17 @@ pub fn BasicStreamIO.getReader_<K: BasicStreamIO.ARG>(state: V, mut vm: VM) -> V
 /// instream -> reader
 pub fn BasicStreamIO.getReader__<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let x1 = x1
+    let mem = vm.w.memory()
     loop {
         if poll1(x1, mut vm) {
             fail interrupted(mut vm)
         }
-        if x1.tag(vm) == BasicStreamIO.Uncommitted {
-            let state = x1.a(0, vm)
-            let locker = x1.a(1, vm)
+        if x1.tag(mem) == BasicStreamIO.Uncommitted {
+            let state = x1.a(0, mem)
+            let locker = x1.a(1, mem)
             return ThreadLib.protect(locker, BasicStreamIO.fun_<K>(3), state, mut vm)?
         } else {
-            let rest = x1.a(1, vm)
+            let rest = x1.a(1, mem)
             x1 = rest
             continue
         }
@@ -618,10 +683,11 @@ pub fn BasicStreamIO.getReader__<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) -> V n
 
 /// instream -> reader * Vector.vector
 pub fn BasicStreamIO.getReader<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let sf = enter1(f, mut vm)
-    let reader = keep(BasicStreamIO.getReader__<K>(f, mut vm)?, sf + 1, mut vm)
-    let allInput = BasicStreamIO.inputAll<K>(f, mut vm)?.a(0, vm)
-    leave(tup2(reader, allInput, mut vm), sf, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter1(f, mem, mut vm)?
+    let reader = keep(BasicStreamIO.getReader__<K>(f, mut vm)?, sf, 1, mem, mut vm)
+    let allInput = BasicStreamIO.inputAll<K>(f, mut vm)?.a(0, mem)
+    leave(tup2(reader, allInput, mem, mut vm), sf, mut vm)
 }
 
 // Return the reader along with buffered input.  It's not clear
@@ -658,16 +724,17 @@ pub fn BasicStreamIO.doCanInput_<K: BasicStreamIO.ARG>(state: V, locker: V, n: V
     let state = state
     let n = n
     let k = k
+    let mem = vm.w.memory()
     loop {
-        if get(state, vm).is(BasicStreamIO.HaveRead, vm) {
-            let vec = get(state, vm).a(0, vm)
-            let rest = get(state, vm).a(1, vm)
-            let sf = enter5(k, locker, n, rest, vec, mut vm)
+        if get(state, mem).is(BasicStreamIO.HaveRead, mem) {
+            let vec = get(state, mem).a(0, mem)
+            let rest = get(state, mem).a(1, mem)
+            let sf = enter5(k, locker, n, rest, vec, mem, mut vm)?
             let vecLength2 = BasicStreamIO.arg_Vector_length<K>(vec, mut vm)?
             if vecLength2 == num(0) {
-                return leave(some(k, mut vm), sf, mut vm)
+                return leave(some(k, mem, mut vm), sf, mut vm)
             } else if Int.ge(vecLength2, n, vm) {
-                return leave(some(Int.add(k, n, mut vm), mut vm), sf, mut vm)
+                return leave(some(Int.add(k, n, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 state = rest
                 n = Int.sub(n, vecLength2, mut vm)
@@ -675,46 +742,51 @@ pub fn BasicStreamIO.doCanInput_<K: BasicStreamIO.ARG>(state: V, locker: V, n: V
                 vm.sp = sf
                 continue
             }
-        } else if get(state, vm) == BasicStreamIO.Truncated {
-            return some(k, mut vm)
-        } else if get(state, vm).is(BasicStreamIO.ToRead, vm) && get(state, vm).a(0, vm).a(13, vm).ptr() {
-            let readMore = get(state, vm)
-            let getPos = get(state, vm).a(0, vm).a(5, vm)
-            let chunkSize = get(state, vm).a(0, vm).a(11, vm)
-            let readVecNB = get(state, vm).a(0, vm).a(13, vm).a(0, vm)
+        } else if get(state, mem) == BasicStreamIO.Truncated {
+            return some(k, mem, mut vm)
+        } else if get(state, mem).is(BasicStreamIO.ToRead, mem) && get(state, mem).a(0, mem).a(13, mem).ptr() {
+            let readMore = get(state, mem)
+            let getPos = get(state, mem).a(0, mem).a(5, mem)
+            let chunkSize = get(state, mem).a(0, mem).a(11, mem)
+            let readVecNB = get(state, mem).a(0, mem).a(13, mem).a(0, mem)
             let startPos = if getPos.ptr() {
-                let g = getPos.a(0, vm)
-                let sf = enter8(chunkSize, g, k, locker, n, readMore, readVecNB, state, mut vm)
-                leave(some(ap_0(g, mut vm)?, mut vm), sf, mut vm)
+                let g = getPos.a(0, mem)
+                let sf = enter8(chunkSize, g, k, locker, n, readMore, readVecNB, state, mem, mut vm)?
+                leave(some(ap_0(g, mut vm)?, mem, mut vm), sf, mut vm)
             } else {
                 NONE
             }
-            let sf = enter8(chunkSize, k, locker, n, readMore, readVecNB, startPos, state, mut vm)
+            let sf = enter8(chunkSize, k, locker, n, readMore, readVecNB, startPos, state, mem, mut vm)?
             let t = ap_1(readVecNB, chunkSize, mut vm)?
             if t == NONE {
-                if k == num(0) { return leave(NONE, sf, mut vm) } else { return leave(some(k, mut vm), sf, mut vm) }
+                if k == num(0) {
+                    return leave(NONE, sf, mut vm)
+                } else {
+                    return leave(some(k, mem, mut vm), sf, mut vm)
+                }
             } else {
                 // Read a block full.  This will avoid us creating lots of small items
                 // in the list if there is actually plenty of input available.
                 // Reading these would block but we may already have some input.
-                let data = t.a(0, vm)
+                let data = t.a(0, mem)
                 // We have to record this in the stream.
-                let nextLink = ref_(readMore, mut vm)
-                let nextChunk = con3(BasicStreamIO.HaveRead, data, nextLink, startPos, mut vm)
+                let nextLink = ref_(readMore, mem, mut vm)
+                let nextChunk = con3(BasicStreamIO.HaveRead, data, nextLink, startPos, mem, mut vm)
                 // Check whether this has satisfied the request.
                 set(state, nextChunk, mut vm)
                 vm.sp = sf
                 continue
             }
         } else {
-            let name = get(state, vm).a(0, vm).a(0, vm)
+            let name = get(state, mem).a(0, mem).a(0, mem)
             fail exn(
-                vm.g(IO.Io),
+                global(IO.Io, mem),
                 S_Io,
                 tup3(
                     name,
-                    exn_value(vm.g(IO.NonblockingNotSupported), S_NonblockingNotSupported, unit, mut vm),
+                    exn_value(exn_id(IO.NonblockingNotSupported), S_NonblockingNotSupported, unit, mut vm),
                     S_canInput,
+                    mem,
                     mut vm
                 ),
                 L_BasicStreamIO_sml_433,
@@ -730,25 +802,26 @@ pub fn BasicStreamIO.doCanInput<K: BasicStreamIO.ARG>(x1: V, n: V, k: V, mut vm:
     let x1 = x1
     let n = n
     let k = k
+    let mem = vm.w.memory()
     loop {
-        if x1.tag(vm) == BasicStreamIO.Uncommitted {
-            let state = x1.a(0, vm)
-            let locker = x1.a(1, vm)
-            return ThreadLib.protect(locker, BasicStreamIO.fun_<K>(4), tup4(state, locker, n, k, mut vm), mut vm)?
+        if x1.tag(mem) == BasicStreamIO.Uncommitted {
+            let state = x1.a(0, mem)
+            let locker = x1.a(1, mem)
+            return ThreadLib.protect(locker, BasicStreamIO.fun_<K>(4), tup4(state, locker, n, k, mem, mut vm), mut vm)?
         } else {
-            let vec = x1.a(0, vm)
-            let rest = x1.a(1, vm)
-            let sf = enter_if4(K.collects(), k, n, rest, vec, mut vm)
+            let vec = x1.a(0, mem)
+            let rest = x1.a(1, mem)
+            let sf = enter_if4(K.collects(), k, n, rest, vec, mem, mut vm)?
             let vecLength2 = BasicStreamIO.arg_Vector_length<K>(vec, mut vm)?
             if vecLength2 == num(0) {
-                return leave(some(k, mut vm), sf, mut vm)
+                return leave_if(K.collects(), some(k, mem, mut vm), sf, mut vm)
             } else if Int.ge(vecLength2, n, vm) {
-                return leave(some(Int.add(k, n, mut vm), mut vm), sf, mut vm)
+                return leave_if(K.collects(), some(Int.add(k, n, mut vm), mem, mut vm), sf, mut vm)
             } else {
                 x1 = rest
                 n = Int.sub(n, vecLength2, mut vm)
                 k = Int.add(k, vecLength2, mut vm)
-                vm.sp = sf
+                back_if(K.collects(), sf, mut vm)
                 continue
             }
         }
@@ -770,7 +843,8 @@ pub fn BasicStreamIO.canInput<K: BasicStreamIO.ARG>(f: V, n: V, mut vm: VM) -> V
 // but it probably isn't worth it.
 /// instream -> bool
 pub fn BasicStreamIO.endOfStream<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> bool needs { Os } fails { Ex } {
-    let v2 = BasicStreamIO.input<K>(f, mut vm)?.a(0, vm)
+    let mem = vm.w.memory()
+    let v2 = BasicStreamIO.input<K>(f, mut vm)?.a(0, mem)
     BasicStreamIO.arg_Vector_length<K>(v2, mut vm)? == num(0)
 }
 
@@ -785,40 +859,43 @@ pub const BasicStreamIO.outputStreamList: u32 = 100
 // at the start of a program.
 /// (outstream -> 'a) -> outstream -> 'a
 pub fn BasicStreamIO.protectOut<K: BasicStreamIO.ARG>(f: V, outs: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    let locker = outs.a(3, vm)
+    let mem = vm.w.memory()
+    let locker = outs.a(3, mem)
     ThreadLib.protect(locker, f, outs, mut vm)?
 }
 
 /// writer * IO.buffer_mode -> outstream
-pub fn BasicStreamIO.mkOutstream_<K: BasicStreamIO.ARG>(wrtr: V, buffMode: V, mut vm: VM) -> V fails { Ex } {
-    let chunkSize = wrtr.a(10, vm)
-    let buffType = ref_(buffMode, mut vm)
-    let sf = enter_if3(K.collects(), buffType, chunkSize, wrtr, mut vm)
+pub fn BasicStreamIO.mkOutstream_<K: BasicStreamIO.ARG>(wrtr: V, buffMode: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
+    let chunkSize = wrtr.a(10, mem)
+    let buffType = ref_(buffMode, mem, mut vm)
+    let sf = enter_if3(K.collects(), buffType, chunkSize, wrtr, mem, mut vm)?
     let buf_ = BasicStreamIO.arg_Array_array<K>(chunkSize, BasicStreamIO.val_someElem<K>(mut vm), mut vm)?
-    let streamState = ref_(BasicStreamIO.OutStreamOpen, mut vm)
-    let bufp = ref_(num(0), mut vm)
+    let streamState = ref_(BasicStreamIO.OutStreamOpen, mem, mut vm)
+    let bufp = ref_(num(0), mem, mut vm)
     let locker = new_mutex(mut vm)
-    let strm = con6(BasicStreamIO.OutStream, buf_, bufp, wrtr, locker, buffType, streamState, mut vm)
+    let strm = con6(BasicStreamIO.OutStream, buf_, bufp, wrtr, locker, buffType, streamState, mem, mut vm)
     // Add it to the list.
     set(
-        vm.g(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList)),
-        cons(strm, get(vm.g(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList)), vm), mut vm),
+        global(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList), mem),
+        cons(strm, get(global(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList), mem), mem), mem, mut vm),
         mut vm
     )
-    leave(strm, sf, mut vm)
+    leave_if(K.collects(), strm, sf, mut vm)
 }
 
 // Flush anything from the buffer.
 pub fn BasicStreamIO.flushOut__flushBuff<K: BasicStreamIO.ARG>(wa: V, buf_: V, endBuf: V, name: V, n: V, mut vm: VM) needs { Os } fails { Ex } {
     let n = n
+    let mem = vm.w.memory()
     loop {
-        let sf = enter5(buf_, endBuf, n, name, wa, mut vm)
+        let sf = enter5(buf_, endBuf, n, name, wa, mem, mut vm)?
         let h1 = vm.sp
         // Nothing buffered
         let written_ = try {
             ap_1(
                 wa,
-                BasicStreamIO.arg_ArraySlice_slice<K>(buf_, n, some(Int.sub(endBuf, n, mut vm), mut vm), mut vm)?,
+                BasicStreamIO.arg_ArraySlice_slice<K>(buf_, n, some(Int.sub(endBuf, n, mut vm), mem, mut vm), mut vm)?,
                 mut vm
             )?
         } catch { Ex { v } => {
@@ -839,14 +916,15 @@ pub fn BasicStreamIO.flushOut__flushBuff<K: BasicStreamIO.ARG>(wa: V, buf_: V, e
 
 /// outstream -> unit
 pub fn BasicStreamIO.flushOut_<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) needs { Os } fails { Ex } {
-    let buf_ = x1.a(0, vm)
-    let bufp = x1.a(1, vm)
-    let endBuf = get(bufp, vm)
-    let wrtr = x1.a(2, vm)
-    let name = wrtr.a(0, vm)
+    let mem = vm.w.memory()
+    let buf_ = x1.a(0, mem)
+    let bufp = x1.a(1, mem)
+    let endBuf = get(bufp, mem)
+    let wrtr = x1.a(2, mem)
+    let name = wrtr.a(0, mem)
     if endBuf == num(0) {
-    } else if wrtr.a(7, vm).ptr() {
-        let wa = wrtr.a(7, vm).a(0, vm)
+    } else if wrtr.a(7, mem).ptr() {
+        let wa = wrtr.a(7, mem).a(0, mem)
         // Set the buffer to empty BEFORE writing anything.  If
         // we get an asynchronous interrupt (ctrl-C) we want to
         // lose data in preference to duplicating it.
@@ -854,12 +932,13 @@ pub fn BasicStreamIO.flushOut_<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) needs { 
         BasicStreamIO.flushOut__flushBuff<K>(wa, buf_, endBuf, name, num(0), mut vm)?
     } else {
         fail exn(
-            vm.g(IO.Io),
+            global(IO.Io, mem),
             S_Io,
             tup3(
                 name,
-                exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+                exn_value(exn_id(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
                 S_flushOut,
+                mem,
                 mut vm
             ),
             L_BasicStreamIO_sml_517,
@@ -870,31 +949,33 @@ pub fn BasicStreamIO.flushOut_<K: BasicStreamIO.ARG>(x1: V, mut vm: VM) needs { 
 
 // Terminate a stream either because it has been closed or
 // because we have extracted the underlying writer.
-pub fn BasicStreamIO.terminateStream__removeThis<K: BasicStreamIO.ARG>(streamState: V, x1: V, mut vm: VM) -> bool {
+@inline(always) pub fn BasicStreamIO.terminateStream__removeThis<K: BasicStreamIO.ARG>(streamState: V, x1: V, mut vm: VM) -> bool {
+    let mem = vm.w.memory()
     // outstream is not an equality type but we can get the
     // desired effect by comparing the streamState references for
     // equality (N.B. NOT their contents).
-    let streamState_ = x1.a(5, vm)
+    let streamState_ = x1.a(5, mem)
     streamState_ != streamState
 }
 
 /// outstream -> unit
 pub fn BasicStreamIO.terminateStream_<K: BasicStreamIO.ARG>(f: V, mut vm: VM) needs { Os } fails { Ex } {
-    if get(f.a(5, vm), vm) == BasicStreamIO.OutStreamOpen {
-        let streamState = f.a(5, vm)
+    let mem = vm.w.memory()
+    if get(f.a(5, mem), mem) == BasicStreamIO.OutStreamOpen {
+        let streamState = f.a(5, mem)
         set(streamState, BasicStreamIO.OutStreamTerminated, mut vm)
-        let sf = enter2(f, streamState, mut vm)
-        Thread.Mutex.lock(vm.g(BasicStreamIO.at<K>(BasicStreamIO.ostreamLock)), mut vm)?
+        let sf = enter2(f, streamState, mem, mut vm)?
+        Thread.Mutex.lock(global(BasicStreamIO.at<K>(BasicStreamIO.ostreamLock), mem), mut vm)?
         set(
-            vm.g(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList)),
+            global(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList), mem),
             List.filter(
-                closure1(BasicStreamIO.code<K>(5), streamState, mut vm),
-                get(vm.g(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList)), vm),
+                closure1(BasicStreamIO.code<K>(5), streamState, mem, mut vm),
+                get(global(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList), mem), mem),
                 mut vm
             )?,
             mut vm
         )
-        Thread.Mutex.unlock(vm.g(BasicStreamIO.at<K>(BasicStreamIO.ostreamLock)), mut vm)
+        Thread.Mutex.unlock(global(BasicStreamIO.at<K>(BasicStreamIO.ostreamLock), mem), mut vm)
         vm.sp = sf
         BasicStreamIO.flushOut_<K>(f, mut vm)?
     }
@@ -905,12 +986,13 @@ pub fn BasicStreamIO.terminateStream_<K: BasicStreamIO.ARG>(f: V, mut vm: VM) ne
 // unless the flushing fails.  In that case the stream is left open.
 /// outstream -> unit
 pub fn BasicStreamIO.closeOut_<K: BasicStreamIO.ARG>(f: V, mut vm: VM) needs { Os } fails { Ex } {
-    if get(f.a(5, vm), vm) == BasicStreamIO.OutStreamClosed {
+    let mem = vm.w.memory()
+    if get(f.a(5, mem), mem) == BasicStreamIO.OutStreamClosed {
     } else {
-        let name = f.a(2, vm).a(0, vm)
-        let close = f.a(2, vm).a(2, vm)
-        let streamState = f.a(5, vm)
-        let sf = enter4(close, f, name, streamState, mut vm)
+        let name = f.a(2, mem).a(0, mem)
+        let close = f.a(2, mem).a(2, mem)
+        let streamState = f.a(5, mem)
+        let sf = enter4(close, f, name, streamState, mem, mut vm)?
         BasicStreamIO.terminateStream_<K>(f, mut vm)?
         set(streamState, BasicStreamIO.OutStreamClosed, mut vm)
         let h1 = vm.sp
@@ -933,22 +1015,23 @@ pub fn BasicStreamIO.closeOut_<K: BasicStreamIO.ARG>(f: V, mut vm: VM) needs { O
 // to raise an exception if the stream is closed or truncated.
 /// outstream -> writer * IO.buffer_mode
 pub fn BasicStreamIO.getWriter_<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V needs { Os } fails { Ex } {
-    if get(f.a(5, vm), vm) == BasicStreamIO.OutStreamClosed {
-        let name = f.a(2, vm).a(0, vm)
+    let mem = vm.w.memory()
+    if get(f.a(5, mem), mem) == BasicStreamIO.OutStreamClosed {
+        let name = f.a(2, mem).a(0, mem)
         fail exn(
-            vm.g(IO.Io),
+            global(IO.Io, mem),
             S_Io,
-            tup3(name, exn_value(vm.g(IO.ClosedStream), S_ClosedStream, unit, mut vm), S_getWriter, mut vm),
+            tup3(name, exn_value(exn_id(IO.ClosedStream), S_ClosedStream, unit, mut vm), S_getWriter, mem, mut vm),
             L_BasicStreamIO_sml_557,
             mut vm
         )
     } else {
         // Already closed.
-        let wrtr = f.a(2, vm)
-        let buffType = f.a(4, vm)
-        let sf = enter3(buffType, f, wrtr, mut vm)
+        let wrtr = f.a(2, mem)
+        let buffType = f.a(4, mem)
+        let sf = enter3(buffType, f, wrtr, mem, mut vm)?
         BasicStreamIO.terminateStream_<K>(f, mut vm)?
-        leave(tup2(wrtr, get(buffType, vm), mut vm), sf, mut vm)
+        leave(tup2(wrtr, get(buffType, mem), mem, mut vm), sf, mut vm)
     }
 }
 
@@ -963,8 +1046,9 @@ pub fn BasicStreamIO.getWriter_<K: BasicStreamIO.ARG>(f: V, mut vm: VM) -> V nee
 // FOR TESTING: Put writeArr first.
 pub fn BasicStreamIO.writeVec_forceOut<K: BasicStreamIO.ARG>(wv: V, v2: V, i: V, len: V, name: V, p: V, mut vm: VM) needs { Os } fails { Ex } {
     let p = p
+    let mem = vm.w.memory()
     loop {
-        let sf = enter6(i, len, name, p, v2, wv, mut vm)
+        let sf = enter6(i, len, name, p, v2, wv, mem, mut vm)?
         let h1 = vm.sp
         let written_ = try {
             ap_1(
@@ -972,7 +1056,7 @@ pub fn BasicStreamIO.writeVec_forceOut<K: BasicStreamIO.ARG>(wv: V, v2: V, i: V,
                 BasicStreamIO.arg_VectorSlice_slice<K>(
                     v2,
                     Int.add(p, i, mut vm),
-                    some(Int.sub(len, p, mut vm), mut vm),
+                    some(Int.sub(len, p, mut vm), mem, mut vm),
                     mut vm
                 )?,
                 mut vm
@@ -995,15 +1079,16 @@ pub fn BasicStreamIO.writeVec_forceOut<K: BasicStreamIO.ARG>(wv: V, v2: V, i: V,
 
 pub fn BasicStreamIO.writeVec_forceOut_2<K: BasicStreamIO.ARG>(len: V, v2: V, i: V, buff: V, wa: V, name: V, p: V, mut vm: VM) needs { Os } fails { Ex } {
     let p = p
+    let mem = vm.w.memory()
     loop {
         let toCopy = LargeInt.min(Int.sub(len, p, mut vm), num(10), mut vm)
-        let src = BasicStreamIO.arg_VectorSlice_slice<K>(v2, Int.add(p, i, mut vm), some(toCopy, mut vm), mut vm)?
-        let t = tup3(num(0), buff, src, mut vm)
-        BasicStreamIO.arg_ArraySlice_copyVec<K>(t.a(0, vm), t.a(1, vm), t.a(2, vm), mut vm)?
-        let sf = enter8(buff, i, len, name, p, toCopy, v2, wa, mut vm)
+        let src = BasicStreamIO.arg_VectorSlice_slice<K>(v2, Int.add(p, i, mut vm), some(toCopy, mem, mut vm), mut vm)?
+        let t = tup3(num(0), buff, src, mem, mut vm)
+        BasicStreamIO.arg_ArraySlice_copyVec<K>(t.a(0, mem), t.a(1, mem), t.a(2, mem), mut vm)?
+        let sf = enter8(buff, i, len, name, p, toCopy, v2, wa, mem, mut vm)?
         let h1 = vm.sp
         let written_ = try {
-            ap_1(wa, BasicStreamIO.arg_ArraySlice_slice<K>(buff, num(0), some(toCopy, mut vm), mut vm)?, mut vm)?
+            ap_1(wa, BasicStreamIO.arg_ArraySlice_slice<K>(buff, num(0), some(toCopy, mem, mut vm), mut vm)?, mut vm)?
         } catch { Ex { v } => {
             vm.sp = h1
             let exn2 = closed(v)
@@ -1022,26 +1107,28 @@ pub fn BasicStreamIO.writeVec_forceOut_2<K: BasicStreamIO.ARG>(len: V, v2: V, i:
 
 /// outstream * VectorSlice.vector * int * int -> unit
 pub fn BasicStreamIO.writeVec<K: BasicStreamIO.ARG>(x1: V, v2: V, i: V, len: V, mut vm: VM) needs { Os } fails { Ex } {
-    if x1.a(2, vm).a(8, vm).ptr() {
-        let name = x1.a(2, vm).a(0, vm)
-        let wv = x1.a(2, vm).a(8, vm).a(0, vm)
+    let mem = vm.w.memory()
+    if x1.a(2, mem).a(8, mem).ptr() {
+        let name = x1.a(2, mem).a(0, mem)
+        let wv = x1.a(2, mem).a(8, mem).a(0, mem)
         BasicStreamIO.writeVec_forceOut<K>(wv, v2, i, len, name, num(0), mut vm)?
-    } else if x1.a(2, vm).a(7, vm).ptr() {
-        let name2 = x1.a(2, vm).a(0, vm)
-        let wa = x1.a(2, vm).a(7, vm).a(0, vm)
-        let sf = enter_if5(K.collects(), i, len, name2, v2, wa, mut vm)
+    } else if x1.a(2, mem).a(7, mem).ptr() {
+        let name2 = x1.a(2, mem).a(0, mem)
+        let wa = x1.a(2, mem).a(7, mem).a(0, mem)
+        let sf = enter_if5(K.collects(), i, len, name2, v2, wa, mem, mut vm)?
         let buff = BasicStreamIO.arg_Array_array<K>(num(10), BasicStreamIO.val_someElem<K>(mut vm), mut vm)?
-        vm.sp = sf
+        back_if(K.collects(), sf, mut vm)
         BasicStreamIO.writeVec_forceOut_2<K>(len, v2, i, buff, wa, name2, num(0), mut vm)?
     } else {
-        let name3 = x1.a(2, vm).a(0, vm)
+        let name3 = x1.a(2, mem).a(0, mem)
         fail exn(
-            vm.g(IO.Io),
+            global(IO.Io, mem),
             S_Io,
             tup3(
                 name3,
-                exn_value(vm.g(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
+                exn_value(exn_id(IO.BlockingNotSupported), S_BlockingNotSupported, unit, mut vm),
                 S_output,
+                mem,
                 mut vm
             ),
             L_BasicStreamIO_sml_613,
@@ -1052,35 +1139,44 @@ pub fn BasicStreamIO.writeVec<K: BasicStreamIO.ARG>(x1: V, v2: V, i: V, len: V, 
 
 // Internal function. Write a vector to the stream using the start and
 // length provided.
-pub fn BasicStreamIO.outputVector_arrayCopyVec<K: BasicStreamIO.ARG>(di: V, si: V, dst: V, len: V, src: V, mut vm: VM) fails { Ex } {
-    let src2 = BasicStreamIO.arg_VectorSlice_slice<K>(src, si, some(len, mut vm), mut vm)?
-    let t = tup3(di, dst, src2, mut vm)
-    BasicStreamIO.arg_ArraySlice_copyVec<K>(t.a(0, vm), t.a(1, vm), t.a(2, vm), mut vm)?
+@inline(always) pub fn BasicStreamIO.outputVector_arrayCopyVec<K: BasicStreamIO.ARG>(di: V, si: V, dst: V, len: V, src: V, mut vm: VM) fails { Ex } {
+    let mem = vm.w.memory()
+    let src2 = BasicStreamIO.arg_VectorSlice_slice<K>(src, si, some(len, mem, mut vm), mut vm)?
+    let t = tup3(di, dst, src2, mem, mut vm)
+    BasicStreamIO.arg_ArraySlice_copyVec<K>(t.a(0, mem), t.a(1, mem), t.a(2, mem), mut vm)?
 }
 
 pub fn BasicStreamIO.outputVector_addVecToBuff<K: BasicStreamIO.ARG>(vecLen: V, buffLen: V, bufp: V, start: V, buf_: V, v2: V, f: V, mut vm: VM) needs { Os } fails { Ex } {
-    if Int.lt(vecLen, Int.sub(buffLen, get(bufp, vm), mut vm), vm) {
+    let mem = vm.w.memory()
+    if Int.lt(vecLen, Int.sub(buffLen, get(bufp, mem), mut vm), vm) {
         // Room in the buffer.
-        BasicStreamIO.outputVector_arrayCopyVec<K>(get(bufp, vm), start, buf_, vecLen, v2, mut vm)?
-        set(bufp, Int.add(get(bufp, vm), vecLen, mut vm), mut vm)
+        BasicStreamIO.outputVector_arrayCopyVec<K>(get(bufp, mem), start, buf_, vecLen, v2, mut vm)?
+        set(bufp, Int.add(get(bufp, mem), vecLen, mut vm), mut vm)
     } else {
-        let buffSpace = Int.sub(buffLen, get(bufp, vm), mut vm)
+        let buffSpace = Int.sub(buffLen, get(bufp, mem), mut vm)
         // Copy as much of the vector as will fit
-        BasicStreamIO.outputVector_arrayCopyVec<K>(get(bufp, vm), start, buf_, buffSpace, v2, mut vm)?
+        BasicStreamIO.outputVector_arrayCopyVec<K>(get(bufp, mem), start, buf_, buffSpace, v2, mut vm)?
         // TODO: Flushing the buffer ensures that all the
         // buffer contents have been written.  We don't
         // actually need that, what we need is for enough
         // to have been written that we have space in the
         // buffer for the rest of the vector.
-        set(bufp, Int.add(get(bufp, vm), buffSpace, mut vm), mut vm)
-        let sf = enter7(buf_, buffSpace, bufp, f, start, v2, vecLen, mut vm)
+        set(bufp, Int.add(get(bufp, mem), buffSpace, mut vm), mut vm)
+        let sf = enter7(buf_, buffSpace, bufp, f, start, v2, vecLen, mem, mut vm)?
         // Write it out.
         // Copy the rest of the vector.
         BasicStreamIO.flushOut_<K>(f, mut vm)?
         let si = Int.add(start, buffSpace, mut vm)
         let len = Int.sub(vecLen, buffSpace, mut vm)
-        let t = tup5(num(0), si, buf_, len, v2, mut vm)
-        BasicStreamIO.outputVector_arrayCopyVec<K>(t.a(0, vm), t.a(1, vm), t.a(2, vm), t.a(3, vm), t.a(4, vm), mut vm)?
+        let t = tup5(num(0), si, buf_, len, v2, mem, mut vm)
+        BasicStreamIO.outputVector_arrayCopyVec<K>(
+            t.a(0, mem),
+            t.a(1, mem),
+            t.a(2, mem),
+            t.a(3, mem),
+            t.a(4, mem),
+            mut vm
+        )?
         set(bufp, Int.sub(vecLen, buffSpace, mut vm), mut vm)
         vm.sp = sf
     }
@@ -1088,13 +1184,14 @@ pub fn BasicStreamIO.outputVector_addVecToBuff<K: BasicStreamIO.ARG>(vecLen: V, 
 
 /// Vector.vector * int * int -> outstream -> unit
 pub fn BasicStreamIO.outputVector<K: BasicStreamIO.ARG>(v2: V, start: V, vecLen: V, f: V, mut vm: VM) needs { Os } fails { Ex } {
-    if get(f.a(5, vm), vm) == BasicStreamIO.OutStreamOpen {
-        let buf_ = f.a(0, vm)
-        let bufp = f.a(1, vm)
-        let buffType = f.a(4, vm)
+    let mem = vm.w.memory()
+    if get(f.a(5, mem), mem) == BasicStreamIO.OutStreamOpen {
+        let buf_ = f.a(0, mem)
+        let bufp = f.a(1, mem)
+        let buffType = f.a(4, mem)
         let buffLen = BasicStreamIO.arg_Array_length<K>(buf_, mut vm)
         if Int.gt(vecLen, buffLen, vm) {
-            let sf = enter4(f, start, v2, vecLen, mut vm)
+            let sf = enter4(f, start, v2, vecLen, mem, mut vm)?
             // addVecToBuff
             // If the vector is too large to put in the buffer we're
             // going to have to write something out.  To reduce copying
@@ -1102,7 +1199,7 @@ pub fn BasicStreamIO.outputVector<K: BasicStreamIO.ARG>(v2: V, start: V, vecLen:
             BasicStreamIO.flushOut_<K>(f, mut vm)?
             vm.sp = sf
             BasicStreamIO.writeVec<K>(f, v2, start, vecLen, mut vm)?
-        } else if get(buffType, vm) == IO.NO_BUF {
+        } else if get(buffType, mem) == IO.NO_BUF {
             BasicStreamIO.writeVec<K>(f, v2, start, vecLen, mut vm)?
         } else {
             BasicStreamIO.outputVector_addVecToBuff<K>(vecLen, buffLen, bufp, start, buf_, v2, f, mut vm)?
@@ -1114,11 +1211,11 @@ pub fn BasicStreamIO.outputVector<K: BasicStreamIO.ARG>(v2: V, start: V, vecLen:
         // Line buffering is treated as block buffering on binary
         // streams and handled at the higher level for text streams.
         // State was not open
-        let name = f.a(2, vm).a(0, vm)
+        let name = f.a(2, mem).a(0, mem)
         fail exn(
-            vm.g(IO.Io),
+            global(IO.Io, mem),
             S_Io,
-            tup3(name, exn_value(vm.g(IO.ClosedStream), S_ClosedStream, unit, mut vm), S_output, mut vm),
+            tup3(name, exn_value(exn_id(IO.ClosedStream), S_ClosedStream, unit, mut vm), S_output, mem, mut vm),
             L_BasicStreamIO_sml_666,
             mut vm
         )
@@ -1131,13 +1228,14 @@ pub fn BasicStreamIO.outputVector<K: BasicStreamIO.ARG>(v2: V, start: V, vecLen:
 // State was not open
 /// outstream * Vector.vector -> unit
 pub fn BasicStreamIO.output<K: BasicStreamIO.ARG>(f: V, v2: V, mut vm: VM) needs { Os } fails { Ex } {
-    let sf = enter_if2(K.collects(), f, v2, mut vm)
+    let mem = vm.w.memory()
+    let sf = enter_if2(K.collects(), f, v2, mem, mut vm)?
     let _ = BasicStreamIO.protectOut<K>(
-        closure3(BasicStreamIO.code<K>(6), v2, num(0), BasicStreamIO.arg_Vector_length<K>(v2, mut vm)?, mut vm),
+        closure3(BasicStreamIO.code<K>(6), v2, num(0), BasicStreamIO.arg_Vector_length<K>(v2, mut vm)?, mem, mut vm),
         f,
         mut vm
     )?
-    vm.sp = sf
+    back_if(K.collects(), sf, mut vm)
 }
 
 /// outstream -> unit
@@ -1149,10 +1247,11 @@ pub fn BasicStreamIO.closeOut<K: BasicStreamIO.ARG>(outs: V, mut vm: VM) -> V ne
 /// outstream * VectorSlice.slice -> unit
 pub fn BasicStreamIO.outputVec<K: BasicStreamIO.ARG>(f: V, slice: V, mut vm: VM) needs { Os } fails { Ex } {
     let t = BasicStreamIO.arg_VectorSlice_base<K>(slice, mut vm)
-    let v2 = t.a(0, vm)
-    let i = t.a(1, vm)
-    let len = t.a(2, vm)
-    let _ = BasicStreamIO.protectOut<K>(closure3(BasicStreamIO.code<K>(6), v2, i, len, mut vm), f, mut vm)?
+    let mem = vm.w.memory()
+    let v2 = t.a(0, mem)
+    let i = t.a(1, mem)
+    let len = t.a(2, mem)
+    let _ = BasicStreamIO.protectOut<K>(closure3(BasicStreamIO.code<K>(6), v2, i, len, mem, mut vm), f, mut vm)?
 }
 
 // We need to set up a function to flush the streams when we
@@ -1171,10 +1270,11 @@ pub fn BasicStreamIO.closeAll_fn<K: BasicStreamIO.ARG>(s: V, x2: V, mut vm: VM) 
 
 /// unit -> unit
 pub fn BasicStreamIO.closeAll<K: BasicStreamIO.ARG>(mut vm: VM) needs { Os } fails { Ex } {
+    let mem = vm.w.memory()
     let _ = List.foldl(
         BasicStreamIO.fun_<K>(8),
         unit,
-        get(vm.g(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList)), vm),
+        get(global(BasicStreamIO.at<K>(BasicStreamIO.outputStreamList), mem), mem),
         mut vm
     )?
 }

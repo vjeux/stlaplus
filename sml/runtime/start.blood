@@ -12,9 +12,9 @@ fn VM.show(vm: VM, v: V, depth: u32) -> str {
     let h = vm.ld(v.r)
     if (h & KIND) == K_BYTES { return if (h & F_MUTABLE) == 0 && words_of(h) > 0 && vm.length(v) <= 4 * words_of(h) { "\"${vm.text(v)}\"" } else { "bytes" } }
     if depth == 0 { return "..." }
-    let r = if (h & KIND) == K_CLOSURE { "fn(" } else if (h & KIND) == K_WORDS { "[" } else { "${v.tag(vm)}(" }
+    let r = if (h & KIND) == K_CLOSURE { "fn(" } else if (h & KIND) == K_WORDS { "[" } else { "${v.tag(vm.w.memory())}(" }
     let i: u32 = 0
-    while i < words_of(h) && i < 8 { r = "${r}${if i == 0 { "" } else { ", " }}${vm.show(v.a(i, vm), depth - 1)}"; i += 1 }
+    while i < words_of(h) && i < 8 { r = "${r}${if i == 0 { "" } else { ", " }}${vm.show(v.field(i, vm), depth - 1)}"; i += 1 }
     "${r})"
 }
 
@@ -32,33 +32,52 @@ struct Lines { at: u64 }
 }
 fn hex(c: u8) -> u32 { if c >= 'A' { (c - 'A').to_u32() + 10 } else { (c - '0').to_u32() } }
 
+/// Whether there is room for the memory and what belongs to it. Linux refuses more than memory and swap together, and more than
+/// `ulimit -v` leaves.
+fn room_for_memory() -> bool needs { Os } {
+    let n = SPAN * 4 + SPAN / 4 + 268435456
+    let a = Os.mmap(0, n, 3, 0x22, -1, 0)
+    if a == 0xffffffffffffffff { return false }
+    let _ = Os.munmap(a, n)
+    true
+}
 /// Memory for all threads. What is not used yet takes no room in the machine.
 pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
-    // At most half of the memory of this machine, and what an index can reach. With `ulimit -v` other things need room, too.
+    let blocks = (MEMORY / BLOCK).to_u64()
+    // At most half of the memory of this machine.
     let memory = std.num.max<i64>(Os.sysconf(85), 1).to_u64() * 4096
+    // As stacks.c has it.
     let limit = std.Vec.filled<u64>(2, 0)
-    if Os.limits(9, mut limit) == 0 { memory = std.num.min<u64>(memory, limit[0] / 3) }
-    let blocks = std.num.min<u64>(memory / 8 / BLOCK.to_u64(), 262143)
-    let stack_words = std.num.min<u64>(memory / 16 / THREADS.to_u64(), 33554432)
+    let _ = Os.limits(9, mut limit)
+    let native: u64 = 1073741824
+    while native > 8388608 && native > limit[0] / 64 && limit[0] > 0 { native = native / 2 }
     let next: Vec<u32> = Vec.new()
     let next_at: Vec<u32> = Vec.new()
     for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { next.push(l.number(s, 16)) } }
     for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { next_at.push(l.number(s, 10)) } }
     let w = World {
-        mem: std.Vec.zeroed_atomic_u32(blocks * BLOCK.to_u64()), ctl: std.Vec.zeroed_atomic_u32(CTL_WORDS)
-        stacks: std.Vec.zeroed_atomic_u32(THREADS.to_u64() * stack_words), stack_words: stack_words.to_u32(), threads: std.Vec.zeroed_atomic_u32((THREADS * T_WORDS).to_u64())
+        mem: std.Vec.zeroed_atomic_u32(SPAN), ctl: std.Vec.zeroed_atomic_u32(CTL_WORDS), native: native
+        threads: std.Vec.zeroed_atomic_u32((THREADS * T_WORDS).to_u64())
+        limits: Vec.from_fn(THREADS.to_u64()) { i => Limit { at: std.sync.Atomic.new(0), pad: [0; 15] } }
         gates: Vec.from_fn((THREADS + 2).to_u64()) { i => std.sync.Semaphore.new(0) }
         blocks: std.Vec.zeroed_atomic_u32(blocks), lines: std.Vec.zeroed_atomic_u32(blocks * 8), marks: std.Vec.zeroed_atomic_u32(blocks * 256)
         part: std.Vec.zeroed_atomic_u32(blocks), free: std.Vec.zeroed_atomic_u32(blocks), log: std.Vec.zeroed_atomic_u32(LOG_WORDS)
-        ran: std.Vec.zeroed_atomic_u32(256), max: blocks.to_u32(), next: next, next_at: next_at, args: args.clone(), env: env.clone(), started: now(1)
+        ran: std.Vec.zeroed_atomic_u32(256), next: next, next_at: next_at, args: args.clone(), env: env.clone(), started: now(1)
         stress: setting(env, "SML_STRESS"), stop: setting(env, "SML_STOP"), trap: setting(env, "SML_TRAP")
     }
-    set_at(w.ctl, G_BUDGET, START_BUDGET)
+    // Several of these programs may run at the same time.
+    let most = std.num.min<u64>(std.num.max<u64>(memory / 32, 67108864) / (4 * LINE.to_u64()), 16777216).to_u32()
+    set_at(w.ctl, G_MOST, most)
+    set_at(w.ctl, G_BUDGET, std.num.min<u32>(START_BUDGET, most))
     set_at(w.ctl, G_ALL, 1)
     set_at(w.ctl, G_GAP, 8)
     set_at(w.ctl, G_WIDE, 1)
     set_at(w.ctl, G_ACTIVE, 1)
-    set_at(w.ctl, G_THREADS, 1)
+    set_at(w.ctl, G_LOW, MEMORY / BLOCK)
+    set_at(w.ctl, G_END, std.num.min<u64>(memory / 8 / BLOCK.to_u64(), blocks).to_u32())
+    let _ = w.add_stack(0)
+    w.set_t(0, T_SEGMENT, w.t(0, T_STACK))
+    w.set_t(0, T_SP, w.t(0, T_STACK) + S_WORDS)
     w
 }
 
@@ -128,10 +147,25 @@ pub fn VM.set_thread(mut vm: VM, t: V) { vm.self_ = t; vm.w.set_t(vm.id, T_OBJ, 
             a += 6
         }
     }
+    // Packets of exceptions without a value: their number, their name, the number of the place.
+    for s in packet_data() {
+        let l = Lines { at: 0 }
+        while l.at < s.len() {
+            let id = l.number(s, 10)
+            let name = l.number(s, 10)
+            let k = l.number(s, 10)
+            a = PACKETS_AT + 5 * k
+            vm.st(a, header(0, 4))
+            vm.st(a + 1, exn_id(id).r)
+            vm.st(a + 2, name)
+            vm.st(a + 3, unit.r)
+            vm.st(a + 4, PLACES_AT + 6 * k)
+        }
+    }
     // Large integers.
     a = INTS_AT
     vm.hp = INTS_AT
-    vm.hl = STATIC_END
+    vm.hl = PACKETS_AT
     for s in int_data() {
         let b: [u8] = s
         let from_: u64 = 0
@@ -199,7 +233,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
     let env: Vec<str> = Vec.new()
     for e in std.os.environ_bytes() { let t = try { e.to_str()? } catch { std.Malformed { .. } => "" }; if t != "" { env.push(t) } }
-    let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
+    let native = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     provide { Os } {
         // What this program is for the ML code: the version of Poly/ML that it was translated from, with numbers of 32 bits.
         set_default(mut env, "ML_SYSTEM", "polyml-5.9.1")
@@ -209,11 +243,15 @@ pub fn main() -> u8 needs { std.sys.Env } {
         while k < args.len() { if args[k - 1] == "--build" { set_default(mut env, "ISABELLE_HOME", full_path(args[k])) }; k += 1 }
         let home = variable(env, "ISABELLE_HOME")
         if home != "" { set_default(mut env, "ISABELLE_PROCESS_OPTIONS", "${home}/etc/options.yxml") }
+        if !room_for_memory() {
+            say(2, "no room for memory: ${(SPAN * 4 + SPAN / 4) >> 20} MB of addresses are needed; memory and swap together have to be that large, and `ulimit -v` not smaller\n")
+            return 1
+        }
         let w = World.new(args, env)
         provide { std.tasks.Tasks = std.tasks.PoolTasks } {
             scope {
                 let s = fork { starter(w) }
-                let code = thread_main(0, image_of(args), w)
+                let code = thread_main(0, image_of(args), std.num.min<u64>(native, 1073741824), w)
                 // Other threads may still wait for something: they end with the process.
                 Os.exit(code)
                 s.join_ok()
@@ -232,10 +270,10 @@ fn first_thread(image: str, mut vm: VM) -> i32 needs { Os } {
     } else { vm.fresh() }
     try { if image == "" { load(mut vm)? } else { vm.enter_state()? }; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
         let e = closed(v)
-        say(2, "exception ${vm.text(e.a(1, vm))}")
-        say(2, " ${vm.show(e.a(2, vm), 4)}")
-        let l = e.a(3, vm)
-        if l.ptr() { say(2, " (line ${l.a(1, vm).n()} of ${vm.text(l.a(0, vm))})") }
+        say(2, "exception ${vm.text(e.field(1, vm))}")
+        say(2, " ${vm.show(e.field(2, vm), 4)}")
+        let l = e.field(3, vm)
+        if l.ptr() { say(2, " (line ${l.field(1, vm).n()} of ${vm.text(l.field(0, vm))})") }
         say(2, "\nin program ${vm.program}\n")
         1
     } }
