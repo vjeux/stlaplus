@@ -164,8 +164,9 @@ pub fn VM.keep_final(vm: VM, color: u64, mut work: Vec<u64>) { let e = V { v: vm
 
 /// `Gc.stat`. What this collector does not count is 0.
 @overflow(wrap) pub fn caml_gc_quick_stat(u: V, vm: VM, sp: u64) -> V {
-    let words = ((vm.ld(G_TOP) * BLOCK - vm.gc.start)).to_i64()
-    let live = (vm.ld(G_ALIVE) * LINE).to_i64()
+    // The size of the heap, as OCaml counts it: without new objects and without the gaps that only this collector has.
+    let words = (vm.ld(G_OLD) + vm.ld(G_DIRECT)).to_i64()
+    let live = words
     let z = vm.flt(0.0, sp).keep(vm, sp)
     let r = V.block(vm.alloc(18, 0, sp + 1))
     let i: u64 = 0
@@ -186,35 +187,46 @@ pub fn caml_gc_get(u: V, vm: VM, sp: u64) -> V { vm.new(0, [V.int(vm.ld(G_NURSER
 @overflow(wrap) pub fn caml_gc_set(c: V, vm: VM, sp: u64) {
     // A multiple of the size of a page, as caml_norm_minor_heap_size has it.
     let n = (vm.f(c, 0).i().to_u64() + 511) / 512 * 512
+    if n < vm.ld(G_LEAST) { n = vm.ld(G_LEAST) }
     if n != vm.ld(G_NURSERY) { vm.st(G_NURSERY, n); vm.collect_young(sp) }
 }
 
 // ---------------------------------------------------------------- arrays of numbers
 
-// A big array with one dimension: a custom block with kind and layout, the size, and the elements in 64-bit words.
+// A big array with one dimension: a custom block with kind and layout, the size, and the elements in 64-bit words, or eight
+// to a word if they are bytes.
 pub const KIND_BIGARRAY: i64 = 5
+const BA_BYTE: i64 = 3
 const BA_INT64: i64 = 7
+const BA_CHAR: i64 = 12
 @overflow(wrap) pub fn caml_ba_create(kind: V, layout: V, dims: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let k = kind.i()
-    if vm.words(dims) != 1 || (k != 1 && k != BA_INT64 && k != 8 && k != 9) { let _ = vm.fatal("this port has no big arrays of this kind") }
+    if vm.words(dims) != 1 || (k != 1 && k != BA_BYTE && k != BA_INT64 && k != 8 && k != 9 && k != BA_CHAR) { let _ = vm.fatal("this port has no big arrays of this kind") }
     let n = vm.f(dims, 0).i()
     if n < 0 { fail vm.invalid_arg("Bigarray.create: negative dimension", sp) }
-    let p = vm.alloc(n.to_u64() + 4, TAG_CUSTOM, sp)
+    let words = if k == BA_BYTE || k == BA_CHAR { (n.to_u64() + 7) / 8 } else { n.to_u64() }
+    let p = vm.alloc(words + 4, TAG_CUSTOM, sp)
     vm.st(p, V.int(KIND_BIGARRAY).v)
     vm.st(p + 1, k.to_u64())
     vm.st(p + 2, layout.i().to_u64())
     vm.st(p + 3, n.to_u64())
     let i: u64 = 0
-    while i < n.to_u64() { vm.st(p + 4 + i, 0); i += 1 }
+    while i < words { vm.st(p + 4 + i, 0); i += 1 }
     V.block(p)
 }
+fn VM.big_bytes(vm: VM, b: V) -> bool { let k = vm.ld(b.at() + 1); k == 12 || k == 3 }
+/// Bytes of a big array: `i` counts from its start.
+@inline(always) @overflow(wrap) pub fn VM.big_byte(vm: VM, b: V, i: u64) -> u8 { (vm.ld(b.at() + 4 + (i >> 3)) >> ((i & 7) << 3)).to_u8() }
+@inline(always) @overflow(wrap) pub fn VM.set_big_byte(vm: VM, b: V, i: u64, x: u8) { let a = b.at() + 4 + (i >> 3); let s = (i & 7) << 3; vm.st(a, (vm.ld(a) & ~(255u64 << s)) | (x.to_u64() << s)) }
 @inline(always) @overflow(wrap) pub fn VM.big_get(vm: VM, b: V, i: i64, sp: u64) -> V {
     let k = vm.ld(b.at() + 1)
+    if k == 12 || k == 3 { return V.int(vm.big_byte(b, i.to_u64()).to_i64()) }
     let x = vm.ld(b.at() + 4 + i.to_u64())
     match k { 1 => vm.flt(std.f64.from_bits(x), sp), 7 => vm.int64(x.to_i64(), sp), 8 => V.int(x.to_i64()), _ => vm.nativeint(x.to_i64(), sp) }
 }
 @inline(always) @overflow(wrap) pub fn VM.big_set(vm: VM, b: V, i: i64, v: V) {
     let k = vm.ld(b.at() + 1)
+    if k == 12 || k == 3 { vm.set_big_byte(b, i.to_u64(), v.i().to_u8()); return }
     vm.st(b.at() + 4 + i.to_u64(), match k { 1 => vm.ld(v.at()), 8 => v.i().to_u64(), _ => v.j(vm).to_u64() })
 }
 pub fn VM.big_at(vm: VM, b: V, i: i64, sp: u64) -> V fails { Ex } { if i.to_u64() >= vm.ld(b.at() + 3) { fail out_of_bounds() }; vm.big_get(b, i, sp) }
@@ -225,8 +237,10 @@ pub fn caml_ba_kind(b: V, vm: VM) -> V { V.int(vm.ld(b.at() + 1).to_i64()) }
 pub fn caml_ba_layout(b: V, vm: VM) -> V { V.int(vm.ld(b.at() + 2).to_i64()) }
 @overflow(wrap) pub fn caml_ba_blit(a: V, b: V, vm: VM) fails { Ex } {
     if vm.big_size(a) != vm.big_size(b) { fail raise(BIGARRAY_BLIT) }
+    let n = vm.big_size(a).to_u64()
+    if vm.big_bytes(a) { n = (n + 7) / 8 }
     let i: u64 = 0
-    while i < vm.big_size(a).to_u64() { vm.st(b.at() + 4 + i, vm.ld(a.at() + 4 + i)); i += 1 }
+    while i < n { vm.st(b.at() + 4 + i, vm.ld(a.at() + 4 + i)); i += 1 }
 }
 
 // Random numbers. The L64X128 member of the LXM family.  Taken from figure 1 in "LXM: Better Splittable Pseudorandom Number

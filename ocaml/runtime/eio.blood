@@ -1,0 +1,222 @@
+// System calls for the package eio and those it uses. Translated from lib_eio_posix/eio_posix_stubs.c, lib_eio/unix/fork_action.c
+// and lib_eio/unix/eio_unix_signal.c of eio 1.7 (Copyright (C) 2021 Anil Madhavapeddy and others, ISC license, see
+// packages/eio/LICENSE.md), lib/iomux_stubs.c of iomux 0.4 (Copyright (c) 2023 Christiano Haesbaert, ISC license, see
+// packages/iomux/LICENSE.md), and bigstringaf_stubs.c and cstruct_stubs.c, which copy bytes. Only what the programs use.
+
+// ---------------------------------------------------------------- bytes in big arrays
+
+@overflow(wrap) pub fn caml_blit_bigstring_to_bigstring(a: V, from: i64, b: V, to: i64, n: i64, vm: VM) {
+    let i: u64 = 0
+    let k = n.to_u64()
+    if a == b && from < to { while k > 0 { k -= 1; vm.set_big_byte(b, to.to_u64() + k, vm.big_byte(a, from.to_u64() + k)) }; return }
+    while i < k { vm.set_big_byte(b, to.to_u64() + i, vm.big_byte(a, from.to_u64() + i)); i += 1 }
+}
+@overflow(wrap) pub fn caml_blit_bigstring_to_string(a: V, from: i64, b: V, to: i64, n: i64, vm: VM) { let i: i64 = 0; while i < n { vm.set_byte(b, to + i, vm.big_byte(a, (from + i).to_u64()).to_i64()); i += 1 } }
+@overflow(wrap) pub fn caml_blit_string_to_bigstring(a: V, from: i64, b: V, to: i64, n: i64, vm: VM) { let i: i64 = 0; while i < n { vm.set_big_byte(b, (to + i).to_u64(), vm.byte(a, from + i).to_u8()); i += 1 } }
+pub fn bigstringaf_blit_from_bytes(a: V, from: i64, b: V, to: i64, n: i64, vm: VM) { caml_blit_string_to_bigstring(a, from, b, to, n, vm) }
+pub fn bigstringaf_blit_to_bytes(a: V, from: i64, b: V, to: i64, n: i64, vm: VM) { caml_blit_bigstring_to_string(a, from, b, to, n, vm) }
+pub fn bigstringaf_blit_to_bigstring(a: V, from: i64, b: V, to: i64, n: i64, vm: VM) { caml_blit_bigstring_to_bigstring(a, from, b, to, n, vm) }
+@overflow(wrap) pub fn caml_fill_bigstring(a: V, from: i64, n: i64, x: i64, vm: VM) { let i: i64 = 0; while i < n { vm.set_big_byte(a, (from + i).to_u64(), x.to_u8()); i += 1 } }
+
+/// A Cstruct is a big array, where it starts and how long it is.
+fn VM.pieces(vm: VM, bufs: V) -> u64 { let n: u64 = 0; let i: u64 = 0; while i < vm.words(bufs) { n += vm.f(vm.f(bufs, i), 2).i().to_u64(); i += 1 }; n }
+pub fn caml_eio_posix_readv(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(vm.pieces(bufs))
+    let r = try { Os.read(fd.to_i32(), mut b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "readv", UNIT, sp) } }
+    let at: u64 = 0
+    let i: u64 = 0
+    while at < r.to_u64() {
+        let c = vm.f(bufs, i)
+        let k: u64 = 0
+        while k < vm.f(c, 2).i().to_u64() && at < r.to_u64() { vm.set_big_byte(vm.f(c, 0), vm.f(c, 1).i().to_u64() + k, b[at]); k += 1; at += 1 }
+        i += 1
+    }
+    r
+}
+pub fn caml_eio_posix_writev(fd: i64, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let b: Vec<u8> = Vec.with_capacity(vm.pieces(bufs))
+    let i: u64 = 0
+    while i < vm.words(bufs) {
+        let c = vm.f(bufs, i)
+        let k: u64 = 0
+        while k < vm.f(c, 2).i().to_u64() { b.push(vm.big_byte(vm.f(c, 0), vm.f(c, 1).i().to_u64() + k)); k += 1 }
+        i += 1
+    }
+    try { Os.write(fd.to_i32(), b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "writev", UNIT, sp) } }
+}
+pub fn caml_eio_posix_openat(dirfd: i64, path: V, flags: i64, mode: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    let p = vm.unix_path(path, "openat", sp + 1)?
+    let r = try { Os.openat(dirfd.to_i32(), p, flags.to_i32(), mode.to_u32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "openat", path, sp + 1) } }
+    r.to_i64()
+}
+
+// ---------------------------------------------------------------- waiting
+
+// The table for `poll` lies in a big array of bytes, eight for each descriptor: its number, what to wait for, what happened.
+@overflow(wrap) fn VM.poll_int(vm: VM, a: V, i: u64) -> i32 { let x: u32 = 0; let k: u64 = 4; while k > 0 { k -= 1; x = (x << 8) | vm.big_byte(a, i + k).to_u32() }; x.to_i32() }
+@overflow(wrap) fn VM.poll_short(vm: VM, a: V, i: u64) -> i64 { vm.big_byte(a, i).to_i64() | (vm.big_byte(a, i + 1).to_i64() << 8) }
+@overflow(wrap) fn VM.set_poll(vm: VM, a: V, i: u64, n: u64, x: i64) { let k: u64 = 0; while k < n { vm.set_big_byte(a, i + k, (x >> (k * 8).to_i64()).to_u8()); k += 1 } }
+pub fn caml_iomux_poll_max_open_files(u: V) -> i64 needs { Os } { let n = Os.sysconf(4); if n < 0 || n > 524288 { 524288 } else { n } }
+@overflow(wrap) pub fn caml_iomux_poll_init(a: V, n: i64, vm: VM) { let i: u64 = 0; while i < n.to_u64() { vm.set_poll(a, i * 8, 4, -1); vm.set_poll(a, i * 8 + 4, 2, 0); i += 1 } }
+@overflow(wrap) pub fn caml_iomux_poll_set_index(a: V, i: i64, fd: i64, events: i64, vm: VM) { vm.set_poll(a, i.to_u64() * 8, 4, fd); vm.set_poll(a, i.to_u64() * 8 + 4, 2, events) }
+@overflow(wrap) pub fn caml_iomux_poll_get_fd(a: V, i: i64, vm: VM) -> i64 { vm.poll_int(a, i.to_u64() * 8).to_i64() }
+@overflow(wrap) pub fn caml_iomux_poll_get_revents(a: V, i: i64, vm: VM) -> i64 { vm.poll_short(a, i.to_u64() * 8 + 6) }
+/// A signal that has a handler ends the call with EINTR, after its handler ran.
+@overflow(wrap) pub fn caml_iomux_ppoll(a: V, n: i64, timeout: V, mask: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    if !mask.is_int() { let _ = vm.fatal("this port has no ppoll with a signal mask") }
+    let ns = timeout.j(vm)
+    let l: Vec<PollFd> = Vec.new()
+    let i: u64 = 0
+    while i < n.to_u64() { l.push(PollFd { fd: vm.poll_int(a, i * 8), events: vm.poll_short(a, i * 8 + 4).to_i16(), back: 0 }); i += 1 }
+    let all = l.len()
+    let watching = vm.ld(G_SIGNAL_FD) != 0
+    if watching { all += 1; l.push(PollFd { fd: vm.signal_fd(), events: POLLIN, back: 0 }) }
+    let wait = TimeSpec { s: ns / 1000000000, n: ns % 1000000000 }
+    let r = try { if ns == -1 { Os.poll(mut l, all, -1)? } else { Os.ppoll(mut l, all, wait, 0)? } } catch { std.os.Errno { code } => { fail vm.unix_error(code, "ppoll", UNIT, sp) } }
+    if watching && l[n.to_u64()].back != 0 {
+        r -= 1
+        if vm.take_signals() { vm.root(sp, a); vm.run_signals(sp + 1)?; fail vm.unix_error(EINTR, "ppoll", UNIT, sp + 1) }
+    }
+    i = 0
+    while i < n.to_u64() { vm.set_poll(a, i * 8 + 6, 2, l[i].back.to_i64()); i += 1 }
+    r.to_i64()
+}
+/// In the original the handler of a signal writes to this pipe, to end a `poll`. Here `poll` itself looks for signals.
+pub fn eio_unix_init_signals(u: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let p = Pair { a: 0, b: 0 }
+    let _ = try { Os.pipe(mut p, 0x80800)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "pipe2", UNIT, sp) } }
+    p.a.to_i64()
+}
+pub fn eio_unix_override_signal_handler(sig: i64) {}
+pub fn ocaml_mtime_clock_now_ns(u: V, vm: VM, sp: u64) -> V needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(1, mut t); vm.int64(t.s * 1000000000 + t.n, sp) }
+
+// ---------------------------------------------------------------- processes
+
+// What the new process has to do before the program starts is a list of actions. In the original it does them itself between
+// `fork` and `execve`; here `posix_spawn` does them.
+pub fn eio_unix_fork_execve(u: V) -> i64 { 1 }
+pub fn eio_unix_fork_chdir(u: V) -> i64 { 2 }
+pub fn eio_unix_fork_fchdir(u: V) -> i64 { 3 }
+pub fn eio_unix_fork_dups(u: V) -> i64 { 4 }
+pub fn eio_unix_fork_setpgid(u: V) -> i64 { 5 }
+pub fn eio_unix_fork_setuid(u: V) -> i64 { 6 }
+pub fn eio_unix_fork_setgid(u: V) -> i64 { 7 }
+pub fn eio_unix_login_tty(u: V) -> i64 { 8 }
+pub fn eio_unix_make_string_array(n: i64) -> V { UNIT }
+pub fn eio_unix_error_of_code(code: i64, vm: VM, sp: u64) -> V { vm.error_of_code(code.to_i32(), sp) }
+
+fn set_blocking(fd: i32, blocking: bool) -> i32 needs { Os } {
+    try {
+        let old = Os.fcntl(fd, 3, 0)?
+        let new = if blocking { old & ~0x800 } else { old | 0x800 }
+        if new != old { let _ = Os.fcntl(fd, 4, new)? }
+        0
+    } catch { std.os.Errno { code } => code }
+}
+/// The number of a process that did not start: the reason goes to the descriptor for errors, as the original has it.
+fn VM.not_started(vm: VM, errors: i64, what: str, code: i32) -> i64 needs { Os } { let _ = try { Os.write(errors.to_i32(), "$what:$code")? } catch { std.os.Errno { .. } => 0 }; 0x40000000 }
+@overflow(wrap) pub fn caml_eio_posix_spawn(errors: i64, actions: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let act = SpawnFiles { w: [0; 10] }
+    let _ = Os.files_init(mut act)
+    let tmp: i32 = -1
+    let l = actions
+    while !l.is_int() {
+        let a = vm.f(l, 0)
+        l = vm.f(l, 1)
+        let kind = vm.f(a, 0).i()
+        if kind == 1 {
+            let path = vm.c_string(vm.f(a, 1))
+            let args = vm.texts(vm.f(a, 3), "execve", sp)?
+            let env = vm.texts(vm.f(a, 5), "execve", sp)?
+            let r = vm.start_with(path, args, env, false, mut act, 0)
+            if tmp != -1 { let _ = try { Os.close(tmp)? } catch { std.os.Errno { .. } => 0 } }
+            if r < 0 { return vm.not_started(errors, "execve", -r) }
+            return r.to_i64()
+        } else if kind == 2 { let p = vm.c_string(vm.f(a, 1)); let _ = Os.files_chdir(mut act, p) }
+        else if kind == 3 { let _ = Os.files_fchdir(mut act, vm.f(a, 1).i().to_i32()) }
+        else if kind == 4 {
+            // A descriptor -1 is a temporary one, which breaks a cycle.
+            let plan = vm.f(a, 1)
+            let first = plan
+            while !plan.is_int() {
+                let d = vm.f(plan, 0)
+                let src = vm.f(d, 0).i().to_i32()
+                let dst = vm.f(d, 1).i().to_i32()
+                if src == -1 { src = tmp }
+                if dst == -1 {
+                    if tmp != -1 { let _ = vm.fatal("this port cannot start a process whose descriptors change places twice") }
+                    tmp = try { Os.fcntl(src, 1030, 100)? } catch { std.os.Errno { code } => { return vm.not_started(errors, "dup-tmp", code) } }
+                } else { let _ = Os.files_dup(mut act, src, dst) }
+                plan = vm.f(plan, 1)
+            }
+            // The flag belongs to the open file, so it can be set here.
+            let blocking = vm.f(a, 2)
+            while !blocking.is_int() {
+                let b = vm.f(blocking, 0)
+                let p = first
+                while !p.is_int() {
+                    let d = vm.f(p, 0)
+                    if vm.f(d, 1) == vm.f(b, 0) {
+                        let src = vm.f(d, 0).i().to_i32()
+                        let e = set_blocking(if src == -1 { tmp } else { src }, vm.f(b, 1).b())
+                        if e != 0 { return vm.not_started(errors, "fcntl", e) }
+                    }
+                    p = vm.f(p, 1)
+                }
+                blocking = vm.f(blocking, 1)
+            }
+        } else { let _ = vm.fatal("this port cannot start a process with another user, group or terminal") }
+    }
+    vm.not_started(errors, "execve", 2)
+}
+
+// ---------------------------------------------------------------- sockets
+
+const FAMILIES: [i32; 3] = [1, 2, 10]
+const SOCKET_TYPES: [i32; 4] = [1, 2, 3, 5]
+pub fn caml_unix_socket(cloexec: V, domain: i64, kind: i64, proto: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let r = try { Os.socket(FAMILIES[domain.to_u64()], SOCKET_TYPES[kind.to_u64()] | (if vm.cloexec(cloexec) { 0x80000 } else { 0 }), proto.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "socket", UNIT, sp) } }
+    r.to_i64()
+}
+/// The options with true and false: SO_DEBUG and so on.
+const BOOL_OPTIONS: [i32; 11] = [1, 6, 2, 9, 5, 10, 30, 0, 0, 15, 0]
+pub fn caml_unix_setsockopt(kind: V, fd: i64, option: i64, value: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if kind.i() != 0 || option >= 11 || BOOL_OPTIONS[option.to_u64()] == 0 { let _ = vm.fatal("this port has no such socket option") }
+    let n = Int { n: if value.b() { 1 } else { 0 } }
+    let _ = try { Os.setsockopt(fd.to_i32(), 1, BOOL_OPTIONS[option.to_u64()], n, 4)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "setsockopt", UNIT, sp) } }
+}
+/// An address of the internet for the system: family, port and address.
+@overflow(wrap) fn VM.address(vm: VM, a: V) -> Vec<u8> needs { Os } {
+    if vm.tag(a) == 0 { let _ = vm.fatal("this port has no sockets in the file system") }
+    let host = vm.f(a, 0)
+    let port = vm.f(a, 1).i()
+    let six = vm.bytes(host) == 16
+    let b: Vec<u8> = [if six { 10u8 } else { 2u8 }, 0, (port >> 8).to_u8(), port.to_u8()]
+    if six { while b.len() < 8 { b.push(0) } }
+    for c in vm.text(host, 0, vm.bytes(host)) { b.push(c) }
+    while b.len() < (if six { 28 } else { 16 }) { b.push(0) }
+    b
+}
+@overflow(wrap) fn VM.address_value(vm: VM, b: [u8], sp: u64) -> V needs { Os } {
+    if b[0] != 2 && b[0] != 10 { let _ = vm.fatal("this port has no sockets in the file system") }
+    let host = (if b[0] == 2 { vm.string(b[4..8], sp) } else { vm.string(b[8..24], sp) }).keep(vm, sp)
+    vm.new2(1 * 2, host, V.int((b[2].to_i64() << 8) | b[3].to_i64()), sp + 1)
+}
+pub fn caml_unix_bind(fd: i64, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let b = vm.address(a); let _ = try { Os.bind(fd.to_i32(), b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "bind", UNIT, sp) } } }
+pub fn caml_unix_connect(fd: i64, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } { let b = vm.address(a); let _ = try { Os.connect(fd.to_i32(), b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "connect", UNIT, sp) } } }
+pub fn caml_unix_listen(fd: i64, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.listen(fd.to_i32(), n.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "listen", UNIT, sp) } } }
+pub fn caml_unix_accept(cloexec: V, fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(128)
+    let n = Int { n: 128 }
+    let r = try { Os.accept(fd.to_i32(), mut b, mut n, if vm.cloexec(cloexec) { 0x80000 } else { 0 })? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "accept", UNIT, sp) } }
+    let a = vm.address_value(b, sp).keep(vm, sp)
+    vm.tuple2(V.int(r.to_i64()), a, sp + 1)
+}
+pub fn caml_unix_getsockname(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let b: Vec<u8> = std.Vec.zeroed_u8(128)
+    let n = Int { n: 128 }
+    let _ = try { Os.getsockname(fd.to_i32(), mut b, mut n)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "getsockname", UNIT, sp) } }
+    vm.address_value(b, sp)
+}
+pub fn caml_unix_shutdown(fd: i64, how: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.shutdown(fd.to_i32(), how.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "shutdown", UNIT, sp) } } }

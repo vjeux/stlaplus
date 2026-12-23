@@ -1,0 +1,160 @@
+namespace eio
+
+// Translated from lib_eio/core/broadcast.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// See the Cells module for an overview of this system.
+//
+// Each new waiter atomically increments the "suspend" pointer and writes
+// a callback there. The waking fiber removes all the callbacks and calls them.
+// In this version, "resume" never gets ahead of "suspend" (broadcasting just
+// brings it up-to-date with the "suspend" pointer).
+//
+// When the resume fiber runs, some of the cells reserved for callbacks might
+// not yet have been filled. In this case, the resuming fiber just marks them
+// as needing to be resumed. When the suspending fiber continues, it will
+// notice this and continue immediately.
+
+// For any given cell, there are two actors running in parallel: the
+// suspender and the resumer.
+//
+// The resumer only performs a single operation (resume).
+//
+// The consumer waits to be resumed and then, optionally, cancels.
+//
+// This means we only have three cases to think about:
+//
+// 1. Consumer adds request (Empty -> Request).
+//    1a. Provider fulfills it (Request -> Resumed).
+//    1b. Consumer cancels it (Request -> Cancelled).
+// 2. Provider gets to cell first (Empty -> Resumed).
+//    When the consumer tries to wait, it resumes immediately.
+//
+// The Resumed state should never been seen. It exists only to allow the
+// request to be GC'd promptly. We could replace it with Empty, but having
+// separate states is clearer for debugging.
+// type _ t =
+// | Request of (unit -> unit)
+// | Cancelled
+// | Resumed
+// | Empty
+pub const Broadcast.Cell.Request: u64 = 0
+pub const Broadcast.Cell.Cancelled: u64 = 1
+pub const Broadcast.Cell.Resumed: u64 = 3
+pub const Broadcast.Cell.Empty: u64 = 5
+
+pub const Broadcast.Cell.segment_order: i64 = 2
+
+// dump : Format.formatter -> 'a t -> unit
+pub fn Broadcast.Cell.dump(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    match vm.con(p) {
+        Broadcast.Cell.Request => { Format.pp_print_string(f, lit(204618, "Request"), vm, sp)? }
+        Broadcast.Cell.Empty => { Format.pp_print_string(f, lit(204622, "Empty"), vm, sp)? }
+        Broadcast.Cell.Resumed => { Format.pp_print_string(f, lit(204626, "Resumed"), vm, sp)? }
+        _ => { Format.pp_print_string(f, lit(204630, "Cancelled"), vm, sp)? } // eio.Broadcast.Cell.Cancelled
+    }
+}
+
+pub fn Broadcast.Cells_init(vm: VM, sp: u64) fails { Ex } {
+    vm.set_global(1204, Cells.Make(vm.tuple3(V.con(Broadcast.Cell.Empty), V.int(Broadcast.Cell.segment_order), fun(204636, "eio.Broadcast.Cell.dump"), sp), vm, sp)?)
+}
+@inline(always) pub fn Broadcast.Cells(vm: VM) -> V { vm.global(1204) }
+
+// type cell = unit Cell.t
+
+// type t = unit Cells.t
+
+// type request = unit Cells.segment * cell Atomic.t
+
+// resume : cell Atomic.t -> unit
+pub fn Broadcast.resume(cell: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (cell: V = cell) {
+        let cur = Atomic.get(cell, vm)
+        match vm.con(cur) {
+            Broadcast.Cell.Request => {
+                let r = vm.f(cur, 0)
+                // The common case: we have a waiter for the value
+                if Atomic.compare_and_set(cell, cur, V.con(Broadcast.Cell.Resumed), vm) {
+                    let _ = vm.apply1(r, V.int(0), sp)?
+                    return
+                } else { return }
+            }
+            Broadcast.Cell.Empty => {
+                // else it was cancelled at the same time; ignore
+                // The consumer has reserved this cell but not yet stored the request.
+                // We place Resumed there and it will handle it soon.
+                if Atomic.compare_and_set(cell, V.con(Broadcast.Cell.Empty), V.con(Broadcast.Cell.Resumed), vm) { return } else {
+                    // The consumer will deal with it
+                    continue(cell)
+                }
+            }
+            Broadcast.Cell.Cancelled => { return }
+            _ => {
+                // The Request was added concurrently; use it
+                // This state is unreachable because we (the provider) haven't set this yet
+                fail raise(vm.tuple2(Assert_failure, lit(204650, "(\"lib_eio/core/broadcast.ml\", 73, 4)"), sp))
+            } // eio.Broadcast.Cell.Resumed
+        }
+    }
+}
+
+// cancel : 'a Cells.segment * cell Atomic.t -> bool
+pub fn Broadcast.cancel(segment: V, cell: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let old = Atomic.get(cell, vm)
+    match vm.con(old) {
+        Broadcast.Cell.Request => {
+            if Atomic.compare_and_set(cell, old, V.con(Broadcast.Cell.Cancelled), vm) {
+                let _ = vm.apply1(vm.f(Cells(vm), 9), segment, sp)?
+                true
+            } else { false }
+        }
+        Broadcast.Cell.Resumed => {
+            // We got resumed first
+            false
+        }
+        Broadcast.Cell.Cancelled => {
+            // We got resumed first
+            Stdlib.invalid_arg(lit(204658, "Already cancelled!"), vm, sp)?.b()
+        }
+        _ => {
+            // To call [cancel] the user needs a [request] value,
+            // which they only get once we've reached the [Request] state.
+            // [Empty] is unreachable from [Request].
+            fail raise(vm.tuple2(Assert_failure, lit(204666, "(\"lib_eio/core/broadcast.ml\", 88, 4)"), sp))
+        } // eio.Broadcast.Cell.Empty
+    }
+}
+
+// suspend : 'a Cells.t -> (unit -> unit) -> ('a Cells.segment * 'a Cell.t Atomic.t) option
+@overflow(wrap) pub fn Broadcast.suspend(t: V, k: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    let request = vm.apply1(vm.f(Cells(vm), 6), t, sp + 1)?.keep(vm, sp + 1)
+    let cell = vm.f(request, 1).keep(vm, sp + 2)
+    if Atomic.compare_and_set(cell, V.con(Broadcast.Cell.Empty), vm.new1(Broadcast.Cell.Request, k, sp + 3), vm) { vm.some(request, sp + 3) } else {
+        let x = Atomic.get(cell, vm)
+        if x.v == Broadcast.Cell.Resumed {
+            // Resumed before we could add the waiter
+            let _ = vm.apply1(k, V.int(0), sp + 3)?
+            NONE
+        } else {
+            // These are unreachable from the previously-observed non-Empty state
+            // without us taking some action first
+            fail raise(vm.tuple2(Assert_failure, lit(204674, "(\"lib_eio/core/broadcast.ml\", 101, 6)"), sp + 3))
+        }
+    }
+}
+
+// resume_all : unit Cells.t -> unit
+pub fn Broadcast.resume_all(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply2(vm.f(Cells(vm), 8), t, fun(204682, "eio.Broadcast.resume"), sp)?
+}
+
+pub fn Broadcast.create_init(vm: VM) {
+    vm.set_global(1205, vm.f(Cells(vm), 10))
+}
+@inline(always) pub fn Broadcast.create(vm: VM) -> V { vm.global(1205) }
+
+// What runs when the program starts, in order.
+pub fn Broadcast.start(vm: VM, sp: u64) fails { Ex } {
+    Broadcast.Cells_init(vm, sp)?
+    Broadcast.create_init(vm)
+}

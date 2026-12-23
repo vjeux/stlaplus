@@ -2,7 +2,7 @@
    what its input was, and answers what the real prover answers. Answers are kept: the same input gets the same answer, at
    once, so two programs that send the same see the same.
 
-   STLA_PROVERS  directory with the real provers
+   STLA_PROVERS  directory with the real provers; the answer of one that is not there is "unknown"
    STLA_ANSWERS  directory for the answers
    STLA_CALLS    file to which the calls are added
    STLA_LIMIT    seconds after which the real prover is stopped; what it wrote until then is its answer *)
@@ -48,7 +48,11 @@ let () =
   if not (Sys.file_exists (key ^ ".code")) then begin
     let t = Printf.sprintf "%s.%d" key (Unix.getpid ()) in
     write (t ^ ".in") input;
-    let code = run (Filename.concat (env "STLA_PROVERS") name) args (t ^ ".in") (t ^ ".o") (t ^ ".e") (float_of_string (env "STLA_LIMIT")) in
+    let real = Filename.concat (env "STLA_PROVERS") name in
+    let code =
+      if Sys.file_exists real then run real args (t ^ ".in") (t ^ ".o") (t ^ ".e") (float_of_string (env "STLA_LIMIT"))
+      else (write (t ^ ".o") "unknown\n"; write (t ^ ".e") ""; 1)
+    in
     let keep from ext = write (t ^ ".n") (plain (read (t ^ from))); Sys.rename (t ^ ".n") (key ^ ext) in
     keep ".o" ".out";
     keep ".e" ".err";

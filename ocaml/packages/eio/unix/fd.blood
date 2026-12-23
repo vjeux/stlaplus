@@ -1,0 +1,195 @@
+namespace eio_unix
+
+// Translated from lib_eio/unix/fd.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// type tristate = No | Yes | Unknown
+pub const Fd.No: u64 = 1
+pub const Fd.Yes: u64 = 3
+pub const Fd.Unknown: u64 = 5
+
+// Note: [blocking] and [seekable] are not atomic,
+// but it doesn't matter if we query twice in rare cases.
+// type t = {
+//   fd : Rcfd.t;
+//   mutable blocking : tristate;
+//   mutable seekable : tristate;
+//   close_unix : bool;                          (* Whether closing this also closes the underlying FD. *)
+//   mutable release_hook : Eio.Switch.hook;     (* Use this on close to remove switch's [on_release] hook. *)
+// }
+pub const Fd.fd: u64 = 0
+pub const Fd.blocking: u64 = 1
+pub const Fd.seekable: u64 = 2
+pub const Fd.close_unix: u64 = 3
+pub const Fd.release_hook: u64 = 4
+
+// err_closed : string -> exn
+pub fn Fd.err_closed(op: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(Invalid_argument, vm.concat(op, lit(216428, ": file descriptor used after calling close!"), sp), sp)
+}
+
+// use : t -> (Unix.file_descr -> 'a) -> if_closed:(unit -> 'a) -> 'a
+pub fn Fd.use(t: V, f: V, if_closed: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Rcfd.use(if_closed, vm.f(t, Fd.fd), f, vm, sp)?
+}
+
+pub fn Fd.use_exn_fun(op: V, vm: VM, sp: u64) -> V fails { Ex } {
+    fail raise(err_closed(op, vm, sp))
+}
+// use_exn : string -> t -> (Unix.file_descr -> 'a) -> 'a
+@overflow(wrap) pub fn Fd.use_exn(op: V, t: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, f)
+    Rcfd.use(vm.closure(860673, "use_exn_fun", [op], sp + 2), vm.f(t, Fd.fd), f, vm, sp + 2)?
+}
+
+// close : t -> unit
+@overflow(wrap) pub fn Fd.close(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    eio.Switch.remove_hook(NONE, vm.f(t, Fd.release_hook), vm, sp + 1)?
+    if vm.f(t, Fd.close_unix).b() { let _ = Rcfd.close(vm.f(t, Fd.fd), vm, sp + 1)? } else { let _ = Rcfd.remove(vm.f(t, Fd.fd), vm, sp + 1)? }
+}
+
+// tristate_of_bool_opt : bool option -> tristate
+pub fn Fd.tristate_of_bool_opt(p: V, vm: VM) -> V {
+    if p == NONE { V.con(Fd.Unknown) } else {
+        let x = vm.f(p, 0).b()
+        if x { V.con(Fd.Yes) } else { V.con(Fd.No) }
+    }
+}
+
+// of_unix_no_hook : ?close_unix:bool -> ?blocking:bool -> ?seekable:bool -> Unix.file_descr -> t
+@overflow(wrap) pub fn Fd.of_unix_no_hook(close_unix_opt: V, blocking: V, seekable: V, fd: V, vm: VM, sp: u64) -> V {
+    let close_unix = if close_unix_opt == NONE { true } else { vm.f(close_unix_opt, 0).b() }
+    let seekable = tristate_of_bool_opt(seekable, vm).keep(vm, sp)
+    let blocking = tristate_of_bool_opt(blocking, vm).keep(vm, sp + 1)
+    vm.tuple5(Rcfd.make(fd, vm, sp + 2), blocking, seekable, V.bool(close_unix), V.con(eio.Switch.Null), sp + 2)
+}
+
+pub fn Fd.of_unix_fun(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    close(t, vm, sp)?
+}
+// of_unix : sw:Eio.Std.Switch.t -> ?blocking:bool -> ?seekable:bool -> close_unix:bool -> Unix.file_descr -> t
+@overflow(wrap) pub fn Fd.of_unix(sw: V, blocking: V, seekable: V, close_unix: bool, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, blocking)
+    vm.root(sp + 2, seekable)
+    vm.root(sp + 3, fd)
+    let t = of_unix_no_hook(vm.some(V.bool(close_unix), sp + 4), blocking, seekable, fd, vm, sp + 4).keep(vm, sp + 4)
+    vm.set(t, Fd.release_hook, eio.Switch.on_release_cancellable(sw, vm.closure(861185, "of_unix_fun", [t], sp + 5), vm, sp + 5)?)
+    t
+}
+
+pub fn Fd.of_unix_list_close(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_close(a1.i(), vm, sp)?
+}
+pub fn Fd.of_unix_list_fun(p: V, p1: V, func: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply3(func, p, p1, V.int(1), sp)?
+}
+pub fn Fd.of_unix_list_fun3(eta: V, arg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply3(arg, NONE, NONE, eta, sp)?
+}
+// of_unix_list : sw:Eio.Std.Switch.t -> Unix.file_descr list -> t list
+@overflow(wrap) pub fn Fd.of_unix_list(sw: V, fds: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, fds)
+    let x = eio.Switch.get_error(sw, vm, sp + 2)
+    if x != NONE {
+        let e = vm.f(x, 0).keep(vm, sp + 2)
+        List.iter(fun(216442, "eio_unix.Fd.of_unix_list_close"), fds, vm, sp + 3)?
+        fail raise(e)
+    } else {
+        let t1 = {
+            let arg = {
+                let func = vm.partial(fun(216446, "eio_unix.Fd.of_unix"), [sw], sp + 2)
+                vm.closure(371970, "of_unix_list_fun", [func], sp + 2)
+            }
+            vm.closure(861697, "of_unix_list_fun3", [arg], sp + 2)
+        }
+        List.map(t1, fds, vm, sp + 2)?
+    }
+}
+
+pub fn Fd.is_blocking_fun(p: V, func: V, arg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(func, p, arg, sp)?
+}
+@overflow(wrap) pub fn Fd.is_blocking_fun2(fd: V, t: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let blocking = vm.absent("eio_unix_is_blocking", [fd])?.b()
+    vm.set(t, Fd.blocking, V.int((if blocking { V.con(Fd.Yes) } else { V.con(Fd.No) }).i()))
+    blocking
+}
+// is_blocking : t -> bool
+pub fn Fd.is_blocking(t: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let blocking = vm.f(t, Fd.blocking)
+    match blocking.v {
+        Fd.No => { false }
+        Fd.Yes => { true }
+        _ => {
+            let t1 = {
+                let arg = vm.partial(fun(216450, "Fun.const_"), [V.int(0)], sp + 1).keep(vm, sp + 1)
+                let func = vm.partial(fun(216454, "eio_unix.Fd.use"), [t], sp + 2)
+                vm.closure(861953, "is_blocking_fun", [func, arg], sp + 2)
+            }
+            vm.root(sp + 1, t1)
+            vm.apply1(t1, vm.closure(862209, "is_blocking_fun2", [t], sp + 2), sp + 2)?.b()
+        } // eio_unix.Fd.Unknown
+    }
+}
+
+@overflow(wrap) pub fn Fd.use_exn_list_fun_fun(xs: V, k: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.apply1(k, vm.cons(x, xs, sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Fd.use_exn_list_fun(x: V, op: V, k: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, x)
+    vm.root(sp + 1, k)
+    let t1 = vm.partial(fun(216458, "eio_unix.Fd.use_exn_list"), [op, xs], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(862721, "use_exn_list_fun_fun", [k, x], sp + 3), sp + 3)?
+}
+// use_exn_list : string -> t list -> (Unix.file_descr list -> 'a) -> 'a
+@overflow(wrap) pub fn Fd.use_exn_list(op: V, xs: V, k: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    vm.root(sp + 1, k)
+    if xs == NIL { vm.apply1(k, NIL, sp + 2)? } else {
+        let x = vm.f(xs, 0)
+        let xs = vm.f(xs, 1).keep(vm, sp + 2)
+        let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [op, x], sp + 3).keep(vm, sp + 3)
+        vm.apply1(t1, vm.closure(862465, "use_exn_list_fun", [op, k, xs], sp + 4), sp + 4)?
+    }
+}
+
+@overflow(wrap) pub fn Fd.use_exn_opt_fun(x: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.apply1(f, vm.some(x, sp + 1), sp + 1)?
+}
+// use_exn_opt : string -> t option -> (Unix.file_descr option -> 'a) -> 'a
+pub fn Fd.use_exn_opt(op: V, x: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    if x == NONE { vm.apply1(f, NONE, sp + 1)? } else {
+        let x = vm.f(x, 0).keep(vm, sp + 1)
+        use_exn(op, x, vm.closure(862977, "use_exn_opt_fun", [f], sp + 2), vm, sp + 2)?
+    }
+}
+
+pub fn Fd.stdin_init(vm: VM, sp: u64) {
+    vm.set_global(1285, of_unix_no_hook(NONE, NONE, NONE, V.int(Unix.stdin), vm, sp))
+}
+@inline(always) pub fn Fd.stdin(vm: VM) -> V { vm.global(1285) }
+
+pub fn Fd.stdout_init(vm: VM, sp: u64) {
+    vm.set_global(1286, of_unix_no_hook(NONE, NONE, NONE, V.int(Unix.stdout), vm, sp))
+}
+@inline(always) pub fn Fd.stdout(vm: VM) -> V { vm.global(1286) }
+
+pub fn Fd.stderr_init(vm: VM, sp: u64) {
+    vm.set_global(1287, of_unix_no_hook(NONE, NONE, NONE, V.int(Unix.stderr), vm, sp))
+}
+@inline(always) pub fn Fd.stderr(vm: VM) -> V { vm.global(1287) }
+
+// What runs when the program starts, in order.
+pub fn Fd.start(vm: VM, sp: u64) {
+    Fd.stdin_init(vm, sp)
+    Fd.stdout_init(vm, sp)
+    Fd.stderr_init(vm, sp)
+}

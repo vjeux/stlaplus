@@ -1,0 +1,572 @@
+namespace eio
+
+// Translated from lib_eio/core/cells.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// To avoid worrying about wrapping on 32-bit platforms,
+// we use 63-bit integers for indexes in all cases.
+// On 64-bit platforms, this is just [int].
+
+// Fallback for 32-bit platforms.
+// fetch_and_add_fallback : t Atomic.t -> int -> t
+@overflow(wrap) pub fn Cells.Int63.fetch_and_add_fallback(t: V, delta: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (t: V = t, delta: i64 = delta) {
+        vm.root(sp, t)
+        let old = Atomic.get(t, vm).keep(vm, sp + 1)
+        if Atomic.compare_and_set(t, old, vm.apply2(vm.f(optint.Optint.Int63.I_2(vm), 4), old, vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 21), V.int(delta), sp + 2)?, sp + 2)?, vm) { return old } else { continue(t, delta) }
+    }
+}
+
+pub fn Cells.Int63.fetch_and_add_fun(t: V, delta: i64, vm: VM) -> i64 {
+    Atomic.fetch_and_add(t, delta, vm)
+}
+pub fn Cells.Int63.fetch_and_add_init(vm: VM) {
+    let t1 = {
+        let x = optint.Optint.Int63.is_immediate(vm)
+        if x.v == optint.Optint.Conditional.True { fun(204218, "eio.Cells.Int63.fetch_and_add_fun") } else { fun(204222, "eio.Cells.Int63.fetch_and_add_fallback") }
+    }
+    vm.set_global(1203, t1)
+}
+@inline(always) pub fn Cells.Int63.fetch_and_add(vm: VM) -> V { vm.global(1203) }
+
+// An index identifies a cell. It is a pair of the segment ID and the offset
+// within the segment, packed into a single integer so we can increment it
+// atomically.
+// [of_segment x] is the index of the first cell in segment [x].
+// val pp : t Fmt.t
+// type t = Int63.t
+
+// type segment_id = Int63.t
+
+// let pp f t = Fmt.pf f "%d:%d" (segment t) (offset t)
+// A pair with counts for the number of cancelled cells in a segment and the
+// number of pointers to it, packed as an integer so it can be adjusted atomically.
+// [create ~pointers] is a new counter for a segment.
+// Initially there are no cancelled cells.
+// [removed t] is true if a segment with this count should be removed
+// (i.e. all cells are cancelled and it has no pointers).
+// Once this returns [true], it will always return [true] in future.
+// Increment the count of cancelled cells, then return [removed t] for the new state.
+// Atomically increment the pointers count, unless [removed t].
+// Returns [true] on success.
+// Decrement the pointers count, then return [removed t] for the new state.
+// [validate ~expected_pointers t] check that [t] is a valid count for a non-removed segment.
+// type t = int Atomic.t
+
+// We use 16 bits for the cancelled count, which should be plenty.
+// The remaining bits (at least 15) are used for the pointer count,
+// which normally doesn't go above 2 (except temporarily, and limited
+// by the number of domains).
+// A segment is a node in a linked list containing an array of [cells_per_segment] cells.
+// [make_init ()] is a new initial segment.
+// [get t offset] is the cell at [offset] within [t].
+// Atomically increment the pointers count if the segment isn't removed.
+// Returns [true] on success, or [false] if the segment was removed first.
+// Decrement the pointers count, removing the segment if it is no longer
+// needed.
+// [find t id] finds the segment [id] searching forwards from [t].
+//
+// If the target segment has not yet been created, this creates it (atomically).
+// If the target segment has been removed, this returns the next non-removed segment.
+// Called when the resumer has reached this segment,
+// so it will never need to skip over any previous segments.
+// Therefore, the previous pointer is no longer required and
+// previous segments can be GC'd.
+// Increment the cancelled-cells counter, and remove the segment if it is no longer useful.
+// [validate t ~suspend ~resume] checks that [t] is in a valid state,
+// assuming there are no operations currently in progress.
+// [suspend] and [resume] are the segments of the suspend and resume pointers.
+// It checks that both are reachable from [t].
+// [dump_list] formats this segment and all following ones for debugging.
+// @param label Used to annotate indexes.
+// type 'a t = {
+//   id : Index.segment_id;
+//   count : Count.t;
+//   cells : 'a Cell.t Atomic.t array;
+//   prev : 'a t option Atomic.t;      (* None if first, or [prev] is no longer needed *)
+//   next : 'a t option Atomic.t;      (* None if not yet created *)
+// }
+pub const Cells.Make.id: u64 = 0
+pub const Cells.Make.count: u64 = 1
+pub const Cells.Make.cells: u64 = 2
+pub const Cells.Make.prev: u64 = 3
+pub const Cells.Make.t.next: u64 = 4
+
+// We'll show the labels at the start of the next segment
+// Get the previous non-removed segment, if any.
+// Get the next non-removed segment.
+// The paper says to return "tail if all are removed", but can that ever happen?
+// Remove [t] from the linked-list by splicing together
+// the previous live segment before us to the next live one afterwards.
+// The tricky case is when two adjacent segments get removed at the same time.
+// If that happens, the next and prev lists will still always be valid
+// (i.e. will include all live segments, in the correct order), but may not be optimal.
+// However, we will detect that case when it happens and fix it up immediately.
+// Can't remove tail. This shouldn't happen anyway.
+// [prev] might have been removed by the time we do this, but it doesn't matter,
+// we're still only skipping removed segments (just not as many as desired).
+// We'll fix it up afterwards in that case.
+// Likewise [next] might have been removed too by now, but we'll correct later.
+// If either got removed by now, start again.
+// Note: this assumes the system is at rest (no operations in progress).
+// A mutable pointer into the list of cells.
+// [of_segment x] is a pointer to the first cell in [x].
+// [next t ~clear_prev] returns the segment and cell of [t], and atomically increments it.
+// If [t]'s segment is all cancelled and no longer exists it will skip it and retry.
+// If [clear_prev] then the previous pointer is no longer required.
+// [resume_all t ~stop f] advances [t] to [stop], then calls [f cell] on each cell advanced over.
+// [index t] is the index of the cell currently pointed-to by [t].
+// For debugging only. The segment containing the previously-returned cell (or the initial segment),
+// when the system is at rest.
+// type 'a t = {
+//   segment : 'a Segment.t Atomic.t;  (* Note: can lag [idx] *)
+//   idx : Index.t Atomic.t;
+// }
+pub const Cells.Make.t.segment: u64 = 0
+pub const Cells.Make.idx: u64 = 1
+
+// Set [t.segment] to [target] if [target] is ahead of us.
+// Returns [false] if [target] gets removed first.
+// target already removed
+// Concurrent update of [t]. Undo ref-count changes and retry.
+// Update [t] to the segment [id] (or the next non-removed segment after it).
+// Removed before we could increase the ref-count; rety
+// Get the segment first before the index. Even if [idx] moves forwards after this,
+// we'll still be able to reach it from [r].
+// The segment we wanted contains only cancelled cells.
+// Try to update the index to jump over those cells, then retry.
+// Get the segment first before the index. Even if [idx] moves forwards after this,
+// we'll still be able to reach it from [start_seg].
+// We are now responsible for resuming all cells from [start] to [stop].
+// Move [t.segment] forward so we can free older segments now.
+// Resume all cells from [i] to [stop] (reachable via [seg]):
+// type 'a t = {
+//   resume : 'a Position.t;
+//   suspend : 'a Position.t;
+// }
+pub const Cells.Make.resume: u64 = 0
+pub const Cells.Make.suspend: u64 = 1
+
+// type 'a segment = 'a Segment.t
+pub fn Cells.Make.segment(t: V, cell_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(optint.Optint.Int63.I_2(vm), 20), t, vm.f(cell_, 1), sp)?
+}
+pub fn Cells.Make.of_segment(id: V, cell_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(optint.Optint.Int63.I_2(vm), 18), id, vm.f(cell_, 1), sp)?
+}
+pub fn Cells.Make.offset(t: V, segment_mask: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 22), t, sp)?.i() & segment_mask
+}
+pub fn Cells.Make.next(t_atomic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(Cells.Int63.fetch_and_add(vm), t_atomic, V.int(1), sp)?
+}
+pub fn Cells.Make.v(pointers: i64, cancelled: i64) -> i64 {
+    V.lsl(pointers, 16) | cancelled
+}
+pub fn Cells.Make.pointers(v: i64) -> i64 {
+    V.lsr(v, 16)
+}
+pub fn Cells.Make.cancelled(v: i64) -> i64 {
+    v & 65535
+}
+pub fn Cells.Make.create(pointers: i64, vm: VM, sp: u64) -> V {
+    Atomic.make(V.int(v(pointers, 0)), vm, sp)
+}
+pub fn Cells.Make.dump(f: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let v: i64 = Atomic.get(t, vm).i()
+    let t: i64 = cancelled(v)
+    let t1: i64 = pointers(v)
+    let _ = vm.apply3(Format.fprintf(f, vm, sp), lit(204280, "(11(\"pointers=\", 4(0, 0, 0, 11(\", cancelled=\", 4(0, 0, 0,..."), V.int(t1), V.int(t), sp)?
+}
+@overflow(wrap) pub fn Cells.Make.incr_cancelled(t: V, v_removed: i64, vm: VM) -> bool {
+    Atomic.fetch_and_add(t, 1, vm) == i63(v_removed - 1)
+}
+@overflow(wrap) pub fn Cells.Make.try_inc_pointers(t: V, v_removed: i64, vm: VM) -> bool {
+    loop (t: V = t) {
+        let v: i64 = Atomic.get(t, vm).i()
+        if v == v_removed { return false } else if Atomic.compare_and_set(t, V.int(v), V.int(i63(v + V.lsl(1, 16))), vm) { return true } else { continue(t) }
+    }
+}
+@overflow(wrap) pub fn Cells.Make.dec_pointers(t: V, v_removed: i64, vm: VM) -> bool {
+    Atomic.fetch_and_add(t, V.lsl(-1, 16), vm) == i63(v_removed + V.lsl(1, 16))
+}
+pub fn Cells.Make.removed(t: V, v_removed: i64, vm: VM) -> bool {
+    Atomic.get(t, vm).i() == v_removed
+}
+pub fn Cells.Make.validate(expected_pointers: i64, t: V, cells_per_segment: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let v: i64 = Atomic.get(t, vm).i()
+    if cancelled(v) >= 0 && cancelled(v) <= cells_per_segment {} else { fail raise(vm.tuple2(Assert_failure, lit(204294, "(\"lib_eio/core/cells.ml\", 136, 6)"), sp)) }
+    if cancelled(v) == cells_per_segment {
+        if pointers(v) > 0 {} else { fail raise(vm.tuple2(Assert_failure, lit(204302, "(\"lib_eio/core/cells.ml\", 137, 46)"), sp)) }
+    }
+    if pointers(v) != expected_pointers {
+        let _ = Fmt.failwith(lit(204324, "(11(\"Bad pointer count!\", 0), \"Bad pointer count!\")"), vm, sp)?
+    }
+}
+pub fn Cells.Make.id2(t: V, vm: VM) -> V {
+    vm.f(t, Cells.Make.id)
+}
+pub fn Cells.Make.get(t: V, i: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.aget(vm.f(t, Cells.Make.cells), i, sp)?
+}
+pub fn Cells.Make.pp_id(f: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply2(vm.f(optint.Optint.Int63.I_2(vm), 34), f, vm.f(t, Cells.Make.id), sp)?
+}
+@overflow(wrap) pub fn Cells.Make.dump_cells(label: V, f: V, t: V, cell_: V, succ: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, label)
+    vm.root(sp + 1, f)
+    vm.root(sp + 2, t)
+    vm.root(sp + 3, cell_)
+    vm.root(sp + 4, succ)
+    let idx = of_segment(vm.f(t, Cells.Make.id), cell_, vm, sp + 5)?.keep(vm, sp + 5)
+    for i in 0..=vm.size(vm.f(t, Cells.Make.cells)) - 1 {
+        {
+            let t = Atomic.get(vm.aget(vm.f(t, Cells.Make.cells), i, sp + 6)?, vm).keep(vm, sp + 6)
+            let t1 = vm.f(cell_, 2).keep(vm, sp + 7)
+            let _ = vm.apply3(Format.fprintf(f, vm, sp + 8), lit(204356, "(17((\"@,\", 0, 0), 15(0)), \"@,%a\")"), t1, t, sp + 8)?
+        }
+        let _ = vm.apply2(label, f, idx, sp + 6)?
+        idx = vm.apply1(succ, idx, sp + 6)?.keep(vm, sp + 5)
+    }
+}
+@overflow(wrap) pub fn Cells.Make.dump_list_fun(next: V, cell_: V, dump_cells: V, label: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, next)
+    vm.root(sp + 1, cell_)
+    vm.root(sp + 2, dump_cells)
+    vm.root(sp + 3, label)
+    vm.root(sp + 4, f)
+    Fmt.cut(f, V.int(0), vm, sp + 5)?
+    dump_list(label, f, next, cell_, dump_cells, vm, sp + 5)?
+}
+@overflow(wrap) pub fn Cells.Make.dump_list(label: V, f: V, t: V, cell_: V, dump_cells: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, label)
+    vm.root(sp + 1, f)
+    vm.root(sp + 2, t)
+    vm.root(sp + 3, cell_)
+    vm.root(sp + 4, dump_cells)
+    {
+        let t1 = vm.partial(dump_cells, [label], sp + 5).keep(vm, sp + 5)
+        let t2 = vm.f(t, Cells.Make.count).keep(vm, sp + 6)
+        let t3 = Atomic.get(vm.f(t, Cells.Make.prev), vm).keep(vm, sp + 7)
+        let t4 = vm.partial(fun(204362, "Fmt.Dump.option"), [fun(204366, "eio.Cells.Make.pp_id")], sp + 8).keep(vm, sp + 8)
+        let _ = vm.apply9(Format.fprintf(f, vm, sp + 9), lit(204472, "(18(1((11(\"<v2>\", 0), \"<v2>\")), 11(\"Segment \", 15(11(\" (p..."), fun(204366, "eio.Cells.Make.pp_id"), t, t4, t3, fun(204478, "eio.Cells.Make.dump"), t2, t1, t, sp + 9)?
+    }
+    let next = Atomic.get(vm.f(t, Cells.Make.t.next), vm).keep(vm, sp + 5)
+    loop {
+        if next != NONE {
+            let next = vm.f(next, 0).keep(vm, sp + 6)
+            if vm.f(next, Cells.Make.id) == vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 9), vm.f(t, Cells.Make.id), sp + 7)? { break }
+        }
+        let t = of_segment(vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 9), vm.f(t, Cells.Make.id), sp + 6)?, cell_, vm, sp + 6)?.keep(vm, sp + 6)
+        let _ = vm.apply3(Format.fprintf(f, vm, sp + 7), lit(204502, "(17((\"@,\", 0, 0), 11(\"End\", 15(0))), \"@,End%a\")"), label, t, sp + 7)?
+        break
+    }
+    Option.iter(vm.closure(784385, "dump_list_fun", [cell_, dump_cells, label, f], sp + 6), next, vm, sp + 6)?
+}
+pub fn Cells.Make.next2_fun(p: i64, cell_: V, vm: VM, sp: u64) -> V {
+    Atomic.make(vm.f(cell_, 0), vm, sp)
+}
+@overflow(wrap) pub fn Cells.Make.next2(t: V, cell_: V, cells_per_segment: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, cell_)
+    let x = Atomic.get(vm.f(t, Cells.Make.t.next), vm)
+    if x != NONE {
+        let s = vm.f(x, 0)
+        s
+    } else {
+        let t1 = Atomic.make(NONE, vm, sp + 2).keep(vm, sp + 2)
+        let t2 = Atomic.make(vm.some(t, sp + 3), vm, sp + 3).keep(vm, sp + 3)
+        let t3 = Array.init(cells_per_segment, vm.closure(784641, "next2_fun", [cell_], sp + 4), vm, sp + 4)?.keep(vm, sp + 4)
+        let t4 = create(0, vm, sp + 5).keep(vm, sp + 5)
+        let next = vm.tuple5(vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 9), vm.f(t, Cells.Make.id), sp + 6)?, t4, t3, t2, t1, sp + 6).keep(vm, sp + 2)
+        if Atomic.compare_and_set(vm.f(t, Cells.Make.t.next), NONE, vm.some(next, sp + 3), vm) { next } else { Option.get(Atomic.get(vm.f(t, Cells.Make.t.next), vm), vm, sp + 3)? }
+    }
+}
+pub fn Cells.Make.removed2(t: V, v_removed: i64, vm: VM) -> bool {
+    removed(vm.f(t, Cells.Make.count), v_removed, vm)
+}
+pub fn Cells.Make.alive_prev(t: V, v_removed: i64, vm: VM) -> V {
+    loop (t: V = t) {
+        let x = Atomic.get(vm.f(t, Cells.Make.prev), vm)
+        if x != NONE {
+            let prev = vm.f(x, 0)
+            if removed2(prev, v_removed, vm) { continue(prev) }
+        }
+        return x
+    }
+}
+pub fn Cells.Make.alive_next_live(x: V, v_removed: i64, vm: VM) -> V {
+    loop (x: V = x) {
+        if removed2(x, v_removed, vm) {
+            let x1 = Atomic.get(vm.f(x, Cells.Make.t.next), vm)
+            if x1 != NONE {
+                let next = vm.f(x1, 0)
+                continue(next)
+            } else { return x }
+        } else { return x }
+    }
+}
+pub fn Cells.Make.alive_next(t: V, v_removed: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let next = Option.get(Atomic.get(vm.f(t, Cells.Make.t.next), vm), vm, sp)?
+    alive_next_live(next, v_removed, vm)
+}
+@overflow(wrap) pub fn Cells.Make.remove_fun(prev: V, next: V, vm: VM, sp: u64) {
+    vm.root(sp, prev)
+    Atomic.set(vm.f(prev, Cells.Make.t.next), vm.some(next, sp + 1), vm)
+}
+pub fn Cells.Make.remove(t: V, v_removed: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (t: V = t) {
+        vm.root(sp, t)
+        if Atomic.get(vm.f(t, Cells.Make.t.next), vm) == NONE { return } else {
+            let prev = alive_prev(t, v_removed, vm).keep(vm, sp + 1)
+            let next = alive_next(t, v_removed, vm, sp + 2)?.keep(vm, sp + 2)
+            Atomic.set(vm.f(next, Cells.Make.prev), prev, vm)
+            Option.iter(vm.closure(784897, "remove_fun", [next], sp + 3), prev, vm, sp + 3)?
+            if removed2(next, v_removed, vm) && Atomic.get(vm.f(next, Cells.Make.t.next), vm) != NONE { continue(t) } else {
+                if prev != NONE {
+                    let prev = vm.f(prev, 0)
+                    if removed2(prev, v_removed, vm) { continue(t) }
+                }
+                return
+            }
+        }
+    }
+}
+pub fn Cells.Make.try_inc_pointers2(t: V, v_removed: i64, vm: VM) -> bool {
+    try_inc_pointers(vm.f(t, Cells.Make.count), v_removed, vm)
+}
+pub fn Cells.Make.dec_pointers2(t: V, v_removed: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if dec_pointers(vm.f(t, Cells.Make.count), v_removed, vm) { remove(t, v_removed, vm, sp)? }
+}
+pub fn Cells.Make.cancel_cell(t: V, v_removed: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if incr_cancelled(vm.f(t, Cells.Make.count), v_removed, vm) { remove(t, v_removed, vm, sp)? }
+}
+@overflow(wrap) pub fn Cells.Make.find(start: V, id: V, cell_: V, cells_per_segment: i64, v_removed: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, id)
+    vm.root(sp + 1, cell_)
+    loop (start: V = start) {
+        if vm.f(start, Cells.Make.id).i() >= id.i() && !removed2(start, v_removed, vm) { return start } else { continue(next2(start, cell_, cells_per_segment, vm, sp + 2)?) }
+    }
+}
+pub fn Cells.Make.make_init_fun(p: i64, cell_: V, vm: VM, sp: u64) -> V {
+    Atomic.make(vm.f(cell_, 0), vm, sp)
+}
+@overflow(wrap) pub fn Cells.Make.make_init(cell_: V, cells_per_segment: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cell_)
+    let t1 = Atomic.make(NONE, vm, sp + 1).keep(vm, sp + 1)
+    let t2 = Atomic.make(NONE, vm, sp + 2).keep(vm, sp + 2)
+    let t3 = Array.init(cells_per_segment, vm.closure(786177, "make_init_fun", [cell_], sp + 3), vm, sp + 3)?.keep(vm, sp + 3)
+    vm.tuple5(vm.f(optint.Optint.Int63.I_2(vm), 0), create(2, vm, sp + 4), t3, t2, t1, sp + 4)
+}
+@overflow(wrap) pub fn Cells.Make.validate2(t: V, suspend: V, resume: V, seen_pointers: i64, cells_per_segment: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, suspend)
+    vm.root(sp + 1, resume)
+    loop (t: V = t, seen_pointers: i64 = seen_pointers) {
+        vm.root(sp + 2, t)
+        let expected_pointers: i64 = i63((if t == suspend { 1 } else { 0 }) + (if t == resume { 1 } else { 0 }))
+        validate(expected_pointers, vm.f(t, Cells.Make.count), cells_per_segment, vm, sp + 3)?
+        let seen_pointers: i64 = i63(seen_pointers + expected_pointers)
+        let x = Atomic.get(vm.f(t, Cells.Make.t.next), vm)
+        if x == NONE {
+            if seen_pointers == 2 { return } else { fail raise(vm.tuple2(Assert_failure, lit(204508, "(\"lib_eio/core/cells.ml\", 315, 16)"), sp + 3)) }
+        } else {
+            let next = vm.f(x, 0)
+            {
+                let x = Atomic.get(vm.f(next, Cells.Make.prev), vm)
+                if x == NONE {
+                    if vm.f(resume, Cells.Make.id).i() >= vm.f(next, Cells.Make.id).i() {} else { fail raise(vm.tuple2(Assert_failure, lit(204516, "(\"lib_eio/core/cells.ml\", 318, 20)"), sp + 3)) }
+                } else {
+                    let t2 = vm.f(x, 0)
+                    if vm.f(resume, Cells.Make.id).i() < vm.f(next, Cells.Make.id).i() && t == t2 {} else { fail raise(vm.tuple2(Assert_failure, lit(204524, "(\"lib_eio/core/cells.ml\", 319, 23)"), sp + 3)) }
+                }
+            }
+            continue(next, seen_pointers)
+        }
+    }
+}
+pub fn Cells.Make.fun_3(p: V, func: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(func, p, V.int(0), sp)?
+}
+pub fn Cells.Make.fun_2(p: V, func: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let func = vm.apply1(func, p, sp)?
+    vm.closure(786945, "fun_3", [func], sp)
+}
+pub fn Cells.Make.fun_(p: V, validate: V, vm: VM, sp: u64) -> V {
+    let func = vm.partial(validate, [p], sp)
+    vm.closure(786689, "fun_2", [func], sp)
+}
+pub fn Cells.Make.clear_prev(t: V, vm: VM) {
+    Atomic.set(vm.f(t, Cells.Make.prev), NONE, vm)
+}
+pub fn Cells.Make.segment2(t: V, vm: VM) -> V {
+    Atomic.get(vm.f(t, Cells.Make.t.segment), vm)
+}
+pub fn Cells.Make.index(t: V, vm: VM) -> V {
+    Atomic.get(vm.f(t, Cells.Make.idx), vm)
+}
+@overflow(wrap) pub fn Cells.Make.of_segment2(segment: V, zero: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, segment)
+    let t1 = Atomic.make(zero, vm, sp + 1).keep(vm, sp + 1)
+    vm.tuple2(Atomic.make(segment, vm, sp + 2), t1, sp + 2)
+}
+@overflow(wrap) pub fn Cells.Make.move_forward(t: V, target: V, v_removed: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    loop (t: V = t, target: V = target) {
+        vm.root(sp, t)
+        vm.root(sp + 1, target)
+        let cur = Atomic.get(vm.f(t, Cells.Make.t.segment), vm)
+        if id2(cur, vm).i() >= id2(target, vm).i() { return true } else if !try_inc_pointers2(target, v_removed, vm) { return false } else if Atomic.compare_and_set(vm.f(t, Cells.Make.t.segment), cur, target, vm) {
+            dec_pointers2(cur, v_removed, vm, sp + 2)?
+            return true
+        } else {
+            dec_pointers2(target, v_removed, vm, sp + 2)?
+            continue(t, target)
+        }
+    }
+}
+@overflow(wrap) pub fn Cells.Make.find_and_move_forward(t: V, start: V, id: V, cell_: V, cells_per_segment: i64, v_removed: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cell_)
+    loop (t: V = t, start: V = start, id: V = id) {
+        vm.root(sp + 1, t)
+        vm.root(sp + 2, start)
+        vm.root(sp + 3, id)
+        let target = find(start, id, cell_, cells_per_segment, v_removed, vm, sp + 4)?.keep(vm, sp + 4)
+        if move_forward(t, target, v_removed, vm, sp + 5)? { return target } else { continue(t, start, id) }
+    }
+}
+@overflow(wrap) pub fn Cells.Make.next3(clear_prev: bool, t: V, cell_: V, cells_per_segment: i64, segment_mask: i64, succ: V, v_removed: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cell_)
+    vm.root(sp + 1, succ)
+    loop (clear_prev: bool = clear_prev, t: V = t) {
+        vm.root(sp + 2, t)
+        let r = Atomic.get(vm.f(t, Cells.Make.t.segment), vm).keep(vm, sp + 3)
+        let i = next(vm.f(t, Cells.Make.idx), vm, sp + 4)?.keep(vm, sp + 4)
+        let id = segment(i, cell_, vm, sp + 5)?.keep(vm, sp + 5)
+        let s = find_and_move_forward(t, r, id, cell_, cells_per_segment, v_removed, vm, sp + 6)?.keep(vm, sp + 6)
+        if clear_prev { Cells.Make.clear_prev(s, vm) }
+        if id2(s, vm) == id { return vm.tuple2(s, get(s, offset(i, segment_mask, vm, sp + 7)?, vm, sp + 7)?, sp + 7) } else {
+            let s_index = of_segment(id2(s, vm), cell_, vm, sp + 7)?.keep(vm, sp + 7)
+            let _ = Atomic.compare_and_set(vm.f(t, Cells.Make.idx), vm.apply1(succ, i, sp + 8)?, s_index, vm)
+            continue(clear_prev, t)
+        }
+    }
+}
+@overflow(wrap) pub fn Cells.Make.resume_all_aux(seg: V, i: V, cell_: V, cells_per_segment: i64, segment_mask: i64, succ: V, v_removed: i64, stop: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cell_)
+    vm.root(sp + 1, succ)
+    vm.root(sp + 2, stop)
+    vm.root(sp + 3, f)
+    loop (seg: V = seg, i: V = i) {
+        vm.root(sp + 4, seg)
+        vm.root(sp + 5, i)
+        if vm.less(i, stop)? {
+            let seg = find(seg, segment(i, cell_, vm, sp + 6)?, cell_, cells_per_segment, v_removed, vm, sp + 6)?.keep(vm, sp + 6)
+            clear_prev(seg, vm)
+            let seg_start = of_segment(id2(seg, vm), cell_, vm, sp + 7)?
+            if vm.less(seg_start, stop)? {
+                let i = Stdlib.max(i, seg_start, vm)?.keep(vm, sp + 7)
+                let _ = vm.apply1(f, get(seg, offset(i, segment_mask, vm, sp + 8)?, vm, sp + 8)?, sp + 8)?
+                continue(seg, vm.apply1(succ, i, sp + 8)?)
+            } else { return }
+        } else { return }
+    }
+}
+@overflow(wrap) pub fn Cells.Make.resume_all(t: V, stop: V, f: V, cell_: V, cells_per_segment: i64, segment_mask: i64, succ: V, pred: V, v_removed: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cell_)
+    vm.root(sp + 1, succ)
+    vm.root(sp + 2, pred)
+    loop (t: V = t, stop: V = stop, f: V = f) {
+        vm.root(sp + 3, t)
+        vm.root(sp + 4, stop)
+        vm.root(sp + 5, f)
+        let start_seg = Atomic.get(vm.f(t, Cells.Make.t.segment), vm).keep(vm, sp + 6)
+        let start = Atomic.get(vm.f(t, Cells.Make.idx), vm).keep(vm, sp + 7)
+        if vm.greater_equal(start, stop)? { return } else if !Atomic.compare_and_set(vm.f(t, Cells.Make.idx), start, stop, vm) { continue(t, stop, f) } else {
+            let _ = find_and_move_forward(t, start_seg, segment(vm.apply1(pred, stop, sp + 8)?, cell_, vm, sp + 8)?, cell_, cells_per_segment, v_removed, vm, sp + 8)?
+            resume_all_aux(start_seg, start, cell_, cells_per_segment, segment_mask, succ, v_removed, stop, f, vm, sp + 8)?
+            return
+        }
+    }
+}
+pub fn Cells.Make.next_suspend(t: V, cell_: V, cells_per_segment: i64, segment_mask: i64, succ: V, v_removed: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    next3(false, vm.f(t, Cells.Make.suspend), cell_, cells_per_segment, segment_mask, succ, v_removed, vm, sp)?
+}
+pub fn Cells.Make.next_resume(t: V, cell_: V, cells_per_segment: i64, segment_mask: i64, succ: V, v_removed: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.f(next3(true, vm.f(t, Cells.Make.resume), cell_, cells_per_segment, segment_mask, succ, v_removed, vm, sp)?, 1)
+}
+pub fn Cells.Make.resume_all2(t: V, f: V, cell_: V, cells_per_segment: i64, segment_mask: i64, succ: V, pred: V, v_removed: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    resume_all(vm.f(t, Cells.Make.resume), index(vm.f(t, Cells.Make.suspend), vm), f, cell_, cells_per_segment, segment_mask, succ, pred, v_removed, vm, sp)?
+}
+@overflow(wrap) pub fn Cells.Make.make(cell_: V, cells_per_segment: i64, zero: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, zero)
+    let init = make_init(cell_, cells_per_segment, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = of_segment2(init, zero, vm, sp + 2).keep(vm, sp + 2)
+    vm.tuple2(of_segment2(init, zero, vm, sp + 3), t1, sp + 3)
+}
+pub fn Cells.Make.validate3(t: V, validate: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let suspend = segment2(vm.f(t, Cells.Make.suspend), vm)
+    let resume = segment2(vm.f(t, Cells.Make.resume), vm)
+    let start = if id2(suspend, vm).i() < id2(resume, vm).i() { suspend } else { resume }
+    let _ = vm.apply3(validate, start, suspend, resume, sp)?
+}
+@overflow(wrap) pub fn Cells.Make.dump2_label(f: V, i: V, suspend: V, resume: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, i)
+    vm.root(sp + 2, resume)
+    if vm.equal(i, suspend)? { Format.pp_print_string(f, lit(204532, " (suspend)"), vm, sp + 3)? }
+    if vm.equal(i, resume)? { Format.pp_print_string(f, lit(204538, " (resume)"), vm, sp + 3)? }
+}
+@overflow(wrap) pub fn Cells.Make.dump2(f: V, t: V, dump_list: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, dump_list)
+    let suspend = index(vm.f(t, Cells.Make.suspend), vm)
+    let resume = index(vm.f(t, Cells.Make.resume), vm)
+    let start = (if vm.less(suspend, resume)? { vm.f(t, Cells.Make.suspend) } else { vm.f(t, Cells.Make.resume) }).keep(vm, sp + 2)
+    let label = vm.closure(326658, "dump2_label", [suspend, resume], sp + 3)
+    let t = segment2(start, vm).keep(vm, sp + 3)
+    let t1 = vm.partial(dump_list, [label], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply3(Format.fprintf(f, vm, sp + 5), lit(204576, "(18(1((11(\"<v>\", 0), \"<v>\")), 15(17(0, 0))), \"@[<v>%a@]\")"), t1, t, sp + 5)?
+}
+@overflow(wrap) pub fn Cells.Make(cell_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, cell_)
+    let cells_per_segment: i64 = V.lsl(1, vm.f(cell_, 1).i())
+    let segment_mask: i64 = i63(cells_per_segment - 1)
+    let segment = vm.closure(781825, "segment", [cell_], sp + 1).keep(vm, sp + 1)
+    let of_segment = vm.closure(782081, "of_segment", [cell_], sp + 2).keep(vm, sp + 2)
+    let offset = vm.closure(782337, "offset", [V.int(segment_mask)], sp + 3).keep(vm, sp + 3)
+    let zero = vm.f(optint.Optint.Int63.I_2(vm), 0).keep(vm, sp + 4)
+    let succ = vm.f(optint.Optint.Int63.I_2(vm), 9).keep(vm, sp + 5)
+    let pred = vm.f(optint.Optint.Int63.I_2(vm), 10).keep(vm, sp + 6)
+    if cells_per_segment < 65536 {} else { fail raise(vm.tuple2(Assert_failure, lit(204582, "(\"lib_eio/core/cells.ml\", 104, 13)"), sp + 7)) }
+    let v_removed: i64 = Cells.Make.v(0, cells_per_segment)
+    let incr_cancelled = vm.closure(783105, "incr_cancelled", [V.int(v_removed)], sp + 7).keep(vm, sp + 7)
+    let try_inc_pointers = vm.closure(783361, "try_inc_pointers", [V.int(v_removed)], sp + 8).keep(vm, sp + 8)
+    let dec_pointers = vm.closure(783617, "dec_pointers", [V.int(v_removed)], sp + 9).keep(vm, sp + 9)
+    let removed = vm.closure(783873, "removed", [V.int(v_removed)], sp + 10).keep(vm, sp + 10)
+    let validate = vm.closure(324866, "validate", [V.int(cells_per_segment)], sp + 11).keep(vm, sp + 11)
+    let dump_cells = vm.closure(116483, "dump_cells", [cell_, succ], sp + 12)
+    let dump_list = vm.closure(116739, "dump_list", [cell_, dump_cells], sp + 12).keep(vm, sp + 12)
+    let try_inc_pointers1 = vm.closure(785153, "try_inc_pointers2", [V.int(v_removed)], sp + 13).keep(vm, sp + 13)
+    let dec_pointers1 = vm.closure(785409, "dec_pointers2", [V.int(v_removed)], sp + 14).keep(vm, sp + 14)
+    let cancel_cell = vm.closure(785665, "cancel_cell", [V.int(v_removed)], sp + 15).keep(vm, sp + 15)
+    let find = vm.closure(325634, "find", [cell_, V.int(cells_per_segment), V.int(v_removed)], sp + 16).keep(vm, sp + 16)
+    let make_init = vm.closure(785921, "make_init", [cell_, V.int(cells_per_segment)], sp + 17).keep(vm, sp + 17)
+    let validate1 = vm.closure(34820, "validate2", [V.int(cells_per_segment)], sp + 18)
+    let validate1 = vm.closure(786433, "fun_", [validate1], sp + 18).keep(vm, sp + 18)
+    let of_segment1 = vm.closure(787969, "of_segment2", [zero], sp + 19).keep(vm, sp + 19)
+    let next = vm.closure(325890, "next3", [cell_, V.int(cells_per_segment), V.int(segment_mask), succ, V.int(v_removed)], sp + 20).keep(vm, sp + 20)
+    let resume_all = vm.closure(116995, "resume_all", [cell_, V.int(cells_per_segment), V.int(segment_mask), succ, pred, V.int(v_removed)], sp + 21).keep(vm, sp + 21)
+    let next_suspend = vm.closure(788225, "next_suspend", [cell_, V.int(cells_per_segment), V.int(segment_mask), succ, V.int(v_removed)], sp + 22).keep(vm, sp + 22)
+    let next_resume = vm.closure(788481, "next_resume", [cell_, V.int(cells_per_segment), V.int(segment_mask), succ, V.int(v_removed)], sp + 23).keep(vm, sp + 23)
+    let resume_all1 = vm.closure(326146, "resume_all2", [cell_, V.int(cells_per_segment), V.int(segment_mask), succ, pred, V.int(v_removed)], sp + 24).keep(vm, sp + 24)
+    let make = vm.closure(788737, "make", [cell_, V.int(cells_per_segment), zero], sp + 25).keep(vm, sp + 25)
+    let validate2 = vm.closure(788993, "validate3", [validate1], sp + 26).keep(vm, sp + 26)
+    let dump = vm.closure(326402, "dump2", [dump_list], sp + 27).keep(vm, sp + 27)
+    let t1 = vm.tuple5(of_segment1, next, resume_all, fun(204590, "eio.Cells.Make.index"), fun(204594, "eio.Cells.Make.segment2"), sp + 28).keep(vm, sp + 28)
+    let t2 = vm.new(0, [make_init, fun(204598, "eio.Cells.Make.id2"), fun(204602, "eio.Cells.Make.get"), try_inc_pointers1, dec_pointers1, find, fun(204606, "eio.Cells.Make.clear_prev"), cancel_cell, validate1, dump_list], sp + 29).keep(vm, sp + 29)
+    let t3 = vm.tuple7(fun(204610, "eio.Cells.Make.create"), removed, incr_cancelled, try_inc_pointers, dec_pointers, validate, fun(204478, "eio.Cells.Make.dump"), sp + 30).keep(vm, sp + 30)
+    vm.new(0, [V.int(cells_per_segment), V.int(segment_mask), vm.tuple7(of_segment, segment, offset, zero, succ, pred, fun(204614, "eio.Cells.Make.next"), sp + 31), t3, t2, t1, next_suspend, next_resume, resume_all1, cancel_cell, make, validate2, dump], sp + 31)
+}
+
+// What runs when the program starts, in order.
+pub fn Cells.start(vm: VM, sp: u64) {
+    Cells.Int63.fetch_and_add_init(vm)
+}

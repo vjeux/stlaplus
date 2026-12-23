@@ -1,0 +1,264 @@
+namespace tlapm_lsp
+
+// Translated from lsp/lib/docs/doc_actual.ml
+
+pub fn Doc_actual.prover_mutex_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(1270, eio.Eio_mutex.create(vm, sp)?)
+}
+@inline(always) pub fn Doc_actual.prover_mutex(vm: VM) -> V { vm.global(1270) }
+
+// Separated form the type [t] to have the value lazily evaluated.
+// type t = {
+//   mule : (Tlapm_lib.Module.T.mule, string) result;
+//   nts : Toolbox.tlapm_notif list;
+//   ps : Proof_step.t option;
+//       (** Parsed document structure, a tree of proof steps. It is obtained by
+//           parsing the document and then updated when obligation proof states
+//           are received from the prover. *)
+// }
+pub const Doc_actual.Parsed.mule: u64 = 0
+pub const Doc_actual.Parsed.nts: u64 = 1
+pub const Doc_actual.Parsed.ps: u64 = 2
+
+@overflow(wrap) pub fn Doc_actual.Parsed.make_fun(uri: V, doc_vsn: V, parser: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, doc_vsn)
+    vm.root(sp + 1, parser)
+    vm.apply2(parser, Doc_vsn.text(doc_vsn, vm), lsp.Uri0.to_path(uri, vm, sp + 2)?, sp + 2)?
+}
+// make : uri:Tlapm_lsp_lib__Docs__.Util.LspT.DocumentUri.t -> doc_vsn:Tlapm_lsp_lib__Docs__.Doc_vsn.t -> ps_prev:Tlapm_lsp_lib__Docs__.Proof_step.t option -> parser:(content:string -> filename:string -> (Tlapm_lib.Module.T.mule, string option * string) result) -> t
+@overflow(wrap) pub fn Doc_actual.Parsed.make(uri: V, doc_vsn: V, ps_prev: V, parser: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, uri)
+    vm.root(sp + 1, doc_vsn)
+    vm.root(sp + 2, ps_prev)
+    vm.root(sp + 3, parser)
+    let t1 = vm.partial(fun(209480, "eio.Eio_mutex.use_rw"), [V.int(1), Doc_actual.prover_mutex(vm)], sp + 4).keep(vm, sp + 4)
+    let x = vm.apply1(t1, vm.closure(817665, "make_fun", [uri, doc_vsn, parser], sp + 5), sp + 5)?
+    if vm.con(x) == Stdlib.Ok {
+        let mule = vm.f(x, 0).keep(vm, sp + 4)
+        let ps = Proof_step.of_module(ps_prev, mule, vm, sp + 5)?.keep(vm, sp + 5)
+        vm.tuple3(vm.new1(Stdlib.Ok, mule, sp + 6), NIL, ps, sp + 6)
+    } else {
+        let loc_opt = vm.f(vm.f(x, 0), 0)
+        let msg = vm.f(vm.f(x, 0), 1).keep(vm, sp + 4)
+        let nts = vm.cons(Toolbox.notif_of_loc_msg(loc_opt, msg, vm, sp + 5)?, NIL, sp + 5).keep(vm, sp + 5)
+        vm.tuple3(vm.new1(Stdlib.Error, msg, sp + 6), nts, NONE, sp + 6)
+    }
+}
+
+// ps_if_ready : t Lazy.t -> Tlapm_lsp_lib__Docs__.Proof_step.t option
+pub fn Doc_actual.Parsed.ps_if_ready(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = Lazy.is_val(p, vm)
+    if !x { NONE } else {
+        vm.f(if vm.forced(p) { vm.forced_value(p) } else { CamlinternalLazy.force_lazy_block(p, vm, sp)? }, Doc_actual.Parsed.ps)
+    }
+}
+
+// type t = {
+//   uri : LspT.DocumentUri.t;
+//   doc_vsn : Doc_vsn.t;
+//   p_ref : int;
+//   ps_prev : Proof_step.t option;
+//       (** Proof steps from the previous version, if there was any.*)
+//   parser : Util.parser_fun;  (** Parser to use to parse the modules. *)
+//   parsed : Parsed.t Lazy.t;
+//       (** Parsed document and information derived from it. *)
+// }
+pub const Doc_actual.uri: u64 = 0
+pub const Doc_actual.doc_vsn: u64 = 1
+pub const Doc_actual.p_ref: u64 = 2
+pub const Doc_actual.ps_prev: u64 = 3
+pub const Doc_actual.t.parser: u64 = 4
+pub const Doc_actual.parsed: u64 = 5
+
+// Create new actual document based on the document version [doc_vsn] and port
+// the current state from the previous actual document [prev_act], if provided.
+pub fn Doc_actual.make_lazy(uri: V, doc_vsn: V, parser: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Doc_actual.Parsed.make(uri, doc_vsn, NONE, parser, vm, sp)?
+}
+pub fn Doc_actual.make_lazy2(uri: V, doc_vsn: V, parser: V, ps_prev: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Doc_actual.Parsed.make(uri, doc_vsn, ps_prev, parser, vm, sp)?
+}
+// make : Tlapm_lsp_lib__Docs__.Util.LspT.DocumentUri.t -> Tlapm_lsp_lib__Docs__.Doc_vsn.t -> t option -> Tlapm_lsp_lib__Docs__.Util.parser_fun -> t
+@overflow(wrap) pub fn Doc_actual.make(uri: V, doc_vsn: V, prev_act: V, parser: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, uri)
+    vm.root(sp + 1, doc_vsn)
+    vm.root(sp + 2, parser)
+    if prev_act == NONE {
+        // There is no previous active document, we will not try
+        // to move the proof state from there.
+        let parsed = vm.lazy_(vm.closure(817921, "make_lazy", [uri, doc_vsn, parser], sp + 3), sp + 3)
+        vm.tuple6(uri, doc_vsn, V.int(0), NONE, parser, parsed, sp + 3)
+    } else {
+        let prev_act = vm.f(prev_act, 0).keep(vm, sp + 3)
+        // We have the previous actual document, thus either use its
+        // parsed data, or the data it got from its previous.
+        let ps_prev = {
+            let some = Doc_actual.Parsed.ps_if_ready(vm.f(prev_act, Doc_actual.parsed), vm, sp + 4)?
+            loop {
+                if some == NONE { break vm.f(prev_act, Doc_actual.ps_prev) }
+                break some
+            }
+        }
+        vm.root(sp + 4, ps_prev)
+        let parsed = vm.lazy_(vm.closure(818177, "make_lazy2", [uri, doc_vsn, parser, ps_prev], sp + 5), sp + 5)
+        vm.tuple6(uri, doc_vsn, vm.f(prev_act, Doc_actual.p_ref), ps_prev, parser, parsed, sp + 5)
+    }
+}
+
+// with_parser : t -> Tlapm_lsp_lib__Docs__.Util.parser_fun -> t
+@overflow(wrap) pub fn Doc_actual.with_parser(act: V, parser: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, act)
+    vm.root(sp + 1, parser)
+    make(vm.f(act, Doc_actual.uri), vm.f(act, Doc_actual.doc_vsn), vm.some(act, sp + 2), parser, vm, sp + 2)?
+}
+
+// parser : t -> Tlapm_lsp_lib__Docs__.Util.parser_fun
+pub fn Doc_actual.parser(act: V, vm: VM) -> V {
+    vm.f(act, Doc_actual.t.parser)
+}
+
+// vsn : t -> int
+pub fn Doc_actual.vsn(act: V, vm: VM) -> i64 {
+    Doc_vsn.version(vm.f(act, Doc_actual.doc_vsn), vm)
+}
+
+// text : t -> string
+pub fn Doc_actual.text(act: V, vm: VM) -> V {
+    Doc_vsn.text(vm.f(act, Doc_actual.doc_vsn), vm)
+}
+
+// proof_res : t -> Tlapm_lsp_lib__Docs__.Doc_proof_res.t
+pub fn Doc_actual.proof_res(act: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let parsed = {
+        let l = vm.f(act, Doc_actual.parsed)
+        if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp)? }
+    }
+    Doc_proof_res.make(vm.f(parsed, Doc_actual.Parsed.nts), vm.f(parsed, Doc_actual.Parsed.ps), vm, sp)
+}
+
+// locate_proof_range : t -> Tlapm_lsp_lib__.Range.t -> Tlapm_lsp_lib__.Range.t
+@overflow(wrap) pub fn Doc_actual.locate_proof_range(act: V, range: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, range)
+    let parsed = {
+        let l = vm.f(act, Doc_actual.parsed)
+        if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 1)? }
+    }
+    Proof_step.locate_proof_range(vm.f(parsed, Doc_actual.Parsed.ps), range, vm, sp + 1)?
+}
+
+// get_proof_step_details : t -> Tlapm_lsp_lib__.Range.Position.t -> Tlapm_lsp_lib__Docs__.Proof_step.t option
+@overflow(wrap) pub fn Doc_actual.get_proof_step_details(act: V, range: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, range)
+    let parsed = {
+        let l = vm.f(act, Doc_actual.parsed)
+        if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 1)? }
+    }
+    Proof_step.locate_proof_step(vm.f(parsed, Doc_actual.Parsed.ps), range, vm, sp + 1)?
+}
+
+// prover_prepare : t -> int -> t option
+pub fn Doc_actual.prover_prepare(act: V, next_p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, act)
+    // Force it to be parsed, then prepare for the next proof session.
+    let t1 = {
+        let l = vm.f(act, Doc_actual.parsed)
+        if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 1)? }
+    }
+    let ps = vm.f(t1, Doc_actual.Parsed.ps)
+    if ps == NONE { NONE } else {
+        vm.some(vm.tuple6(vm.f(act, Doc_actual.uri), vm.f(act, Doc_actual.doc_vsn), V.int(next_p_ref), vm.f(act, Doc_actual.ps_prev), vm.f(act, Doc_actual.t.parser), vm.f(act, Doc_actual.parsed), sp + 1), sp + 1)
+    }
+}
+
+// prover_add_obl_provers : t -> int -> int -> string list -> t option
+@overflow(wrap) pub fn Doc_actual.prover_add_obl_provers(act: V, p_ref: i64, obl_id: i64, provers: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, act)
+    vm.root(sp + 1, provers)
+    if vm.f(act, Doc_actual.p_ref).i() == p_ref {
+        let parsed = {
+            let l = vm.f(act, Doc_actual.parsed)
+            if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 2)? }
+        }
+        vm.root(sp + 2, parsed)
+        let ps = Proof_step.with_provers(vm.f(parsed, Doc_actual.Parsed.ps), p_ref, obl_id, provers, vm, sp + 3)?
+        let parsed = Lazy.from_val(vm.tuple3(vm.f(parsed, Doc_actual.Parsed.mule), vm.f(parsed, Doc_actual.Parsed.nts), ps, sp + 3), vm, sp + 3)
+        vm.some(vm.tuple6(vm.f(act, Doc_actual.uri), vm.f(act, Doc_actual.doc_vsn), vm.f(act, Doc_actual.p_ref), vm.f(act, Doc_actual.ps_prev), vm.f(act, Doc_actual.t.parser), parsed, sp + 3), sp + 3)
+    } else { NONE }
+}
+
+// prover_add_obl : t -> int -> Tlapm_lsp_lib__.Prover.Toolbox.Obligation.t -> t option
+@overflow(wrap) pub fn Doc_actual.prover_add_obl(act: V, p_ref: i64, obl: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, act)
+    vm.root(sp + 1, obl)
+    if vm.f(act, Doc_actual.p_ref).i() == p_ref {
+        let parsed = {
+            let l = vm.f(act, Doc_actual.parsed)
+            if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 2)? }
+        }
+        vm.root(sp + 2, parsed)
+        let ps = Proof_step.with_prover_result(vm.f(parsed, Doc_actual.Parsed.ps), p_ref, obl, vm, sp + 3)?
+        let parsed = Lazy.from_val(vm.tuple3(vm.f(parsed, Doc_actual.Parsed.mule), vm.f(parsed, Doc_actual.Parsed.nts), ps, sp + 3), vm, sp + 3)
+        vm.some(vm.tuple6(vm.f(act, Doc_actual.uri), vm.f(act, Doc_actual.doc_vsn), vm.f(act, Doc_actual.p_ref), vm.f(act, Doc_actual.ps_prev), vm.f(act, Doc_actual.t.parser), parsed, sp + 3), sp + 3)
+    } else { NONE }
+}
+
+// prover_add_notif : t -> int -> Tlapm_lsp_lib__.Prover.Toolbox.tlapm_notif -> t option
+@overflow(wrap) pub fn Doc_actual.prover_add_notif(act: V, p_ref: i64, notif: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, act)
+    vm.root(sp + 1, notif)
+    if vm.f(act, Doc_actual.p_ref).i() == p_ref {
+        let parsed = {
+            let l = vm.f(act, Doc_actual.parsed)
+            if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 2)? }
+        }
+        vm.root(sp + 2, parsed)
+        let nts = vm.cons(notif, vm.f(parsed, Doc_actual.Parsed.nts), sp + 3)
+        let parsed = Lazy.from_val(vm.tuple3(vm.f(parsed, Doc_actual.Parsed.mule), nts, vm.f(parsed, Doc_actual.Parsed.ps), sp + 3), vm, sp + 3)
+        vm.some(vm.tuple6(vm.f(act, Doc_actual.uri), vm.f(act, Doc_actual.doc_vsn), vm.f(act, Doc_actual.p_ref), vm.f(act, Doc_actual.ps_prev), vm.f(act, Doc_actual.t.parser), parsed, sp + 3), sp + 3)
+    } else { NONE }
+}
+
+// prover_terminated : t -> int -> t option
+pub fn Doc_actual.prover_terminated(act: V, p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, act)
+    if vm.f(act, Doc_actual.p_ref).i() == p_ref {
+        let parsed = {
+            let l = vm.f(act, Doc_actual.parsed)
+            if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 1)? }
+        }
+        vm.root(sp + 1, parsed)
+        let ps = Proof_step.with_prover_terminated(vm.f(parsed, Doc_actual.Parsed.ps), p_ref, vm, sp + 2)?
+        let parsed = Lazy.from_val(vm.tuple3(vm.f(parsed, Doc_actual.Parsed.mule), vm.f(parsed, Doc_actual.Parsed.nts), ps, sp + 2), vm, sp + 2)
+        vm.some(vm.tuple6(vm.f(act, Doc_actual.uri), vm.f(act, Doc_actual.doc_vsn), vm.f(act, Doc_actual.p_ref), vm.f(act, Doc_actual.ps_prev), vm.f(act, Doc_actual.t.parser), parsed, sp + 2), sp + 2)
+    } else { NONE }
+}
+
+// is_obl_final : t -> int -> int -> bool option
+pub fn Doc_actual.is_obl_final(act: V, p_ref: i64, obl_id: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.f(act, Doc_actual.p_ref).i() == p_ref {
+        let parsed = {
+            let l = vm.f(act, Doc_actual.parsed)
+            if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp)? }
+        }
+        Proof_step.is_obl_final(vm.f(parsed, Doc_actual.Parsed.ps), p_ref, obl_id, vm, sp)?
+    } else { NONE }
+}
+
+// on_parsed_mule : t -> (Tlapm_lib.Module.T.mule -> Tlapm_lsp_lib__Docs__.Proof_step.t -> 'a option) -> 'a option
+pub fn Doc_actual.on_parsed_mule(act: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let parsed = {
+        let l = vm.f(act, Doc_actual.parsed)
+        if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 1)? }
+    }
+    let mule = vm.f(parsed, Doc_actual.Parsed.mule)
+    if vm.con(mule) == Stdlib.Ok {
+        let mule = vm.f(mule, 0).keep(vm, sp + 1)
+        vm.apply2(f, mule, Option.get(vm.f(parsed, Doc_actual.Parsed.ps), vm, sp + 2)?, sp + 2)?
+    } else { NONE }
+}
+
+// What runs when the program starts, in order.
+pub fn Doc_actual.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Doc_actual.prover_mutex_init(vm, sp)?
+}

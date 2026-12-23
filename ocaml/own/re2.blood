@@ -1,0 +1,509 @@
+// Translated from own/re2.ml, which stands for a module of the original
+
+// Regular expressions as the library RE2 has them, in place of the package re2: only the functions that the language
+// server calls. The syntax covers characters and their escapes, the dot, classes in brackets without names, groups,
+// alternatives, the anchors of the text, and the greedy operators; anything else is refused.
+
+// type t = Latin1 | Utf8
+pub const Re2.Options.Encoding.Latin1: u64 = 1
+pub const Re2.Options.Encoding.Utf8: u64 = 3
+
+// type t = {
+//   case_sensitive : bool;
+//   dot_nl : bool;
+//   encoding : Encoding.t;
+//   literal : bool;
+//   log_errors : bool;
+//   longest_match : bool;
+//   max_mem : int;
+//   never_capture : bool;
+//   never_nl : bool;
+//   one_line : bool;
+//   perl_classes : bool;
+//   posix_syntax : bool;
+//   word_boundary : bool;
+// }
+pub const Re2.Options.case_sensitive: u64 = 0
+pub const Re2.Options.dot_nl: u64 = 1
+pub const Re2.Options.encoding: u64 = 2
+pub const Re2.Options.literal: u64 = 3
+pub const Re2.Options.log_errors: u64 = 4
+pub const Re2.Options.longest_match: u64 = 5
+pub const Re2.Options.max_mem: u64 = 6
+pub const Re2.Options.never_capture: u64 = 7
+pub const Re2.Options.never_nl: u64 = 8
+pub const Re2.Options.one_line: u64 = 9
+pub const Re2.Options.perl_classes: u64 = 10
+pub const Re2.Options.posix_syntax: u64 = 11
+pub const Re2.Options.word_boundary: u64 = 12
+
+pub fn Re2.Options.default__init(vm: VM, sp: u64) {
+    vm.set_global(1117, vm.new(0, [V.int(1), V.int(0), V.con(Re2.Options.Encoding.Utf8), V.int(0), V.int(0), V.int(0), V.int(V.lsl(8, 20)), V.int(0), V.int(0), V.int(0), V.int(0), V.int(0), V.int(0)], sp))
+}
+@inline(always) pub fn Re2.Options.default_(vm: VM) -> V { vm.global(1117) }
+
+pub fn Re2.Regex_compile_failed_init(vm: VM) {
+    vm.define(Re2.Regex_compile_failed)
+}
+pub const Re2.Regex_compile_failed: V = V { v: 200198 }
+
+pub fn Re2.Regex_match_failed_init(vm: VM) {
+    vm.define(Re2.Regex_match_failed)
+}
+pub const Re2.Regex_match_failed: V = V { v: 200212 }
+
+// type node =
+// | Set of bool * (int * int) list  (** one character out of these ranges, or none of them *)
+// | Group of int * node list list
+// | Repeat of node * int * int  (** at least so often, and at most *)
+// | Begin
+// | End
+pub const Re2.Set: u64 = 0
+pub const Re2.Group: u64 = 2
+pub const Re2.Repeat: u64 = 4
+pub const Re2.Begin: u64 = 1
+pub const Re2.End: u64 = 3
+
+// type t = { pattern : string; groups : int; alternatives : node list list }
+pub const Re2.pattern: u64 = 0
+pub const Re2.groups: u64 = 1
+pub const Re2.alternatives: u64 = 2
+
+// The character at a place and the place behind it, -1 if the bytes there are not UTF-8.
+@overflow(wrap) pub fn Re2.decode_more(k: i64, s: V, i: i64, n: i64, vm: VM) -> i64 fails { Ex } {
+    if i63(i + k) < n && vm.char_at(s, i63(i + k))? & 192 == 128 { vm.char_at(s, i63(i + k))? & 63 } else { -1 }
+}
+// decode : string -> int -> int * int
+pub fn Re2.decode(s: V, i: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let n: i64 = vm.len(s)
+    let c: i64 = vm.char_at(s, i)?
+    if c < 128 { vm.tuple2(V.int(c), V.int(i63(i + 1)), sp) } else if c < 194 { vm.tuple2(V.int(-1), V.int(i), sp) } else if c < 224 {
+        let a: i64 = decode_more(1, s, i, n, vm)?
+        if a < 0 { vm.tuple2(V.int(-1), V.int(i), sp) } else { vm.tuple2(V.int(V.lsl(c & 31, 6) | a), V.int(i63(i + 2)), sp) }
+    } else if c < 240 {
+        let a: i64 = decode_more(1, s, i, n, vm)?
+        let b: i64 = if a < 0 { -1 } else { decode_more(2, s, i, n, vm)? }
+        let r: i64 = V.lsl(c & 15, 12) | V.lsl(a, 6) | b
+        if b < 0 || r < 2048 { vm.tuple2(V.int(-1), V.int(i), sp) } else { vm.tuple2(V.int(r), V.int(i63(i + 3)), sp) }
+    } else if c < 245 {
+        let a: i64 = decode_more(1, s, i, n, vm)?
+        let b: i64 = if a < 0 { -1 } else { decode_more(2, s, i, n, vm)? }
+        let d: i64 = if b < 0 { -1 } else { decode_more(3, s, i, n, vm)? }
+        let r: i64 = V.lsl(c & 7, 18) | V.lsl(a, 12) | V.lsl(b, 6) | d
+        if d < 0 || (r < 65536 || r > 1114111) { vm.tuple2(V.int(-1), V.int(i), sp) } else { vm.tuple2(V.int(r), V.int(i63(i + 4)), sp) }
+    } else { vm.tuple2(V.int(-1), V.int(i), sp) }
+}
+
+@overflow(wrap) pub fn Re2.compile_fail_(what: V, p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, what)
+    fail raise(vm.tuple2(Regex_compile_failed, vm.concat(what, vm.concat(lit(200218, ": "), p, sp + 1), sp + 1), sp + 1))
+}
+@overflow(wrap) pub fn Re2.compile_next(p: V, n: i64, at: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, at)
+    if vm.f(at, 0).i() >= n { let _ = compile_fail_(lit(200222, "missing characters"), p, vm, sp + 2)? }
+    let t = decode(p, vm.f(at, 0).i(), vm, sp + 2)?
+    let c: i64 = vm.f(t, 0).i()
+    let i: i64 = vm.f(t, 1).i()
+    if c < 0 { let _ = compile_fail_(lit(200230, "invalid UTF-8"), p, vm, sp + 2)? }
+    vm.seti(at, 0, V.int(i))
+    c
+}
+pub fn Re2.compile_peek(c: i64, p: V, n: i64, at: V, vm: VM) -> bool fails { Ex } {
+    vm.f(at, 0).i() < n && vm.char_at(p, vm.f(at, 0).i())? == c
+}
+@overflow(wrap) pub fn Re2.compile_escape(p: V, n: i64, at: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, p)
+    let c: i64 = Char.chr(compile_next(p, n, at, vm, sp + 1)? & 255, vm, sp + 1)?
+    if c == 'n' { return 10 } else if c == 't' { return 9 } else if c == 'r' { return 13 } else if c == 'f' { return 12 } else if c == 'v' { return 11 } else if c == 'a' { return 7 } else if (c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '^' || c == '`' || c >= '{' && c <= '~') { return c }
+    compile_fail_(lit(200236, "escape that this port does not have"), p, vm, sp + 1)?.i()
+}
+@overflow(wrap) pub fn Re2.compile_set_ranges_one(p: V, n: i64, at: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, at)
+    let c: i64 = compile_next(p, n, at, vm, sp + 2)?
+    if c == 92 { return compile_escape(p, n, at, vm, sp + 2)? }
+    c
+}
+@overflow(wrap) pub fn Re2.compile_set_ranges(l: V, p: V, n: i64, at: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, at)
+    loop (l: V = l) {
+        vm.root(sp + 2, l)
+        if compile_peek(']', p, n, at, vm)? && l != NIL {
+            vm.incr(at, 1)
+            return List.rev(l, vm, sp + 3)
+        } else if compile_peek('[', p, n, at, vm)? { return compile_fail_(lit(200248, "class that this port does not have"), p, vm, sp + 3)? } else {
+            let a: i64 = compile_set_ranges_one(p, n, at, vm, sp + 3)?
+            if compile_peek('-', p, n, at, vm)? && (i63(vm.f(at, 0).i() + 1) < n && vm.char_at(p, i63(vm.f(at, 0).i() + 1))? != ']') {
+                vm.incr(at, 1)
+                let b: i64 = compile_set_ranges_one(p, n, at, vm, sp + 3)?
+                if b < a { let _ = compile_fail_(lit(200260, "bad character class range"), p, vm, sp + 3)? }
+                continue(vm.cons(vm.tuple2(V.int(a), V.int(b), sp + 3), l, sp + 3))
+            } else { continue(vm.cons(vm.tuple2(V.int(a), V.int(a), sp + 3), l, sp + 3)) }
+        }
+    }
+}
+pub fn Re2.compile_set(p: V, n: i64, at: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let negated = compile_peek('^', p, n, at, vm)?
+    if negated { vm.incr(at, 1) }
+    let l = compile_set_ranges(NIL, p, n, at, vm, sp)?
+    vm.new2(Re2.Set, V.bool(negated), l, sp)
+}
+@overflow(wrap) pub fn Re2.compile_alternatives(o: V, p: V, n: i64, at: V, groups: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, o)
+    vm.root(sp + 1, p)
+    vm.root(sp + 2, at)
+    vm.root(sp + 3, groups)
+    let l = compile_sequence(NIL, o, p, n, at, groups, vm, sp + 4)?.keep(vm, sp + 4)
+    if compile_peek('|', p, n, at, vm)? {
+        vm.incr(at, 1)
+        vm.cons(l, compile_alternatives(o, p, n, at, groups, vm, sp + 5)?, sp + 5)
+    } else { vm.cons(l, NIL, sp + 5) }
+}
+@overflow(wrap) pub fn Re2.compile_sequence_times(a: i64, b: i64, p: V, n: i64, at: V, node: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, node)
+    vm.incr(at, 1)
+    if vm.f(at, 0).i() < n && String.contains(lit(200270, "*+?"), vm.char_at(p, vm.f(at, 0).i())?, vm, sp + 2)? { let _ = compile_fail_(lit(200274, "repetition that this port does not have"), p, vm, sp + 2)? }
+    vm.new3(Re2.Repeat, node, V.int(a), V.int(b), sp + 2)
+}
+@overflow(wrap) pub fn Re2.compile_sequence(l: V, o: V, p: V, n: i64, at: V, groups: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, o)
+    vm.root(sp + 1, p)
+    vm.root(sp + 2, at)
+    vm.root(sp + 3, groups)
+    loop (l: V = l) {
+        vm.root(sp + 4, l)
+        if vm.f(at, 0).i() >= n || (compile_peek('|', p, n, at, vm)? || compile_peek(')', p, n, at, vm)?) { return List.rev(l, vm, sp + 5) } else {
+            let node = {
+                let c: i64 = compile_next(p, n, at, vm, sp + 5)?
+                loop {
+                    match c {
+                        40 => {
+                            // open parenthesis
+                            if compile_peek('?', p, n, at, vm)? { let _ = compile_fail_(lit(200286, "group that this port does not have"), p, vm, sp + 5)? }
+                            vm.incr(groups, 1)
+                            let g: i64 = vm.f(groups, 0).i()
+                            let a = compile_alternatives(o, p, n, at, groups, vm, sp + 5)?.keep(vm, sp + 5)
+                            if !compile_peek(')', p, n, at, vm)? { let _ = compile_fail_(lit(200298, "missing closing )"), p, vm, sp + 6)? }
+                            vm.incr(at, 1)
+                            break vm.new2(Re2.Group, V.int(g), a, sp + 6)
+                        }
+                        91 => {
+                            // open bracket
+                            break compile_set(p, n, at, vm, sp + 5)?
+                        }
+                        46 => {
+                            // dot
+                            break vm.new2(Re2.Set, V.int(1), if vm.f(o, Re2.Options.dot_nl).b() { NIL } else { lit(200312, "[(10, 10)]") }, sp + 5)
+                        }
+                        94 => {
+                            // ^
+                            break V.con(Re2.Begin)
+                        }
+                        36 => {
+                            // $
+                            break V.con(Re2.End)
+                        }
+                        92 => {
+                            // backslash
+                            let c: i64 = compile_escape(p, n, at, vm, sp + 5)?
+                            break vm.new2(Re2.Set, V.int(0), vm.cons(vm.tuple2(V.int(c), V.int(c), sp + 5), NIL, sp + 5), sp + 5)
+                        }
+                        42 | 43 | 63 => { break compile_fail_(lit(200318, "no argument for repetition operator"), p, vm, sp + 5)? }
+                        _ => {}
+                    }
+                    if c == 123 {
+                        // open brace
+                        break compile_fail_(lit(200274, "repetition that this port does not have"), p, vm, sp + 5)?
+                    } else {
+                        break vm.new2(Re2.Set, V.int(0), vm.cons(vm.tuple2(V.int(c), V.int(c), sp + 5), NIL, sp + 5), sp + 5)
+                    }
+                }
+            }
+            let node = {
+                if compile_peek('*', p, n, at, vm)? { compile_sequence_times(0, Stdlib.max_int(vm).i(), p, n, at, node, vm, sp + 5)? } else if compile_peek('+', p, n, at, vm)? { compile_sequence_times(1, Stdlib.max_int(vm).i(), p, n, at, node, vm, sp + 5)? } else if compile_peek('?', p, n, at, vm)? { compile_sequence_times(0, 1, p, n, at, node, vm, sp + 5)? } else { node }
+            }
+            continue(vm.cons(node, l, sp + 5))
+        }
+    }
+}
+// compile : Options.t -> string -> t
+@overflow(wrap) pub fn Re2.compile(o: V, p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, o)
+    vm.root(sp + 1, p)
+    if !vm.equal(vm.new(0, [vm.f(o, Re2.Options.case_sensitive), V.int(0), vm.f(o, Re2.Options.encoding), vm.f(o, Re2.Options.literal), vm.f(o, Re2.Options.log_errors), vm.f(o, Re2.Options.longest_match), vm.f(o, Re2.Options.max_mem), vm.f(o, Re2.Options.never_capture), vm.f(o, Re2.Options.never_nl), vm.f(o, Re2.Options.one_line), vm.f(o, Re2.Options.perl_classes), vm.f(o, Re2.Options.posix_syntax), vm.f(o, Re2.Options.word_boundary)], sp + 2), Re2.Options.default_(vm))? { let _ = compile_fail_(lit(200330, "options that this port does not have"), p, vm, sp + 2)? }
+    let n: i64 = vm.len(p)
+    let at = vm.new_ref(V.int(0), sp + 2).keep(vm, sp + 2)
+    let groups = vm.new_ref(V.int(0), sp + 3).keep(vm, sp + 3)
+    let a = compile_alternatives(o, p, n, at, groups, vm, sp + 4)?.keep(vm, sp + 4)
+    if vm.f(at, 0).i() < n { let _ = compile_fail_(lit(200342, "unexpected )"), p, vm, sp + 5)? }
+    vm.tuple3(p, vm.f(groups, 0), a, sp + 5)
+}
+
+// create_exn : ?options:Options.t -> string -> t
+pub fn Re2.create_exn(options_opt: V, pattern: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let options = if options_opt == NONE { Re2.Options.default_(vm) } else { vm.f(options_opt, 0) }
+    compile(options, pattern, vm, sp)?
+}
+
+// The place behind the character if it belongs to the set, otherwise -1.
+pub fn Re2.step_fun(a: i64, b: i64, c: i64) -> bool {
+    a <= c && c <= b
+}
+// step : string -> int -> bool -> (int * int) list -> int
+pub fn Re2.step(s: V, i: i64, negated: bool, ranges: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ranges)
+    if i >= vm.len(s) { -1 } else {
+        let t = decode(s, i, vm, sp + 1)?
+        let c: i64 = vm.f(t, 0).i()
+        let j: i64 = vm.f(t, 1).i()
+        if c >= 0 && List.exists(vm.closure(751873, "step_fun", [V.int(c)], sp + 1), ranges, vm, sp + 1)? != negated { j } else { -1 }
+    }
+}
+
+// The first match that starts at [from], as Perl looks for it: where each group starts and ends, -1 if it is not used.
+pub fn Re2.match_at_alternatives_fun(nodes: V, s: V, caps: V, i: i64, k: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    match_at_sequence(nodes, i, k, s, caps, vm, sp)?
+}
+@overflow(wrap) pub fn Re2.match_at_alternatives(l: V, i: i64, k: V, s: V, caps: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    List.exists(vm.closure(752129, "match_at_alternatives_fun", [s, caps, V.int(i), k], sp + 1), l, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Re2.match_at_sequence_fun(j: i64, s: V, caps: V, i: i64, k: V, r: V, g: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, caps)
+    let from_: i64 = vm.at(caps, i63(2 * g))?.i()
+    let to_: i64 = vm.at(caps, i63(2 * g + 1))?.i()
+    vm.set_at(caps, i63(2 * g), V.int(i))?
+    vm.set_at(caps, i63(2 * g + 1), V.int(j))?
+    let t1 = if match_at_sequence(r, j, k, s, caps, vm, sp + 1)? { true } else {
+        vm.set_at(caps, i63(2 * g), V.int(from_))?
+        vm.set_at(caps, i63(2 * g + 1), V.int(to_))?
+        false
+    }
+    t1
+}
+@overflow(wrap) pub fn Re2.match_at_sequence_up(n: i64, j: i64, s: V, most: i64, neg: bool, l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, l)
+    loop (n: i64 = n, j: i64 = j) {
+        if n == most { return vm.tuple2(V.int(n), V.int(j), sp + 2) } else {
+            let j_: i64 = step(s, j, neg, l, vm, sp + 2)?
+            if j_ < 0 { return vm.tuple2(V.int(n), V.int(j), sp + 2) } else { continue(i63(n + 1), j_) }
+        }
+    }
+}
+pub fn Re2.match_at_sequence_back(j: i64, s: V, i: i64, vm: VM) -> i64 fails { Ex } {
+    loop (j: i64 = j) {
+        if j > i && vm.char_at(s, j)? & 192 == 128 { continue(i63(j - 1)) } else { return j }
+    }
+}
+@overflow(wrap) pub fn Re2.match_at_sequence_down(n: i64, j: i64, s: V, caps: V, i: i64, k: V, r: V, least: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, caps)
+    vm.root(sp + 2, k)
+    vm.root(sp + 3, r)
+    n >= least && (match_at_sequence(r, j, k, s, caps, vm, sp + 4)? || n > 0 && match_at_sequence_down(i63(n - 1), match_at_sequence_back(i63(j - 1), s, i, vm)?, s, caps, i, k, r, least, vm, sp + 4)?)
+}
+@overflow(wrap) pub fn Re2.match_at_sequence_go_fun(j: i64, s: V, caps: V, k: V, node: V, r: V, least: i64, most: i64, n: i64, i: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    j > i && match_at_sequence_go(i63(n + 1), j, s, caps, k, node, r, least, most, vm, sp)?
+}
+@overflow(wrap) pub fn Re2.match_at_sequence_go(n: i64, i: i64, s: V, caps: V, k: V, node: V, r: V, least: i64, most: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, caps)
+    vm.root(sp + 2, k)
+    vm.root(sp + 3, node)
+    vm.root(sp + 4, r)
+    let t1 = if n < most {
+        let t2 = vm.closure(752641, "match_at_sequence_go_fun", [s, caps, k, node, r, V.int(least), V.int(most), V.int(n), V.int(i)], sp + 5).keep(vm, sp + 5)
+        match_at_sequence(vm.cons(node, NIL, sp + 6), i, t2, s, caps, vm, sp + 6)?
+    } else { false }
+    t1 || n >= least && match_at_sequence(r, i, k, s, caps, vm, sp + 5)?
+}
+@overflow(wrap) pub fn Re2.match_at_sequence(nodes: V, i: i64, k: V, s: V, caps: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    vm.root(sp + 1, s)
+    vm.root(sp + 2, caps)
+    if nodes == NIL { vm.apply1(k, V.int(i), sp + 3)?.b() } else {
+        let x = vm.f(nodes, 0)
+        match vm.con(x) {
+            Re2.Begin => {
+                let r = vm.f(nodes, 1)
+                i == 0 && match_at_sequence(r, i, k, s, caps, vm, sp + 3)?
+            }
+            Re2.End => {
+                let r = vm.f(nodes, 1)
+                i == vm.len(s) && match_at_sequence(r, i, k, s, caps, vm, sp + 3)?
+            }
+            Re2.Set => {
+                let r = vm.f(nodes, 1).keep(vm, sp + 3)
+                let neg = vm.f(x, 0).b()
+                let l = vm.f(x, 1)
+                let j: i64 = step(s, i, neg, l, vm, sp + 4)?
+                j >= 0 && match_at_sequence(r, j, k, s, caps, vm, sp + 4)?
+            }
+            Re2.Group => {
+                let r = vm.f(nodes, 1)
+                let g: i64 = vm.f(x, 0).i()
+                let a = vm.f(x, 1).keep(vm, sp + 3)
+                let old_from: i64 = vm.at(caps, i63(2 * g))?.i()
+                let old_to: i64 = vm.at(caps, i63(2 * g + 1))?.i()
+                let t1 = if match_at_alternatives(a, i, vm.closure(752385, "match_at_sequence_fun", [s, caps, V.int(i), k, r, V.int(g)], sp + 4), s, caps, vm, sp + 4)? { true } else {
+                    vm.set_at(caps, i63(2 * g), V.int(old_from))?
+                    vm.set_at(caps, i63(2 * g + 1), V.int(old_to))?
+                    false
+                }
+                t1
+            }
+            _ => {
+                let node = vm.f(x, 0)
+                if vm.con(node) == Re2.Set {
+                    let r = vm.f(nodes, 1).keep(vm, sp + 3)
+                    let least: i64 = vm.f(x, 1).i()
+                    let most: i64 = vm.f(x, 2).i()
+                    let neg = vm.f(node, 0).b()
+                    let l = vm.f(node, 1)
+                    // As many as there are, then fewer.
+                    let t = match_at_sequence_up(0, i, s, most, neg, l, vm, sp + 4)?
+                    let n: i64 = vm.f(t, 0).i()
+                    let j: i64 = vm.f(t, 1).i()
+                    return match_at_sequence_down(n, j, s, caps, i, k, r, least, vm, sp + 4)?
+                }
+                let r = vm.f(nodes, 1)
+                let least: i64 = vm.f(x, 1).i()
+                let most: i64 = vm.f(x, 2).i()
+                match_at_sequence_go(0, i, s, caps, k, node, r, least, most, vm, sp + 3)?
+            } // Re2.Repeat
+        }
+    }
+}
+pub fn Re2.match_at_fun(j: i64, from_: i64, caps: V, vm: VM) -> bool fails { Ex } {
+    vm.set_at(caps, 0, V.int(from_))?
+    vm.set_at(caps, 1, V.int(j))?
+    true
+}
+// match_at : t -> string -> int -> int array option
+@overflow(wrap) pub fn Re2.match_at(t: V, s: V, from_: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, s)
+    let caps = caml_array_make(i63(2 * (vm.f(t, Re2.groups).i() + 1)), V.int(-1), vm, sp + 2)?.keep(vm, sp + 2)
+    if match_at_alternatives(vm.f(t, Re2.alternatives), from_, vm.closure(752897, "match_at_fun", [V.int(from_), caps], sp + 3), s, caps, vm, sp + 3)? { vm.some(caps, sp + 3) } else { NONE }
+}
+
+// search : t -> string -> int -> int array option
+@overflow(wrap) pub fn Re2.search(t: V, s: V, from_: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, s)
+    loop (from_: i64 = from_) {
+        if from_ > vm.len(s) { return NONE } else {
+            let x = match_at(t, s, from_, vm, sp + 2)?
+            if x != NONE {
+                let c = vm.f(x, 0)
+                return vm.some(c, sp + 2)
+            } else { continue(i63(from_ + 1)) }
+        }
+    }
+}
+
+@overflow(wrap) pub fn Re2.find_submatches_fun(g: i64, s: V, c: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.at(c, i63(2 * g))?.i() < 0 { NONE } else {
+        let t2: i64 = vm.at(c, i63(2 * g))?.i()
+        let t1: i64 = i63(vm.at(c, i63(2 * g + 1))?.i() - t2)
+        vm.some(String.sub(s, vm.at(c, i63(2 * g))?.i(), t1, vm, sp)?, sp)
+    }
+}
+// find_submatches : t -> string -> (string option array, exn) result
+@overflow(wrap) pub fn Re2.find_submatches(t: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, s)
+    let x = search(t, s, 0, vm, sp + 2)?
+    if x != NONE {
+        let c = vm.f(x, 0)
+        vm.new1(Stdlib.Ok, Array.init(i63(vm.f(t, Re2.groups).i() + 1), vm.closure(753153, "find_submatches_fun", [s, c], sp + 2), vm, sp + 2)?, sp + 2)
+    } else { vm.new1(Stdlib.Error, vm.tuple2(Regex_match_failed, vm.f(t, Re2.pattern), sp + 2), sp + 2) }
+}
+
+// Replaces every match. In the template, a backslash with a digit stands for what a group matched.
+@overflow(wrap) pub fn Re2.rewrite_exn_go_put(k: i64, t: V, template: V, s: V, b: V, c: V, m: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, template)
+    vm.root(sp + 2, s)
+    vm.root(sp + 3, b)
+    vm.root(sp + 4, c)
+    loop (k: i64 = k) {
+        if k < m {
+            if vm.char_at(template, k)? != '\\' {
+                Buffer.add_char(b, vm.char_at(template, k)?, vm, sp + 5)?
+                continue(i63(k + 1))
+            } else if i63(k + 1) < m && vm.char_at(template, i63(k + 1))? == '\\' {
+                Buffer.add_char(b, '\\', vm, sp + 5)?
+                continue(i63(k + 2))
+            } else {
+                let g: i64 = if i63(k + 1) < m { vm.char_at(template, i63(k + 1))? - 48 } else { -1 }
+                if g < 0 || g > vm.f(t, Re2.groups).i() { let _ = Stdlib.invalid_arg(lit(200348, "Re2.rewrite_exn: template"), vm, sp + 5)? }
+                if vm.at(c, i63(2 * g))?.i() >= 0 {
+                    let t2: i64 = vm.at(c, i63(2 * g))?.i()
+                    let t1: i64 = i63(vm.at(c, i63(2 * g + 1))?.i() - t2)
+                    Buffer.add_substring(b, s, vm.at(c, i63(2 * g))?.i(), t1, vm, sp + 5)?
+                }
+                continue(i63(k + 2))
+            }
+        } else { return }
+    }
+}
+@overflow(wrap) pub fn Re2.rewrite_exn_go(i: i64, last: i64, t: V, template: V, s: V, b: V, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, template)
+    vm.root(sp + 2, s)
+    vm.root(sp + 3, b)
+    loop (i: i64 = i, last: i64 = last) {
+        let x = search(t, s, i, vm, sp + 4)?
+        if x == NONE {
+            Buffer.add_substring(b, s, i, i63(n - i), vm, sp + 4)?
+            return
+        } else {
+            let c = vm.f(x, 0)
+            let t1 = vm.at(c, 0)?
+            if vm.at(c, 1)? == t1 && vm.at(c, 0)?.i() == last {
+                // No empty match right behind the last one.
+                if i < n {
+                    let k: i64 = {
+                        let x = decode(s, i, vm, sp + 4)?
+                        let x1: i64 = vm.f(x, 0).i()
+                        loop {
+                            if x1 == -1 { break 1 }
+                            let j: i64 = vm.f(x, 1).i()
+                            break i63(j - i)
+                        }
+                    }
+                    Buffer.add_substring(b, s, i, k, vm, sp + 4)?
+                    continue(i63(i + k), -1)
+                } else { return }
+            }
+            let c = vm.f(x, 0).keep(vm, sp + 4)
+            Buffer.add_substring(b, s, i, i63(vm.at(c, 0)?.i() - i), vm, sp + 5)?
+            let m: i64 = vm.len(template)
+            rewrite_exn_go_put(0, t, template, s, b, c, m, vm, sp + 5)?
+            let t2: i64 = vm.at(c, 1)?.i()
+            continue(vm.at(c, 1)?.i(), t2)
+        }
+    }
+}
+// rewrite_exn : t -> template:string -> string -> string
+@overflow(wrap) pub fn Re2.rewrite_exn(t: V, template: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, template)
+    vm.root(sp + 2, s)
+    let b = Buffer.create(vm.len(s), vm, sp + 3)?.keep(vm, sp + 3)
+    let n: i64 = vm.len(s)
+    rewrite_exn_go(0, -1, t, template, s, b, n, vm, sp + 4)?
+    Buffer.contents(b, vm, sp + 4)?
+}
+
+// What runs when the program starts, in order.
+pub fn Re2.start(vm: VM, sp: u64) {
+    Re2.Options.default__init(vm, sp)
+    Re2.Regex_compile_failed_init(vm)
+    Re2.Regex_match_failed_init(vm)
+}

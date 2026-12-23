@@ -1,0 +1,420 @@
+namespace eio
+
+// Translated from lib_eio/core/fiber.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+pub fn Fiber.Fork_init(vm: VM) {
+    vm.define(Fiber.Fork)
+}
+pub const Fiber.Fork: V = V { v: 204748 }
+
+@overflow(wrap) pub fn Fiber.yield_fun(fiber: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, enqueue)
+    let _ = vm.apply1(enqueue, vm.new1(Stdlib.Ok, fiber, sp + 1), sp + 1)?
+}
+// yield : unit -> unit
+pub fn Fiber.yield(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let fiber = Suspend.enter(lit(204754, ""), fun(204758, "eio.Fiber.yield_fun"), vm, sp)?
+    Cancel.check(vm.f(fiber, Cancel.cancel_context), vm, sp)?
+}
+
+// Note: [f] must not raise an exception, as that would terminate the whole scheduler.
+// fork_raw : Eio__core__.Cancel.fiber_context -> (unit -> unit) -> unit
+pub fn Fiber.fork_raw(new_fiber: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = caml_perform(vm.tuple3(Fork, new_fiber, f, sp), vm, sp)?
+}
+
+pub fn Fiber.fork__fun_fun_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+@overflow(wrap) pub fn Fiber.fork__fun_fun(sw: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    try {
+        let _ = vm.apply1(f, V.int(0), sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 1)
+            let bt = fork__fun_fun_get_raw_backtrace(vm)
+            Switch.fail_(vm.some(bt, sp + 2), sw, ex, vm, sp + 2)?
+        }
+    }
+}
+@overflow(wrap) pub fn Fiber.fork__fun(sw: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, f)
+    let t1 = vm.partial(fun(204762, "eio.Switch.with_op"), [sw], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(791553, "fork__fun_fun", [sw, f], sp + 3), sp + 3)?
+}
+// fork_ : sw:Eio__core__.Switch.t -> (unit -> unit) -> unit
+@overflow(wrap) pub fn Fiber.fork_(sw: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, f)
+    Switch.check_our_domain(sw, vm, sp + 2)?
+    if Cancel.is_on(vm.f(sw, Switch.cancel), vm) {
+        let vars = Cancel.Fiber_context.get_vars(vm, sp + 2)?
+        let new_fiber = Cancel.Fiber_context.make(vm.f(sw, Switch.cancel), vars, vm, sp + 2)?
+        let t1 = vm.partial(fun(204766, "eio.Fiber.fork_raw"), [new_fiber], sp + 2).keep(vm, sp + 2)
+        let _ = vm.apply1(t1, vm.closure(791297, "fork__fun", [sw, f], sp + 3), sp + 3)?
+    }
+    // The [with_op] ensures this will succeed
+}
+
+// else the fiber should report the error to [sw], but [sw] is failed anyway
+pub fn Fiber.fork_daemon_fun_fun_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+@overflow(wrap) pub fn Fiber.fork_daemon_fun_fun(sw: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    let x = try {
+        vm.apply1(f, V.int(0), sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Exn.Cancelled {
+                let x = vm.f(exn, 1)
+                if x == Stdlib.Exit {
+                    // The daemon asked to stop.
+                    if !Cancel.is_on(vm.f(sw, Switch.cancel), vm) { return }
+                }
+            }
+            let ex = exn.keep(vm, sp + 1)
+            // The daemon was cancelled because all non-daemon fibers are finished.
+            let bt = fork_daemon_fun_fun_get_raw_backtrace(vm)
+            Switch.fail_(vm.some(bt, sp + 2), sw, ex, vm, sp + 2)?
+            return
+        }
+    }
+}
+@overflow(wrap) pub fn Fiber.fork_daemon_fun(sw: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, f)
+    let t1 = vm.partial(fun(204770, "eio.Switch.with_daemon"), [sw], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(792065, "fork_daemon_fun_fun", [sw, f], sp + 3), sp + 3)?
+}
+// fork_daemon : sw:Eio__core__.Switch.t -> (unit -> [< `Stop_daemon ]) -> unit
+@overflow(wrap) pub fn Fiber.fork_daemon(sw: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, f)
+    Switch.check_our_domain(sw, vm, sp + 2)?
+    if Cancel.is_on(vm.f(sw, Switch.cancel), vm) {
+        let vars = Cancel.Fiber_context.get_vars(vm, sp + 2)?
+        let new_fiber = Cancel.Fiber_context.make(vm.f(sw, Switch.cancel), vars, vm, sp + 2)?
+        let t1 = vm.partial(fun(204766, "eio.Fiber.fork_raw"), [new_fiber], sp + 2).keep(vm, sp + 2)
+        let _ = vm.apply1(t1, vm.closure(791809, "fork_daemon_fun", [sw, f], sp + 3), sp + 3)?
+    }
+    // The [with_daemon] ensures this will succeed
+}
+
+// else the fiber should report the error to [sw], but [sw] is failed anyway
+@overflow(wrap) pub fn Fiber.fork_promise_fun(sw: V, f: V, r: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    let x = try {
+        Switch.with_op(sw, f, vm, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn
+            Promise.resolve_error(r, ex, vm, sp + 1)?
+            return
+        }
+    }
+    Promise.resolve_ok(r, x, vm, sp + 1)?
+    // Can't fail; only we have [r]
+}
+// fork_promise : sw:Eio__core__.Switch.t -> (unit -> 'a) -> ('a, exn) result Eio__core__.Promise.t
+@overflow(wrap) pub fn Fiber.fork_promise(sw: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, f)
+    Switch.check_our_domain(sw, vm, sp + 2)?
+    let vars = Cancel.Fiber_context.get_vars(vm, sp + 2)?
+    let new_fiber = Cancel.Fiber_context.make(vm.f(sw, Switch.cancel), vars, vm, sp + 2)?.keep(vm, sp + 2)
+    let t = Promise.create_with_id(Cancel.Fiber_context.tid(new_fiber, vm), vm, sp + 3)?
+    let p = vm.f(t, 0).keep(vm, sp + 3)
+    let r = vm.f(t, 1)
+    fork_raw(new_fiber, vm.closure(792321, "fork_promise_fun", [sw, f, r], sp + 4), vm, sp + 4)?
+    p
+}
+
+// The [with_op] ensures this will succeed
+// Like [List.iter (fork ~sw)], but runs the last one in the current fiber
+// for efficiency and less cluttered traces.
+// forks : sw:Eio__core__.Switch.t -> (unit -> unit) list -> unit
+pub fn Fiber.forks(sw: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    loop (p: V = p) {
+        if p == NIL { return } else {
+            let xs = vm.f(p, 1).keep(vm, sp + 1)
+            if xs == NIL {
+                let x = vm.f(p, 0).keep(vm, sp + 2)
+                Switch.check(sw, vm, sp + 3)?
+                let _ = vm.apply1(x, V.int(0), sp + 3)?
+                return
+            }
+            let x = vm.f(p, 0)
+            fork_(sw, x, vm, sp + 2)?
+            continue(xs)
+        }
+    }
+}
+
+pub fn Fiber.all__fun(sw: V, xs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    forks(sw, xs, vm, sp)?
+}
+// all_ : (unit -> unit) list -> unit
+@overflow(wrap) pub fn Fiber.all_(xs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, xs)
+    let t1 = vm.partial(fun(204774, "eio.Switch.run"), [lit(204782, "(\"all\")")], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(792577, "all__fun", [xs], sp + 2), sp + 2)?
+}
+
+pub fn Fiber.Not_first_init(vm: VM) {
+    vm.define(Fiber.Not_first)
+}
+pub const Fiber.Not_first: V = V { v: 204796 }
+
+@overflow(wrap) pub fn Fiber.await_cancel_fun_fun(ex: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, enqueue)
+    let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Fiber.await_cancel_fun(fiber: V, enqueue: V, vm: VM, sp: u64) {
+    vm.root(sp, fiber)
+    Cancel.Fiber_context.set_cancel_fn(fiber, vm.closure(792833, "await_cancel_fun_fun", [enqueue], sp + 1), vm)
+}
+// await_cancel : unit -> 'a
+pub fn Fiber.await_cancel(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.partial(fun(204802, "eio.Suspend.enter"), [lit(204806, "await_cancel")], sp), fun(204812, "eio.Fiber.await_cancel_fun"), sp)?
+}
+
+// type 'a any_status =
+// | New
+// | Ex of (exn * Printexc.raw_backtrace)
+// | OK of 'a
+pub const Fiber.New: u64 = 1
+pub const Fiber.Ex_: u64 = 0
+pub const Fiber.OK: u64 = 2
+
+pub fn Fiber.any_gen_fun_wrap_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+pub fn Fiber.any_gen_fun_wrap_get_raw_backtrace2(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+pub fn Fiber.any_gen_fun_wrap_get_raw_backtrace3(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+@overflow(wrap) pub fn Fiber.any_gen_fun_wrap(h: V, return_: V, combine: V, r: V, cc: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, return_)
+    vm.root(sp + 1, combine)
+    vm.root(sp + 2, r)
+    vm.root(sp + 3, cc)
+    let x = try {
+        vm.apply1(h, V.int(0), sp + 4)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Exn.Cancelled { if !Cancel.is_on(cc, vm) { return } }
+            let ex = exn.keep(vm, sp + 4)
+            // If this is in response to us asking the fiber to cancel then we can just ignore it.
+            // If it's in response to our parent context being cancelled (which also cancels [cc]) then
+            // we'll check that context and raise it at the end anyway.
+            let x = vm.f(r, 0)
+            match vm.con(x) {
+                Fiber.New => {
+                    vm.set(r, 0, vm.new1(Fiber.Ex_, vm.tuple2(ex, any_gen_fun_wrap_get_raw_backtrace(vm), sp + 5), sp + 5))
+                    Cancel.cancel(cc, ex, vm, sp + 5)?
+                    return
+                }
+                Fiber.OK => {
+                    vm.set(r, 0, vm.new1(Fiber.Ex_, vm.tuple2(ex, any_gen_fun_wrap_get_raw_backtrace2(vm), sp + 5), sp + 5))
+                    return
+                }
+                _ => {
+                    let prev = vm.f(x, 0).keep(vm, sp + 5)
+                    let bt = any_gen_fun_wrap_get_raw_backtrace3(vm)
+                    vm.set(r, 0, vm.new1(Fiber.Ex_, Exn.combine(prev, vm.tuple2(ex, bt, sp + 6), vm, sp + 6), sp + 6))
+                    return
+                } // eio.Fiber.Ex_
+            }
+        }
+    }
+    let x1 = vm.f(r, 0)
+    match vm.con(x1) {
+        Fiber.New => {
+            vm.set(r, 0, vm.new1(Fiber.OK, vm.apply1(return_, x, sp + 4)?, sp + 4))
+            Cancel.cancel(cc, Not_first, vm, sp + 4)?
+        }
+        Fiber.OK => {
+            let prev = vm.f(x1, 0)
+            vm.set(r, 0, vm.new1(Fiber.OK, vm.apply2(combine, prev, x, sp + 4)?, sp + 4))
+        }
+        _ => {} // eio.Fiber.Ex_
+    }
+}
+@overflow(wrap) pub fn Fiber.any_gen_fun_aux_fun(return_: V, combine: V, r: V, cc: V, f: V, r1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, r1)
+    try {
+        any_gen_fun_wrap(f, return_, combine, r, cc, vm, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn
+            Promise.resolve_error(r1, ex, vm, sp + 1)?
+            return
+        }
+    }
+    Promise.resolve_ok(r1, V.int(0), vm, sp + 1)?
+}
+@overflow(wrap) pub fn Fiber.any_gen_fun_aux(p: V, return_: V, combine: V, r: V, cc: V, vars: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, return_)
+    vm.root(sp + 1, combine)
+    vm.root(sp + 2, r)
+    vm.root(sp + 3, cc)
+    vm.root(sp + 4, vars)
+    if p == NIL { await_cancel(vm, sp + 5)? } else {
+        let fs = vm.f(p, 1).keep(vm, sp + 5)
+        if fs == NIL {
+            let f = vm.f(p, 0)
+            any_gen_fun_wrap(f, return_, combine, r, cc, vm, sp + 6)?
+            return NIL
+        }
+        let f = vm.f(p, 0).keep(vm, sp + 6)
+        let new_fiber = Cancel.Fiber_context.make(cc, vars, vm, sp + 7)?.keep(vm, sp + 7)
+        let t = Promise.create_with_id(Cancel.Fiber_context.tid(new_fiber, vm), vm, sp + 8)?
+        let p = vm.f(t, 0).keep(vm, sp + 8)
+        let r1 = vm.f(t, 1)
+        fork_raw(new_fiber, vm.closure(793345, "any_gen_fun_aux_fun", [return_, combine, r, cc, f, r1], sp + 9), vm, sp + 9)?
+        vm.cons(p, any_gen_fun_aux(fs, return_, combine, r, cc, vars, vm, sp + 9)?, sp + 9)
+    }
+}
+pub fn Fiber.any_gen_fun_fun(ps: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    List.iter(fun(204816, "eio.Promise.await_exn"), ps, vm, sp)?
+}
+@overflow(wrap) pub fn Fiber.any_gen_fun(cc: V, return_: V, combine: V, fs: V, r: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cc)
+    vm.root(sp + 1, return_)
+    vm.root(sp + 2, combine)
+    vm.root(sp + 3, fs)
+    vm.root(sp + 4, r)
+    let vars = Cancel.Fiber_context.get_vars(vm, sp + 5)?
+    let ps = any_gen_fun_aux(fs, return_, combine, r, cc, vars, vm, sp + 5)?
+    let _ = Cancel.protect(vm.closure(793601, "any_gen_fun_fun", [ps], sp + 5), vm, sp + 5)?
+}
+pub fn Fiber.any_gen_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+// any_gen : return:('a -> 'b) -> combine:('b -> 'a -> 'b) -> (unit -> 'a) list -> 'b
+@overflow(wrap) pub fn Fiber.any_gen(return_: V, combine: V, fs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, return_)
+    vm.root(sp + 1, combine)
+    vm.root(sp + 2, fs)
+    let r = vm.new_ref(V.con(Fiber.New), sp + 3).keep(vm, sp + 3)
+    let parent_c = Cancel.sub_unchecked(V.con(Eio_runtime_events.Any), vm.closure(793089, "any_gen_fun", [return_, combine, fs, r], sp + 4), vm, sp + 4)?
+    let t = Cancel.get_error(parent_c, vm, sp + 4)
+    let t1 = vm.f(r, 0)
+    match vm.con(t1) {
+        Fiber.OK => {
+            let r = vm.f(t1, 0)
+            return r
+        }
+        Fiber.New => {
+            if t != NONE {
+                let ex = vm.f(t, 0)
+                fail raise(ex)
+            }
+        }
+        Fiber.Ex_ => {
+            if t == NONE {
+                let ex = vm.f(vm.f(t1, 0), 0)
+                fail raise(ex)
+            } else {
+                let ex1 = vm.f(t1, 0).keep(vm, sp + 4)
+                let ex2 = vm.f(t, 0)
+                let bt2 = any_gen_get_raw_backtrace(vm)
+                let t = Exn.combine(ex1, vm.tuple2(ex2, bt2, sp + 5), vm, sp + 5)
+                let ex = vm.f(t, 0)
+                fail raise(ex)
+            }
+        }
+        _ => {}
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(204828, "(\"lib_eio/core/fiber.ml\", 158, 17)"), sp + 4))
+}
+
+pub fn Fiber.any__fun(x: V, p: V) -> V {
+    x
+}
+// any_ : ?combine:('a -> 'a -> 'a) -> (unit -> 'a) list -> 'a
+pub fn Fiber.any_(combine_opt: V, fs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let combine = if combine_opt == NONE { fun(204836, "eio.Fiber.any__fun") } else { vm.f(combine_opt, 0) }
+    any_gen(fun(12632, "Fun.id"), combine, fs, vm, sp)?
+}
+
+// first : ?combine:('a -> 'a -> 'a) -> (unit -> 'a) -> (unit -> 'a) -> 'a
+@overflow(wrap) pub fn Fiber.first(combine: V, f: V, g: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, combine)
+    any_(combine, vm.list([f, g], NIL, sp + 1), vm, sp + 1)?
+}
+
+// This is a bit like using a semaphore, but it assumes that there is only a
+// single fiber using it. e.g. you must not call {!use}, {!fork}, etc from
+// two different fibers.
+// [create ~sw n] is a limiter that allows running up to [n] jobs at once.
+// [use t fn x] runs [fn x] in this fiber, counting it as one use of [t].
+// [fork t fn x] runs [fn x] in a new fibre, once a fiber is free.
+// [fork_promise_exn t fn x] runs [fn x] in a new fibre, once a fiber is free,
+// and returns a promise for the result.
+// type t = {
+//   mutable free_fibers : int;
+//   cond : unit Single_waiter.t;
+//   sw : Switch.t;
+// }
+pub const Fiber.List.Limiter.free_fibers: u64 = 0
+pub const Fiber.List.Limiter.cond: u64 = 1
+pub const Fiber.List.Limiter.sw: u64 = 2
+
+// Avoid creating a switch in the simple case
+// type 'a key = 'a Hmap.key
+
+// create_key : unit -> 'a Hmap.key
+pub fn Fiber.create_key(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.f(vm.f(Hmap.I_(vm), 0), 0), V.int(0), sp)?
+}
+
+// get : 'a Hmap.key -> 'a option
+@overflow(wrap) pub fn Fiber.get(key: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, key)
+    vm.apply2(vm.f(Hmap.I_(vm), 7), key, Cancel.Fiber_context.get_vars(vm, sp + 1)?, sp + 1)?
+}
+
+// with_binding : 'a Hmap.key -> 'a -> (unit -> 'b) -> 'b
+@overflow(wrap) pub fn Fiber.with_binding(var: V, value: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, var)
+    vm.root(sp + 1, value)
+    vm.root(sp + 2, fn_)
+    let ctx = caml_perform(Cancel.Get_context, vm, sp + 3)?.keep(vm, sp + 3)
+    Cancel.Fiber_context.with_vars(ctx, vm.apply3(vm.f(Hmap.I_(vm), 4), var, value, vm.f(ctx, Cancel.vars), sp + 4)?, fn_, vm, sp + 4)?
+}
+
+// Coroutines.
+//
+// [fork_coroutine ~sw fn] creates a new fiber for [fn]. [fn] immediately suspends, setting its state to
+// [Ready enqueue]. A consumer can resume it by setting the state to [Running] and calling [enqueue],
+// while suspending itself. The consumer passes in its own [enqueue] function. They run alternatively
+// like this, switching between the [Ready] and [Running] states.
+//
+// To finish, the coroutine fiber can set the state to [Finished] or [Failed],
+// or the client can set the state to [Client_cancelled].
+// Note: we could easily generalise this to [('in, 'out) coroutine] if that was useful.
+// type 'out coroutine =
+// [ `Init
+// | `Ready of [`Running of 'out Suspend.enqueue] Suspend.enqueue
+// | `Running of 'out Suspend.enqueue
+// | `Finished
+// | `Client_cancelled of exn
+// | `Failed of exn ]
+
+// What runs when the program starts, in order.
+pub fn Fiber.start(vm: VM, sp: u64) {
+    Fiber.Fork_init(vm)
+    Fiber.Not_first_init(vm)
+}

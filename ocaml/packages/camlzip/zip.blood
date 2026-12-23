@@ -1,0 +1,617 @@
+namespace camlzip
+
+// Translated from zip.ml of camlzip 1.14, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// *********************************************************************
+
+// The CamlZip library
+// Xavier Leroy, projet Cristal, INRIA Rocquencourt
+// Copyright 2001 Institut National de Recherche en Informatique et
+// en Automatique.  All rights reserved.  This file is distributed
+// under the terms of the GNU Lesser General Public License, with
+// the special exception on linking described in file LICENSE.
+// *********************************************************************
+// $Id$
+// Module [Zip]: reading and writing ZIP archives
+pub fn Zip.Error_init(vm: VM) {
+    vm.define(Zip.Error)
+}
+pub const Zip.Error: V = V { v: 172886 }
+
+// int64_of_uint32 : int32 -> int64
+pub fn Zip.int64_of_uint32(n: V, vm: VM, sp: u64) -> V {
+    vm.int64_and(vm.int64(n.j(vm), sp), lit(172892, "4294967295L"), sp)
+}
+
+pub fn Zip.read1_input_byte(a1: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_ml_input_char(a1, vm, sp)?
+}
+pub fn Zip.read1_init(vm: VM) {
+    vm.set_global(701, fun(172898, "camlzip.Zip.read1_input_byte"))
+}
+@inline(always) pub fn Zip.read1(vm: VM) -> V { vm.global(701) }
+
+// read2 : in_channel -> int
+@overflow(wrap) pub fn Zip.read2(ic: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    let lb: i64 = vm.apply1(read1(vm), ic, sp + 1)?.i()
+    let hb: i64 = vm.apply1(read1(vm), ic, sp + 1)?.i()
+    lb | V.lsl(hb, 8)
+}
+
+// read4 : in_channel -> int32
+@overflow(wrap) pub fn Zip.read4(ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    let lw: i64 = read2(ic, vm, sp + 1)?
+    let hw: i64 = read2(ic, vm, sp + 1)?
+    let t1 = vm.int32_lsl(vm.int32(hw, sp + 1), 16, sp + 1).keep(vm, sp + 1)
+    vm.int32_or(vm.int32(lw, sp + 2), t1, sp + 2)
+}
+
+// read8 : in_channel -> int64
+@overflow(wrap) pub fn Zip.read8(ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    let ll = read4(ic, vm, sp + 1)?.keep(vm, sp + 1)
+    let hl = read4(ic, vm, sp + 2)?
+    let t1 = vm.int64_lsl(int64_of_uint32(hl, vm, sp + 2), 32, sp + 2).keep(vm, sp + 2)
+    vm.int64_or(int64_of_uint32(ll, vm, sp + 3), t1, sp + 3)
+}
+
+pub fn Zip.readstring_unsafe_to_string(a1: V) -> V {
+    a1
+}
+// readstring : in_channel -> int -> string
+@overflow(wrap) pub fn Zip.readstring(ic: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    let s = caml_create_bytes(n, vm, sp + 1)?.keep(vm, sp + 1)
+    Stdlib.really_input(ic, s, 0, n, vm, sp + 2)?
+    readstring_unsafe_to_string(s)
+}
+
+// type compression_method = Stored | Deflated
+pub const Zip.Stored: u64 = 1
+pub const Zip.Deflated: u64 = 3
+
+// type entry =
+// { filename: string;
+//   comment: string;
+//   methd: compression_method;
+//   mtime: float;
+//   crc: int32;
+//   uncompressed_size: int;
+//   compressed_size: int;
+//   is_directory: bool;
+//   file_offset: int64 }
+pub const Zip.filename: u64 = 0
+pub const Zip.entry.comment: u64 = 1
+pub const Zip.methd: u64 = 2
+pub const Zip.mtime: u64 = 3
+pub const Zip.crc: u64 = 4
+pub const Zip.uncompressed_size: u64 = 5
+pub const Zip.compressed_size: u64 = 6
+pub const Zip.is_directory: u64 = 7
+pub const Zip.file_offset: u64 = 8
+
+// type in_file =
+// { if_filename: string;
+//   if_channel: Stdlib.in_channel;
+//   if_entries: entry list;
+//   if_directory: (string, entry) Hashtbl.t;
+//   if_comment: string }
+pub const Zip.if_filename: u64 = 0
+pub const Zip.if_channel: u64 = 1
+pub const Zip.if_entries: u64 = 2
+pub const Zip.if_directory: u64 = 3
+pub const Zip.if_comment: u64 = 4
+
+// type out_file =
+// { of_filename: string;
+//   of_channel: Stdlib.out_channel;
+//   mutable of_entries: entry list;
+//   of_comment: string }
+pub const Zip.of_filename: u64 = 0
+pub const Zip.of_channel: u64 = 1
+pub const Zip.of_entries: u64 = 2
+pub const Zip.of_comment: u64 = 3
+
+// Return the position of the last occurrence of [pattern] in [buf],
+// or -1 if not found.
+pub fn Zip.strrstr_search(i: i64, j: i64, pattern: V, buf_: V, ofs: i64, vm: VM) -> i64 fails { Ex } {
+    loop (i: i64 = i, j: i64 = j) {
+        if i < ofs { return -1 } else if j >= vm.len(pattern) { return i } else {
+            let t1: i64 = vm.char_at(buf_, i63(i + j))?
+            if vm.char_at(pattern, j)? == t1 { continue(i, i63(j + 1)) } else { continue(i63(i - 1), 0) }
+        }
+    }
+}
+// strrstr : string -> bytes -> int -> int -> int
+@overflow(wrap) pub fn Zip.strrstr(pattern: V, buf_: V, ofs: i64, len: i64, vm: VM) -> i64 fails { Ex } {
+    strrstr_search(i63(ofs + len - vm.len(pattern)), 0, pattern, buf_, ofs, vm)?
+}
+
+// Determine if a file name is a directory (ends with /)
+// filename_is_directory : string -> bool
+pub fn Zip.filename_is_directory(name: V, vm: VM) -> bool fails { Ex } {
+    vm.len(name) > 0 && vm.char_at(name, vm.len(name) - 1)? == '/'
+}
+
+// Convert between Unix dates and DOS dates
+pub fn Zip.unixtime_of_dostime_mktime(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_unix_mktime(a1, vm, sp)?
+}
+// unixtime_of_dostime : int -> int -> float
+pub fn Zip.unixtime_of_dostime(time: i64, date: i64, vm: VM, sp: u64) -> f64 needs { Os } fails { Ex } {
+    vm.f(unixtime_of_dostime_mktime(vm.new(0, [V.int(V.lsl(time, 1) & 62), V.int(V.lsr(time, 5) & 63), V.int(V.lsr(time, 11) & 31), V.int(date & 31), V.int((V.lsr(date, 5) & 15) - 1), V.int((V.lsr(date, 9) & 127) + 80), V.int(0), V.int(0), V.int(0)], sp), vm, sp)?, 0).fl(vm)
+}
+
+// Parse the extra fields attached to some other structures
+@overflow(wrap) pub fn Zip.parse_extra_field_parse(accu: V, pos: i64, ef: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ef)
+    loop (accu: V = accu, pos: i64 = pos) {
+        vm.root(sp + 1, accu)
+        if i63(pos + 4) > vm.len(ef) { return List.rev(accu, vm, sp + 2) } else {
+            let id: i64 = String.get_uint16_le(ef, pos, vm, sp + 2)?
+            let sz: i64 = String.get_uint16_le(ef, i63(pos + 2), vm, sp + 2)?
+            let sz: i64 = Stdlib.min(V.int(sz), V.int(i63(vm.len(ef) - (pos + 4))), vm)?.i()
+            let data = String.sub(ef, i63(pos + 4), sz, vm, sp + 2)?
+            continue(vm.cons(vm.tuple2(V.int(id), data, sp + 2), accu, sp + 2), i63(pos + 4 + sz))
+        }
+    }
+}
+// parse_extra_field : string -> (int * string) list
+pub fn Zip.parse_extra_field(ef: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    parse_extra_field_parse(NIL, 0, ef, vm, sp)?
+}
+
+// Locate the end of central directory record
+pub fn Zip.locate_ecd_in_channel_length(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_ml_channel_size_64(a1, vm, sp)?
+}
+pub fn Zip.locate_ecd_find_ecd_seek_in(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+@overflow(wrap) pub fn Zip.locate_ecd_find_ecd(pos: V, len: i64, filename: V, ic: V, buf_: V, filelen: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    vm.root(sp + 2, buf_)
+    vm.root(sp + 3, filelen)
+    loop (pos: V = pos, len: i64 = len) {
+        vm.root(sp + 4, pos)
+        // On input, bytes 0 ... len - 1 of buf reflect what is at pos in ic
+        if pos.j(vm) <= lit(172902, "0L").j(vm) || vm.int64_sub(filelen, pos, sp + 5).j(vm) >= lit(172908, "65536L").j(vm) {
+            fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172918, "end of central directory not found, not a ZIP file"), sp + 5))
+        }
+        let toread: i64 = if pos.j(vm) >= lit(172934, "128L").j(vm) { 128 } else { V.wrap(pos.j(vm)) }
+        // Make room for "toread" extra bytes, and read them
+        Bytes.blit(buf_, 0, buf_, toread, i63(256 - toread), vm, sp + 5)?
+        let newpos = vm.int64_sub(pos, vm.int64(toread, sp + 5), sp + 5).keep(vm, sp + 5)
+        locate_ecd_find_ecd_seek_in(ic, newpos, vm, sp + 6)?
+        Stdlib.really_input(ic, buf_, 0, toread, vm, sp + 6)?
+        let newlen: i64 = Stdlib.min(V.int(i63(toread + len)), V.int(256), vm)?.i()
+        // Search for magic number
+        let ofs: i64 = strrstr(lit(172940, ""), buf_, 0, newlen, vm)?
+        let t1 = if ofs >= 0 {
+            let t2 = if newlen >= 22 {
+                let comment_len: i64 = Bytes.get_uint16_le(buf_, i63(ofs + 20), vm)?
+                vm.int64_add(newpos, vm.int64(i63(ofs + 22 + comment_len), sp + 6), sp + 6).j(vm) == filelen.j(vm)
+            } else { false }
+            t2
+        } else { false }
+        if t1 { return vm.int64_add(newpos, vm.int64(ofs, sp + 6), sp + 6) } else { continue(newpos, newlen) }
+    }
+}
+// locate_ecd : string -> in_channel -> int64
+@overflow(wrap) pub fn Zip.locate_ecd(filename: V, ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    let buf_ = caml_create_bytes(256, vm, sp + 2)?.keep(vm, sp + 2)
+    let filelen = locate_ecd_in_channel_length(ic, vm, sp + 3)?
+    locate_ecd_find_ecd(filelen, 0, filename, ic, buf_, filelen, vm, sp + 3)?
+}
+
+// Read ZIP64 end of central directory record locator
+pub fn Zip.read_ecd64_locator_seek_in(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+// read_ecd64_locator : string -> in_channel -> int64 -> int64
+@overflow(wrap) pub fn Zip.read_ecd64_locator(filename: V, ic: V, ecd_pos: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    vm.root(sp + 2, ecd_pos)
+    if ecd_pos.j(vm) < lit(172944, "20L").j(vm) {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172950, "ZIP64 ECD record locator missing"), sp + 3))
+    }
+    let ecd64_locator_pos = vm.int64_sub(ecd_pos, vm.int64(20, sp + 3), sp + 3)
+    read_ecd64_locator_seek_in(ic, ecd64_locator_pos, vm, sp + 3)?
+    let magic = read4(ic, vm, sp + 3)?
+    if magic.j(vm) != lit(172962, "117853008l").j(vm) {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172950, "ZIP64 ECD record locator missing"), sp + 3))
+    }
+    let disk_no = read4(ic, vm, sp + 3)?.keep(vm, sp + 3)
+    let ecd64_offset = read8(ic, vm, sp + 4)?.keep(vm, sp + 4)
+    let n_disks = read4(ic, vm, sp + 5)?
+    if disk_no.j(vm) != lit(172968, "0l").j(vm) || n_disks.j(vm) != lit(172968, "0l").j(vm) {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172974, "multi-disk ZIP files not supported"), sp + 5))
+    }
+    ecd64_offset
+}
+
+// Read ZIP64 end of central directory record
+// type cd_info = {
+//   cd_offset: int64;   (* file position of start of CD *)
+//   cd_size: int64;     (* size of CD in bytes *)
+//   cd_count: int64;    (* number of CD entries *)
+//   ecd_comment: string
+// }
+pub const Zip.cd_offset: u64 = 0
+pub const Zip.cd_size: u64 = 1
+pub const Zip.cd_count: u64 = 2
+pub const Zip.ecd_comment: u64 = 3
+
+pub fn Zip.read_ecd64_seek_in(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+// read_ecd64 : string -> in_channel -> int64 -> string -> cd_info
+@overflow(wrap) pub fn Zip.read_ecd64(filename: V, ic: V, ecd_pos: V, comment: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    vm.root(sp + 2, comment)
+    let ecd64_pos = read_ecd64_locator(filename, ic, ecd_pos, vm, sp + 3)?
+    read_ecd64_seek_in(ic, ecd64_pos, vm, sp + 3)?
+    let magic = read4(ic, vm, sp + 3)?
+    if magic.j(vm) != lit(172986, "101075792l").j(vm) {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172992, "ZIP64 ECD record missing"), sp + 3))
+    }
+    let _ = read8(ic, vm, sp + 3)?
+    let _ = read2(ic, vm, sp + 3)?
+    let version_needed: i64 = read2(ic, vm, sp + 3)?
+    let n_disks = read4(ic, vm, sp + 3)?.keep(vm, sp + 3)
+    let cd_disk_no = read4(ic, vm, sp + 4)?.keep(vm, sp + 4)
+    let _ = read8(ic, vm, sp + 5)?
+    let cd_count = read8(ic, vm, sp + 5)?.keep(vm, sp + 5)
+    let cd_size = read8(ic, vm, sp + 6)?.keep(vm, sp + 6)
+    let cd_offset = read8(ic, vm, sp + 7)?
+    if version_needed > 45 { fail raise(vm.tuple4(Error, filename, filename, lit(173002, "unsupported ZIP version"), sp + 7)) }
+    if cd_disk_no.j(vm) != lit(172968, "0l").j(vm) || n_disks.j(vm) != lit(172968, "0l").j(vm) {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172974, "multi-disk ZIP files not supported"), sp + 7))
+    }
+    vm.tuple4(cd_offset, cd_size, cd_count, comment, sp + 7)
+}
+
+// Read end of central directory record
+pub fn Zip.read_ecd_seek_in(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+// read_ecd : string -> in_channel -> cd_info
+@overflow(wrap) pub fn Zip.read_ecd(filename: V, ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    let ecd_pos = locate_ecd(filename, ic, vm, sp + 2)?.keep(vm, sp + 2)
+    read_ecd_seek_in(ic, ecd_pos, vm, sp + 3)?
+    let magic = read4(ic, vm, sp + 3)?.keep(vm, sp + 3)
+    let disk_no: i64 = read2(ic, vm, sp + 4)?
+    let cd_disk_no: i64 = read2(ic, vm, sp + 4)?
+    let _ = read2(ic, vm, sp + 4)?
+    let cd_entries: i64 = read2(ic, vm, sp + 4)?
+    let cd_size = read4(ic, vm, sp + 4)?.keep(vm, sp + 4)
+    let cd_offset = read4(ic, vm, sp + 5)?.keep(vm, sp + 5)
+    let comment_len: i64 = read2(ic, vm, sp + 6)?
+    let comment = readstring(ic, comment_len, vm, sp + 6)?.keep(vm, sp + 6)
+    if magic.j(vm) == vm.int32(101010256, sp + 7).j(vm) {} else { fail raise(vm.tuple2(Assert_failure, lit(173014, "(\"zip.ml\", 217, 2)"), sp + 7)) }
+    if disk_no != 0 || cd_disk_no != 0 {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(172974, "multi-disk ZIP files not supported"), sp + 7))
+    }
+    if cd_offset.j(vm) == lit(173022, "-1l").j(vm) || cd_size.j(vm) == lit(173022, "-1l").j(vm) { read_ecd64(filename, ic, ecd_pos, comment, vm, sp + 7)? } else {
+        let t1 = vm.int64(cd_entries, sp + 7).keep(vm, sp + 7)
+        let t2 = int64_of_uint32(cd_size, vm, sp + 8).keep(vm, sp + 8)
+        vm.tuple4(int64_of_uint32(cd_offset, vm, sp + 9), t2, t1, comment, sp + 9)
+    }
+}
+
+// Fixup sizes from a ZIP64 extended information extra field
+pub fn Zip.fixup_sizes_process(orig: V, extra: V, pos: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pos)
+    if orig.j(vm) != lit(173022, "-1l").j(vm) { int64_of_uint32(orig, vm, sp + 1) } else {
+        let newval = String.get_int64_le(extra, vm.f(pos, 0).i(), vm, sp + 1)?
+        vm.seti(pos, 0, V.int(i63(vm.f(pos, 0).i() + 8)))
+        newval
+    }
+}
+// fixup_sizes : string -> int32 -> int32 -> int32 -> int64 * int64 * int64
+@overflow(wrap) pub fn Zip.fixup_sizes(extra: V, uncompressed_size: V, compressed_size: V, offset: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, extra)
+    vm.root(sp + 1, uncompressed_size)
+    vm.root(sp + 2, compressed_size)
+    vm.root(sp + 3, offset)
+    let pos = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+    let uncompressed_size = fixup_sizes_process(uncompressed_size, extra, pos, vm, sp + 5)?.keep(vm, sp + 5)
+    let compressed_size = fixup_sizes_process(compressed_size, extra, pos, vm, sp + 6)?.keep(vm, sp + 6)
+    let offset = fixup_sizes_process(offset, extra, pos, vm, sp + 7)?
+    vm.tuple3(uncompressed_size, compressed_size, offset, sp + 7)
+}
+
+// Read central directory entry
+@overflow(wrap) pub fn Zip.read_directory_entry_int_of_uint64(n: V, filename: V, name: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, n)
+    vm.root(sp + 1, filename)
+    vm.root(sp + 2, name)
+    if n.j(vm) >= lit(172902, "0L").j(vm) && n.j(vm) <= vm.int64(Stdlib.max_int(vm).i(), sp + 3).j(vm) { V.wrap(n.j(vm)) } else {
+        fail raise(vm.tuple4(Error, filename, name, lit(173028, "size too large to be represented"), sp + 3))
+    }
+}
+// read_directory_entry : string -> in_channel -> entry
+@overflow(wrap) pub fn Zip.read_directory_entry(filename: V, ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    let magic = read4(ic, vm, sp + 2)?
+    if magic.j(vm) != lit(173040, "33639248l").j(vm) {
+        fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(173046, "wrong file header in central directory"), sp + 2))
+    }
+    let _ = read2(ic, vm, sp + 2)?
+    let version_needed: i64 = read2(ic, vm, sp + 2)?
+    let flags: i64 = read2(ic, vm, sp + 2)?
+    let methd: i64 = read2(ic, vm, sp + 2)?
+    let lastmod_time: i64 = read2(ic, vm, sp + 2)?
+    let lastmod_date: i64 = read2(ic, vm, sp + 2)?
+    let crc = read4(ic, vm, sp + 2)?.keep(vm, sp + 2)
+    let compr_size = read4(ic, vm, sp + 3)?.keep(vm, sp + 3)
+    let uncompr_size = read4(ic, vm, sp + 4)?.keep(vm, sp + 4)
+    let name_len: i64 = read2(ic, vm, sp + 5)?
+    let extra_len: i64 = read2(ic, vm, sp + 5)?
+    let comment_len: i64 = read2(ic, vm, sp + 5)?
+    let _ = read2(ic, vm, sp + 5)?
+    let _ = read2(ic, vm, sp + 5)?
+    let _ = read4(ic, vm, sp + 5)?
+    let header_offset = read4(ic, vm, sp + 5)?.keep(vm, sp + 5)
+    let name = readstring(ic, name_len, vm, sp + 6)?.keep(vm, sp + 6)
+    let extra = readstring(ic, extra_len, vm, sp + 7)?.keep(vm, sp + 7)
+    let comment = readstring(ic, comment_len, vm, sp + 8)?.keep(vm, sp + 8)
+    if version_needed > 45 { fail raise(vm.tuple4(Error, filename, name, lit(173002, "unsupported ZIP version"), sp + 9)) }
+    if flags & 1 != 0 {
+        fail raise(vm.tuple4(Error, filename, name, lit(173058, "encrypted entries not supported"), sp + 9))
+    }
+    let t = if compr_size.j(vm) != lit(173022, "-1l").j(vm) && (uncompr_size.j(vm) != lit(173022, "-1l").j(vm) && header_offset.j(vm) != lit(173022, "-1l").j(vm)) {
+        let t1 = int64_of_uint32(header_offset, vm, sp + 9).keep(vm, sp + 9)
+        let t2 = int64_of_uint32(compr_size, vm, sp + 10).keep(vm, sp + 10)
+        vm.tuple3(int64_of_uint32(uncompr_size, vm, sp + 11), t2, t1, sp + 11)
+    } else {
+        let x = List.assoc_opt(V.int(1), parse_extra_field(extra, vm, sp + 9)?, vm, sp + 9)?
+        if x == NONE {
+            fail raise(vm.tuple4(Error, filename, name, lit(173068, "ZIP64 extensible data record missing"), sp + 9))
+        } else {
+            let e = vm.f(x, 0)
+            fixup_sizes(e, uncompr_size, compr_size, header_offset, vm, sp + 9)?
+        }
+    }
+    let uncompressed_size = vm.f(t, 0).keep(vm, sp + 9)
+    let compressed_size = vm.f(t, 1)
+    let file_offset = vm.f(t, 2).keep(vm, sp + 10)
+    let t1 = V.bool(filename_is_directory(name, vm)?)
+    let t2 = V.int(read_directory_entry_int_of_uint64(compressed_size, filename, name, vm, sp + 11)?)
+    let t3 = V.int(read_directory_entry_int_of_uint64(uncompressed_size, filename, name, vm, sp + 11)?)
+    let t4 = vm.flt(unixtime_of_dostime(lastmod_time, lastmod_date, vm, sp + 11)?, sp + 11).keep(vm, sp + 11)
+    let t5 = loop {
+        if methd == 0 { break V.con(Zip.Stored) } else if methd == 8 { break V.con(Zip.Deflated) }
+        fail raise(vm.tuple4(Error, filename, name, lit(173080, "unknown compression method"), sp + 12))
+    }
+    vm.new(0, [name, comment, t5, t4, crc, t3, t2, t1, file_offset], sp + 12)
+}
+
+// Read central directory
+pub fn Zip.read_cd_seek_in(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+pub fn Zip.read_cd_pos_in(a1: V, vm: VM, sp: u64) -> V {
+    caml_ml_pos_in_64(a1, vm, sp)
+}
+pub fn Zip.read_cd_pos_in2(a1: V, vm: VM, sp: u64) -> V {
+    caml_ml_pos_in_64(a1, vm, sp)
+}
+// read_cd : string -> in_channel -> cd_info -> entry list
+@overflow(wrap) pub fn Zip.read_cd(filename: V, ic: V, cdinfo: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    vm.root(sp + 1, ic)
+    vm.root(sp + 2, cdinfo)
+    try {
+        read_cd_seek_in(ic, vm.f(cdinfo, Zip.cd_offset), vm, sp + 3)?
+        let entries = NIL.keep(vm, sp + 3)
+        let entrycnt = vm.new_ref(Int64.zero, sp + 4).keep(vm, sp + 4)
+        let cd_bound = vm.int64_add(vm.f(cdinfo, Zip.cd_offset), vm.f(cdinfo, Zip.cd_size), sp + 5).keep(vm, sp + 5)
+        while read_cd_pos_in(ic, vm, sp + 6).j(vm) < cd_bound.j(vm) {
+            vm.set(entrycnt, 0, vm.int64_add(vm.f(entrycnt, 0), Int64.one, sp + 6))
+            {
+                let e = read_directory_entry(filename, ic, vm, sp + 6)?.keep(vm, sp + 6)
+                entries = vm.cons(e, entries, sp + 7).keep(vm, sp + 3)
+            }
+        }
+        if cd_bound.j(vm) != read_cd_pos_in2(ic, vm, sp + 6).j(vm) || vm.f(cdinfo, Zip.cd_count).j(vm) != vm.f(entrycnt, 0).j(vm) && vm.f(cdinfo, Zip.cd_count).j(vm) != lit(173090, "65535L").j(vm) {
+            fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(173096, "wrong number of entries in central directory"), sp + 6))
+        }
+        List.rev(entries, vm, sp + 6)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file {
+                fail raise(vm.tuple4(Error, filename, lit(172914, ""), lit(173110, "end-of-file while reading central directory"), sp + 3))
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// Open a ZIP file for reading
+pub fn Zip.open_in_fun(e: V, dir: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Hashtbl.add(dir, vm.f(e, Zip.filename), e, vm, sp)?
+}
+pub fn Zip.open_in_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+// open_in : string -> in_file
+@overflow(wrap) pub fn Zip.open_in(filename: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, filename)
+    let ic = Stdlib.open_in_bin(filename, vm, sp + 1)?.keep(vm, sp + 1)
+    try {
+        let cdinfo = read_ecd(filename, ic, vm, sp + 2)?.keep(vm, sp + 2)
+        let entries = read_cd(filename, ic, cdinfo, vm, sp + 3)?.keep(vm, sp + 3)
+        let table_size: i64 = {
+            let x = vm.apply1(Int64.unsigned_to_int(vm), vm.int64_div(vm.f(cdinfo, Zip.cd_count), lit(173124, "3L"), sp + 4)?, sp + 4)?
+            if x != NONE {
+                let sz: i64 = vm.f(x, 0).i()
+                sz
+            } else { 65535 }
+        }
+        let dir = Hashtbl.create(NONE, table_size, vm, sp + 4)?.keep(vm, sp + 4)
+        List.iter(vm.closure(516097, "open_in_fun", [dir], sp + 5), entries, vm, sp + 5)?
+        vm.tuple5(filename, ic, entries, dir, vm.f(cdinfo, Zip.ecd_comment), sp + 5)
+    } catch {
+        caught => {
+            let exn = V.of(caught).keep(vm, sp + 2)
+            open_in_close_in(ic, vm, sp + 3)?
+            fail raise(exn)
+        }
+    }
+}
+
+// Close a ZIP file opened for reading
+pub fn Zip.close_in_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+// close_in : in_file -> unit
+pub fn Zip.close_in(ifile: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    close_in_close_in(vm.f(ifile, Zip.if_channel), vm, sp)?
+}
+
+// Return the info associated with an entry
+// find_entry : in_file -> string -> entry
+pub fn Zip.find_entry(ifile: V, name: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Hashtbl.find(vm.f(ifile, Zip.if_directory), name, vm, sp)?
+}
+
+// Position on an entry
+pub fn Zip.goto_entry_seek_in(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+pub fn Zip.goto_entry_seek_in2(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_seek_in_64(a1, a2, vm, sp)?
+}
+// goto_entry : in_file -> entry -> unit
+@overflow(wrap) pub fn Zip.goto_entry(ifile: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ifile)
+    vm.root(sp + 1, e)
+    try {
+        let ic = vm.f(ifile, Zip.if_channel).keep(vm, sp + 2)
+        goto_entry_seek_in(ic, vm.f(e, Zip.file_offset), vm, sp + 3)?
+        let magic = read4(ic, vm, sp + 3)?
+        if magic.j(vm) != lit(173130, "67324752l").j(vm) {
+            fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173136, "wrong local file header"), sp + 3))
+        }
+        let _ = read2(ic, vm, sp + 3)?
+        let _ = read2(ic, vm, sp + 3)?
+        let _ = read2(ic, vm, sp + 3)?
+        let _ = read2(ic, vm, sp + 3)?
+        let _ = read2(ic, vm, sp + 3)?
+        let _ = read4(ic, vm, sp + 3)?
+        let _ = read4(ic, vm, sp + 3)?
+        let _ = read4(ic, vm, sp + 3)?
+        let filename_len: i64 = read2(ic, vm, sp + 3)?
+        let extra_len: i64 = read2(ic, vm, sp + 3)?
+        // Could validate information read against directory entry, but
+        // what the heck
+        goto_entry_seek_in2(vm.f(ifile, Zip.if_channel), vm.int64_add(vm.f(e, Zip.file_offset), vm.int64(i63(30 + filename_len + extra_len), sp + 3), sp + 3), vm, sp + 3)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file {
+                fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173144, "truncated local file header"), sp + 2))
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// Read the contents of an entry as a string
+pub fn Zip.read_entry_unsafe_to_string(a1: V) -> V {
+    a1
+}
+@overflow(wrap) pub fn Zip.read_entry_fun(buf_: V, ifile: V, in_avail: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, in_avail)
+    let read: i64 = Stdlib.input(vm.f(ifile, Zip.if_channel), buf_, 0, Stdlib.min(vm.f(in_avail, 0), V.int(vm.len(buf_)), vm)?.i(), vm, sp + 1)?
+    vm.seti(in_avail, 0, V.int(i63(vm.f(in_avail, 0).i() - read)))
+    read
+}
+@overflow(wrap) pub fn Zip.read_entry_fun2(buf_: V, len: i64, ifile: V, e: V, res: V, out_pos: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, out_pos)
+    if i63(vm.f(out_pos, 0).i() + len) > vm.len(res) {
+        fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173154, "wrong size for deflated entry (too much data)"), sp + 1))
+    }
+    Bytes.blit(buf_, 0, res, vm.f(out_pos, 0).i(), len, vm, sp + 1)?
+    vm.seti(out_pos, 0, V.int(i63(vm.f(out_pos, 0).i() + len)))
+}
+pub fn Zip.read_entry_unsafe_to_string2(a1: V) -> V {
+    a1
+}
+// read_entry : in_file -> entry -> string
+@overflow(wrap) pub fn Zip.read_entry(ifile: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ifile)
+    vm.root(sp + 1, e)
+    try {
+        goto_entry(ifile, e, vm, sp + 2)?
+        let res = caml_create_bytes(vm.f(e, Zip.uncompressed_size).i(), vm, sp + 2)?.keep(vm, sp + 2)
+        let methd = vm.f(e, Zip.methd)
+        if methd.v == Zip.Stored {
+            if vm.f(e, Zip.compressed_size) != vm.f(e, Zip.uncompressed_size) {
+                fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173168, "wrong size for stored entry"), sp + 3))
+            }
+            Stdlib.really_input(vm.f(ifile, Zip.if_channel), res, 0, vm.f(e, Zip.uncompressed_size).i(), vm, sp + 3)?
+            read_entry_unsafe_to_string(res)
+        } else {
+            let in_avail = vm.new_ref(vm.f(e, Zip.compressed_size), sp + 3).keep(vm, sp + 3)
+            let out_pos = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+            if vm.f(e, Zip.uncompressed_size).i() == 0 {
+                // Empty zip entries may be marked as deflated (#44)
+                lit(172914, "")
+            } else {
+                try {
+                    let t1 = vm.closure(264450, "read_entry_fun2", [ifile, e, res, out_pos], sp + 5).keep(vm, sp + 5)
+                    Zlib.uncompress(lit(173178, "(0)"), vm.closure(516353, "read_entry_fun", [ifile, in_avail], sp + 6), t1, vm, sp + 6)?
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if vm.f(exn, 0) == Zlib.Error {
+                            let msg = vm.f(exn, 2)
+                            fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), vm.concat(lit(173182, "decompression error: "), msg, sp + 5), sp + 5))
+                        } else { fail raise(exn) }
+                    }
+                }
+                if vm.f(out_pos, 0).i() != vm.len(res) {
+                    fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173190, "wrong size for deflated entry (not enough data)"), sp + 5))
+                }
+                let crc = camlzip_update_crc32(Int32.zero, res, 0, vm.len(res), vm, sp + 5)
+                if crc.j(vm) != vm.f(e, Zip.crc).j(vm) {
+                    fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173204, "CRC mismatch"), sp + 5))
+                }
+                read_entry_unsafe_to_string2(res)
+            }
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file {
+                fail raise(vm.tuple4(Error, vm.f(ifile, Zip.if_filename), vm.f(e, Zip.filename), lit(173210, "truncated data"), sp + 2))
+            } else { fail raise(exn) }
+        }
+    }
+}
+
+// Reverse list of entries, removing duplicate file names.
+// Keep only the most recent entry for a given name, i.e. the one that occurs
+// first in the input list.
+pub fn Zip.StringSet_init(vm: VM, sp: u64) {
+    vm.set_global(702, Set.Make(vm.tuple1(fun(12208, "String.compare"), sp), vm, sp))
+}
+@inline(always) pub fn Zip.StringSet(vm: VM) -> V { vm.global(702) }
+
+// What runs when the program starts, in order.
+pub fn Zip.start(vm: VM, sp: u64) {
+    Zip.Error_init(vm)
+    Zip.read1_init(vm)
+    Zip.StringSet_init(vm, sp)
+}

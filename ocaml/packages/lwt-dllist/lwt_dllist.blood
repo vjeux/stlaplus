@@ -1,0 +1,164 @@
+// Translated from src/lwt_dllist.ml of lwt-dllist 1.1.0, under the MIT license (LICENSE.md in this directory)
+
+// This file is part of Lwt, released under the MIT license. See LICENSE.md for
+// details, or visit https://github.com/ocsigen/lwt/blob/master/LICENSE.md.
+
+pub fn Lwt_dllist.Empty_init(vm: VM) {
+    vm.define(Lwt_dllist.Empty)
+}
+pub const Lwt_dllist.Empty: V = V { v: 202478 }
+
+// type 'a t = {
+//   mutable prev : 'a t;
+//   mutable next : 'a t;
+// }
+pub const Lwt_dllist.prev: u64 = 0
+pub const Lwt_dllist.next: u64 = 1
+
+// type 'a node = {
+//   node_prev : 'a t;
+//   node_next : 'a t;
+//   mutable node_data : 'a;
+//   mutable node_active : bool;
+// }
+pub const Lwt_dllist.node_prev: u64 = 0
+pub const Lwt_dllist.node_next: u64 = 1
+pub const Lwt_dllist.node_data: u64 = 2
+pub const Lwt_dllist.node_active: u64 = 3
+
+// +-----------------------------------------------------------------+
+// | Operations on nodes                                             |
+// +-----------------------------------------------------------------+
+// get : 'a node -> 'a
+pub fn Lwt_dllist.get(node: V, vm: VM) -> V {
+    vm.f(node, Lwt_dllist.node_data)
+}
+
+// set : 'a node -> 'a -> unit
+pub fn Lwt_dllist.set(node: V, data: V, vm: VM) {
+    vm.set(node, Lwt_dllist.node_data, data)
+}
+
+// remove : 'a node -> unit
+pub fn Lwt_dllist.remove(node: V, vm: VM) {
+    if vm.f(node, Lwt_dllist.node_active).b() {
+        vm.seti(node, Lwt_dllist.node_active, V.int(0))
+        let seq = node
+        vm.set(vm.f(seq, Lwt_dllist.prev), Lwt_dllist.next, vm.f(seq, Lwt_dllist.next))
+        vm.set(vm.f(seq, Lwt_dllist.next), Lwt_dllist.prev, vm.f(seq, Lwt_dllist.prev))
+    }
+}
+
+// +-----------------------------------------------------------------+
+// | Operations on sequences                                         |
+// +-----------------------------------------------------------------+
+// create : unit -> 'a t
+@overflow(wrap) pub fn Lwt_dllist.create(vm: VM, sp: u64) -> V {
+    let seq = vm.dummy(2, sp).keep(vm, sp)
+    vm.update(seq, vm.tuple2(seq, seq, sp + 1))
+    seq
+}
+
+// is_empty : 'a t -> bool
+pub fn Lwt_dllist.is_empty(seq: V, vm: VM) -> bool {
+    vm.f(seq, Lwt_dllist.next) == seq
+}
+
+// add_l : 'a -> 'a t -> 'a node
+@overflow(wrap) pub fn Lwt_dllist.add_l(data: V, seq: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, seq)
+    let node = vm.tuple4(seq, vm.f(seq, Lwt_dllist.next), data, V.int(1), sp + 1)
+    vm.set(vm.f(seq, Lwt_dllist.next), Lwt_dllist.prev, node)
+    vm.set(seq, Lwt_dllist.next, node)
+    node
+}
+
+// add_r : 'a -> 'a t -> 'a node
+@overflow(wrap) pub fn Lwt_dllist.add_r(data: V, seq: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, seq)
+    let node = vm.tuple4(vm.f(seq, Lwt_dllist.prev), seq, data, V.int(1), sp + 1)
+    vm.set(vm.f(seq, Lwt_dllist.prev), Lwt_dllist.next, node)
+    vm.set(seq, Lwt_dllist.prev, node)
+    node
+}
+
+// take_r : 'a t -> 'a
+pub fn Lwt_dllist.take_r(seq: V, vm: VM) -> V fails { Ex } {
+    if is_empty(seq, vm) { fail raise(Empty) }
+    let node = vm.f(seq, Lwt_dllist.prev)
+    remove(node, vm)
+    vm.f(node, Lwt_dllist.node_data)
+}
+
+// take_opt_r : 'a t -> 'a option
+pub fn Lwt_dllist.take_opt_r(seq: V, vm: VM, sp: u64) -> V {
+    if is_empty(seq, vm) { NONE } else {
+        let node = vm.f(seq, Lwt_dllist.prev)
+        remove(node, vm)
+        vm.some(vm.f(node, Lwt_dllist.node_data), sp)
+    }
+}
+
+// transfer_l : 'a t -> 'a t -> unit
+pub fn Lwt_dllist.transfer_l(s1: V, s2: V, vm: VM) {
+    vm.set(vm.f(s2, Lwt_dllist.next), Lwt_dllist.prev, vm.f(s1, Lwt_dllist.prev))
+    vm.set(vm.f(s1, Lwt_dllist.prev), Lwt_dllist.next, vm.f(s2, Lwt_dllist.next))
+    vm.set(s2, Lwt_dllist.next, vm.f(s1, Lwt_dllist.next))
+    vm.set(vm.f(s1, Lwt_dllist.next), Lwt_dllist.prev, s2)
+    vm.set(s1, Lwt_dllist.prev, s1)
+    vm.set(s1, Lwt_dllist.next, s1)
+}
+
+@overflow(wrap) pub fn Lwt_dllist.iter_node_l_loop_(curr: V, f: V, seq: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, seq)
+    loop (curr: V = curr) {
+        if curr != seq {
+            let node = curr.keep(vm, sp + 2)
+            if vm.f(node, Lwt_dllist.node_active).b() { let _ = vm.apply1(f, node, sp + 3)? }
+            continue(vm.f(node, Lwt_dllist.node_next))
+        } else { return }
+    }
+}
+// iter_node_l : ('a node -> unit) -> 'a t -> unit
+pub fn Lwt_dllist.iter_node_l(f: V, seq: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    iter_node_l_loop_(vm.f(seq, Lwt_dllist.next), f, seq, vm, sp)?
+}
+
+@overflow(wrap) pub fn Lwt_dllist.iter_node_r_loop_(curr: V, f: V, seq: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, seq)
+    loop (curr: V = curr) {
+        if curr != seq {
+            let node = curr.keep(vm, sp + 2)
+            if vm.f(node, Lwt_dllist.node_active).b() { let _ = vm.apply1(f, node, sp + 3)? }
+            continue(vm.f(node, Lwt_dllist.node_prev))
+        } else { return }
+    }
+}
+// iter_node_r : ('a node -> unit) -> 'a t -> unit
+pub fn Lwt_dllist.iter_node_r(f: V, seq: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    iter_node_r_loop_(vm.f(seq, Lwt_dllist.prev), f, seq, vm, sp)?
+}
+
+@overflow(wrap) pub fn Lwt_dllist.fold_r_loop_(curr: V, acc: V, f: V, seq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, seq)
+    loop (curr: V = curr, acc: V = acc) {
+        if curr == seq { return acc } else {
+            let node = curr.keep(vm, sp + 2)
+            if vm.f(node, Lwt_dllist.node_active).b() {
+                continue(vm.f(node, Lwt_dllist.node_prev), vm.apply2(f, vm.f(node, Lwt_dllist.node_data), acc, sp + 3)?)
+            } else { continue(vm.f(node, Lwt_dllist.node_prev), acc) }
+        }
+    }
+}
+// fold_r : ('a -> 'b -> 'b) -> 'a t -> 'b -> 'b
+pub fn Lwt_dllist.fold_r(f: V, seq: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fold_r_loop_(vm.f(seq, Lwt_dllist.prev), acc, f, seq, vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Lwt_dllist.start(vm: VM, sp: u64) {
+    Lwt_dllist.Empty_init(vm)
+}

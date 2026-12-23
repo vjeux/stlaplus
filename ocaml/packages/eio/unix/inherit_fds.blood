@@ -1,0 +1,173 @@
+namespace eio_unix
+
+// Translated from lib_eio/unix/inherit_fds.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// * Copyright (C) 2023 Thomas Leonard
+// *
+// * Permission to use, copy, modify, and distribute this software for any
+// * purpose with or without fee is hereby granted, provided that the above
+// * copyright notice and this permission notice appear in all copies.
+// *
+// * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+pub fn Inherit_fds.M__init(vm: VM, sp: u64) {
+    vm.set_global(1301, Map.Make(vm.tuple1(Int.compare(vm), sp), vm, sp))
+}
+@inline(always) pub fn Inherit_fds.M_(vm: VM) -> V { vm.global(1301) }
+
+// create : unit -> 'a M.t ref
+pub fn Inherit_fds.Count.create(vm: VM, sp: u64) -> V {
+    vm.new_ref(vm.f(Inherit_fds.M_(vm), 4), sp)
+}
+
+pub fn Inherit_fds.Count.get_fun(p: V, vm: VM) -> V {
+    Option.value(p, V.int(0), vm)
+}
+// get : int M.t ref -> M.key -> int
+pub fn Inherit_fds.Count.get(t: V, fd: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    get_fun(vm.apply2(vm.f(Inherit_fds.M_(vm), 17), V.int(fd), vm.f(t, 0), sp)?, vm).i()
+}
+
+@overflow(wrap) pub fn Inherit_fds.Count.incr_inc(x: V, vm: VM, sp: u64) -> V {
+    vm.some(V.int(i63(1 + Option.value(x, V.int(0), vm).i())), sp)
+}
+// incr : int M.t ref -> M.key -> unit
+@overflow(wrap) pub fn Inherit_fds.Count.incr(t: V, fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.set(t, 0, vm.apply3(vm.f(Inherit_fds.M_(vm), 25), V.int(fd), fun(218562, "eio_unix.Inherit_fds.Count.incr_inc"), vm.f(t, 0), sp + 1)?)
+}
+
+// decr : int M.t ref -> M.key -> [> `Still_needed | `Unused ]
+@overflow(wrap) pub fn Inherit_fds.Count.decr(t: V, fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let i: i64 = get(t, fd, vm, sp + 1)?
+    if i <= 0 {
+        fail raise(vm.tuple2(Assert_failure, lit(218576, "(\"lib_eio/unix/inherit_fds.ml\", 32, 23)"), sp + 1))
+    }
+    if i == 1 {
+        vm.set(t, 0, vm.apply2(vm.f(Inherit_fds.M_(vm), 24), V.int(fd), vm.f(t, 0), sp + 1)?)
+        return V.int(Q.Unused)
+    }
+    vm.set(t, 0, vm.apply3(vm.f(Inherit_fds.M_(vm), 7), V.int(fd), V.int(i63(i - 1)), vm.f(t, 0), sp + 1)?)
+    V.int(Q.Still_needed)
+}
+
+// type action = { src : int; dst : int }
+pub const Inherit_fds.src: u64 = 0
+pub const Inherit_fds.dst: u64 = 1
+
+@overflow(wrap) pub fn Inherit_fds.plan_fun(acc: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, acc)
+    let dst: i64 = vm.f(p, 0).i()
+    let src: i64 = vm.f(p, 1).i()
+    if vm.apply2(vm.f(M_(vm), 18), V.int(dst), acc, sp + 1)?.b() {
+        let _ = vm.apply1(Fmt.invalid_arg(lit(218626, "(11(\"FD \", 4(0, 0, 0, 11(\" assigned twice!\", 0))), \"FD %d..."), vm, sp + 1)?, V.int(dst), sp + 1)?
+    }
+    vm.apply3(vm.f(M_(vm), 7), V.int(dst), V.int(src), acc, sp + 1)?
+}
+@overflow(wrap) pub fn Inherit_fds.plan_dup2(src: i64, dst: i64, plan: V, vm: VM, sp: u64) {
+    vm.root(sp, plan)
+    let t1 = vm.f(plan, 0).keep(vm, sp + 1)
+    vm.set(plan, 0, vm.cons(vm.tuple2(V.int(src), V.int(dst), sp + 2), t1, sp + 2))
+}
+pub fn Inherit_fds.plan_fun2(dst: i64, src: i64, plan: V, users_of: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    if src == dst {
+        plan_dup2(src, src, plan, vm, sp)
+        false
+    } else {
+        // Just clear the close-on-exec flag.
+        Inherit_fds.Count.incr(users_of, src, vm, sp)?
+        true
+    }
+}
+pub fn Inherit_fds.plan_no_users_fun(src: i64, plan: V, users_of: V, mapping: V, tmp: V, dst: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    plan_dup(src, dst, plan, users_of, mapping, tmp, vm, sp)?
+}
+@overflow(wrap) pub fn Inherit_fds.plan_no_users(dst: i64, plan: V, users_of: V, mapping: V, tmp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, mapping)
+    // Nothing requires the old value of [dst] now,
+    // so if we wanted to put something there, do it.
+    let t1 = vm.partial(fun(209238, "Option.iter"), [vm.closure(884993, "plan_no_users_fun", [plan, users_of, mapping, tmp, V.int(dst)], sp + 1)], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.apply2(vm.f(M_(vm), 17), V.int(dst), mapping, sp + 2)?, sp + 2)?
+}
+@overflow(wrap) pub fn Inherit_fds.plan_dup(src: i64, dst: i64, plan: V, users_of: V, mapping: V, tmp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, plan)
+    vm.root(sp + 1, users_of)
+    vm.root(sp + 2, mapping)
+    vm.root(sp + 3, tmp)
+    // Duplicate [src] as [dst].
+    if src == vm.f(tmp, 0).i() { plan_dup2(-1, dst, plan, vm, sp + 4) } else {
+        // We moved [src] to [tmp] to break a cycle, so use [tmp] instead.
+        // Also, there's nothing to do after this as the cycle is broken.
+        plan_dup2(src, dst, plan, vm, sp + 4)
+        // Record that [dst] no longer depends on [src].
+        let x = Inherit_fds.Count.decr(users_of, src, vm, sp + 4)?
+        if vm.variant(x) == Q.Still_needed {} else { plan_no_users(src, plan, users_of, mapping, tmp, vm, sp + 4)? }
+    }
+}
+pub fn Inherit_fds.plan_fun3(dst: i64, src: i64, plan: V, users_of: V, mapping: V, tmp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    plan_dup(src, dst, plan, users_of, mapping, tmp, vm, sp)?
+}
+pub fn Inherit_fds.plan_fun4(dst: i64, _src: i64, users_of: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    Inherit_fds.Count.get(users_of, dst, vm, sp)? == 0
+}
+@overflow(wrap) pub fn Inherit_fds.plan_break_cycles(plan: V, users_of: V, mapping: V, tmp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, plan)
+    vm.root(sp + 1, users_of)
+    vm.root(sp + 2, mapping)
+    vm.root(sp + 3, tmp)
+    loop () {
+        let x = vm.apply1(vm.f(M_(vm), 20), vm.f(users_of, 0), sp + 4)?
+        if x == NONE { return } else {
+            let src: i64 = vm.f(vm.f(x, 0), 0).i()
+            // Pick any remaining FD.
+            plan_dup2(src, -1, plan, vm, sp + 4)
+            // Duplicate [src] somewhere.
+            vm.seti(tmp, 0, V.int(src))
+            // Remember that when we try to use it later.
+            // The FD that needed [src] can now use [tmp] instead:
+            let state = Inherit_fds.Count.decr(users_of, src, vm, sp + 4)?
+            if state == V.int(Q.Unused) {} else {
+                fail raise(vm.tuple2(Assert_failure, lit(218632, "(\"lib_eio/unix/inherit_fds.ml\", 92, 6)"), sp + 4))
+            }
+            plan_no_users(src, plan, users_of, mapping, tmp, vm, sp + 4)?
+            // Free this cycle.
+            continue()
+        }
+    }
+}
+// plan : (M.key * M.key) list -> action list
+@overflow(wrap) pub fn Inherit_fds.plan(mapping: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let mapping = List.fold_left(fun(218640, "eio_unix.Inherit_fds.plan_fun"), vm.f(M_(vm), 4), mapping, vm, sp)?.keep(vm, sp)
+    let plan = vm.new_ref(NIL, sp + 1).keep(vm, sp + 1)
+    let users_of = Inherit_fds.Count.create(vm, sp + 2).keep(vm, sp + 2)
+    // First, for any FDs that map to themselves we emit (fd, fd) and then forget about it,
+    // as this doesn't interfere with anything else.
+    // We also set [users_of] to track how many times each FD is needed.
+    let mapping = vm.apply1(vm.apply1(vm.f(M_(vm), 41), vm.closure(383234, "plan_fun2", [plan, users_of], sp + 3), sp + 3)?, mapping, sp + 3)?.keep(vm, sp + 3)
+    let tmp = vm.new_ref(V.int(-1), sp + 4).keep(vm, sp + 4)
+    // The FD we dup'd to the temporary FD when breaking cycles.
+    // Find any loose ends and work backwards.
+    // Note: we need to do this in two steps because [dup] modifies [users_of].
+    // FDs with no dependants
+    let t1 = vm.apply1(vm.f(M_(vm), 27), vm.closure(383490, "plan_fun3", [plan, users_of, mapping, tmp], sp + 5), sp + 5)?.keep(vm, sp + 5)
+    let _ = vm.apply1(t1, vm.apply1(vm.apply1(vm.f(M_(vm), 41), vm.closure(383746, "plan_fun4", [users_of], sp + 6), sp + 6)?, mapping, sp + 6)?, sp + 6)?
+    // At this point there are no loose ends; we have nothing but cycles left.
+    // M.iter (fun _ v -> assert (v = 1)) !users_of;
+    // For each cycle, break it at one point using the temporary FD.
+    // It's safe to allocate the temporary FD now because every FD we plan to use is already allocated.
+    // Free any other cycles.
+    plan_break_cycles(plan, users_of, mapping, tmp, vm, sp + 5)?
+    List.rev(vm.f(plan, 0), vm, sp + 5)
+}
+
+// What runs when the program starts, in order.
+pub fn Inherit_fds.start(vm: VM, sp: u64) {
+    Inherit_fds.M__init(vm, sp)
+}

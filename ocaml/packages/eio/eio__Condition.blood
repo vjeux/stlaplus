@@ -1,0 +1,130 @@
+namespace eio
+
+// Translated from lib_eio/condition.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// Import these directly because we copy this file for the dscheck tests.
+
+// type t = Broadcast.t
+
+// create : unit -> Eio__core.Private.Broadcast.t
+pub fn Eio__Condition.create(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(Broadcast.create(vm), V.int(0), sp)?
+}
+
+// type request = Broadcast.request option
+
+// cancel : Eio__core.Private.Broadcast.request option -> bool
+pub fn Eio__Condition.cancel(p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    if p != NONE {
+        let request = vm.f(p, 0)
+        Broadcast.cancel(vm.f(request, 0), vm.f(request, 1), vm, sp)?
+    } else { false }
+}
+
+// ensure_cancelled : Eio__core.Private.Broadcast.request option -> unit
+pub fn Eio__Condition.ensure_cancelled(x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = cancel(x, vm, sp)?
+}
+
+// type state =
+// | Init
+// | Waiting of ((unit, exn) result -> unit)
+// | Done
+pub const Eio__Condition.Init: u64 = 1
+pub const Eio__Condition.Waiting: u64 = 0
+pub const Eio__Condition.Done: u64 = 3
+
+// There main property want is that we don't suspend forever if a broadcast
+// happened after [fn] started, or if the fiber is cancelled.
+//
+// 1. We start in the Init state.
+// 2. If a broadcast happens here we move to Done. If we later try to suspend, we'll resume immediately.
+// 3. We run [fn]. If a broadcast happens during this we'll transition to Done as before.
+// 4. If [fn] raises or wants to stop normally, we return without suspending at all.
+// 5. Otherwise, we suspend the fiber.
+// 6. We try to transition from Init to Waiting.
+//    If a broadcast transitioned to Done before this, we resume immediately.
+//    If a broadcast transitions afterwards, [wake] will see the [enqueue] function and wake us.
+//    Therefore, we can only sleep forever if a broadcast never happens after starting [fn].
+// 7. If the fiber is cancelled before suspending, we raise on suspend.
+//    If cancelled after suspending and before the request succeeds, we cancel the request and raise.
+//    If cancelled after the request succeeds, [wake] will resume us.
+pub fn Eio__Condition.loop_no_mutex_wake(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = Atomic.exchange(state, V.con(Eio__Condition.Done), vm)
+    match vm.con(x) {
+        Eio__Condition.Init => {}
+        Eio__Condition.Waiting => {
+            let enqueue = vm.f(x, 0)
+            // Broadcast happened before we suspended; suspend will notice
+            let _ = vm.apply1(enqueue, lit(217750, "(0)"), sp)?
+        }
+        _ => { fail raise(vm.tuple2(Assert_failure, lit(217762, "(\"lib_eio/condition.ml\", 80, 14)"), sp)) } // eio.Eio__Condition.Done
+    }
+}
+pub fn Eio__Condition.loop_no_mutex_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+@overflow(wrap) pub fn Eio__Condition.loop_no_mutex_fun_fun(ex: V, request: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ex)
+    vm.root(sp + 1, enqueue)
+    if cancel(request, vm, sp + 2)? { let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp + 2)? }
+    // We could set the state to Done here, but there's no need;
+    // we're not racing with anything now. [wake] never runs.
+    // else we already got resumed
+}
+@overflow(wrap) pub fn Eio__Condition.loop_no_mutex_fun(ctx: V, enqueue: V, state: V, request: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ctx)
+    vm.root(sp + 1, enqueue)
+    vm.root(sp + 2, state)
+    vm.root(sp + 3, request)
+    let x = Cancel.Fiber_context.get_error(ctx, vm, sp + 4)
+    if x != NONE {
+        let ex = vm.f(x, 0).keep(vm, sp + 4)
+        ensure_cancelled(request, vm, sp + 5)?
+        // If a broadcast already happened, we still cancel.
+        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 5), sp + 5)?
+    } else {
+        let waiting = vm.new1(Eio__Condition.Waiting, enqueue, sp + 4)
+        if Atomic.compare_and_set(state, V.con(Eio__Condition.Init), waiting, vm) {
+            Cancel.Fiber_context.set_cancel_fn(ctx, vm.closure(867329, "loop_no_mutex_fun_fun", [request, enqueue], sp + 4), vm)
+        } else {
+            // We were in Init, so [wake] hasn't yet done anything.
+            // When it runs, it will resume us.
+            // We're also not currently cancelled, because we checked above
+            // and cancellations only come from the same thread.
+            let _ = vm.apply1(enqueue, lit(217750, "(0)"), sp + 4)?
+        }
+    }
+    // State is already Done, but [wake] couldn't wake us then
+    // because we hadn't moved to [waiting]. Resume now.
+}
+// loop_no_mutex : Eio__core.Private.Broadcast.t -> (unit -> 'a option) -> 'a
+@overflow(wrap) pub fn Eio__Condition.loop_no_mutex(t: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (t: V = t, fn_: V = fn_) {
+        vm.root(sp, t)
+        vm.root(sp + 1, fn_)
+        let state = Atomic.make(V.con(Eio__Condition.Init), vm, sp + 2).keep(vm, sp + 2)
+        let wake = vm.closure(867073, "loop_no_mutex_wake", [state], sp + 3)
+        let request = Broadcast.suspend(t, wake, vm, sp + 3)?.keep(vm, sp + 3)
+        // Note: to avoid memory leaks, make sure that [request] is finished in all cases.
+        let x = try {
+            vm.apply1(fn_, V.int(0), sp + 4)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                let ex = exn.keep(vm, sp + 4)
+                let _ = loop_no_mutex_get_raw_backtrace(vm)
+                ensure_cancelled(request, vm, sp + 5)?
+                fail raise(ex)
+            }
+        }
+        if x != NONE {
+            let x = vm.f(x, 0).keep(vm, sp + 4)
+            ensure_cancelled(request, vm, sp + 5)?
+            return x
+        } else {
+            let _ = Suspend.enter_unchecked(lit(217770, "Condition.loop_no_mutex"), vm.closure(373762, "loop_no_mutex_fun", [state, request], sp + 4), vm, sp + 4)?
+            continue(t, fn_)
+        }
+    }
+}

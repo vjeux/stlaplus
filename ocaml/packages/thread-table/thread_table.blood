@@ -1,0 +1,260 @@
+namespace thread_table
+
+// Translated from src/thread_table.ml of thread-table 1.0.0, under the ISC license (LICENSE.md in this directory)
+
+// type 'v bucket = Nil | Cons of int * 'v * 'v bucket
+pub const Thread_table.Nil: u64 = 1
+pub const Thread_table.Cons: u64 = 0
+
+// type 'v t = {
+//   mutable rehash : int;
+//   mutable buckets : 'v bucket array;
+//   mutable length : int;
+// }
+pub const Thread_table.rehash: u64 = 0
+pub const Thread_table.buckets: u64 = 1
+pub const Thread_table.t.length: u64 = 2
+
+// remove_first_1 : bool ref -> int -> 'a bucket -> 'a bucket
+pub fn Thread_table.remove_first_1(removed: V, k_: i64, p: V, vm: VM, sp: u64) -> V {
+    if p.v == Thread_table.Nil { V.con(Thread_table.Nil) } else {
+        let k: i64 = vm.f(p, 0).i()
+        let v = vm.f(p, 1).keep(vm, sp)
+        let kvs = vm.f(p, 2)
+        if k == k_ {
+            vm.seti(removed, 0, V.int(1))
+            kvs
+        } else {
+            vm.new3(Thread_table.Cons, V.int(k), v, remove_first_1(removed, k_, kvs, vm, sp + 1), sp + 1)
+        }
+    }
+}
+
+// remove_first : bool ref -> int -> 'a bucket -> 'a bucket
+pub fn Thread_table.remove_first(removed: V, k_: i64, p: V, vm: VM, sp: u64) -> V {
+    if p.v == Thread_table.Nil { V.con(Thread_table.Nil) } else {
+        let k: i64 = vm.f(p, 0).i()
+        let v = vm.f(p, 1).keep(vm, sp)
+        let kvs = vm.f(p, 2)
+        if k == k_ {
+            vm.seti(removed, 0, V.int(1))
+            kvs
+        } else {
+            vm.new3(Thread_table.Cons, V.int(k), v, remove_first_1(removed, k_, kvs, vm, sp + 1), sp + 1)
+        }
+    }
+}
+
+// filter_1 : int -> int -> 'a bucket -> 'a bucket
+pub fn Thread_table.filter_1(bit: i64, chk: i64, p: V, vm: VM, sp: u64) -> V {
+    loop (p: V = p) {
+        if p.v == Thread_table.Nil { return V.con(Thread_table.Nil) } else {
+            let k: i64 = vm.f(p, 0).i()
+            let v = vm.f(p, 1).keep(vm, sp)
+            let kvs = vm.f(p, 2)
+            if Mix.int(k) & bit == chk {
+                return vm.new3(Thread_table.Cons, V.int(k), v, filter_1(bit, chk, kvs, vm, sp + 1), sp + 1)
+            } else { continue(kvs) }
+        }
+    }
+}
+
+// filter : int -> int -> 'a bucket -> 'a bucket
+pub fn Thread_table.filter(bit: i64, chk: i64, kvs: V, vm: VM, sp: u64) -> V {
+    if kvs.v == Thread_table.Nil { V.con(Thread_table.Nil) } else {
+        let kvs1 = vm.f(kvs, 2)
+        if kvs1.v == Thread_table.Nil {
+            let k: i64 = vm.f(kvs, 0).i()
+            if Mix.int(k) & bit == chk { return kvs } else { return V.con(Thread_table.Nil) }
+        }
+        let k: i64 = vm.f(kvs, 0).i()
+        let v = vm.f(kvs, 1).keep(vm, sp)
+        if Mix.int(k) & bit == chk { vm.new3(Thread_table.Cons, V.int(k), v, filter_1(bit, chk, kvs1, vm, sp + 1), sp + 1) } else { filter_1(bit, chk, kvs1, vm, sp + 1) }
+    }
+}
+
+// append_1 : 'a bucket -> 'a bucket -> 'a bucket
+pub fn Thread_table.append_1(kvs: V, tail: V, vm: VM, sp: u64) -> V {
+    if kvs.v == Thread_table.Nil { tail } else {
+        let k: i64 = vm.f(kvs, 0).i()
+        let v = vm.f(kvs, 1).keep(vm, sp)
+        let kvs = vm.f(kvs, 2)
+        vm.new3(Thread_table.Cons, V.int(k), v, append_1(kvs, tail, vm, sp + 1), sp + 1)
+    }
+}
+
+// append : 'a bucket -> 'a bucket -> 'a bucket
+pub fn Thread_table.append(kvs: V, tail: V, vm: VM, sp: u64) -> V {
+    if kvs.v == Thread_table.Nil { tail } else {
+        let k: i64 = vm.f(kvs, 0).i()
+        let v = vm.f(kvs, 1).keep(vm, sp)
+        let kvs = vm.f(kvs, 2)
+        vm.new3(Thread_table.Cons, V.int(k), v, append_1(kvs, tail, vm, sp + 1), sp + 1)
+    }
+}
+
+pub const Thread_table.min_buckets: i64 = 4
+
+pub fn Thread_table.max_buckets_div_2_init(vm: VM) {
+    vm.set_global(1297, V.int(V.asr(Sys.max_array_length + 1, 1)))
+}
+@inline(always) pub fn Thread_table.max_buckets_div_2(vm: VM) -> V { vm.global(1297) }
+
+// Below we use [@poll error] and [@inline never] to ensure that there are no
+// safe-points where thread switches might occur during critical sections.
+// update_buckets_atomically : 'a t -> 'a bucket array -> 'a bucket array -> bool
+pub fn Thread_table.update_buckets_atomically(t: V, old_buckets: V, new_buckets: V, vm: VM) -> bool {
+    let t1 = if vm.f(t, Thread_table.buckets) == old_buckets {
+        vm.set(t, Thread_table.buckets, new_buckets)
+        vm.seti(t, Thread_table.rehash, V.int(0))
+        true
+    } else { false }
+    t1
+}
+
+@overflow(wrap) pub fn Thread_table.maybe_rehash_1_loop_(i: i64, t: V, old_buckets: V, old_n: i64, new_buckets: V, new_bit: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, old_buckets)
+    vm.root(sp + 2, new_buckets)
+    loop (i: i64 = i) {
+        if vm.f(t, Thread_table.buckets) == old_buckets {
+            if old_n <= i {
+                if !update_buckets_atomically(t, old_buckets, new_buckets, vm) {
+                    maybe_rehash_1(t, vm, sp + 3)?
+                    return
+                } else { return }
+            } else {
+                let kvs = vm.get(old_buckets, i).keep(vm, sp + 3)
+                vm.put_at(new_buckets, i, filter(new_bit, 0, kvs, vm, sp + 4))
+                vm.put_at(new_buckets, i | new_bit, filter(new_bit, new_bit, kvs, vm, sp + 4))
+                continue(i63(i + 1))
+            }
+        } else {
+            maybe_rehash_1(t, vm, sp + 3)?
+            return
+        }
+    }
+}
+@overflow(wrap) pub fn Thread_table.maybe_rehash_1_loop_2(i: i64, t: V, old_buckets: V, new_n: i64, new_buckets: V, old_bit: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, old_buckets)
+    vm.root(sp + 2, new_buckets)
+    loop (i: i64 = i) {
+        if vm.f(t, Thread_table.buckets) == old_buckets {
+            if new_n <= i {
+                if !update_buckets_atomically(t, old_buckets, new_buckets, vm) {
+                    maybe_rehash_1(t, vm, sp + 3)?
+                    return
+                } else { return }
+            } else {
+                vm.put_at(new_buckets, i, append(vm.get(old_buckets, i63(i + old_bit)), vm.get(old_buckets, i), vm, sp + 3))
+                continue(i63(i + 1))
+            }
+        } else {
+            maybe_rehash_1(t, vm, sp + 3)?
+            return
+        }
+    }
+}
+// maybe_rehash_1 : 'a t -> unit
+@overflow(wrap) pub fn Thread_table.maybe_rehash_1(t: V, vm: VM, sp: u64) fails { Ex } {
+    loop (t: V = t) {
+        vm.root(sp, t)
+        let old_buckets = vm.f(t, Thread_table.buckets).keep(vm, sp + 1)
+        let new_n: i64 = vm.f(t, Thread_table.rehash).i()
+        if new_n != 0 {
+            let old_n: i64 = vm.size(old_buckets)
+            let new_buckets = caml_array_make(new_n, V.con(Thread_table.Nil), vm, sp + 2)?
+            if old_n * 2 == new_n {
+                let new_bit: i64 = V.lsr(new_n, 1)
+                maybe_rehash_1_loop_(0, t, old_buckets, old_n, new_buckets, new_bit, vm, sp + 2)?
+                return
+            } else if old_n == i63(new_n * 2) {
+                let old_bit: i64 = V.lsr(old_n, 1)
+                maybe_rehash_1_loop_2(0, t, old_buckets, new_n, new_buckets, old_bit, vm, sp + 2)?
+                return
+            } else { continue(t) }
+        } else { return }
+    }
+}
+
+// maybe_rehash : 'a t -> unit
+pub fn Thread_table.maybe_rehash(t: V, vm: VM, sp: u64) fails { Ex } {
+    if vm.f(t, Thread_table.rehash).i() != 0 { maybe_rehash_1(t, vm, sp)? }
+}
+
+// add_atomically : 'a t -> 'a bucket array -> int -> int -> 'a bucket -> 'a bucket -> bool
+pub fn Thread_table.add_atomically(t: V, buckets: V, n: i64, i: i64, before: V, after: V, vm: VM) -> bool {
+    let t1 = if vm.f(t, Thread_table.rehash).i() == 0 {
+        let t2 = if buckets == vm.f(t, Thread_table.buckets) {
+            let t3 = if before == vm.get(buckets, i) {
+                vm.put_at(buckets, i, after)
+                let length: i64 = i63(vm.f(t, Thread_table.t.length).i() + 1)
+                vm.seti(t, Thread_table.t.length, V.int(length))
+                if n < length && n < max_buckets_div_2(vm).i() { vm.seti(t, Thread_table.rehash, V.int(i63(n * 2))) }
+                true
+            } else { false }
+            t3
+        } else { false }
+        t2
+    } else { false }
+    t1
+}
+
+// add : 'a t -> int -> 'a -> unit
+@overflow(wrap) pub fn Thread_table.add(t: V, k_: i64, v_: V, vm: VM, sp: u64) fails { Ex } {
+    loop (t: V = t, k_: i64 = k_, v_: V = v_) {
+        vm.root(sp, t)
+        vm.root(sp + 1, v_)
+        let h: i64 = Mix.int(k_)
+        maybe_rehash(t, vm, sp + 2)?
+        let buckets = vm.f(t, Thread_table.buckets).keep(vm, sp + 2)
+        let n: i64 = vm.size(buckets)
+        let i: i64 = h & n - 1
+        let before = vm.get(buckets, i).keep(vm, sp + 3)
+        let after = vm.new3(Thread_table.Cons, V.int(k_), v_, before, sp + 4)
+        if !add_atomically(t, buckets, n, i, before, after, vm) { continue(t, k_, v_) } else { return }
+    }
+}
+
+// remove_atomically : 'a t -> 'a bucket array -> int -> int -> 'a bucket -> 'a bucket -> bool ref -> bool
+pub fn Thread_table.remove_atomically(t: V, buckets: V, n: i64, i: i64, before: V, after: V, removed: V, vm: VM) -> bool {
+    let t1 = if vm.f(t, Thread_table.rehash).i() == 0 {
+        let t2 = if buckets == vm.f(t, Thread_table.buckets) {
+            let t3 = if before == vm.get(buckets, i) {
+                let t4 = if !vm.f(removed, 0).b() { true } else {
+                    vm.put_at(buckets, i, after)
+                    let length: i64 = i63(vm.f(t, Thread_table.t.length).i() - 1)
+                    vm.seti(t, Thread_table.t.length, V.int(length))
+                    if i63(length * 4) < n && min_buckets < n { vm.seti(t, Thread_table.rehash, V.int(V.asr(n, 1))) }
+                    true
+                }
+                t4
+            } else { false }
+            t3
+        } else { false }
+        t2
+    } else { false }
+    t1
+}
+
+// remove : 'a t -> int -> unit
+@overflow(wrap) pub fn Thread_table.remove(t: V, k_: i64, vm: VM, sp: u64) fails { Ex } {
+    loop (t: V = t, k_: i64 = k_) {
+        vm.root(sp, t)
+        let h: i64 = Mix.int(k_)
+        let removed = vm.new_ref(V.int(0), sp + 1).keep(vm, sp + 1)
+        maybe_rehash(t, vm, sp + 2)?
+        let buckets = vm.f(t, Thread_table.buckets).keep(vm, sp + 2)
+        let n: i64 = vm.size(buckets)
+        let i: i64 = h & n - 1
+        let before = vm.get(buckets, i).keep(vm, sp + 3)
+        let after = remove_first(removed, k_, before, vm, sp + 4)
+        if !remove_atomically(t, buckets, n, i, before, after, removed, vm) { continue(t, k_) } else { return }
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn Thread_table.start(vm: VM, sp: u64) {
+    Thread_table.max_buckets_div_2_init(vm)
+}

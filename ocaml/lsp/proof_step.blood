@@ -1,0 +1,1211 @@
+namespace tlapm_lsp
+
+// Translated from lsp/lib/docs/proof_step.ml
+
+// cspell:words mapi modunit summ stepno
+
+// Element of the original AST attached to the user-visible proof step.
+// type t =
+// | Module of TL.Module.T.mule
+// | Theorem of {
+//     mu : TL.Module.T.modunit;
+//     name : TL.Util.hint option;
+//     sq : TL.Expr.T.sequent;
+//     naxs : int;
+//     pf : TL.Proof.T.proof;
+//     orig_pf : TL.Proof.T.proof;
+//     summ : TL.Module.T.summary;
+//   }
+// | Mutate of { mu : TL.Module.T.modunit; usable : TL.Proof.T.usable }
+// | Step of TL.Proof.T.step
+// | Qed of TL.Proof.T.qed_step
+pub const Proof_step.El.Module: u64 = 0
+pub const Proof_step.El.Theorem: u64 = 2
+pub const Proof_step.El.mu: u64 = 0
+pub const Proof_step.El.name: u64 = 1
+pub const Proof_step.El.sq: u64 = 2
+pub const Proof_step.El.naxs: u64 = 3
+pub const Proof_step.El.pf: u64 = 4
+pub const Proof_step.El.orig_pf: u64 = 5
+pub const Proof_step.El.summ: u64 = 6
+pub const Proof_step.El.Mutate: u64 = 4
+pub const Proof_step.El.t_op_dotMutate.mu: u64 = 0
+pub const Proof_step.El.usable: u64 = 1
+pub const Proof_step.El.Step: u64 = 6
+pub const Proof_step.El.Qed: u64 = 8
+
+pub fn Proof_step.El.pp_short_fun(fmt: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply1(Format.fprintf(fmt, vm, sp), lit(208828, "(11(\"<unnamed>\", 0), \"<unnamed>\")"), sp)?
+}
+// pp_short : Format.formatter -> t -> unit
+pub fn Proof_step.El.pp_short(fmt: V, el: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    match vm.con(el) {
+        Proof_step.El.Module => {
+            let m = vm.f(el, 0)
+            let t = vm.f(vm.f(vm.f(m, tlapm.Property.core), 0), tlapm.Property.core).keep(vm, sp + 1)
+            let t1 = tlapm.Util.query_locus(m, vm, sp + 2)?.keep(vm, sp + 2)
+            let _ = vm.apply5(Format.fprintf(fmt, vm, sp + 3), lit(208870, "(11(\"Module \", 12(64, 15(12(32, 15(0))))), \"Module @%a %a\")"), fun(208876, "tlapm.Loc.pp_locus_compact_opt"), t1, fun(13208, "Format.pp_print_string"), t, sp + 3)?
+        }
+        Proof_step.El.Theorem => {
+            let name = vm.f(el, Proof_step.El.name).keep(vm, sp + 1)
+            let t = vm.partial(fun(208884, "Fmt.option"), [vm.some(fun(208880, "tlapm_lsp.Proof_step.El.pp_short_fun"), sp + 2), fun(170026, "tlapm.Util.pp_print_hint")], sp + 2).keep(vm, sp + 2)
+            let _ = vm.apply3(Format.fprintf(fmt, vm, sp + 3), lit(208906, "(11(\"Theorem \", 15(0)), \"Theorem %a\")"), t, name, sp + 3)?
+        }
+        Proof_step.El.Mutate => {
+            let _ = vm.apply1(Format.fprintf(fmt, vm, sp + 1), lit(208922, "(11(\"Mutate\", 0), \"Mutate\")"), sp + 1)?
+        }
+        Proof_step.El.Step => {
+            let step = vm.f(el, 0)
+            let t = tlapm.Util.query_locus(step, vm, sp + 1)?.keep(vm, sp + 1)
+            let _ = vm.apply3(Format.fprintf(fmt, vm, sp + 2), lit(208948, "(11(\"Step\", 12(64, 15(0))), \"Step@%a\")"), fun(208876, "tlapm.Loc.pp_locus_compact_opt"), t, sp + 2)?
+        }
+        _ => {
+            let qed = vm.f(el, 0)
+            let t = tlapm.Util.query_locus(qed, vm, sp + 1)?.keep(vm, sp + 1)
+            let _ = vm.apply3(Format.fprintf(fmt, vm, sp + 2), lit(208968, "(11(\"QED\", 12(64, 15(0))), \"QED@%a\")"), fun(208876, "tlapm.Loc.pp_locus_compact_opt"), t, sp + 2)?
+        } // tlapm_lsp.Proof_step.El.Qed
+    }
+}
+
+pub fn Proof_step.El.show_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(1268, vm.apply1(Format.asprintf(lit(208978, "(15(0), \"%a\")"), vm, sp)?, fun(208984, "tlapm_lsp.Proof_step.El.pp_short"), sp)?)
+}
+@inline(always) pub fn Proof_step.El.show(vm: VM) -> V { vm.global(1268) }
+
+// type t = {
+//   el : El.t;
+//       (** Kind/Type of this proof step along with the reference to the AST
+//           element. *)
+//   cx : TL.Expr.T.ctx;  (** Context of the element [el]. *)
+//   status_parsed : Proof_status.t option;
+//       (** Status derived at the parse time, if any. This is for the omitted or
+//           error cases. *)
+//   status_derived : Proof_status.t;
+//       (** Derived status. Here we sum-up the states from all the related
+//           obligations and sub-steps. *)
+//   full_range : Range.t;
+//       (** [step_loc] plus all the BY facts included. If an obligation is in
+//           [full_range] but not in the [step_loc], we consider it supplementary
+//           (will be shown a bit more hidden). *)
+//   head_range : Range.t;
+//       (** The location of the proof sequent. It is always contained within the
+//           [step_loc]. This is shown as a step in the UI. *)
+//   obs : Obl.t RangeMap.t;
+//       (** Obligations associated with this step. Here we include all the
+//           obligations fitting into [full_range], but not covered by any of the
+//           [sub] steps. *)
+//   sub : t list; (* Sub-steps, if any. *)
+// }
+pub const Proof_step.t.el: u64 = 0
+pub const Proof_step.cx: u64 = 1
+pub const Proof_step.status_parsed: u64 = 2
+pub const Proof_step.status_derived: u64 = 3
+pub const Proof_step.t.full_range: u64 = 4
+pub const Proof_step.t.head_range: u64 = 5
+pub const Proof_step.obs: u64 = 6
+pub const Proof_step.sub: u64 = 7
+
+// pp_short : t Fmt.t
+@overflow(wrap) pub fn Proof_step.pp_short(fmt: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    let el = vm.f(p, Proof_step.t.el).keep(vm, sp + 1)
+    let sub = vm.f(p, Proof_step.sub).keep(vm, sp + 2)
+    let t = Fmt.list(NONE, fun(208988, "tlapm_lsp.Proof_step.pp_short"), vm, sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply5(Format.fprintf(fmt, vm, sp + 4), lit(209096, "(18(1((0, \"\")), 12(123, 15(12(44, 17((\"@ \", 1, 0), 11(\"su..."), fun(208984, "tlapm_lsp.Proof_step.El.pp_short"), el, t, sub, sp + 4)?
+}
+
+pub fn Proof_step.show_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(1269, vm.apply1(Format.asprintf(lit(208978, "(15(0), \"%a\")"), vm, sp)?, fun(208988, "tlapm_lsp.Proof_step.pp_short"), sp)?)
+}
+@inline(always) pub fn Proof_step.show(vm: VM) -> V { vm.global(1269) }
+
+// We categorize the proof steps just to make the presentation in the UI
+// clearer.
+// type t = Module | Struct | Leaf | Omitted
+pub const Proof_step.Kind.Module: u64 = 1
+pub const Proof_step.Kind.Struct: u64 = 3
+pub const Proof_step.Kind.Leaf: u64 = 5
+pub const Proof_step.Kind.Omitted: u64 = 7
+
+// show : t -> string
+pub fn Proof_step.Kind.show(p: V) -> V {
+    match p.v {
+        Proof_step.Kind.Module => { lit(209102, "module") }
+        Proof_step.Kind.Struct => { lit(209106, "struct") }
+        Proof_step.Kind.Leaf => { lit(209110, "leaf") }
+        _ => { lit(209114, "omitted") } // tlapm_lsp.Proof_step.Kind.Omitted
+    }
+}
+
+// pp : Format.formatter -> t -> unit
+@overflow(wrap) pub fn Proof_step.Kind.pp(fmt: V, k: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t = show(k).keep(vm, sp)
+    let _ = vm.apply2(Format.fprintf(fmt, vm, sp + 1), lit(209128, "(2(0, 0), \"%s\")"), t, sp + 1)?
+}
+
+// of_proof : Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.proof -> t
+pub fn Proof_step.Kind.of_proof(pf: V, vm: VM) -> V {
+    let core = vm.f(pf, tlapm.Property.core)
+    match vm.con(core) {
+        4 => { V.con(Proof_step.Kind.Struct) }
+        0 => { V.con(Proof_step.Kind.Omitted) }
+        _ => { V.con(Proof_step.Kind.Leaf) } // 1 | 2 | 6
+    }
+}
+
+// of_proof_step : t/2 -> t
+pub fn Proof_step.Kind.of_proof_step(ps: V, vm: VM) -> V {
+    let el = vm.f(ps, Proof_step.t.el)
+    match vm.con(el) {
+        Proof_step.Kind.Module => { V.con(Proof_step.Kind.Module) }
+        Proof_step.El.Theorem => {
+            let orig_pf = vm.f(el, Proof_step.El.orig_pf)
+            of_proof(orig_pf, vm)
+        }
+        Proof_step.El.Mutate => { V.con(Proof_step.Kind.Leaf) }
+        Proof_step.El.Step => {
+            let st = vm.f(el, 0)
+            let core = vm.f(st, tlapm.Property.core)
+            match vm.con(core) {
+                4 => {
+                    let pf = vm.f(core, 1)
+                    of_proof(pf, vm)
+                }
+                6 => {
+                    let pf = vm.f(core, 1)
+                    of_proof(pf, vm)
+                }
+                8 => {
+                    let pf = vm.f(core, 1)
+                    of_proof(pf, vm)
+                }
+                10 => {
+                    let pf = vm.f(core, 2)
+                    of_proof(pf, vm)
+                }
+                12 => {
+                    let pf = vm.f(core, 2)
+                    of_proof(pf, vm)
+                }
+                _ => { V.con(Proof_step.Kind.Leaf) } // 0 | 2 | 14 | 16 | 18 | 20 | 22 | 24
+            }
+        }
+        _ => {
+            let qs = vm.f(el, 0)
+            let core = vm.f(qs, tlapm.Property.core)
+            let pf = vm.f(core, 0)
+            of_proof(pf, vm)
+        } // tlapm_lsp.Proof_step.El.Qed
+    }
+}
+
+// Derived status is always a minimum of the parsed, the obligations and the
+// sub-steps.
+pub fn Proof_step.derived_status_fun(p: V, obl: V, acc: V, vm: VM, sp: u64) -> V fails { Ex } {
+    // Do not count omitted obligations.
+    if Obl.is_omitted(obl, vm) { acc } else { Proof_status.min(acc, Obl.status(obl, vm), vm, sp)? }
+}
+pub fn Proof_step.derived_status_fun2(acc: V, sub: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Proof_status.min(acc, vm.f(sub, Proof_step.status_derived), vm, sp)?
+}
+// derived_status : Tlapm_lsp_lib__Docs__.Proof_status.t option -> Tlapm_lsp_lib__Docs__.Obl.t Tlapm_lsp_lib__Docs__.Util.RangeMap.t -> t list -> Tlapm_lsp_lib__Docs__.Proof_status.t
+@overflow(wrap) pub fn Proof_step.derived_status(parsed: V, obs: V, sub: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sub)
+    let parsed = Option.value(parsed, V.con(Proof_status.Proved), vm)
+    let acc = vm.apply3(vm.f(Util.RangeMap(vm), 30), fun(209134, "tlapm_lsp.Proof_step.derived_status_fun"), obs, parsed, sp + 1)?
+    List.fold_left(fun(209138, "tlapm_lsp.Proof_step.derived_status_fun2"), acc, sub, vm, sp + 1)?
+}
+
+// Takes step parameters and a set of remaining unassigned obligations,
+// constructs the proof step and returns obligations that are left unassigned.
+// make : el:El.t -> cx:Tlapm_lsp_lib__Docs__.Util.TL.Expr.T.ctx -> status_parsed:Tlapm_lsp_lib__Docs__.Proof_status.t option -> head_range:Tlapm_lsp_lib__.Range.t option -> full_range:Tlapm_lsp_lib__.Range.t -> t
+@overflow(wrap) pub fn Proof_step.make(el: V, cx: V, status_parsed: V, head_range: V, full_range: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, el)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, status_parsed)
+    vm.root(sp + 3, full_range)
+    // Take the beginning of the first line, if header location is unknown.
+    let head_range = if head_range != NONE {
+        let head_range = vm.f(head_range, 0)
+        let t1 = Range.till(head_range, vm, sp + 4).keep(vm, sp + 4)
+        Range.of_points(Range.from_(full_range, vm, sp + 5), t1, vm, sp + 5)
+    } else {
+        let t1 = Range.from_(full_range, vm, sp + 4).keep(vm, sp + 4)
+        Range.of_points(Range.from_(full_range, vm, sp + 5), t1, vm, sp + 5)
+    }
+    vm.tuple8(el, cx, status_parsed, V.con(Proof_status.Progress), full_range, head_range, vm.f(Util.RangeMap(vm), 4), NIL, sp + 4)
+}
+
+// with_sub : t -> t list -> t
+@overflow(wrap) pub fn Proof_step.with_sub(ps: V, sub: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, sub)
+    let status_derived = derived_status(vm.f(ps, Proof_step.status_parsed), vm.f(ps, Proof_step.obs), sub, vm, sp + 2)?
+    vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), status_derived, vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), vm.f(ps, Proof_step.obs), sub, sp + 2)
+}
+
+pub fn Proof_step.with_obs_in_range(obl_loc: V, p: V, ps: V, vm: VM, sp: u64) -> bool {
+    Range.intersect(obl_loc, vm.f(ps, Proof_step.t.full_range), vm, sp)
+}
+// with_obs : t -> Tlapm_lsp_lib__Docs__.Obl.t Tlapm_lsp_lib__Docs__.Util.RangeMap.t -> t * Tlapm_lsp_lib__Docs__.Obl.t Tlapm_lsp_lib__Docs__.Util.RangeMap.t
+@overflow(wrap) pub fn Proof_step.with_obs(ps: V, obs_map: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, obs_map)
+    let in_range = vm.closure(345602, "with_obs_in_range", [ps], sp + 2)
+    let t = vm.apply2(vm.f(Util.RangeMap(vm), 43), in_range, obs_map, sp + 2)?
+    let obs = vm.f(t, 0).keep(vm, sp + 2)
+    let obs_map = vm.f(t, 1).keep(vm, sp + 3)
+    let status_derived = derived_status(vm.f(ps, Proof_step.status_parsed), obs, vm.f(ps, Proof_step.sub), vm, sp + 4)?
+    vm.tuple2(vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), status_derived, vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), obs, vm.f(ps, Proof_step.sub), sp + 4), obs_map, sp + 4)
+}
+
+// with_range : t -> Tlapm_lsp_lib__.Range.t option -> t
+@overflow(wrap) pub fn Proof_step.with_range(ps: V, range: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ps)
+    vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), vm.f(ps, Proof_step.status_derived), Range.join_opt(range, vm.f(ps, Proof_step.t.full_range), vm, sp + 1), vm.f(ps, Proof_step.t.head_range), vm.f(ps, Proof_step.obs), vm.f(ps, Proof_step.sub), sp + 1)
+}
+
+// Iterate over obligations of a particular proof step.
+pub fn Proof_step.fold_obs_fun(p: V, obl: V, acc: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(f, acc, obl, sp)?
+}
+// fold_obs : ('a -> Tlapm_lsp_lib__Docs__.Obl.t -> 'a) -> 'a -> t -> 'a
+@overflow(wrap) pub fn Proof_step.fold_obs(f: V, acc: V, ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, acc)
+    vm.root(sp + 1, ps)
+    vm.apply3(vm.f(Util.RangeMap(vm), 30), vm.closure(123395, "fold_obs_fun", [f], sp + 2), vm.f(ps, Proof_step.obs), acc, sp + 2)?
+}
+
+// Recursively collect all the fingerprinted obligations.
+// This is used to transfer proof state from the
+// previous to the new document version.
+pub fn Proof_step.obl_by_fp_traverse_add_by_fp(o: V, tbl: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = Obl.fingerprint(o, vm)
+    if x == NONE {} else {
+        let fp = vm.f(x, 0)
+        Hashtbl.add(tbl, fp, o, vm, sp)?
+    }
+}
+pub fn Proof_step.obl_by_fp_traverse_fun(p: V, o: V, tbl: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    obl_by_fp_traverse_add_by_fp(o, tbl, vm, sp)?
+}
+@overflow(wrap) pub fn Proof_step.obl_by_fp_traverse(ps: V, tbl: V, traverse: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, traverse)
+    let _ = vm.apply2(vm.f(Util.RangeMap(vm), 27), vm.closure(345858, "obl_by_fp_traverse_fun", [tbl], sp + 2), vm.f(ps, Proof_step.obs), sp + 2)?
+    List.iter(traverse, vm.f(ps, Proof_step.sub), vm, sp + 2)?
+}
+// obl_by_fp : t option -> (string, Tlapm_lsp_lib__Docs__.Obl.t) Hashtbl.t
+@overflow(wrap) pub fn Proof_step.obl_by_fp(ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    let tbl = Hashtbl.create(NONE, 1024, vm, sp + 1)?.keep(vm, sp + 1)
+    if ps == NONE { tbl } else {
+        let ps = vm.f(ps, 0).keep(vm, sp + 2)
+        let traverse = vm.closure(809473, "obl_by_fp_traverse", [tbl, UNIT], sp + 3)
+        vm.patch(traverse, 2, traverse)
+        obl_by_fp_traverse(ps, tbl, traverse, vm, sp + 3)?
+        tbl
+    }
+}
+
+// Just make a flat list of all the proof steps.
+@overflow(wrap) pub fn Proof_step.flatten_traverse(ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.cons(ps, List.flatten(List.map(fun(209142, "tlapm_lsp.Proof_step.flatten_traverse"), vm.f(ps, Proof_step.sub), vm, sp + 1)?, vm, sp + 1), sp + 1)
+}
+// flatten : t option -> t list
+pub fn Proof_step.flatten(ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if ps == NONE { NIL } else {
+        let ps = vm.f(ps, 0)
+        flatten_traverse(ps, vm, sp)?
+    }
+}
+
+// Iterate over the proof steps.
+@overflow(wrap) pub fn Proof_step.fold_fold_rec(acc: V, ps: V, f: V, fold_rec: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, fold_rec)
+    let acc = vm.apply2(f, acc, ps, sp + 2)?
+    List.fold_left(fold_rec, acc, vm.f(ps, Proof_step.sub), vm, sp + 2)?
+}
+// fold : ('a -> t -> 'a) -> 'a -> t option -> 'a
+@overflow(wrap) pub fn Proof_step.fold(f: V, acc: V, ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, acc)
+    vm.root(sp + 2, ps)
+    let fold_rec = vm.closure(346114, "fold_fold_rec", [f, UNIT], sp + 3)
+    vm.patch(fold_rec, 2, fold_rec)
+    if ps == NONE { acc } else {
+        let ps = vm.f(ps, 0)
+        fold_fold_rec(acc, ps, f, fold_rec, vm, sp + 3)?
+    }
+}
+
+// el : t -> El.t * Tlapm_lsp_lib__Docs__.Util.TL.Expr.T.ctx
+pub fn Proof_step.el(p: V, vm: VM, sp: u64) -> V {
+    let el = vm.f(p, Proof_step.t.el)
+    let cx = vm.f(p, Proof_step.cx)
+    vm.tuple2(el, cx, sp)
+}
+
+pub fn Proof_step.goal_fun_fun(x: V, acc: V, vm: VM, sp: u64) -> V {
+    vm.cons(x, acc, sp)
+}
+@overflow(wrap) pub fn Proof_step.goal_fun(p: V, o: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, acc)
+    let t1 = Obl.parsed_main(o, vm, sp + 1).keep(vm, sp + 1)
+    Option.fold(acc, vm.closure(809985, "goal_fun_fun", [acc], sp + 2), t1, vm, sp + 2)?
+}
+pub fn Proof_step.goal_obl_kind_priority(kind: V, vm: VM) -> i64 {
+    match vm.con(kind) {
+        1 => { 1 }
+        2 => { 2 }
+        3 => { 3 }
+        _ => { 4 } // 0
+    }
+}
+pub fn Proof_step.goal_fun2(o1: V, o2: V, vm: VM) -> i64 {
+    V.cmp(goal_obl_kind_priority(vm.f(o1, 3), vm), goal_obl_kind_priority(vm.f(o2, 3), vm))
+}
+// goal : t -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.obligation option
+pub fn Proof_step.goal(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let obs = vm.f(p, Proof_step.obs)
+    let found = vm.apply3(vm.f(Util.RangeMap(vm), 30), fun(209146, "tlapm_lsp.Proof_step.goal_fun"), obs, NIL, sp)?
+    if found == NIL { NONE } else {
+        let x = vm.f(found, 1)
+        if x == NIL {
+            let o = vm.f(found, 0)
+            return vm.some(o, sp)
+        }
+        // Pick the "best" obligation if several of them are found.
+        let x = List.stable_sort(fun(209150, "tlapm_lsp.Proof_step.goal_fun2"), found, vm, sp)?
+        if x == NIL { fail raise(vm.tuple2(Assert_failure, lit(209164, "(\"lsp/lib/docs/proof_step.ml\", 232, 14)"), sp)) } else {
+            let o = vm.f(x, 0)
+            vm.some(o, sp)
+        }
+    }
+}
+
+// proof : t -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.proof option
+pub fn Proof_step.proof(p: V, vm: VM, sp: u64) -> V {
+    let el = vm.f(p, Proof_step.t.el)
+    match vm.con(el) {
+        Proof_step.Kind.Module => { NONE }
+        Proof_step.El.Theorem => {
+            let orig_pf = vm.f(el, Proof_step.El.orig_pf)
+            vm.some(orig_pf, sp)
+        }
+        Proof_step.El.Mutate => { NONE }
+        Proof_step.El.Step => {
+            let step = vm.f(el, 0)
+            let core = vm.f(step, tlapm.Property.core)
+            if vm.con(core) == 0 || vm.con(core) == 2 || vm.con(core) == 14 || vm.con(core) == 16 || vm.con(core) == 18 || vm.con(core) == 20 || vm.con(core) == 22 || vm.con(core) == 24 { return NONE }
+            let pf = if vm.con(core) == 4 || vm.con(core) == 6 || vm.con(core) == 8 || vm.con(core) == 10 { if vm.con(core) == 4 || vm.con(core) == 6 || vm.con(core) == 8 { vm.f(core, 1) } else { vm.f(core, 2) } } else { vm.f(core, 2) }
+            vm.some(pf, sp)
+        }
+        _ => {
+            let qed = vm.f(el, 0)
+            let core = vm.f(qed, tlapm.Property.core)
+            let pf = vm.f(core, 0)
+            vm.some(pf, sp)
+        } // tlapm_lsp.Proof_step.El.Qed
+    }
+}
+
+// full_range : t -> Tlapm_lsp_lib__.Range.t
+pub fn Proof_step.full_range(p: V, vm: VM) -> V {
+    vm.f(p, Proof_step.t.full_range)
+}
+
+// head_range : t -> Tlapm_lsp_lib__.Range.t
+pub fn Proof_step.head_range(p: V, vm: VM) -> V {
+    vm.f(p, Proof_step.t.head_range)
+}
+
+// step_name : t -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.stepno option
+pub fn Proof_step.step_name(ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let el = vm.f(ps, Proof_step.t.el)
+    match vm.con(el) {
+        Proof_step.Kind.Module | Proof_step.El.Theorem | Proof_step.El.Mutate => { NONE }
+        Proof_step.El.Step => {
+            let step = vm.f(el, 0)
+            tlapm.Property.query(step, tlapm.P_t.Props.step(vm), vm, sp)?
+        }
+        _ => {
+            let qed_step = vm.f(el, 0)
+            tlapm.Property.query(qed_step, tlapm.P_t.Props.step(vm), vm, sp)?
+        } // tlapm_lsp.Proof_step.El.Qed
+    }
+}
+
+// Level/Depth of a sub-step of a given step. I.e. [x] in
+// {v <x>y v}
+// sub_step_no : t -> int
+pub fn Proof_step.sub_step_no(parent: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    tlapm.P_t.sub_step_number(step_name(parent, vm, sp)?, vm)
+}
+
+pub fn Proof_step.sub_step_label_seq_fun_trim_periods(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (s: V = s) {
+        if String.ends_with(lit(209172, "."), s, vm) { continue(String.sub(s, 0, vm.len(s) - 1, vm, sp)?) } else { return s }
+    }
+}
+pub fn Proof_step.sub_step_label_seq_fun(sub: V, acc: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let x = step_name(sub, vm, sp)?
+    if x == NONE { acc } else {
+        let sn = vm.f(x, 0)
+        if vm.con(sn) == 0 {
+            let label = vm.f(sn, 1)
+            let x = Stdlib.int_of_string_opt(sub_step_label_seq_fun_trim_periods(label, vm, sp)?, vm, sp)?
+            if x == NONE { acc } else {
+                let x: i64 = vm.f(x, 0).i()
+                Stdlib.max(V.int(x), V.int(acc), vm)?.i()
+            }
+        } else { acc }
+    }
+}
+// sub_step_label_seq : t -> int Seq.t
+@overflow(wrap) pub fn Proof_step.sub_step_label_seq(parent: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let max_num: i64 = List.fold_right(fun(209176, "tlapm_lsp.Proof_step.sub_step_label_seq_fun"), vm.f(parent, Proof_step.sub), V.int(0), vm, sp)?.i()
+    vm.partial(fun(3326, "Seq.ints"), [V.int(i63(max_num + 1))], sp)
+}
+
+pub fn Proof_step.stepno_seq_under_proof_step_fun(sl: i64, sn: i64, vm: VM, sp: u64) -> V {
+    vm.tuple3(V.int(sn), Stdlib.string_of_int(sl, vm, sp), V.int(0), sp)
+}
+// stepno_seq_under_proof_step : t -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.stepno Seq.t
+@overflow(wrap) pub fn Proof_step.stepno_seq_under_proof_step(parent: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, parent)
+    let sn: i64 = sub_step_no(parent, vm, sp + 1)?
+    let t1 = vm.partial(fun(3312, "Seq.map"), [vm.closure(810241, "stepno_seq_under_proof_step_fun", [V.int(sn)], sp + 1)], sp + 1).keep(vm, sp + 1)
+    vm.apply1(t1, sub_step_label_seq(parent, vm, sp + 2)?, sp + 2)?
+}
+
+pub fn Proof_step.stepno_seq_under_stepno_fun(sl: i64, sn: i64, vm: VM, sp: u64) -> V {
+    vm.tuple3(V.int(sn), Stdlib.string_of_int(sl, vm, sp), V.int(0), sp)
+}
+// stepno_seq_under_stepno : Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.stepno option -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.stepno Seq.t
+@overflow(wrap) pub fn Proof_step.stepno_seq_under_stepno(parent: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let sn: i64 = tlapm.P_t.sub_step_number(parent, vm)
+    let t1 = vm.partial(fun(3312, "Seq.map"), [vm.closure(810497, "stepno_seq_under_stepno_fun", [V.int(sn)], sp)], sp).keep(vm, sp)
+    vm.apply1(t1, vm.partial(fun(3326, "Seq.ints"), [V.int(1)], sp + 1), sp + 1)?
+}
+
+// sub_step_unnamed : t -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.stepno
+pub fn Proof_step.sub_step_unnamed(parent: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let sn: i64 = sub_step_no(parent, vm, sp)?
+    vm.new2(2, V.int(sn), V.int(0), sp)
+}
+
+@overflow(wrap) pub fn Proof_step.with_prover_terminated_traverse(ps: V, p_ref: i64, traverse: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    let sub = List.map(traverse, vm.f(ps, Proof_step.sub), vm, sp + 1)?.keep(vm, sp + 1)
+    let obs = vm.apply2(vm.f(Util.RangeMap(vm), 28), vm.partial(fun(209180, "tlapm_lsp.Obl.with_prover_terminated"), [V.int(p_ref)], sp + 2), vm.f(ps, Proof_step.obs), sp + 2)?.keep(vm, sp + 2)
+    let status_derived = derived_status(vm.f(ps, Proof_step.status_parsed), obs, sub, vm, sp + 3)?
+    vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), status_derived, vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), obs, sub, sp + 3)
+}
+// with_prover_terminated : t option -> int -> t option
+@overflow(wrap) pub fn Proof_step.with_prover_terminated(ps: V, p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    let traverse = vm.closure(810753, "with_prover_terminated_traverse", [V.int(p_ref), UNIT], sp + 1)
+    vm.patch(traverse, 2, traverse)
+    if ps == NONE { NONE } else {
+        let ps = vm.f(ps, 0)
+        vm.some(with_prover_terminated_traverse(ps, p_ref, traverse, vm, sp + 1)?, sp + 1)
+    }
+}
+
+pub fn Proof_step.with_provers_traverse_try_obl(obl: V, p_ref: i64, obl_id: i64, prover_names: V, found: V, vm: VM, sp: u64) -> V {
+    if !vm.f(found, 0).b() && Obl.is_for_obl_id(obl, p_ref, obl_id, vm) {
+        vm.seti(found, 0, V.int(1))
+        Obl.with_prover_names(p_ref, obl_id, prover_names, obl, vm, sp)
+    } else { obl }
+}
+pub fn Proof_step.with_provers_traverse_try_sub(ps: V, p_ref: i64, obl_id: i64, prover_names: V, found: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, found)
+    if !vm.f(found, 0).b() {
+        let t = with_provers_traverse(ps, p_ref, obl_id, prover_names, vm, sp + 1)?
+        let ps = vm.f(t, 0)
+        let sub_found = vm.f(t, 1).b()
+        if sub_found { vm.seti(found, 0, V.int(1)) }
+        ps
+    } else { ps }
+}
+@overflow(wrap) pub fn Proof_step.with_provers_traverse(ps: V, p_ref: i64, obl_id: i64, prover_names: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, prover_names)
+    let found = vm.new_ref(V.int(0), sp + 2).keep(vm, sp + 2)
+    let try_obl = vm.closure(811009, "with_provers_traverse_try_obl", [V.int(p_ref), V.int(obl_id), prover_names, found], sp + 3).keep(vm, sp + 3)
+    let try_sub = vm.closure(811265, "with_provers_traverse_try_sub", [V.int(p_ref), V.int(obl_id), prover_names, found], sp + 4).keep(vm, sp + 4)
+    let obs = vm.apply2(vm.f(Util.RangeMap(vm), 28), try_obl, vm.f(ps, Proof_step.obs), sp + 5)?.keep(vm, sp + 5)
+    let sub = List.map(try_sub, vm.f(ps, Proof_step.sub), vm, sp + 6)?
+    let ps = vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), vm.f(ps, Proof_step.status_derived), vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), obs, sub, sp + 6)
+    vm.tuple2(ps, vm.f(found, 0), sp + 6)
+}
+// with_provers : t option -> int -> int -> string list -> t option
+pub fn Proof_step.with_provers(ps: V, p_ref: i64, obl_id: i64, prover_names: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if ps == NONE { NONE } else {
+        let ps = vm.f(ps, 0)
+        let t = with_provers_traverse(ps, p_ref, obl_id, prover_names, vm, sp)?
+        let ps = vm.f(t, 0)
+        vm.some(ps, sp)
+    }
+}
+
+pub fn Proof_step.with_prover_result_traverse_apply_to_sub(acc: bool, sub_ps: V, p_ref: i64, pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sub_ps)
+    if acc {
+        // Already found previously.
+        vm.tuple2(V.bool(acc), sub_ps, sp + 1)
+    } else {
+        // Not found yet, try the depth-first search.
+        let x = with_prover_result_traverse(sub_ps, pr, p_ref, vm, sp + 1)?
+        if x == NONE { vm.tuple2(V.bool(acc), sub_ps, sp + 1) } else {
+            let sub_ps = vm.f(x, 0)
+            vm.tuple2(V.int(1), sub_ps, sp + 1)
+        }
+    }
+}
+pub fn Proof_step.with_prover_result_traverse_upd(o: V, p_ref: i64, pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.some(Obl.with_prover_obligation(p_ref, pr, o, vm, sp)?, sp)
+}
+@overflow(wrap) pub fn Proof_step.with_prover_result_traverse(ps: V, pr: V, p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, pr)
+    if Range.intersect(vm.f(ps, Proof_step.t.full_range), vm.f(pr, 1), vm, sp + 2) {
+        let apply_to_sub = vm.closure(346882, "with_prover_result_traverse_apply_to_sub", [V.int(p_ref), pr], sp + 2)
+        let t = List.fold_left_map(apply_to_sub, V.int(0), vm.f(ps, Proof_step.sub), vm, sp + 2)?
+        let found = vm.f(t, 0).b()
+        let sub = vm.f(t, 1)
+        let ps = if found {
+            vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), vm.f(ps, Proof_step.status_derived), vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), vm.f(ps, Proof_step.obs), sub, sp + 2)
+        } else {
+            let upd = vm.closure(811521, "with_prover_result_traverse_upd", [V.int(p_ref), pr], sp + 2)
+            let obs = vm.apply3(vm.f(Util.RangeMap(vm), 25), vm.f(pr, 1), upd, vm.f(ps, Proof_step.obs), sp + 2)?
+            vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), vm.f(ps, Proof_step.status_derived), vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), obs, vm.f(ps, Proof_step.sub), sp + 2)
+        }
+        vm.root(sp + 2, ps)
+        let status_derived = derived_status(vm.f(ps, Proof_step.status_parsed), vm.f(ps, Proof_step.obs), vm.f(ps, Proof_step.sub), vm, sp + 3)?
+        vm.some(vm.tuple8(vm.f(ps, Proof_step.t.el), vm.f(ps, Proof_step.cx), vm.f(ps, Proof_step.status_parsed), status_derived, vm.f(ps, Proof_step.t.full_range), vm.f(ps, Proof_step.t.head_range), vm.f(ps, Proof_step.obs), vm.f(ps, Proof_step.sub), sp + 3), sp + 3)
+    } else { NONE }
+}
+// with_prover_result : t option -> int -> Tlapm_lsp_lib__.Prover.Toolbox.Obligation.t -> t option
+pub fn Proof_step.with_prover_result(ps: V, p_ref: i64, pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if ps == NONE { NONE } else {
+        let ps = vm.f(ps, 0).keep(vm, sp)
+        let x = with_prover_result_traverse(ps, pr, p_ref, vm, sp + 1)?
+        if x == NONE { vm.some(ps, sp + 1) } else {
+            let ps = vm.f(x, 0)
+            vm.some(ps, sp + 1)
+        }
+    }
+}
+
+pub fn Proof_step.locate_proof_path_traverse(ps: V, r: V, traverse: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    if Range.lines_intersect(vm.f(ps, Proof_step.t.full_range), r, vm) {
+        let x = List.find_map(traverse, vm.f(ps, Proof_step.sub), vm, sp + 1)?
+        if x == NONE { vm.some(vm.cons(ps, NIL, sp + 1), sp + 1) } else {
+            let sub_ps = vm.f(x, 0)
+            vm.some(vm.cons(ps, sub_ps, sp + 1), sp + 1)
+        }
+    } else { NONE }
+}
+// locate_proof_path : t -> Tlapm_lsp_lib__.Range.t -> t list
+@overflow(wrap) pub fn Proof_step.locate_proof_path(ps: V, r: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, r)
+    let traverse = vm.closure(811777, "locate_proof_path_traverse", [r, UNIT], sp + 2)
+    vm.patch(traverse, 2, traverse)
+    List.rev(Option.value(locate_proof_path_traverse(ps, r, traverse, vm, sp + 2)?, NIL, vm), vm, sp + 2)
+}
+
+// Find the deepest proof step that intersects line-wise with the specified position.
+pub fn Proof_step.locate_proof_step_traverse(ps: V, position: V, traverse: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    if Range.line_covered(vm.f(ps, Proof_step.t.full_range), position, vm) {
+        let x = List.find_map(traverse, vm.f(ps, Proof_step.sub), vm, sp + 1)?
+        if x == NONE { vm.some(ps, sp + 1) } else {
+            let sub_ps = vm.f(x, 0)
+            vm.some(sub_ps, sp + 1)
+        }
+    } else { NONE }
+}
+// locate_proof_step : t option -> Tlapm_lsp_lib__.Range.Position.t -> t option
+@overflow(wrap) pub fn Proof_step.locate_proof_step(ps: V, position: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, position)
+    let traverse = vm.closure(812033, "locate_proof_step_traverse", [position, UNIT], sp + 2)
+    vm.patch(traverse, 2, traverse)
+    if ps == NONE { NONE } else {
+        let ps = vm.f(ps, 0)
+        locate_proof_step_traverse(ps, position, traverse, vm, sp + 2)?
+    }
+}
+
+// locate_proof_range : t option -> Tlapm_lsp_lib__.Range.t -> Tlapm_lsp_lib__.Range.t
+@overflow(wrap) pub fn Proof_step.locate_proof_range(ps: V, range: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, range)
+    let ps_from = locate_proof_step(ps, Range.from_(range, vm, sp + 2), vm, sp + 2)?.keep(vm, sp + 2)
+    let ps_till = locate_proof_step(ps, Range.till(range, vm, sp + 3), vm, sp + 3)?
+    if ps_from == NONE { if ps_till == NONE { return Range.of_all } } else if ps_from != NONE {
+        if ps_till == NONE {
+            let ps_from = vm.f(ps_from, 0)
+            return vm.f(ps_from, Proof_step.t.full_range)
+        }
+    }
+    if ps_from == NONE {
+        let ps_till = vm.f(ps_till, 0)
+        vm.f(ps_till, Proof_step.t.full_range)
+    } else {
+        let ps_from = vm.f(ps_from, 0)
+        let ps_till = vm.f(ps_till, 0)
+        Range.join(vm.f(ps_from, Proof_step.t.full_range), vm.f(ps_till, Proof_step.t.full_range), vm, sp + 3)
+    }
+}
+
+pub fn Proof_step.is_obl_final_traverse_with_obl_id(r: V, p_ref: i64, obl_id: i64, ps: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    Obl.is_for_obl_id(vm.apply2(vm.f(Util.RangeMap(vm), 8), r, vm.f(ps, Proof_step.obs), sp)?, p_ref, obl_id, vm)
+}
+@overflow(wrap) pub fn Proof_step.is_obl_final_traverse(ps: V, p_ref: i64, obl_id: i64, traverse: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    vm.root(sp + 1, traverse)
+    let with_obl_id = vm.closure(812545, "is_obl_final_traverse_with_obl_id", [V.int(p_ref), V.int(obl_id), ps], sp + 2)
+    let x = vm.apply2(vm.f(Util.RangeMap(vm), 12), with_obl_id, vm.f(ps, Proof_step.obs), sp + 2)?
+    if x == NONE { List.find_map(traverse, vm.f(ps, Proof_step.sub), vm, sp + 2)? } else {
+        let o = vm.f(vm.f(x, 0), 1)
+        vm.some(V.bool(Obl.is_final(o, vm, sp + 2)?), sp + 2)
+    }
+}
+// is_obl_final : t option -> int -> int -> bool option
+@overflow(wrap) pub fn Proof_step.is_obl_final(ps: V, p_ref: i64, obl_id: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ps)
+    let traverse = vm.closure(812289, "is_obl_final_traverse", [V.int(p_ref), V.int(obl_id), UNIT], sp + 1)
+    vm.patch(traverse, 3, traverse)
+    if ps == NONE { NONE } else {
+        let ps = vm.f(ps, 0)
+        is_obl_final_traverse(ps, p_ref, obl_id, traverse, vm, sp + 1)?
+    }
+}
+
+// as_lsp_tlaps_proof_state_marker : t -> Tlapm_lsp_lib__.Structs.TlapsProofStepMarker.t
+@overflow(wrap) pub fn Proof_step.as_lsp_tlaps_proof_state_marker(ps: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ps)
+    let status = Proof_status.to_string(vm.f(ps, Proof_step.status_derived)).keep(vm, sp + 1)
+    let range = Range.as_lsp_range(vm.f(ps, Proof_step.t.head_range), vm, sp + 2)
+    let hover = Proof_status.to_message(vm.f(ps, Proof_step.status_derived))
+    Structs.TlapsProofStepMarker.make(status, range, hover, vm, sp + 2)
+}
+
+pub fn Proof_step.as_lsp_tlaps_proof_step_details_fun(p: V, o: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Obl.as_lsp_tlaps_proof_obligation_state(o, vm, sp)?
+}
+pub fn Proof_step.as_lsp_tlaps_proof_step_details_fun2(p: V, sub_ps: V, vm: VM, sp: u64) -> V {
+    let proved: i64 = vm.f(p, 0).i()
+    let failed: i64 = vm.f(p, 1).i()
+    let omitted: i64 = vm.f(p, 2).i()
+    let missing: i64 = vm.f(p, 3).i()
+    let pending: i64 = vm.f(p, 4).i()
+    let progress: i64 = vm.f(p, 5).i()
+    let status_derived = vm.f(sub_ps, Proof_step.status_derived)
+    match status_derived.v {
+        Proof_status.Proved => {
+            vm.tuple6(V.int(i63(proved + 1)), V.int(failed), V.int(omitted), V.int(missing), V.int(pending), V.int(progress), sp)
+        }
+        Proof_status.Failed => {
+            vm.tuple6(V.int(proved), V.int(i63(failed + 1)), V.int(omitted), V.int(missing), V.int(pending), V.int(progress), sp)
+        }
+        Proof_status.Omitted => {
+            vm.tuple6(V.int(proved), V.int(failed), V.int(i63(omitted + 1)), V.int(missing), V.int(pending), V.int(progress), sp)
+        }
+        Proof_status.Missing => {
+            vm.tuple6(V.int(proved), V.int(failed), V.int(omitted), V.int(i63(missing + 1)), V.int(pending), V.int(progress), sp)
+        }
+        Proof_status.Pending => {
+            vm.tuple6(V.int(proved), V.int(failed), V.int(omitted), V.int(missing), V.int(i63(pending + 1)), V.int(progress), sp)
+        }
+        _ => {
+            vm.tuple6(V.int(proved), V.int(failed), V.int(omitted), V.int(missing), V.int(pending), V.int(i63(progress + 1)), sp)
+        } // tlapm_lsp.Proof_status.Progress
+    }
+}
+// as_lsp_tlaps_proof_step_details : Lsp.Types.DocumentUri.t -> t -> Tlapm_lsp_lib__.Structs.TlapsProofStepDetails.t
+@overflow(wrap) pub fn Proof_step.as_lsp_tlaps_proof_step_details(uri: V, ps: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, uri)
+    vm.root(sp + 1, ps)
+    let kind = Proof_step.Kind.show(Proof_step.Kind.of_proof_step(ps, vm)).keep(vm, sp + 2)
+    let status = Proof_status.to_string(vm.f(ps, Proof_step.status_derived)).keep(vm, sp + 3)
+    let location = lsp.Types.Location.create(Range.as_lsp_range(vm.f(ps, Proof_step.t.full_range), vm, sp + 4), uri, vm, sp + 4).keep(vm, sp + 4)
+    let obligations = List.map(fun(209184, "tlapm_lsp.Proof_step.as_lsp_tlaps_proof_step_details_fun"), vm.apply1(vm.f(Util.RangeMap(vm), 52), vm.f(ps, Proof_step.obs), sp + 5)?, vm, sp + 5)?.keep(vm, sp + 5)
+    let sub_count = {
+        let t = List.fold_left(fun(209188, "tlapm_lsp.Proof_step.as_lsp_tlaps_proof_step_details_fun2"), lit(209192, "(0, 0, 0, 0, 0, 0)"), vm.f(ps, Proof_step.sub), vm, sp + 6)?
+        let proved: i64 = vm.f(t, 0).i()
+        let failed: i64 = vm.f(t, 1).i()
+        let omitted: i64 = vm.f(t, 2).i()
+        let missing: i64 = vm.f(t, 3).i()
+        let pending: i64 = vm.f(t, 4).i()
+        let progress: i64 = vm.f(t, 5).i()
+        Structs.CountByStepStatus.make(proved, failed, omitted, missing, pending, progress, vm, sp + 6)
+    }
+    Structs.TlapsProofStepDetails.make(kind, status, location, obligations, sub_count, vm, sp + 6)
+}
+
+// Construct the view of the AST in terms of user-visible proof steps.
+// in_file : string -> 'a Tlapm_lib__.Property.wrapped -> bool
+@overflow(wrap) pub fn Proof_step.Builder.in_file(file: V, wrapped: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, file)
+    let x = tlapm.Util.query_locus(wrapped, vm, sp + 1)?
+    if x != NONE {
+        let loc = vm.f(x, 0)
+        if vm.str_equal(vm.f(loc, tlapm.Loc.file), file) { true } else { false }
+    } else { false }
+}
+
+// if_in_file : string -> 'a -> 'b Tlapm_lib__.Property.wrapped -> (Tlapm_lsp_lib__.Range.t -> ('a * 'b Tlapm_lib__.Property.wrapped) * 'c option) -> ('a * 'b Tlapm_lib__.Property.wrapped) * 'c option
+@overflow(wrap) pub fn Proof_step.Builder.if_in_file(file: V, cx: V, wrapped: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, file)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, wrapped)
+    vm.root(sp + 3, fn_)
+    let x = tlapm.Util.query_locus(wrapped, vm, sp + 4)?
+    if x != NONE {
+        let loc = vm.f(x, 0)
+        if vm.str_equal(vm.f(loc, tlapm.Loc.file), file) { vm.apply1(fn_, Range.of_locus_must(loc, vm, sp + 4)?, sp + 4)? } else { vm.tuple2(vm.tuple2(cx, wrapped, sp + 4), NONE, sp + 4) }
+    } else { vm.tuple2(vm.tuple2(cx, wrapped, sp + 4), NONE, sp + 4) }
+}
+
+// if_in_file_opt : string -> 'a Tlapm_lib__.Property.wrapped -> (Tlapm_lsp_lib__.Range.t -> 'b option) -> 'b option
+@overflow(wrap) pub fn Proof_step.Builder.if_in_file_opt(file: V, wrapped: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, file)
+    vm.root(sp + 1, fn_)
+    let x = tlapm.Util.query_locus(wrapped, vm, sp + 2)?
+    if x != NONE {
+        let loc = vm.f(x, 0)
+        if vm.str_equal(vm.f(loc, tlapm.Loc.file), file) { vm.apply1(fn_, Range.of_locus_must(loc, vm, sp + 2)?, sp + 2)? } else { NONE }
+    } else { NONE }
+}
+
+@overflow(wrap) pub fn Proof_step.Builder.join_range_of_wrapped_fun(acc: V, w: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, acc)
+    vm.root(sp + 1, w)
+    let t1 = vm.partial(fun(209210, "Option.fold"), [acc, vm.partial(fun(209206, "tlapm_lsp.Range.join"), [acc], sp + 2)], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, Range.of_wrapped(w, vm, sp + 3)?, sp + 3)?
+}
+// join_range_of_wrapped : 'a Tlapm_lib.Property.wrapped list -> Tlapm_lsp_lib__.Range.t -> Tlapm_lsp_lib__.Range.t
+pub fn Proof_step.Builder.join_range_of_wrapped(wrapped: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.fold_left(fun(209214, "tlapm_lsp.Proof_step.Builder.join_range_of_wrapped_fun"), acc, wrapped, vm, sp)?
+}
+
+pub fn Proof_step.Builder.join_range_of_wrapped_opt_fun_fun(r: V, acc: V, vm: VM, sp: u64) -> V {
+    vm.some(Range.join_opt(acc, r, vm, sp), sp)
+}
+@overflow(wrap) pub fn Proof_step.Builder.join_range_of_wrapped_opt_fun(acc: V, w: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, acc)
+    vm.root(sp + 1, w)
+    let t1 = vm.partial(fun(209210, "Option.fold"), [acc, vm.closure(813057, "join_range_of_wrapped_opt_fun_fun", [acc], sp + 2)], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, Range.of_wrapped(w, vm, sp + 3)?, sp + 3)?
+}
+// join_range_of_wrapped_opt : ?acc:Tlapm_lsp_lib__.Range.t option -> 'a Tlapm_lib.Property.wrapped list -> Tlapm_lsp_lib__.Range.t option
+pub fn Proof_step.Builder.join_range_of_wrapped_opt(acc_opt: V, wrapped: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let acc = if acc_opt == NONE { NONE } else { vm.f(acc_opt, 0) }
+    List.fold_left(fun(209218, "tlapm_lsp.Proof_step.Builder.join_range_of_wrapped_opt_fun"), acc, wrapped, vm, sp)?
+}
+
+// join_range_of_usable : Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.usable -> Tlapm_lsp_lib__.Range.t -> Tlapm_lsp_lib__.Range.t
+@overflow(wrap) pub fn Proof_step.Builder.join_range_of_usable(usable: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, usable)
+    vm.root(sp + 1, acc)
+    let t1 = vm.partial(fun(209222, "tlapm_lsp.Proof_step.Builder.join_range_of_wrapped"), [vm.f(usable, 0)], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.apply1(vm.partial(fun(209222, "tlapm_lsp.Proof_step.Builder.join_range_of_wrapped"), [vm.f(usable, 1)], sp + 3), acc, sp + 3)?, sp + 3)?
+}
+
+// join_range_of_usable_opt : Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.usable -> Tlapm_lsp_lib__.Range.t option
+@overflow(wrap) pub fn Proof_step.Builder.join_range_of_usable_opt(usable: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, usable)
+    let acc = join_range_of_wrapped_opt(NONE, vm.f(usable, 1), vm, sp + 1)?
+    join_range_of_wrapped_opt(vm.some(acc, sp + 1), vm.f(usable, 0), vm, sp + 1)?
+}
+
+// Derive a status of a step by structure of its proof (as parsed), if
+// possible.
+// parsed_status_of_proof : Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.proof -> Tlapm_lsp_lib__Docs__.Proof_status.t option
+pub fn Proof_step.Builder.parsed_status_of_proof(proof: V, vm: VM) -> V {
+    let core = vm.f(proof, tlapm.Property.core)
+    match vm.con(core) {
+        0 => {
+            let omission = vm.f(core, 0)
+            match vm.con(omission) {
+                1 => { lit(209226, "(3)") }
+                3 => { lit(209230, "(2)") }
+                _ => { lit(209230, "(2)") } // 0
+            }
+        }
+        6 => { lit(209234, "(1)") }
+        _ => { NONE } // 1 | 2 | 4
+    }
+}
+
+// class step_visitor (file : string) =
+// object (self : 'self)
+//   inherit TL.Module.Visit.map as m_super
+//   inherit [unit] TL.Proof.Visit.iter as p_super
+//   val mutable acc_steps : t list = []
+//   val mutable acc_range : Range.t option = None
+//   val mutable mu_curr : TL.Module.T.modunit option = None
+//   val mutable obs : Obl.t RangeMap.t = RangeMap.empty
+
+// take_mu : unit -> Tlapm_lsp_lib__Docs__.Util.TL.Module.T.modunit
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.take_mu(self_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, self_)
+    let mu = Option.get(vm.f(self_, I.mu_curr), vm, sp + 1)?
+    vm.set(self_, I.mu_curr, NONE)
+    mu
+}
+
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.extend_range_fun(r: V, self_: V, vm: VM, sp: u64) {
+    vm.root(sp, self_)
+    let r = {
+        let x = vm.f(self_, I.acc_range)
+        if x == NONE { r } else {
+            let acc_range = vm.f(x, 0)
+            Range.join(acc_range, r, vm, sp + 1)
+        }
+    }
+    vm.set(self_, I.acc_range, vm.some(r, sp + 1))
+}
+// extend_range : Tlapm_lsp_lib__.Range.t option -> unit
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.extend_range(self_: V, r: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    let _ = vm.apply1(vm.partial(fun(209238, "Option.iter"), [vm.closure(813313, "extend_range_fun", [self_], sp + 1)], sp + 1), r, sp + 1)?
+}
+
+// This function mainly here to maintain all the mutable variables in one place.
+// define_step : 'x. (unit -> 'x * t option) -> 'x
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.define_step(self_: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    let prev_steps = vm.f(self_, I.acc_steps).keep(vm, sp + 1)
+    let prev_range = vm.f(self_, I.acc_range).keep(vm, sp + 2)
+    vm.set(self_, I.acc_steps, NIL)
+    vm.set(self_, I.acc_range, NONE)
+    let t = vm.apply1(f, V.int(0), sp + 3)?
+    let res = vm.f(t, 0).keep(vm, sp + 3)
+    let step = vm.f(t, 1)
+    if step == NONE {
+        if vm.f(self_, I.acc_steps) == NIL {} else {
+            fail raise(vm.tuple2(Assert_failure, lit(209242, "(\"lsp/lib/docs/proof_step.ml\", 542, 14)"), sp + 4))
+        }
+        vm.set(self_, I.acc_steps, prev_steps)
+        vm.set(self_, I.acc_range, prev_range)
+    } else {
+        let step = vm.f(step, 0).keep(vm, sp + 4)
+        let step = Proof_step.with_sub(step, List.rev(vm.f(self_, I.acc_steps), vm, sp + 5), vm, sp + 5)?
+        let step = Proof_step.with_range(step, vm.f(self_, I.acc_range), vm, sp + 5)
+        let t = Proof_step.with_obs(step, vm.f(self_, I.obs), vm, sp + 5)?
+        let step = vm.f(t, 0).keep(vm, sp + 5)
+        let obs_remaining = vm.f(t, 1).keep(vm, sp + 6)
+        vm.set(self_, I.acc_steps, vm.cons(step, prev_steps, sp + 7))
+        vm.set(self_, I.acc_range, vm.some(Range.join_opt(prev_range, vm.f(step, Proof_step.t.full_range), vm, sp + 7), sp + 7))
+        vm.set(self_, I.obs, obs_remaining)
+    }
+    res
+}
+
+// That's the entry point to the visitor.
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.process_mule_obl_fun(o_range: V, prev_obs: V, o: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, o_range)
+    vm.root(sp + 1, o)
+    let t1 = vm.partial(fun(209254, "tlapm_lsp.Obl.with_proof_state_from"), [vm.partial(fun(209250, "Hashtbl.find_opt"), [prev_obs], sp + 2)], sp + 2).keep(vm, sp + 2)
+    let t2 = {
+        let x = vm.f(o, 2)
+        if x == NONE {
+            let fingerprint = tlapm.Fingerprints.fingerprint(lit(209234, "(1)"), o, vm, sp + 3)?
+            vm.tuple4(vm.f(o, 0), vm.f(o, 1), vm.some(fingerprint, sp + 3), vm.f(o, 3), sp + 3)
+        } else { o }
+    }
+    let o = vm.apply1(t1, Obl.of_parsed_obligation(t2, vm, sp + 3), sp + 3)?
+    vm.some(vm.tuple2(o_range, o, sp + 2), sp + 2)
+}
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.process_mule_obl(o: V, self_: V, prev_obs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, o)
+    vm.root(sp + 1, prev_obs)
+    // Keep only the obligations from the current file.
+    // We will use the fingerprints to retain the
+    // proof status between the modifications.
+    let t1 = vm.partial(fun(209258, "tlapm_lsp.Proof_step.Builder.if_in_file_opt"), [vm.f(self_, I.file_of_step_visitor), vm.f(o, 1)], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(813825, "process_mule_obl_fun", [prev_obs, o], sp + 3), sp + 3)?
+}
+// process : Tlapm_lsp_lib__Docs__.Util.TL.Module.T.mule -> (string, Tlapm_lsp_lib__Docs__.Obl.t) Hashtbl.t -> t option
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.process(self_: V, mule: V, prev_obs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, mule)
+    vm.root(sp + 2, prev_obs)
+    if Proof_step.Builder.in_file(vm.f(self_, I.file_of_step_visitor), mule, vm, sp + 3)? {
+        let mule_obl = vm.closure(813569, "process_mule_obl", [self_, prev_obs], sp + 3)
+        let t1 = vm.partial(fun(209262, "List.filter_map"), [mule_obl], sp + 3).keep(vm, sp + 3)
+        let t2 = {
+            let x = vm.f(vm.f(mule, tlapm.Property.core), 5)
+            match vm.con(x) {
+                1 => { NIL }
+                3 => { NIL }
+                5 => { NIL }
+                _ => {
+                    let final = vm.f(x, 0)
+                    Array.to_list(vm.f(final, 1), vm, sp + 4)
+                } // 0
+            }
+        }
+        vm.set(self_, I.obs, vm.apply1(vm.f(Util.RangeMap(vm), 53), vm.apply1(t1, t2, sp + 4)?, sp + 4)?)
+        let _ = vm.send1(self_, M.tla_module_root, mule, sp + 3)?
+        if vm.apply1(vm.f(Util.RangeMap(vm), 5), vm.f(self_, I.obs), sp + 3)?.b() {} else {
+            fail raise(vm.tuple2(Assert_failure, lit(209266, "(\"lsp/lib/docs/proof_step.ml\", 585, 10)"), sp + 3))
+        }
+        let x = vm.f(self_, I.acc_steps)
+        if x == NIL { return NONE } else if x != NIL {
+            let x1 = vm.f(x, 1)
+            if x1 == NIL {
+                let step = vm.f(x, 0)
+                return vm.some(step, sp + 3)
+            }
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(209274, "(\"lsp/lib/docs/proof_step.ml\", 589, 17)"), sp + 3))
+    } else { NONE }
+}
+
+// This can be the main module, or any sub-module.
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.tla_module_fun_fun(mule_loc: V, cx: V, mule: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, mule_loc)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, mule)
+    let step = Proof_step.make(vm.new1(Proof_step.Kind.Module, mule, sp + 3), cx, NONE, NONE, mule_loc, vm, sp + 3)
+    let t1 = vm.some(step, sp + 3).keep(vm, sp + 3)
+    vm.tuple2(vm.tuple2(cx, mule, sp + 4), t1, sp + 4)
+}
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.tla_module_fun(self_: V, cx: V, mule: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    let t = tlapm.M_visit.map.tla_module(self_, cx, mule, vm, sp + 1)?
+    let cx = vm.f(t, 0).keep(vm, sp + 1)
+    let mule = vm.f(t, 1).keep(vm, sp + 2)
+    let t1 = vm.partial(fun(209282, "tlapm_lsp.Proof_step.Builder.if_in_file"), [vm.f(self_, I.file_of_step_visitor), cx, mule], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(814337, "tla_module_fun_fun", [cx, mule], sp + 4), sp + 4)?
+}
+// tla_module : Tlapm_lib__.Expr.T.ctx -> Tlapm_lib.Module.T.mule -> Tlapm_lib__.Expr.T.ctx * Tlapm_lib.Module.T.mule
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.tla_module(self_: V, cx: V, mule: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.send1(self_, M.define_step, vm.closure(814081, "tla_module_fun", [self_, cx, mule], sp + 1), sp + 1)?
+}
+
+// Submodules are not traversed in m_super, thus we traverse them here.
+// submod : Tlapm_lib__.Expr.T.ctx -> Tlapm_lib.Module.T.mule -> Tlapm_lib__.Expr.T.ctx * Tlapm_lib.Module.T.modunit_
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.submod(self_: V, cx: V, mule: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    let t = vm.send2(self_, M.tla_module, cx, mule, sp + 1)?
+    let cx = vm.f(t, 0)
+    let mule = vm.f(t, 1)
+    tlapm.M_visit.map.submod(self_, cx, mule, vm, sp + 1)
+}
+
+// We don't have the range at the theorem, so we try to track it by inspecting module units.
+// module_unit : Tlapm_lib__.Expr.T.ctx -> Tlapm_lib.Module.T.modunit -> Tlapm_lib__.Expr.T.ctx * Tlapm_lib.Module.T.modunit
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.module_unit(self_: V, cx: V, mu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, mu)
+    vm.set(self_, I.mu_curr, vm.some(mu, sp + 3))
+    tlapm.M_visit.map.module_unit(self_, cx, mu, vm, sp + 3)?
+}
+
+// Leaf at the `Module.Visit.map as m_super`.
+// We will look at `orig_pf`, it is closer to the initial source code.
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.theorem_fun_fun(mu_loc: V, self_: V, cx: V, name: V, sq: V, naxs: i64, pf: V, orig_pf: V, summ: V, mu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mu_loc)
+    vm.root(sp + 1, self_)
+    vm.root(sp + 2, cx)
+    vm.root(sp + 3, name)
+    vm.root(sp + 4, sq)
+    vm.root(sp + 5, pf)
+    vm.root(sp + 6, orig_pf)
+    vm.root(sp + 7, summ)
+    vm.root(sp + 8, mu)
+    let _ = vm.send2(self_, M.proof, vm.tuple2(V.int(0), cx, sp + 9), orig_pf, sp + 9)?
+    let el = vm.new7(2, mu, name, sq, V.int(naxs), pf, orig_pf, summ, sp + 9).keep(vm, sp + 9)
+    let full_range = mu_loc.keep(vm, sp + 10)
+    let head_range = Range.of_wrapped(vm.f(sq, 1), vm, sp + 11)?
+    let status_parsed = Proof_step.Builder.parsed_status_of_proof(orig_pf, vm)
+    Proof_step.make(el, cx, status_parsed, head_range, full_range, vm, sp + 11)
+}
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.theorem_fun(self_: V, cx: V, name: V, sq: V, naxs: i64, pf: V, orig_pf: V, summ: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, name)
+    vm.root(sp + 3, sq)
+    vm.root(sp + 4, pf)
+    vm.root(sp + 5, orig_pf)
+    vm.root(sp + 6, summ)
+    let mu = vm.send1(self_, M.take_mu, V.int(0), sp + 7)?.keep(vm, sp + 7)
+    let step = if Proof_step.Builder.in_file(vm.f(self_, I.file_of_step_visitor), mu, vm, sp + 8)? {
+        let t1 = vm.partial(fun(187846, "Option.map"), [vm.closure(814849, "theorem_fun_fun", [self_, cx, name, sq, V.int(naxs), pf, orig_pf, summ, mu], sp + 8)], sp + 8).keep(vm, sp + 8)
+        vm.apply1(t1, Range.of_wrapped(mu, vm, sp + 9)?, sp + 9)?
+    } else { NONE }
+    vm.root(sp + 8, step)
+    vm.tuple2(tlapm.M_visit.map.theorem(self_, cx, name, sq, naxs, pf, orig_pf, summ, vm, sp + 9)?, step, sp + 9)
+}
+// theorem : Tlapm_lib__.Expr.T.ctx -> Tlapm_lib__.Util.hint option -> Tlapm_lib__.Expr.T.sequent -> int -> Tlapm_lib__.Proof.T.proof -> Tlapm_lib__.Proof.T.proof -> Tlapm_lsp_lib__Docs__.Util.TL.Module.T.summary -> Tlapm_lib__.Expr.T.ctx * Tlapm_lib.Module.T.modunit_
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.theorem(self_: V, cx: V, name: V, sq: V, naxs: i64, pf: V, orig_pf: V, summ: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.send1(self_, M.define_step, vm.closure(814593, "theorem_fun", [self_, cx, name, sq, V.int(naxs), pf, orig_pf, summ], sp + 1), sp + 1)?
+}
+
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.mutate_fun_fun(mu_loc: V, cx: V, usable: V, mu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mu_loc)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, usable)
+    let el = vm.new2(4, mu, usable, sp + 3).keep(vm, sp + 3)
+    let full_range = Proof_step.Builder.join_range_of_usable(usable, mu_loc, vm, sp + 4)?.keep(vm, sp + 4)
+    let head_range = vm.some(full_range, sp + 5)
+    Proof_step.make(el, cx, NONE, head_range, full_range, vm, sp + 5)
+}
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.mutate_fun(self_: V, cx: V, change: V, usable: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, change)
+    vm.root(sp + 3, usable)
+    let mu = vm.send1(self_, M.take_mu, V.int(0), sp + 4)?.keep(vm, sp + 4)
+    // Visible proof steps are only needed for USE with some facts listed.
+    let use = if vm.variant(change) == Q.Use { vm.f(usable, 0) != NIL } else { false }
+    let step = if use && Proof_step.Builder.in_file(vm.f(self_, I.file_of_step_visitor), mu, vm, sp + 5)? {
+        let t1 = vm.partial(fun(187846, "Option.map"), [vm.closure(815361, "mutate_fun_fun", [cx, usable, mu], sp + 5)], sp + 5).keep(vm, sp + 5)
+        vm.apply1(t1, Range.of_wrapped(mu, vm, sp + 6)?, sp + 6)?
+    } else { NONE }
+    vm.root(sp + 5, step)
+    vm.tuple2(tlapm.M_visit.map.mutate(self_, cx, change, usable, vm, sp + 6)?, step, sp + 6)
+}
+// mutate : Tlapm_lib__.Expr.T.ctx -> [ `Hide | `Use of bool ] -> Tlapm_lib__.Proof.T.usable -> Tlapm_lib__.Expr.T.ctx * Tlapm_lib.Module.T.modunit_
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.mutate(self_: V, cx: V, change: V, usable: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.send1(self_, M.define_step, vm.closure(815105, "mutate_fun", [self_, cx, change, usable], sp + 1), sp + 1)?
+}
+
+// Ordinary, non-QED step of a structural proof.
+pub fn Proof_step.Builder.step_visitor.step_fun_fun(p: V, full_range: V, func: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(func, p, full_range, sp)?
+}
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.step_fun(self_: V, cx: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, st)
+    let full_range = Range.of_wrapped_must(st, vm, sp + 3)?.keep(vm, sp + 3)
+    let status_parsed = {
+        let x = tlapm.Property.unwrap(st, vm)
+        loop {
+            if vm.con(x) == 0 || vm.con(x) == 24 || vm.con(x) == 2 || vm.con(x) == 16 || vm.con(x) == 14 || vm.con(x) == 18 || vm.con(x) == 20 || vm.con(x) == 22 { break NONE }
+            let proof = if vm.con(x) == 4 || vm.con(x) == 6 || vm.con(x) == 8 || vm.con(x) == 10 { if vm.con(x) == 4 || vm.con(x) == 6 || vm.con(x) == 8 { vm.f(x, 1) } else { vm.f(x, 2) } } else { vm.f(x, 2) }
+            break Proof_step.Builder.parsed_status_of_proof(proof, vm)
+        }
+    }
+    vm.root(sp + 4, status_parsed)
+    let step = {
+        let t1 = vm.f(cx, 1).keep(vm, sp + 5)
+        let func = vm.partial(fun(209286, "tlapm_lsp.Proof_step.make"), [vm.new1(Proof_step.El.Step, st, sp + 6), t1, status_parsed], sp + 6)
+        vm.closure(815873, "step_fun_fun", [full_range, func], sp + 5)
+    }
+    vm.root(sp + 5, step)
+    let step = {
+        let x = tlapm.Property.unwrap(st, vm)
+        loop {
+            if vm.con(x) == 0 || vm.con(x) == 24 || vm.con(x) == 2 { break NONE }
+            if vm.con(x) == 4 || vm.con(x) == 6 {
+                let sequent = vm.f(x, 0)
+                break vm.some(vm.apply1(step, Range.of_wrapped(vm.f(sequent, 1), vm, sp + 6)?, sp + 6)?, sp + 6)
+            }
+            if vm.con(x) == 8 || vm.con(x) == 10 || vm.con(x) == 12 {
+                let expr = if vm.con(x) == 8 || vm.con(x) == 10 { if vm.con(x) == 8 { vm.f(x, 0) } else { vm.f(x, 1) } } else { vm.f(x, 1) }
+                break vm.some(vm.apply1(step, Range.of_wrapped(expr, vm, sp + 6)?, sp + 6)?, sp + 6)
+            }
+            break vm.some(vm.apply1(step, vm.some(full_range, sp + 6), sp + 6)?, sp + 6)
+        }
+    }
+    vm.root(sp + 6, step)
+    vm.tuple2(tlapm.P_visit.iter.step(self_, cx, st, vm, sp + 7)?, step, sp + 7)
+}
+// step : unit Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib.Proof.T.step -> unit Tlapm_lib__.Expr.Visit.scx
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.step(self_: V, cx: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.send1(self_, M.define_step, vm.closure(815617, "step_fun", [self_, cx, st], sp + 1), sp + 1)?
+}
+
+// The QED step of a structural proof step.
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.qed_fun(self_: V, cx: V, qed: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, qed)
+    tlapm.P_visit.iter.qed(self_, cx, qed, vm, sp + 2)?
+    let full_range = Range.of_wrapped_must(qed, vm, sp + 2)?.keep(vm, sp + 2)
+    let head_range = Range.of_locus_opt(tlapm.Property.query(qed, tlapm.P_parser.qed_loc_prop(vm), vm, sp + 3)?, vm, sp + 3).keep(vm, sp + 3)
+    let status_parsed = {
+        let core = vm.f(qed, tlapm.Property.core)
+        let proof = vm.f(core, 0)
+        Proof_step.Builder.parsed_status_of_proof(proof, vm)
+    }
+    vm.root(sp + 4, status_parsed)
+    let t1 = vm.f(cx, 1).keep(vm, sp + 5)
+    let step = Proof_step.make(vm.new1(Proof_step.El.Qed, qed, sp + 6), t1, status_parsed, head_range, full_range, vm, sp + 6)
+    vm.tuple2(V.int(0), vm.some(step, sp + 5), sp + 5)
+}
+// qed : unit Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib.Proof.T.qed_step -> unit
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.qed(self_: V, cx: V, qed: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    let _ = vm.send1(self_, M.define_step, vm.closure(816129, "qed_fun", [self_, cx, qed], sp + 1), sp + 1)?
+}
+
+// Include all the usable facts to the range of the containing step.
+// usable : unit Tlapm_lib__.Expr.Visit.scx -> Tlapm_lsp_lib__Docs__.Util.TL.Proof.T.usable -> unit
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.usable(self_: V, cx: V, usable: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, usable)
+    let _ = vm.send1(self_, M.extend_range, Proof_step.Builder.join_range_of_usable_opt(usable, vm, sp + 3)?, sp + 3)?
+    tlapm.P_visit.iter.usable(self_, cx, usable, vm, sp + 3)?
+}
+pub fn Proof_step.Builder.step_visitor.init(self_: V, vm: VM) {
+    vm.set(self_, I.acc_steps, NIL)
+    vm.set(self_, I.acc_range, NONE)
+    vm.set(self_, I.mu_curr, NONE)
+    vm.set(self_, I.obs, vm.f(Util.RangeMap(vm), 4))
+}
+@overflow(wrap) pub fn Proof_step.Builder.step_visitor.new(file: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, file)
+    let self_ = vm.object(lit(209338, "(tlapm.E_visit.iter.bound, tlapm.E_visit.iter.bounds, tla..."), 5, sp + 1)
+    vm.set(self_, I.file_of_step_visitor, file)
+    init(self_, vm)
+    self_
+}
+
+// Make a view of a module in terms of the user-visible proof steps.
+// of_module : Tlapm_lsp_lib__Docs__.Util.TL.Module.T.mule -> t option -> t option
+@overflow(wrap) pub fn Proof_step.Builder.of_module(mule: V, prev: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mule)
+    let prev_obs = Proof_step.obl_by_fp(prev, vm, sp + 1)?.keep(vm, sp + 1)
+    let file = {
+        let x = tlapm.Util.query_locus(mule, vm, sp + 2)?
+        if x == NONE { Stdlib.failwith(lit(209412, "of_module, has no file location"), vm, sp + 2)? } else {
+            let m_locus = vm.f(x, 0)
+            vm.f(m_locus, tlapm.Loc.file)
+        }
+    }
+    let v = Proof_step.Builder.step_visitor.new(file, vm, sp + 2)
+    vm.send2(v, M.process, mule, prev_obs, sp + 2)?
+}
+
+// of_module : ?prev:t -> Tlapm_lsp_lib__Docs__.Util.TL.Module.T.mule -> t option
+pub fn Proof_step.of_module(prev: V, mule: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Proof_step.Builder.of_module(mule, prev, vm, sp)?
+}
+
+// ==========================================================================
+
+// What runs when the program starts, in order.
+pub fn Proof_step.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Proof_step.El.show_init(vm, sp)?
+    Proof_step.show_init(vm, sp)?
+}

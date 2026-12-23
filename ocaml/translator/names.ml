@@ -70,3 +70,30 @@ let short_unit s =
     f 0
   in
   String.capitalize_ascii (go 1)
+
+(** Takes a namespace off the names in a piece of code, for a file that says it at the top. *)
+let without_space space t =
+  if space = "" then t
+  else begin
+    let p = space ^ "." in
+    let n = String.length t and k = String.length p in
+    let b = Buffer.create n in
+    let rec go i =
+      if i < n then
+        match t.[i] with
+        | '"' ->
+            let rec stop j = if j >= n then n else if t.[j] = '\\' then stop (j + 2) else if t.[j] = '"' then j + 1 else stop (j + 1) in
+            let j = min n (stop (i + 1)) in
+            Buffer.add_substring b t i (j - i);
+            go j
+        | '/' when i + 1 < n && t.[i + 1] = '/' ->
+            let j = try String.index_from t i '\n' with Not_found -> n in
+            Buffer.add_substring b t i (j - i);
+            go j
+        | c when is_letter c && (i = 0 || not (is_word t.[i - 1] || t.[i - 1] = '.')) ->
+            if i + k < n && String.sub t i k = p then go (i + k) else word i
+        | c -> Buffer.add_char b c; go (i + 1)
+    and word i = if i < n && is_word t.[i] then (Buffer.add_char b t.[i]; word (i + 1)) else go i in
+    go 0;
+    Buffer.contents b
+  end

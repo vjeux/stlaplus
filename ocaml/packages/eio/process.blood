@@ -1,0 +1,210 @@
+namespace eio
+
+// Translated from lib_eio/process.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// type exit_status = [
+//   | `Exited of int
+//   | `Signaled of int
+// ]
+
+// type status = [ exit_status | `Stopped of int ]
+
+// pp_status : Format.formatter -> [< `Exited of int | `Signaled of int | `Stopped of int ] -> unit
+pub fn Process.pp_status(ppf: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    match vm.variant(p) {
+        Q.Exited => {
+            let i: i64 = vm.f(p, 1).i()
+            let _ = vm.apply2(Format.fprintf(ppf, vm, sp), lit(206672, "(11(\"Exited (code \", 4(3, 0, 0, 12(41, 0))), \"Exited (cod..."), V.int(i), sp)?
+        }
+        Q.Signaled => {
+            let i: i64 = vm.f(p, 1).i()
+            let _ = vm.apply3(Format.fprintf(ppf, vm, sp), lit(206702, "(11(\"Exited (signal \", 15(12(41, 0))), \"Exited (signal %a)\")"), fun(206708, "Fmt.Dump.signal"), V.int(i), sp)?
+        }
+        _ => {
+            let i: i64 = vm.f(p, 1).i()
+            let _ = vm.apply3(Format.fprintf(ppf, vm, sp), lit(206734, "(11(\"Stopped (signal \", 15(12(41, 0))), \"Stopped (signal ..."), fun(206708, "Fmt.Dump.signal"), V.int(i), sp)?
+        } // Q.Stopped
+    }
+}
+
+// type error =
+// | Executable_not_found of string
+// | Child_error of exit_status
+// | Argument_list_too_long
+// | Permission_denied of string
+// | Executable_format_error of string
+pub const Process.Executable_not_found: u64 = 0
+pub const Process.Child_error: u64 = 2
+pub const Process.Argument_list_too_long: u64 = 1
+pub const Process.Permission_denied: u64 = 4
+pub const Process.Executable_format_error: u64 = 6
+
+pub fn Process.E_init(vm: VM) {
+    vm.define(Process.E)
+}
+pub const Process.E: V = V { v: 206746 }
+
+// err : error -> exn
+pub fn Process.err(e: V, vm: VM, sp: u64) -> V {
+    Exn.create(vm.tuple2(E, e, sp), vm, sp)
+}
+
+pub fn Process.do_fun(f: V, p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    if vm.f(p, 0) == E {
+        let e = vm.f(p, 1).keep(vm, sp + 1)
+        Format.pp_print_string(f, lit(206752, "Process "), vm, sp + 2)?
+        match vm.con(e) {
+            Process.Executable_not_found => {
+                let e = vm.f(e, 0).keep(vm, sp + 2)
+                let _ = vm.apply2(Format.fprintf(f, vm, sp + 3), lit(206786, "(11(\"Executable_not_found \", 3(0, 0)), \"Executable_not_fo..."), e, sp + 3)?
+            }
+            Process.Child_error => {
+                let e = vm.f(e, 0).keep(vm, sp + 2)
+                let _ = vm.apply3(Format.fprintf(f, vm, sp + 3), lit(206814, "(11(\"Child_error \", 15(0)), \"Child_error %a\")"), fun(206820, "eio.Process.pp_status"), e, sp + 3)?
+            }
+            Process.Argument_list_too_long => {
+                let _ = vm.apply1(Format.fprintf(f, vm, sp + 2), lit(206838, "(11(\"Argument_list_too_long\", 0), \"Argument_list_too_long\")"), sp + 2)?
+            }
+            Process.Permission_denied => {
+                let e = vm.f(e, 0).keep(vm, sp + 2)
+                let _ = vm.apply2(Format.fprintf(f, vm, sp + 3), lit(206866, "(11(\"Permission_denied \", 3(0, 0)), \"Permission_denied %S\")"), e, sp + 3)?
+            }
+            _ => {
+                let e = vm.f(e, 0).keep(vm, sp + 2)
+                let _ = vm.apply2(Format.fprintf(f, vm, sp + 3), lit(206898, "(11(\"Executable_format_error \", 3(0, 0)), \"Executable_for..."), e, sp + 3)?
+            } // eio.Process.Executable_format_error
+        }
+        true
+    } else { false }
+}
+pub fn Process.do(vm: VM, sp: u64) {
+    Exn.register_pp(fun(206904, "eio.Process.do_fun"), vm, sp)
+}
+
+// type 'tag ty = [ `Process | `Platform of 'tag ]
+
+// type 'a t = ([> [> `Generic] ty] as 'a) r
+
+// type 'tag mgr_ty = [ `Process_mgr | `Platform of 'tag ]
+
+// type 'a mgr = 'a r
+// constraint 'a = [> [> `Generic] mgr_ty]
+
+pub fn Process.Env.on_windows_init(vm: VM) {
+    vm.set_global(1250, V.bool(vm.is(Sys.os_type(vm), "Win32")))
+}
+@inline(always) pub fn Process.Env.on_windows(vm: VM) -> V { vm.global(1250) }
+
+// type t = string
+
+pub fn Process.Env.Name.normalise_init(vm: VM) {
+    vm.set_global(1251, if Process.Env.on_windows(vm).b() { fun(206908, "String.uppercase_ascii") } else { fun(12632, "Fun.id") })
+}
+@inline(always) pub fn Process.Env.Name.normalise(vm: VM) -> V { vm.global(1251) }
+
+// compare : String.t -> String.t -> int
+@overflow(wrap) pub fn Process.Env.Name.compare(x: V, y: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, x)
+    let t1 = vm.apply1(normalise(vm), y, sp + 1)?.keep(vm, sp + 1)
+    String.compare(vm.apply1(normalise(vm), x, sp + 2)?, t1, vm)
+}
+
+pub fn Process.Env.M__init(vm: VM, sp: u64) {
+    vm.set_global(1252, Map.Make(vm.tuple1(fun(206912, "eio.Process.Env.Name.compare"), sp), vm, sp))
+}
+@inline(always) pub fn Process.Env.M_(vm: VM) -> V { vm.global(1252) }
+
+// type t = string array
+
+pub fn Process.Pi.Process_init(vm: VM) {
+    vm.define(Process.Pi.Process)
+}
+pub const Process.Pi.Process: V = V { v: 206924 }
+
+// process : (module X : PROCESS with type t = 't and type tag = 'tag) -> (X.t, 'a) Eio__.Resource.handler
+pub fn Process.Pi.process(x_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Array.of_list(vm.cons(vm.new2(Resource.H, Process, x_, sp), NIL, sp), vm, sp)?
+}
+
+pub fn Process.Pi.Mgr_init(vm: VM) {
+    vm.define(Process.Pi.Mgr)
+}
+pub const Process.Pi.Mgr: V = V { v: 206938 }
+
+// bad_char : char -> bool
+pub fn Process.bad_char(c: i64) -> bool {
+    if c == ' ' || c == '"' || c == '\'' || c == '\\' { return true }
+    let c: i64 = c
+    c <= 32 || c >= 127
+}
+
+// pp_arg : Format.formatter -> string -> unit
+@overflow(wrap) pub fn eio.Process.pp_arg(f: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, x)
+    if vm.is(x, "") || String.exists(fun(206944, "Process.bad_char"), x, vm, sp + 2)? { let _ = vm.apply2(Format.fprintf(f, vm, sp + 2), lit(206952, "(3(0, 0), \"%S\")"), x, sp + 2)? } else { Format.pp_print_string(f, x, vm, sp + 2)? }
+}
+
+pub fn Process.pp_args_init(vm: VM, sp: u64) {
+    vm.set_global(1253, vm.partial(fun(206966, "Fmt.hbox"), [Fmt.list(vm.some(fun(206958, "Fmt.sp_"), sp), fun(206962, "eio.Process.pp_arg"), vm, sp)], sp))
+}
+@inline(always) pub fn Process.pp_args(vm: VM) -> V { vm.global(1253) }
+
+// await : [> 'tag ty ] Eio__.Std.r -> exit_status
+@overflow(wrap) pub fn Process.await(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let v = vm.f(vm.f(p, 0), 0).keep(vm, sp)
+    let ops = vm.f(vm.f(p, 0), 1)
+    let x_ = Resource.get(ops, Process.Pi.Process, vm, sp + 1)?
+    vm.apply1(vm.f(x_, 1), v, sp + 1)?
+}
+
+// signal : [> 'tag ty ] Eio__.Std.r -> int -> unit
+@overflow(wrap) pub fn Process.signal(t: V, s: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let v = vm.f(vm.f(t, 0), 0).keep(vm, sp)
+    let ops = vm.f(vm.f(t, 0), 1)
+    let x_ = Resource.get(ops, Process.Pi.Process, vm, sp + 1)?
+    let _ = vm.apply2(vm.f(x_, 2), v, V.int(s), sp + 1)?
+}
+
+// spawn : sw:Eio__.Std.Switch.t -> [> 'tag mgr_ty ] Eio__.Std.r -> ?cwd:[> Eio__.Fs.dir_ty ] Eio.Resource.t * Eio__.Fs.path -> ?stdin:[> Eio__.Flow.source_ty ] Eio.Resource.t -> ?stdout:[> Eio__.Flow.sink_ty ] Eio.Resource.t -> ?stderr:[> Eio__.Flow.sink_ty ] Eio.Resource.t -> ?env:string array -> ?executable:string -> string list -> 'tag ty Eio__.Std.r
+@overflow(wrap) pub fn Process.spawn(sw: V, t: V, cwd: V, stdin: V, stdout: V, stderr: V, env: V, executable: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, cwd)
+    vm.root(sp + 2, stdin)
+    vm.root(sp + 3, stdout)
+    vm.root(sp + 4, stderr)
+    vm.root(sp + 5, env)
+    vm.root(sp + 6, executable)
+    vm.root(sp + 7, args)
+    let v = vm.f(vm.f(t, 0), 0).keep(vm, sp + 8)
+    let ops = vm.f(vm.f(t, 0), 1)
+    let x_ = Resource.get(ops, Process.Pi.Mgr, vm, sp + 9)?
+    vm.apply9(vm.f(x_, 3), v, sw, cwd, stdin, stdout, stderr, env, executable, args, sp + 9)?
+}
+
+// pipe : sw:Eio__.Std.Switch.t -> [> 'tag mgr_ty ] Eio__.Std.r -> [< `Close | `Flow | `R ] Eio__.Std.r * [< `Close | `Flow | `W ] Eio__.Std.r
+@overflow(wrap) pub fn Process.pipe(sw: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    let v = vm.f(vm.f(p, 0), 0).keep(vm, sp + 1)
+    let ops = vm.f(vm.f(p, 0), 1)
+    let x_ = Resource.get(ops, Process.Pi.Mgr, vm, sp + 2)?
+    let t = vm.apply2(vm.f(x_, 2), v, sw, sp + 2)?
+    let r = vm.f(t, 0)
+    let w = vm.f(t, 1)
+    let r = r
+    let w = w
+    vm.tuple2(r, w, sp + 2)
+}
+
+// What runs when the program starts, in order.
+pub fn Process.start(vm: VM, sp: u64) {
+    Process.E_init(vm)
+    Process.do(vm, sp)
+    Process.Env.on_windows_init(vm)
+    Process.Env.Name.normalise_init(vm)
+    Process.Env.M__init(vm, sp)
+    Process.Pi.Process_init(vm)
+    Process.Pi.Mgr_init(vm)
+    Process.pp_args_init(vm, sp)
+}

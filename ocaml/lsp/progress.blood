@@ -1,0 +1,198 @@
+namespace tlapm_lsp
+
+// Translated from lsp/lib/prover/progress.ml
+
+pub fn Progress.OblIdSet_init(vm: VM, sp: u64) {
+    vm.set_global(1116, Set.Make(vm.tuple1(Int.compare(vm), sp), vm, sp))
+}
+@inline(always) pub fn Progress.OblIdSet(vm: VM) -> V { vm.global(1116) }
+
+// type t = {
+//   p_ref : int;
+//   token : LspT.ProgressToken.t;
+//   started : bool;
+//   ended : bool;
+//   obl_count : int option; (* Total number of proof obligations. *)
+//   obl_done : OblIdSet.t; (* Obligations already checked. *)
+// }
+pub const Progress.p_ref: u64 = 0
+pub const Progress.token: u64 = 1
+pub const Progress.started: u64 = 2
+pub const Progress.ended: u64 = 3
+pub const Progress.obl_count: u64 = 4
+pub const Progress.obl_done: u64 = 5
+
+pub const Progress.title: V = V { v: 199668 }
+// lit(199668, "Checking TLA+ proofs")
+
+// message : t -> string
+pub fn Progress.message(pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let obl_count = vm.f(pr, Progress.obl_count)
+    if obl_count == NONE { lit(199676, "Obligation count unknown.") } else {
+        let total: i64 = vm.f(obl_count, 0).i()
+        let t = vm.apply1(vm.f(OblIdSet(vm), 37), vm.f(pr, Progress.obl_done), sp)?.keep(vm, sp)
+        vm.apply2(Format.sprintf(lit(199740, "(4(0, 0, 0, 11(\" of \", 4(0, 0, 0, 11(\" obligations checke..."), vm, sp + 1)?, t, V.int(total), sp + 1)?
+    }
+}
+
+// percentage : t -> int
+pub fn Progress.percentage(pr: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let obl_count = vm.f(pr, Progress.obl_count)
+    if obl_count == NONE { 0 } else {
+        let obl_count: i64 = vm.f(obl_count, 0).i()
+        if obl_count == 0 { return 100 }
+        V.div(i63(vm.apply1(vm.f(OblIdSet(vm), 37), vm.f(pr, Progress.obl_done), sp)?.i() * 100), obl_count)?
+    }
+}
+
+// make_token : int -> [> `String of string ]
+pub fn Progress.make_token(p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.tuple2(V.int(Q.String), vm.apply1(Format.sprintf(lit(199778, "(11(\"tlapm_lsp-p_ref-\", 4(0, 0, 0, 0)), \"tlapm_lsp-p_ref-..."), vm, sp)?, V.int(p_ref), sp)?, sp)
+}
+
+// reset : int -> bool -> t
+pub fn Progress.reset(p_ref: i64, ended: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.tuple6(V.int(p_ref), make_token(p_ref, vm, sp)?, V.bool(ended), V.bool(ended), NONE, vm.f(OblIdSet(vm), 16), sp)
+}
+
+// --------------- Functions creating LSP packets. ---------------
+// make_lsp_req_create : t -> unit Lsp.Server_request.t
+pub fn Progress.make_lsp_req_create(pr: V, vm: VM, sp: u64) -> V {
+    vm.new1(lsp.Server_request.WorkDoneProgressCreate, lsp.Types.WorkDoneProgressCreateParams.create(vm.f(pr, Progress.token), vm, sp), sp)
+}
+
+// make_lsp_notif_begin : t -> Lsp.Server_notification.t
+@overflow(wrap) pub fn Progress.make_lsp_notif_begin(pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pr)
+    let message = message(pr, vm, sp + 1)?.keep(vm, sp + 1)
+    let percentage: i64 = percentage(pr, vm, sp + 2)?
+    let t1 = vm.some(V.int(percentage), sp + 2).keep(vm, sp + 2)
+    let value = vm.new1(lsp.Progress.Begin, lsp.Types.WorkDoneProgressBegin.create(lit(199784, "(1)"), vm.some(message, sp + 3), t1, title, vm, sp + 3), sp + 3)
+    vm.new1(lsp.Server_notification.WorkDoneProgress, lsp.Types.ProgressParams.create(vm.f(pr, Progress.token), value, vm, sp + 2), sp + 2)
+}
+
+// make_lsp_notif_report : t -> Lsp.Server_notification.t
+@overflow(wrap) pub fn Progress.make_lsp_notif_report(pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pr)
+    let message = message(pr, vm, sp + 1)?.keep(vm, sp + 1)
+    let percentage: i64 = percentage(pr, vm, sp + 2)?
+    let t1 = vm.some(V.int(percentage), sp + 2).keep(vm, sp + 2)
+    let value = vm.new1(lsp.Progress.Report, lsp.Types.WorkDoneProgressReport.create(lit(199784, "(1)"), vm.some(message, sp + 3), t1, vm, sp + 3), sp + 3)
+    vm.new1(lsp.Server_notification.WorkDoneProgress, lsp.Types.ProgressParams.create(vm.f(pr, Progress.token), value, vm, sp + 2), sp + 2)
+}
+
+// make_lsp_notif_end : t -> Lsp.Server_notification.t
+@overflow(wrap) pub fn Progress.make_lsp_notif_end(pr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pr)
+    let message = message(pr, vm, sp + 1)?
+    let value = vm.new1(lsp.Progress.End, lsp.Types.WorkDoneProgressEnd.create(vm.some(message, sp + 1), vm, sp + 1), sp + 1)
+    vm.new1(lsp.Server_notification.WorkDoneProgress, lsp.Types.ProgressParams.create(vm.f(pr, Progress.token), value, vm, sp + 1), sp + 1)
+}
+
+// These should be provided by the session to interact with the environment.
+@overflow(wrap) pub fn Progress.Make.send_notif(cb_state: V, lsp_notif: V, cB_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cb_state)
+    vm.root(sp + 1, cB_)
+    let rpc_notif = lsp.Server_notification.to_jsonrpc(lsp_notif, vm, sp + 2)?
+    let rpc_packet = vm.new1(jsonrpc.Jsonrpc.Packet.Notification, rpc_notif, sp + 2)
+    vm.apply2(vm.f(cB_, 1), cb_state, rpc_packet, sp + 2)?
+}
+@overflow(wrap) pub fn Progress.Make.send_req(cb_state: V, lsp_req: V, cB_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, lsp_req)
+    vm.root(sp + 1, cB_)
+    let t = vm.apply1(vm.f(cB_, 0), cb_state, sp + 2)?
+    let req_id = vm.f(t, 0)
+    let cb_state = vm.f(t, 1).keep(vm, sp + 2)
+    let rpc_req = lsp.Server_request.to_jsonrpc_request(lsp_req, req_id, vm, sp + 3)?
+    let rpc_packet = vm.new1(jsonrpc.Jsonrpc.Packet.Request, rpc_req, sp + 3)
+    vm.apply2(vm.f(cB_, 1), cb_state, rpc_packet, sp + 3)?
+}
+pub fn Progress.Make.make(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Progress.reset(0, true, vm, sp)?
+}
+@overflow(wrap) pub fn Progress.Make.is_latest(pr: V, token: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, token)
+    vm.equal(Progress.make_token(vm.f(pr, Progress.p_ref).i(), vm, sp + 1)?, token)?
+}
+@overflow(wrap) pub fn Progress.Make.proof_started_fun(cb_state: V, pr: V, cB_: V, p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cb_state)
+    vm.root(sp + 1, cB_)
+    if vm.f(pr, Progress.p_ref).i() < p_ref {
+        let cb_state = {
+            let ended = vm.f(pr, Progress.ended)
+            let x = ended.b()
+            if x { cb_state } else { send_notif(cb_state, Progress.make_lsp_notif_end(pr, vm, sp + 2)?, cB_, vm, sp + 2)? }
+        }
+        vm.root(sp + 2, cb_state)
+        let pr = Progress.reset(p_ref, false, vm, sp + 3)?.keep(vm, sp + 3)
+        let cb_state = send_req(cb_state, Progress.make_lsp_req_create(pr, vm, sp + 4), cB_, vm, sp + 4)?
+        vm.tuple2(cb_state, pr, sp + 4)
+    } else { vm.tuple2(cb_state, pr, sp + 2) }
+}
+@overflow(wrap) pub fn Progress.Make.proof_started(p_ref: i64, cb_state: V, cB_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cB_)
+    let t1 = vm.apply1(vm.f(cB_, 2), cb_state, sp + 1)?.keep(vm, sp + 1)
+    vm.apply1(t1, vm.closure(279298, "proof_started_fun", [cB_, V.int(p_ref)], sp + 2), sp + 2)?
+}
+@overflow(wrap) pub fn Progress.Make.obl_count_fun(cb_state: V, pr: V, cB_: V, p_ref: i64, obl_count: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cb_state)
+    vm.root(sp + 1, pr)
+    vm.root(sp + 2, cB_)
+    if p_ref == vm.f(pr, Progress.p_ref).i() {
+        let was_started = vm.f(pr, Progress.started).b()
+        let pr = vm.tuple6(vm.f(pr, Progress.p_ref), vm.f(pr, Progress.token), V.int(1), vm.f(pr, Progress.ended), vm.some(V.int(obl_count), sp + 3), vm.f(pr, Progress.obl_done), sp + 3).keep(vm, sp + 3)
+        let cb_state = if was_started { send_notif(cb_state, Progress.make_lsp_notif_report(pr, vm, sp + 4)?, cB_, vm, sp + 4)? } else { send_notif(cb_state, Progress.make_lsp_notif_begin(pr, vm, sp + 4)?, cB_, vm, sp + 4)? }
+        vm.tuple2(cb_state, pr, sp + 4)
+    } else { vm.tuple2(cb_state, pr, sp + 3) }
+}
+@overflow(wrap) pub fn Progress.Make.obl_count(p_ref: i64, obl_count: i64, cb_state: V, cB_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cB_)
+    let t1 = vm.apply1(vm.f(cB_, 2), cb_state, sp + 1)?.keep(vm, sp + 1)
+    vm.apply1(t1, vm.closure(279554, "obl_count_fun", [cB_, V.int(p_ref), V.int(obl_count)], sp + 2), sp + 2)?
+}
+@overflow(wrap) pub fn Progress.Make.obligation_done_fun(cb_state: V, pr: V, cB_: V, p_ref: i64, obl_id: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cb_state)
+    vm.root(sp + 1, pr)
+    vm.root(sp + 2, cB_)
+    if p_ref == vm.f(pr, Progress.p_ref).i() && (vm.f(pr, Progress.started).b() && (!vm.f(pr, Progress.ended).b() && !vm.apply2(vm.f(Progress.OblIdSet(vm), 19), V.int(obl_id), vm.f(pr, Progress.obl_done), sp + 3)?.b())) {
+        let pr = vm.tuple6(vm.f(pr, Progress.p_ref), vm.f(pr, Progress.token), vm.f(pr, Progress.started), vm.f(pr, Progress.ended), vm.f(pr, Progress.obl_count), vm.apply2(vm.f(Progress.OblIdSet(vm), 3), V.int(obl_id), vm.f(pr, Progress.obl_done), sp + 3)?, sp + 3).keep(vm, sp + 3)
+        let cb_state = send_notif(cb_state, Progress.make_lsp_notif_report(pr, vm, sp + 4)?, cB_, vm, sp + 4)?
+        vm.tuple2(cb_state, pr, sp + 4)
+    } else { vm.tuple2(cb_state, pr, sp + 3) }
+}
+@overflow(wrap) pub fn Progress.Make.obligation_done(p_ref: i64, obl_id: i64, cb_state: V, cB_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cB_)
+    let t1 = vm.apply1(vm.f(cB_, 2), cb_state, sp + 1)?.keep(vm, sp + 1)
+    vm.apply1(t1, vm.closure(279810, "obligation_done_fun", [cB_, V.int(p_ref), V.int(obl_id)], sp + 2), sp + 2)?
+}
+@overflow(wrap) pub fn Progress.Make.proof_ended_fun(cb_state: V, pr: V, cB_: V, p_ref: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cb_state)
+    vm.root(sp + 1, cB_)
+    if p_ref == vm.f(pr, Progress.p_ref).i() && vm.f(pr, Progress.ended) == V.int(0) {
+        let pr = vm.tuple6(vm.f(pr, Progress.p_ref), vm.f(pr, Progress.token), vm.f(pr, Progress.started), V.int(1), vm.f(pr, Progress.obl_count), vm.f(pr, Progress.obl_done), sp + 2).keep(vm, sp + 2)
+        let cb_state = send_notif(cb_state, Progress.make_lsp_notif_end(pr, vm, sp + 3)?, cB_, vm, sp + 3)?
+        vm.tuple2(cb_state, pr, sp + 3)
+    } else { vm.tuple2(cb_state, pr, sp + 2) }
+}
+@overflow(wrap) pub fn Progress.Make.proof_ended(p_ref: i64, cb_state: V, cB_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cB_)
+    let t1 = vm.apply1(vm.f(cB_, 2), cb_state, sp + 1)?.keep(vm, sp + 1)
+    vm.apply1(t1, vm.closure(280322, "proof_ended_fun", [cB_, V.int(p_ref)], sp + 2), sp + 2)?
+}
+@overflow(wrap) pub fn Progress.Make(cB_: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, cB_)
+    let send_notif = vm.closure(278274, "send_notif", [cB_], sp + 1).keep(vm, sp + 1)
+    let send_req = vm.closure(278530, "send_req", [cB_], sp + 2).keep(vm, sp + 2)
+    let proof_started = vm.closure(279042, "proof_started", [cB_], sp + 3).keep(vm, sp + 3)
+    let obl_count = vm.closure(113155, "obl_count", [cB_], sp + 4).keep(vm, sp + 4)
+    let obligation_done = vm.closure(113411, "obligation_done", [cB_], sp + 5).keep(vm, sp + 5)
+    let proof_ended = vm.closure(280066, "proof_ended", [cB_], sp + 6)
+    vm.tuple8(send_notif, send_req, fun(199788, "tlapm_lsp.Progress.Make.make"), fun(199792, "tlapm_lsp.Progress.Make.is_latest"), proof_started, obl_count, obligation_done, proof_ended, sp + 6)
+    // --------------- The main functionality. ---------------
+    // End the previous progress bar, if not ended yet, and create a new one.
+}
+
+// What runs when the program starts, in order.
+pub fn Progress.start(vm: VM, sp: u64) {
+    Progress.OblIdSet_init(vm, sp)
+}

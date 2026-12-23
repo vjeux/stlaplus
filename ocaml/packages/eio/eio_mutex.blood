@@ -1,0 +1,186 @@
+namespace eio
+
+// Translated from lib_eio/eio_mutex.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// type state =
+// | Unlocked                    (* can be locked *)
+// | Locked                      (* is locked; threads may be waiting *)
+// | Poisoned of exn
+pub const Eio_mutex.Unlocked: u64 = 1
+pub const Eio_mutex.Locked: u64 = 3
+pub const Eio_mutex.state.Poisoned: u64 = 0
+
+// disabled due to exception in critical section
+pub fn Eio_mutex.Poisoned_init(vm: VM) {
+    vm.define(Eio_mutex.Poisoned)
+}
+pub const Eio_mutex.Poisoned: V = V { v: 209456 }
+
+// type t = {
+//   id : Trace.id;
+//   mutex : Mutex.t;
+//   mutable state : state;                        (* Owned by [t.mutex] *)
+//   waiters : [`Take | `Error of exn] Waiters.t;  (* Owned by [t.mutex] *)
+// }
+pub const Eio_mutex.id: u64 = 0
+pub const Eio_mutex.mutex: u64 = 1
+pub const Eio_mutex.state: u64 = 2
+pub const Eio_mutex.waiters: u64 = 3
+
+// Invariant: t.state <> Locked -> is_empty t.waiters
+// When [t.state = Unlocked], [t] owns the user resource that [t] protects.
+// [mutex t R] means [t] is a share of a reference to a mutex with an invariant R.
+// [locked t] means the holder has the ability to unlock [t].
+// {R} t = create () {mutex t R}
+pub fn Eio_mutex.create_create(vm: VM, sp: u64) -> V {
+    caml_ml_mutex_new(V.int(0), vm, sp)
+}
+// create : unit -> t
+@overflow(wrap) pub fn Eio_mutex.create(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let id: i64 = Trace.mint_id(vm, sp)?
+    Trace.create_obj(NONE, id, V.con(Eio_runtime_events.Mutex), vm, sp)?
+    // Takes ownership of R
+    let t1 = Lwt_dllist.create(vm, sp).keep(vm, sp)
+    vm.tuple4(V.int(id), create_create(vm, sp + 1), V.con(Eio_mutex.Unlocked), t1, sp + 1)
+}
+
+// {mutex t R * locked t * R} unlock t {mutex t R}
+// If [t] is in an invalid state, it raises an exception and nothing changes.
+pub fn Eio_mutex.unlock_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Eio_mutex.unlock_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+pub fn Eio_mutex.unlock_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+pub fn Eio_mutex.unlock_unlock3(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+// unlock : t -> unit
+@overflow(wrap) pub fn Eio_mutex.unlock(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    unlock_lock(vm.f(t, Eio_mutex.mutex), vm, sp + 1)?
+    // We now have ownership of [t.state] and [t.waiters].
+    let _ = vm.apply1(Trace.put(vm), vm.f(t, Eio_mutex.id), sp + 1)?
+    let state = vm.f(t, Eio_mutex.state)
+    match vm.con(state) {
+        Eio_mutex.Unlocked => {
+            unlock_unlock(vm.f(t, Eio_mutex.mutex), vm, sp + 1)?
+            let ex = vm.tuple2(Sys_error, lit(209462, "Eio.Mutex.unlock: already unlocked!"), sp + 1).keep(vm, sp + 1)
+            vm.set(t, Eio_mutex.state, vm.new1(Eio_mutex.state.Poisoned, ex, sp + 2))
+            fail raise(ex)
+        }
+        Eio_mutex.Locked => {
+            {
+                let x = Waiters.wake_one(vm.f(t, Eio_mutex.waiters), V.int(Q.Take), vm, sp + 1)?
+                if vm.variant(x) == Q.Ok {} else {
+                    // We transferred [locked t * R] to a waiter; [t] remains [Locked].
+                    vm.set(t, Eio_mutex.state, V.con(Eio_mutex.Unlocked))
+                }
+            }
+            // The state now owns R.
+            unlock_unlock2(vm.f(t, Eio_mutex.mutex), vm, sp + 1)?
+        }
+        _ => {
+            let ex = vm.f(state, 0).keep(vm, sp + 1)
+            unlock_unlock3(vm.f(t, Eio_mutex.mutex), vm, sp + 2)?
+            fail raise(vm.tuple2(Poisoned, ex, sp + 2))
+        } // eio.Eio_mutex.state.Poisoned
+    }
+}
+
+// {mutex t R} lock t {mutex t R * locked t * R}
+pub fn Eio_mutex.lock_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Eio_mutex.lock_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+pub fn Eio_mutex.lock_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+// lock : t -> unit
+@overflow(wrap) pub fn Eio_mutex.lock(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    lock_lock(vm.f(t, Eio_mutex.mutex), vm, sp + 1)?
+    let state = vm.f(t, Eio_mutex.state)
+    match vm.con(state) {
+        Eio_mutex.Locked => {
+            let _ = vm.apply1(Trace.try_get(vm), vm.f(t, Eio_mutex.id), sp + 1)?
+            let x = Waiters.await(vm.some(vm.f(t, Eio_mutex.mutex), sp + 1), lit(209474, "Mutex.lock"), vm.f(t, Eio_mutex.waiters), vm, sp + 1)?
+            if vm.variant(x) == Q.Error {
+                let ex = vm.f(x, 1).keep(vm, sp + 1)
+                let _ = vm.apply1(Trace.get(vm), vm.f(t, Eio_mutex.id), sp + 2)?
+                fail raise(ex)
+            } else {
+                // Poisoned; stop waiting
+                // The unlocker didn't change the state, so it's still Locked, as required.
+                // {locked t * R}
+                let _ = vm.apply1(Trace.get(vm), vm.f(t, Eio_mutex.id), sp + 1)?
+            }
+        }
+        Eio_mutex.Unlocked => {
+            let _ = vm.apply1(Trace.get(vm), vm.f(t, Eio_mutex.id), sp + 1)?
+            vm.set(t, Eio_mutex.state, V.con(Eio_mutex.Locked))
+            // We transfer R from the state to our caller.
+            // {locked t * R}
+            lock_unlock(vm.f(t, Eio_mutex.mutex), vm, sp + 1)?
+        }
+        _ => {
+            let ex = vm.f(state, 0).keep(vm, sp + 1)
+            lock_unlock2(vm.f(t, Eio_mutex.mutex), vm, sp + 2)?
+            fail raise(vm.tuple2(Poisoned, ex, sp + 2))
+        } // eio.Eio_mutex.state.Poisoned
+    }
+}
+
+// We transfer R from the state to our caller.
+// {locked t * R}
+// {mutex t R * locked t} poison t ex {mutex t R}
+pub fn Eio_mutex.poison_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Eio_mutex.poison_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+// poison : t -> exn -> unit
+@overflow(wrap) pub fn Eio_mutex.poison(t: V, ex: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, ex)
+    poison_lock(vm.f(t, Eio_mutex.mutex), vm, sp + 2)?
+    vm.set(t, Eio_mutex.state, vm.new1(Eio_mutex.state.Poisoned, ex, sp + 2))
+    Waiters.wake_all(vm.f(t, Eio_mutex.waiters), vm.tuple2(V.int(Q.Error), vm.tuple2(Poisoned, ex, sp + 2), sp + 2), vm, sp + 2)?
+    poison_unlock(vm.f(t, Eio_mutex.mutex), vm, sp + 2)?
+}
+
+// {mutex t R * locked t * R}
+// {locked t * R} v = match fn () with _ -> true | exception _ -> false {locked t * if v then R else []} ->
+// {mutex t R} use_rw ~protect t fn {mutex t R}
+// use_rw : protect:bool -> t -> (unit -> 'a) -> 'a
+@overflow(wrap) pub fn Eio_mutex.use_rw(protect: bool, t: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, fn_)
+    lock(t, vm, sp + 2)?
+    // {mutex t R * locked t * R}
+    let x = try {
+        if protect { Cancel.protect(fn_, vm, sp + 2)? } else { vm.apply1(fn_, V.int(0), sp + 2)? }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 2)
+            // {mutex t R * locked t}
+            poison(t, ex, vm, sp + 3)?
+            fail raise(ex)
+        }
+    }
+    vm.root(sp + 2, x)
+    unlock(t, vm, sp + 3)?
+    x
+}
+
+// What runs when the program starts, in order.
+pub fn Eio_mutex.start(vm: VM, sp: u64) {
+    Eio_mutex.Poisoned_init(vm)
+}

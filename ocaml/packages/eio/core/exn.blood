@@ -1,0 +1,284 @@
+namespace eio
+
+// Translated from lib_eio/core/exn.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// type with_bt = exn * Printexc.raw_backtrace
+
+// type err = ..
+
+// type context = {
+//   steps : string list;
+// }
+pub const Exn.steps: u64 = 0
+
+pub fn Exn.Io_init(vm: VM) {
+    vm.define(Exn.Io)
+}
+pub const Exn.Io: V = V { v: 201992 }
+
+pub fn Exn.Multiple_init(vm: VM) {
+    vm.define(Exn.Multiple)
+}
+pub const Exn.Multiple: V = V { v: 202006 }
+
+// Note: the last exception in list is the first one reported
+pub fn Exn.Multiple_io_init(vm: VM) {
+    vm.define(Exn.Multiple_io)
+}
+pub const Exn.Multiple_io: V = V { v: 202022 }
+
+pub fn Exn.Cancelled_init(vm: VM) {
+    vm.define(Exn.Cancelled)
+}
+pub const Exn.Cancelled: V = V { v: 202038 }
+
+// create : err -> exn
+pub fn Exn.create(err: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(Io, err, lit(202044, "(0)"), sp)
+}
+
+pub fn Exn.empty_backtrace_init(vm: VM) {
+    vm.set_global(1164, caml_get_current_callstack(0, vm))
+}
+@inline(always) pub fn Exn.empty_backtrace(vm: VM) -> V { vm.global(1164) }
+
+pub fn Exn.add_context_fun(msg: V, ex: V, vm: VM, sp: u64) -> V {
+    if vm.f(ex, 0) == Io {
+        let code = vm.f(ex, 1).keep(vm, sp)
+        let t = vm.f(ex, 2)
+        vm.tuple3(Io, code, vm.tuple1(vm.cons(msg, vm.f(t, Exn.steps), sp + 1), sp + 1), sp + 1)
+    } else { ex }
+}
+// add_context : exn -> ('a, Format.formatter, unit, exn) format4 -> 'a
+@overflow(wrap) pub fn Exn.add_context(ex: V, fmt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    vm.apply1(vm.partial(fun(202048, "Format.kasprintf"), [vm.closure(756225, "add_context_fun", [ex], sp + 1)], sp + 1), fmt, sp + 1)?
+}
+
+pub fn Exn.err_printers_init(vm: VM, sp: u64) {
+    vm.set_global(1165, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Exn.err_printers(vm: VM) -> V { vm.global(1165) }
+
+// register_pp : (Format.formatter -> err -> bool) -> unit
+pub fn Exn.register_pp(fn_: V, vm: VM, sp: u64) {
+    vm.set(err_printers(vm), 0, vm.cons(fn_, vm.f(err_printers(vm), 0), sp))
+}
+
+// break_ : Format.formatter -> 'a -> unit
+pub fn Exn.break_(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_custom_break(f, lit(202060, "(\",\", 1, \"\")"), lit(202068, "(\",\", 2, \"\")"), vm, sp)?
+}
+
+@overflow(wrap) pub fn Exn.pp_err_aux(p: V, f: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, x)
+    loop (p: V = p) {
+        if p == NIL {
+            Format.pp_print_string(f, lit(202076, "?"), vm, sp + 2)?
+            return
+        } else {
+            let pp = vm.f(p, 0)
+            let pps = vm.f(p, 1).keep(vm, sp + 2)
+            if !vm.apply2(pp, f, x, sp + 3)?.b() { continue(pps) } else { return }
+        }
+    }
+}
+// pp_err : Format.formatter -> err -> unit
+pub fn Exn.pp_err(f: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_err_aux(vm.f(err_printers(vm), 0), f, x, vm, sp)?
+}
+
+// pp_with_context : Format.formatter -> err * context -> unit
+@overflow(wrap) pub fn Exn.pp_with_context(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let code = vm.f(p, 0).keep(vm, sp + 1)
+    let context = vm.f(p, 1)
+    let t = List.rev(vm.f(context, Exn.steps), vm, sp + 2).keep(vm, sp + 2)
+    let t1 = vm.partial(fun(201720, "Fmt.append"), [fun(202080, "eio.Exn.break_"), fun(13208, "Format.pp_print_string")], sp + 3).keep(vm, sp + 3)
+    let t1 = Fmt.list(vm.some(fun(201550, "Fmt.nop"), sp + 4), t1, vm, sp + 4).keep(vm, sp + 3)
+    let _ = vm.apply5(Format.fprintf(f, vm, sp + 4), lit(202096, "(15(15(0)), \"%a%a\")"), fun(202102, "eio.Exn.pp_err"), code, t1, t, sp + 4)?
+}
+
+// pp_with_bt : Format.formatter -> err * context * Printexc.raw_backtrace -> unit
+@overflow(wrap) pub fn Exn.pp_with_bt(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let code = vm.f(p, 0).keep(vm, sp + 1)
+    let context = vm.f(p, 1).keep(vm, sp + 2)
+    let bt = vm.f(p, 2)
+    let bt = String.trim(Printexc.raw_backtrace_to_string(bt, vm, sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+    if vm.is(bt, "") {
+        let t = vm.tuple2(code, context, sp + 4).keep(vm, sp + 4)
+        let _ = vm.apply3(Format.fprintf(f, vm, sp + 5), lit(202158, "(11(\"- \", 18(1((11(\"<hov>\", 0), \"<hov>\")), 15(17(0, 0))))..."), fun(202164, "eio.Exn.pp_with_context"), t, sp + 5)?
+    } else {
+        let t = vm.tuple2(code, context, sp + 4).keep(vm, sp + 4)
+        let _ = vm.apply5(Format.fprintf(f, vm, sp + 5), lit(202228, "(11(\"- \", 18(1((11(\"<v>\", 0), \"<v>\")), 15(17((\"@,\", 0, 0)..."), fun(202164, "eio.Exn.pp_with_context"), t, fun(202234, "Fmt.lines"), bt, sp + 5)?
+    }
+}
+
+// pp : Format.formatter -> exn -> unit
+pub fn Exn.pp(f: V, ex: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    if vm.f(ex, 0) == Io {
+        let code = vm.f(ex, 1).keep(vm, sp + 1)
+        let t = vm.f(ex, 2)
+        let t = List.rev(vm.f(t, Exn.steps), vm, sp + 2).keep(vm, sp + 2)
+        let t1 = vm.partial(fun(201720, "Fmt.append"), [fun(202080, "eio.Exn.break_"), fun(13208, "Format.pp_print_string")], sp + 3).keep(vm, sp + 3)
+        let t1 = Fmt.list(vm.some(fun(201550, "Fmt.nop"), sp + 4), t1, vm, sp + 4).keep(vm, sp + 3)
+        let _ = vm.apply5(Format.fprintf(f, vm, sp + 4), lit(202254, "(11(\"Eio.Io \", 15(15(0))), \"Eio.Io %a%a\")"), fun(202102, "eio.Exn.pp_err"), code, t1, t, sp + 4)?
+    } else { Format.pp_print_string(f, Printexc.to_string(ex, vm, sp + 1)?, vm, sp + 1)? }
+}
+
+@overflow(wrap) pub fn Exn.pp_multiple_pp_with_bt(f: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let ex = vm.f(p, 0).keep(vm, sp + 1)
+    let bt = vm.f(p, 1)
+    let bt = String.trim(Printexc.raw_backtrace_to_string(bt, vm, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+    if vm.is(bt, "") {
+        let _ = vm.apply3(Format.fprintf(f, vm, sp + 3), lit(202278, "(11(\"- \", 18(1((11(\"<v>\", 0), \"<v>\")), 15(17(0, 0)))), \"-..."), fun(202284, "eio.Exn.pp"), ex, sp + 3)?
+    } else {
+        let _ = vm.apply5(Format.fprintf(f, vm, sp + 3), lit(202228, "(11(\"- \", 18(1((11(\"<v>\", 0), \"<v>\")), 15(17((\"@,\", 0, 0)..."), fun(202284, "eio.Exn.pp"), ex, fun(202234, "Fmt.lines"), bt, sp + 3)?
+    }
+}
+// pp_multiple : Format.formatter -> (exn * Printexc.raw_backtrace) list -> unit
+@overflow(wrap) pub fn Exn.pp_multiple(f: V, exns: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let t = List.rev(exns, vm, sp + 1).keep(vm, sp + 1)
+    let t1 = vm.apply1(vm.partial(fun(202288, "Fmt.list"), [vm.some(fun(201500, "Fmt.cut"), sp + 2)], sp + 2), fun(202292, "eio.Exn.pp_multiple_pp_with_bt"), sp + 2)?.keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(f, vm, sp + 3), lit(202326, "(18(1((11(\"<v>\", 0), \"<v>\")), 11(\"Multiple exceptions:\", ..."), t1, t, sp + 3)?
+}
+
+pub fn Exn.do_fun(ex: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ex)
+    if vm.f(ex, 0) == Io {
+        return vm.some(vm.apply2(Format.asprintf(lit(202338, "(18(1((11(\"<v>\", 0), \"<v>\")), 15(17(0, 0))), \"@[<v>%a@]\")"), vm, sp + 1)?, fun(202284, "eio.Exn.pp"), ex, sp + 1)?, sp + 1)
+    }
+    if vm.f(ex, 0) == Multiple {
+        let exns = vm.f(ex, 1).keep(vm, sp + 1)
+        return vm.some(vm.apply2(Format.asprintf(lit(202348, "(15(0), \"%a\")"), vm, sp + 2)?, fun(202354, "eio.Exn.pp_multiple"), exns, sp + 2)?, sp + 2)
+    }
+    if vm.f(ex, 0) == Cancelled {
+        let ex = vm.f(ex, 1)
+        vm.some(vm.concat(lit(202358, "Cancelled: "), Printexc.to_string(ex, vm, sp + 1)?, sp + 1), sp + 1)
+    } else { NONE }
+}
+pub fn Exn.do(vm: VM, sp: u64) {
+    Printexc.register_printer(fun(202364, "eio.Exn.do_fun"), vm, sp)
+}
+
+// combine : exn * Printexc.raw_backtrace -> exn * Printexc.raw_backtrace -> exn * Printexc.raw_backtrace
+pub fn Exn.combine(e1: V, e2: V, vm: VM, sp: u64) -> V {
+    if vm.f(e1, 0) == vm.f(e2, 0) { e1 } else {
+        if vm.f(vm.f(e1, 0), 0) == Cancelled || vm.f(vm.f(e2, 0), 0) == Cancelled {
+            let e = if vm.f(vm.f(e1, 0), 0) == Cancelled { e2 } else { e1 }
+            return e
+        }
+        let x = vm.f(e1, 0)
+        if vm.f(x, 0) == Io {
+            let x1 = vm.f(e2, 0)
+            if vm.f(x1, 0) == Io {
+                let bt1 = vm.f(e1, 1).keep(vm, sp)
+                let bt2 = vm.f(e2, 1)
+                let c1 = vm.f(x, 1).keep(vm, sp + 1)
+                let t1 = vm.f(x, 2).keep(vm, sp + 2)
+                let c2 = vm.f(x1, 1)
+                let t2 = vm.f(x1, 2)
+                // Don't need to report a cancelled exception if we have something better
+                let t3 = vm.tuple3(c2, t2, bt2, sp + 3).keep(vm, sp + 3)
+                return vm.tuple2(create(vm.tuple2(Multiple_io, vm.list([vm.tuple3(c1, t1, bt1, sp + 4), t3], NIL, sp + 4), sp + 4), vm, sp + 4), empty_backtrace(vm), sp + 4)
+            }
+        }
+        if vm.f(x, 0) == Multiple {
+            let bt1 = vm.f(e1, 1).keep(vm, sp)
+            let exs = vm.f(x, 1)
+            vm.tuple2(vm.tuple2(Multiple, vm.cons(e2, exs, sp + 1), sp + 1), bt1, sp + 1)
+        } else { vm.tuple2(vm.tuple2(Multiple, vm.list([e2, e1], NIL, sp), sp), empty_backtrace(vm), sp) }
+    }
+}
+
+// type t = ..
+
+pub fn Exn.Backend.show_init(vm: VM, sp: u64) {
+    vm.set_global(1166, vm.new_ref(V.int(1), sp))
+}
+@inline(always) pub fn Exn.Backend.show(vm: VM) -> V { vm.global(1166) }
+
+pub fn Exn.Backend.printers_init(vm: VM, sp: u64) {
+    vm.set_global(1167, vm.new_ref(NIL, sp))
+}
+@inline(always) pub fn Exn.Backend.printers(vm: VM) -> V { vm.global(1167) }
+
+// register_pp : (Format.formatter -> t -> bool) -> unit
+pub fn Exn.Backend.register_pp(fn_: V, vm: VM, sp: u64) {
+    vm.set(printers(vm), 0, vm.cons(fn_, vm.f(printers(vm), 0), sp))
+}
+
+@overflow(wrap) pub fn Exn.Backend.pp_aux(p: V, f: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, x)
+    loop (p: V = p) {
+        if p == NIL {
+            Format.pp_print_string(f, lit(202076, "?"), vm, sp + 2)?
+            return
+        } else {
+            let pp = vm.f(p, 0)
+            let pps = vm.f(p, 1).keep(vm, sp + 2)
+            if !vm.apply2(pp, f, x, sp + 3)?.b() { continue(pps) } else { return }
+        }
+    }
+}
+// pp : Format.formatter -> t -> unit
+pub fn Exn.Backend.pp(f: V, x: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.f(show(vm), 0).b() { pp_aux(vm.f(printers(vm), 0), f, x, vm, sp)? } else { Format.pp_print_string(f, lit(202368, "_"), vm, sp)? }
+}
+
+pub fn Exn.Not_available_init(vm: VM) {
+    vm.define(Exn.Not_available)
+}
+pub const Exn.Not_available: V = V { v: 202382 }
+
+pub fn Exn.X_init(vm: VM) {
+    vm.define(Exn.X)
+}
+pub const Exn.X: V = V { v: 202396 }
+
+pub fn Exn.do2_fun(f: V, p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    if vm.f(p, 0) == Multiple_io {
+        let errs = vm.f(p, 1).keep(vm, sp + 1)
+        {
+            let t = vm.apply1(vm.partial(fun(202288, "Fmt.list"), [vm.some(fun(201500, "Fmt.cut"), sp + 2)], sp + 2), fun(202402, "eio.Exn.pp_with_bt"), sp + 2)?.keep(vm, sp + 2)
+            let _ = vm.apply3(Format.fprintf(f, vm, sp + 3), lit(202430, "(11(\"Multiple_io\", 17(3, 15(0))), \"Multiple_io@\\n%a\")"), t, errs, sp + 3)?
+        }
+        return true
+    }
+    if vm.f(p, 0) == Not_available {
+        let ex = vm.f(p, 1).keep(vm, sp + 1)
+        let _ = vm.apply3(Format.fprintf(f, vm, sp + 2), lit(202456, "(11(\"Not_available \", 15(0)), \"Not_available %a\")"), fun(202462, "eio.Exn.Backend.pp"), ex, sp + 2)?
+        return true
+    }
+    if vm.f(p, 0) == X {
+        let ex = vm.f(p, 1)
+        Exn.Backend.pp(f, ex, vm, sp + 1)?
+        true
+    } else { false }
+}
+pub fn Exn.do2(vm: VM, sp: u64) {
+    register_pp(fun(202466, "eio.Exn.do2_fun"), vm, sp)
+}
+
+// What runs when the program starts, in order.
+pub fn Exn.start(vm: VM, sp: u64) {
+    Exn.Io_init(vm)
+    Exn.Multiple_init(vm)
+    Exn.Multiple_io_init(vm)
+    Exn.Cancelled_init(vm)
+    Exn.empty_backtrace_init(vm)
+    Exn.err_printers_init(vm, sp)
+    Exn.do(vm, sp)
+    Exn.Backend.show_init(vm, sp)
+    Exn.Backend.printers_init(vm, sp)
+    Exn.Not_available_init(vm)
+    Exn.X_init(vm)
+    Exn.do2(vm, sp)
+}

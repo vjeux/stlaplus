@@ -1,0 +1,240 @@
+namespace eio_unix
+
+// Translated from lib_eio/unix/rcfd.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// To prevent races closing FDs, we do some ref-counting.
+//
+// Logically, the states of the wrapper for an FD [x] are:
+//
+// - open : the FD is available for use.
+// - closing/users : no further operations can start, but some are still in progress.
+// - closing/no-users : all operations have finished.
+// - closing/closed : we no longer own the FD.
+//
+// We start by dividing ownership of [x] into [max_int] shares
+// (enough shares for every sys-thread to take one).
+// Having a fractional share (not 0 or 1) means you can use [x] but not close it.
+//
+// In the [open] and [closing/users] states, [t] owns the fraction
+// [(max_int - ops) / max_int] of [x].
+//
+// In [closing/no-users], [t] owns all of [x].
+//
+// Initially, [t] is in the [open] state and [ops = 0].
+//
+// If you increment [ops] in [open] or [closing/users], you get one share and can use the FD
+// (though in [closing/users] you should immediately return it).
+// When you decrement [ops] in these cases, you give back your share and must not use the FD further.
+//
+// If you increment/decrement when in the state [closing/no-users] or [closing/closed],
+// you do not get/return a share.
+//
+// A fiber can call {!close} to move from [open] at any time.
+// If there are operations in progress when it does this, it transitions to [closing/users].
+// Otherwise, it goes directly to [closing/no-users].
+// The fiber that does this is known as the "closing fiber"
+// and is responsible for finishing the close.
+//
+// We move from [closing/users] to [closing/no-users] when [ops] becomes 0
+// (and [t] therefore owns all shares of [x]).
+// [ops] may continue to change after this, but we never return to [closing/users]
+// or give any user a share of [x] after this.
+//
+// From [closing/no-users], we transition to [closing/closed],
+// transferring the now-full ownership of [x] to the closing fiber.
+//
+// In reality, the three [closing/*] states are represented by the single constructor [Closing],
+// and the code must work whatever the true state might be.
+
+// type state =
+// | Open of Unix.file_descr
+// | Closing of (unit -> unit)
+pub const Rcfd.Open: u64 = 0
+pub const Rcfd.Closing: u64 = 2
+
+// Function is called when [ops] becomes 0.
+// type t = {
+//   ops : int Atomic.t;
+//   fd : state Atomic.t;
+// }
+pub const Rcfd.ops: u64 = 0
+pub const Rcfd.fd: u64 = 1
+
+pub fn Rcfd.fully_closed_ignore() {
+}
+pub fn Rcfd.fully_closed_init(vm: VM, sp: u64) {
+    vm.set_global(1284, vm.new1(Rcfd.Closing, fun(216394, "eio_unix.Rcfd.fully_closed_ignore"), sp))
+}
+@inline(always) pub fn Rcfd.fully_closed(vm: VM) -> V { vm.global(1284) }
+
+// Used for [closing/closed]
+// put : t -> unit
+pub fn Rcfd.put(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let old: i64 = Atomic.fetch_and_add(vm.f(t, Rcfd.ops), -1, vm)
+    if old == 1 {
+        // We decremented [ops] from one to zero. We may need to notify the closer.
+        let prev = Atomic.get(vm.f(t, Rcfd.fd), vm)
+        if vm.con(prev) == Rcfd.Open {} else {
+            let no_users = vm.f(prev, 0)
+            // The fast path. We're not closing.
+            // There are four possibilities for the state when we did the decrement:
+            // - open: But it got closed after that. There could be new active users by now.
+            // - closing/users: We were the last user and transitioned to closing/no-users.
+            //                  We need to notify the closer, or make sure someone else will do it later.
+            // - closing/no-users: We might need to notify, since a previous thread that reached zero
+            //                     might have then seen [ops > 0] and deferred it to us.
+            // - closing/closed: No need to do anything, but notifying is harmless.
+            if Atomic.get(vm.f(t, Rcfd.ops), vm).i() > 0 {} else if Atomic.compare_and_set(vm.f(t, Rcfd.fd), prev, fully_closed(vm), vm) {
+                // Someone else will deal with it.
+                let _ = vm.apply1(no_users, V.int(0), sp)?
+            }
+        }
+    } else if old > 1 {} else { fail raise(vm.tuple2(Assert_failure, lit(216406, "(\"lib_eio/unix/rcfd.ml\", 82, 4)"), sp)) }
+    // We observed [t.ops = 0] after closing, so we were then at either [closing/no-users]
+    // or [closing/closed], and we're now certainly at [closing/closed].
+    // If it was [closing/no-users] then we now own the FD, which we pass to the closer.
+    // If it was [closing/closed] then we don't, but [no_users] is [ignore] anyway.
+    // Someone else notified the closer first. We're now in [closing/closed].
+}
+
+// get : t -> Unix.file_descr option
+@overflow(wrap) pub fn Rcfd.get(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    Atomic.incr(vm.f(t, Rcfd.ops), vm, sp + 1)
+    // If the state was [open] or [closing/users] then we now own 1 share of the FD.
+    let x = Atomic.get(vm.f(t, Rcfd.fd), vm)
+    if vm.con(x) == Rcfd.Open {
+        let fd = vm.f(x, 0)
+        // The state was [open]. Give the share that we took to our caller.
+        vm.some(fd, sp + 1)
+    } else {
+        // We want to close [t], so don't start a new operation.
+        // If the state was [open] or [closing/users] when we incremented [ops] then
+        // we return the share we took to [t] (which cannot now be [closing/no-users] as we are a user).
+        // Otherwise, it was [closing/no-users] or [closing/closed], and still is one of those.
+        put(t, vm, sp + 1)?
+        NONE
+    }
+}
+
+pub fn Rcfd.close_fd_fun_close(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_close(a1.i(), vm, sp)?
+}
+pub fn Rcfd.close_fd_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    try {
+        close_fd_fun_close(fd, vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let x = vm.f(exn, 1)
+                if x.v == Unix.ECONNRESET { return }
+            }
+            fail raise(exn)
+        }
+    }
+    // For FreeBSD. See https://github.com/ocaml-multicore/eio/issues/786
+}
+// close_fd : Unix.file_descr -> unit
+pub fn Rcfd.close_fd(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = eio.Trace.with_span(lit(216414, "close"), vm.closure(859905, "close_fd_fun", [fd], sp), vm, sp)?
+}
+
+// Note: we could simplify this a bit by incrementing [t.ops], as [remove] does.
+// However, that makes dscheck too slow.
+pub fn Rcfd.close_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    close_fd(fd, vm, sp)?
+}
+// close : t -> bool
+@overflow(wrap) pub fn Rcfd.close(t: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let prev = Atomic.get(vm.f(t, Rcfd.fd), vm).keep(vm, sp + 1)
+    if vm.con(prev) == Rcfd.Closing {
+        // Another caller closed [t] before us.
+        false
+    } else {
+        let fd = vm.f(prev, 0).keep(vm, sp + 2)
+        let next = vm.new1(Rcfd.Closing, vm.closure(860161, "close_fun", [fd], sp + 3), sp + 3)
+        if Atomic.compare_and_set(vm.f(t, Rcfd.fd), prev, next, vm) {
+            // We just transitioned from [open] to [closing/users] or [closing/no-users].
+            // We are now the closer.
+            if Atomic.get(vm.f(t, Rcfd.ops), vm).i() == 0 && Atomic.compare_and_set(vm.f(t, Rcfd.fd), next, fully_closed(vm), vm) { close_fd(fd, vm, sp + 3)? }
+            // We were in [closing/no-users] and are now in [closing/closed].
+            // We own the FD (and our original callback will never be called).
+            // The [next] callback remained installed and there is nothing left for us to do:
+            // - If [t.ops] was non-zero, another thread will eventually return it to zero and call our callback.
+            // - If the CAS failed, then another thread is invoking our callback.
+            true
+        } else { false }
+    }
+    // Another domain became the closer first.
+}
+
+@overflow(wrap) pub fn Rcfd.remove_fun_fun(fd: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, enqueue)
+    let _ = vm.apply1(enqueue, vm.new1(Stdlib.Ok, vm.some(fd, sp + 1), sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Rcfd.remove_fun(_ctx: V, enqueue: V, t: V, prev: V, fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, enqueue)
+    vm.root(sp + 1, t)
+    vm.root(sp + 2, prev)
+    if Atomic.compare_and_set(vm.f(t, Rcfd.fd), prev, vm.new1(Rcfd.Closing, vm.closure(860417, "remove_fun_fun", [fd, enqueue], sp + 3), sp + 3), vm) { put(t, vm, sp + 3)? } else {
+        // We transitioned from [open] to [closing/users]. We are the closer.
+        // Another domain is handling the close instead.
+        put(t, vm, sp + 3)?
+        let _ = vm.apply1(enqueue, lit(216418, "(0)"), sp + 3)?
+    }
+}
+// remove : t -> Unix.file_descr option
+@overflow(wrap) pub fn Rcfd.remove(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    Atomic.incr(vm.f(t, Rcfd.ops), vm, sp + 1)
+    let prev = Atomic.get(vm.f(t, Rcfd.fd), vm)
+    if vm.con(prev) == Rcfd.Closing {
+        // Another domain is dealing with it.
+        put(t, vm, sp + 1)?
+        NONE
+    } else {
+        let fd = vm.f(prev, 0)
+        eio.Suspend.enter_unchecked(lit(216422, "Rcfd.remove"), vm.closure(371714, "remove_fun", [t, prev, fd], sp + 1), vm, sp + 1)?
+    }
+}
+
+// make : Unix.file_descr -> t
+@overflow(wrap) pub fn Rcfd.make(fd: V, vm: VM, sp: u64) -> V {
+    let t1 = Atomic.make(vm.new1(Rcfd.Open, fd, sp), vm, sp).keep(vm, sp)
+    vm.tuple2(Atomic.make(V.int(0), vm, sp + 1), t1, sp + 1)
+}
+
+pub fn Rcfd.use_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+// use : if_closed:(unit -> 'a) -> t -> (Unix.file_descr -> 'a) -> 'a
+@overflow(wrap) pub fn Rcfd.use(if_closed: V, t: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, if_closed)
+    vm.root(sp + 1, t)
+    vm.root(sp + 2, f)
+    let x = get(t, vm, sp + 3)?
+    if x == NONE { vm.apply1(if_closed, V.int(0), sp + 3)? } else {
+        let fd = vm.f(x, 0)
+        let r = try {
+            vm.apply1(f, fd, sp + 3)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                let ex = exn.keep(vm, sp + 3)
+                let _ = use_get_raw_backtrace(vm)
+                put(t, vm, sp + 4)?
+                fail raise(ex)
+            }
+        }
+        vm.root(sp + 3, r)
+        put(t, vm, sp + 4)?
+        r
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn Rcfd.start(vm: VM, sp: u64) {
+    Rcfd.fully_closed_init(vm, sp)
+}

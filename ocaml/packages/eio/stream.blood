@@ -1,0 +1,147 @@
+namespace eio
+
+// Translated from lib_eio/stream.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// type 'a t = {
+//   mutex : Mutex.t;
+//
+//   id : Trace.id;
+//
+//   capacity : int;               (* [capacity > 0] *)
+//   items : 'a Queue.t;
+//
+//   (* Readers suspended because [items] is empty. *)
+//   readers : 'a Waiters.t;
+//
+//   (* Writers suspended because [items] is at capacity. *)
+//   writers : unit Waiters.t;
+// }
+pub const Stream.Locking.mutex: u64 = 0
+pub const Stream.Locking.id: u64 = 1
+pub const Stream.Locking.capacity: u64 = 2
+pub const Stream.Locking.items: u64 = 3
+pub const Stream.Locking.readers: u64 = 4
+pub const Stream.Locking.writers: u64 = 5
+
+pub fn Stream.Locking.create_create(vm: VM, sp: u64) -> V {
+    caml_ml_mutex_new(V.int(0), vm, sp)
+}
+// create : int -> 'a t
+@overflow(wrap) pub fn Stream.Locking.create(capacity: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if capacity > 0 {} else { fail raise(vm.tuple2(Assert_failure, lit(214286, "(\"lib_eio/stream.ml\", 31, 4)"), sp)) }
+    let id: i64 = Trace.mint_id(vm, sp)?
+    Trace.create_obj(NONE, id, V.con(Eio_runtime_events.Stream), vm, sp)?
+    let t1 = Lwt_dllist.create(vm, sp).keep(vm, sp)
+    let t2 = Lwt_dllist.create(vm, sp + 1).keep(vm, sp + 1)
+    let t3 = Queue.create(vm, sp + 2).keep(vm, sp + 2)
+    vm.tuple6(create_create(vm, sp + 3), V.int(id), V.int(capacity), t3, t2, t1, sp + 3)
+}
+
+pub fn Stream.Locking.add_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Stream.Locking.add_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+pub fn Stream.Locking.add_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+@overflow(wrap) pub fn Stream.Locking.add_fun_fun(r: V, t: V, item: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    vm.root(sp + 1, enqueue)
+    // This is called directly from [wake_one] and so we have the lock.
+    // We're still running in [wake_one]'s domain here.
+    if Result.is_ok(r, vm) { Queue.add(item, vm.f(t, Stream.Locking.items), vm, sp + 2) }
+    // We get here immediately when called by [take], after removing an item,
+    // so there is space
+    let _ = vm.apply1(enqueue, r, sp + 2)?
+}
+@overflow(wrap) pub fn Stream.Locking.add_fun(ctx: V, enqueue: V, t: V, item: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ctx)
+    vm.root(sp + 1, t)
+    let t1 = vm.closure(850689, "add_fun_fun", [t, item, enqueue], sp + 2).keep(vm, sp + 2)
+    Waiters.await_internal(vm.some(vm.f(t, Stream.Locking.mutex), sp + 3), vm.f(t, Stream.Locking.writers), ctx, t1, vm, sp + 3)?
+}
+// add : 'a t -> 'a -> unit
+@overflow(wrap) pub fn Stream.Locking.add(t: V, item: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, item)
+    add_lock(vm.f(t, Stream.Locking.mutex), vm, sp + 2)?
+    let x = Waiters.wake_one(vm.f(t, Stream.Locking.readers), item, vm, sp + 2)?
+    if vm.variant(x) == Q.Ok { add_unlock(vm.f(t, Stream.Locking.mutex), vm, sp + 2)? } else {
+        // No-one is waiting for an item. Queue it.
+        if Queue.length(vm.f(t, Stream.Locking.items), vm) < vm.f(t, Stream.Locking.capacity).i() {
+            Queue.add(item, vm.f(t, Stream.Locking.items), vm, sp + 2)
+            add_unlock2(vm.f(t, Stream.Locking.mutex), vm, sp + 2)?
+        } else {
+            // The queue is full. Wait for our turn first.
+            let t1 = vm.partial(fun(202646, "eio.Suspend.enter_unchecked"), [lit(214294, "Stream.add")], sp + 2).keep(vm, sp + 2)
+            let _ = vm.apply1(t1, vm.closure(368898, "add_fun", [t, item], sp + 3), sp + 3)?
+        }
+    }
+}
+
+pub fn Stream.Locking.take_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Stream.Locking.take_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+// take : 'a t -> 'a
+@overflow(wrap) pub fn Stream.Locking.take(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    take_lock(vm.f(t, Stream.Locking.mutex), vm, sp + 1)?
+    let x = Queue.take_opt(vm.f(t, Stream.Locking.items), vm, sp + 1)
+    if x == NONE {
+        // There aren't any items, so we need to wait for one.
+        let x = Waiters.await(vm.some(vm.f(t, Stream.Locking.mutex), sp + 1), lit(214300, "Stream.take"), vm.f(t, Stream.Locking.readers), vm, sp + 1)?.keep(vm, sp + 1)
+        let _ = vm.apply1(Trace.get(vm), vm.f(t, Stream.Locking.id), sp + 2)?
+        x
+    } else {
+        let v = vm.f(x, 0).keep(vm, sp + 1)
+        {
+            // If anyone was waiting for space, let the next one go.
+            // [is_empty writers || length items = t.capacity - 1]
+            let x = Waiters.wake_one(vm.f(t, Stream.Locking.writers), V.int(0), vm, sp + 2)?
+        }
+        // [length items = t.capacity] again
+        // [is_empty writers]
+        take_unlock(vm.f(t, Stream.Locking.mutex), vm, sp + 2)?
+        v
+    }
+}
+
+// type 'a t =
+// | Sync of 'a Sync.t
+// | Locking of 'a Locking.t
+pub const Stream.Sync: u64 = 0
+pub const Stream.t.Locking: u64 = 2
+
+// create : int -> 'a t
+pub fn Stream.create(capacity: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if capacity == 0 { return vm.new1(Stream.Sync, Sync.create(vm, sp)?, sp) }
+    vm.new1(Stream.t.Locking, Stream.Locking.create(capacity, vm, sp)?, sp)
+}
+
+// add : 'a t -> 'a -> unit
+pub fn Stream.add(t: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if vm.con(t) == Stream.Sync {
+        let x = vm.f(t, 0)
+        Sync.put(x, v, vm, sp)?
+    } else {
+        let x = vm.f(t, 0)
+        Stream.Locking.add(x, v, vm, sp)?
+    }
+}
+
+// take : 'a t -> 'a
+pub fn Stream.take(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == Stream.Sync {
+        let x = vm.f(p, 0)
+        Result.get_ok(Sync.take(x, vm, sp)?, vm, sp)?
+    } else {
+        let x = vm.f(p, 0)
+        // todo: allow closing streams
+        Stream.Locking.take(x, vm, sp)?
+    }
+}

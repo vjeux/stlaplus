@@ -178,6 +178,7 @@ let rec coerce r e =
     | Cases l, _ -> { e with r; d = Cases (coerce_steps r l) }
     | Try (a, x, b), _ -> { e with r; d = Try (coerce r a, x, coerce r b) }
     | _, V when e.r = U -> { e with r; d = Seq (e, mk V (Const (Cint 0))) }
+    | _, U -> { e with r; d = Seq (e, mk U Unit) } (* a type that turned out to be unit *)
     | _ -> { e with r; d = Conv e }
 
 and coerce_steps r l =

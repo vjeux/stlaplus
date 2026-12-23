@@ -1,0 +1,221 @@
+namespace cmdliner
+
+// Translated from cmdliner_trie.ml of cmdliner 2.1.2, under the ISC license (LICENSE.md in this directory)
+
+// ---------------------------------------------------------------------------
+//  Copyright (c) 2011 The cmdliner programmers. All rights reserved.
+//  SPDX-License-Identifier: ISC
+// ---------------------------------------------------------------------------
+
+pub fn Cmdliner_trie.Cmap_init(vm: VM, sp: u64) {
+    vm.set_global(99, Map.Make(vm.tuple1(fun(16168, "Char.compare"), sp), vm, sp))
+}
+@inline(always) pub fn Cmdliner_trie.Cmap(vm: VM) -> V { vm.global(99) }
+
+// character maps.
+// type 'a value = (* type for holding a bound value. *)
+// | Pre of 'a (* value is bound by the prefix of a key. *)
+// | Key of 'a (* value is bound by an entire key. *)
+// | Amb (* no value bound because of ambiguous prefix. *)
+// | Nil
+pub const Cmdliner_trie.Pre: u64 = 0
+pub const Cmdliner_trie.Key: u64 = 2
+pub const Cmdliner_trie.Amb: u64 = 1
+pub const Cmdliner_trie.Nil: u64 = 3
+
+// not bound (only for the empty trie).
+// type 'a t = { v : 'a value; succs : 'a t Cmap.t }
+pub const Cmdliner_trie.v: u64 = 0
+pub const Cmdliner_trie.succs: u64 = 1
+
+pub fn Cmdliner_trie.empty_init(vm: VM, sp: u64) {
+    vm.set_global(100, vm.tuple2(V.con(Cmdliner_trie.Nil), vm.f(Cmap(vm), 4), sp))
+}
+@inline(always) pub fn Cmdliner_trie.empty(vm: VM) -> V { vm.global(100) }
+
+// N.B. If we replace a non-ambiguous key, it becomes ambiguous but it's
+// not important for our use. Also the following is not tail recursive but
+// the stack is bounded by key length.
+@overflow(wrap) pub fn Cmdliner_trie.add_loop_(t: V, k: V, len: i64, i: i64, d: V, pre_d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, k)
+    vm.root(sp + 2, d)
+    vm.root(sp + 3, pre_d)
+    let x = i == len
+    if x {
+        let t_ = vm.tuple2(vm.new1(Cmdliner_trie.Key, d, sp + 4), vm.f(t, Cmdliner_trie.succs), sp + 4)
+        let v = vm.f(t, Cmdliner_trie.v)
+        if vm.con(v) == Cmdliner_trie.Key {
+            let old = vm.f(v, 0)
+            return vm.tuple2(V.int(Q.Replaced), vm.tuple2(old, t_, sp + 4), sp + 4)
+        }
+        vm.tuple2(V.int(Q.New), t_, sp + 4)
+    } else {
+        let v = {
+            let v = vm.f(t, Cmdliner_trie.v)
+            match vm.con(v) {
+                Cmdliner_trie.Amb | Cmdliner_trie.Pre => { V.con(Cmdliner_trie.Amb) }
+                Cmdliner_trie.Key => { v }
+                _ => { pre_d } // cmdliner.Cmdliner_trie.Nil
+            }
+        }
+        vm.root(sp + 4, v)
+        let t_ = try {
+            vm.apply2(vm.f(Cmap(vm), 8), V.int(vm.char_at(k, i)?), vm.f(t, Cmdliner_trie.succs), sp + 5)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Not_found { empty(vm) } else { fail raise(exn) }
+            }
+        }
+        let x = add_loop_(t_, k, len, i63(i + 1), d, pre_d, vm, sp + 5)?
+        if vm.variant(x) == Q.New {
+            let n = vm.f(x, 1)
+            vm.tuple2(V.int(Q.New), vm.tuple2(v, vm.apply3(vm.f(Cmap(vm), 7), V.int(vm.char_at(k, i)?), n, vm.f(t, Cmdliner_trie.succs), sp + 5)?, sp + 5), sp + 5)
+        } else {
+            let o = vm.f(vm.f(x, 1), 0).keep(vm, sp + 5)
+            let n = vm.f(vm.f(x, 1), 1)
+            vm.tuple2(V.int(Q.Replaced), vm.tuple2(o, vm.tuple2(v, vm.apply3(vm.f(Cmap(vm), 7), V.int(vm.char_at(k, i)?), n, vm.f(t, Cmdliner_trie.succs), sp + 6)?, sp + 6), sp + 6), sp + 6)
+        }
+    }
+}
+// add : 'a t -> string -> 'a -> [ `New of 'a t | `Replaced of 'a * 'a t ]
+@overflow(wrap) pub fn Cmdliner_trie.add(t: V, k: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, k)
+    vm.root(sp + 2, d)
+    add_loop_(t, k, vm.len(k), 0, d, vm.new1(Cmdliner_trie.Pre, d, sp + 3), vm, sp + 3)?
+    // allocate less
+}
+
+pub fn Cmdliner_trie.find_node_aux(t: V, k: V, len: i64, i: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, k)
+    loop (t: V = t, i: i64 = i) {
+        if i == len { return t } else {
+            continue(vm.apply2(vm.f(Cmap(vm), 8), V.int(vm.char_at(k, i)?), vm.f(t, Cmdliner_trie.succs), sp + 1)?, i63(i + 1))
+        }
+    }
+}
+// find_node : 'a t -> string -> 'a t
+pub fn Cmdliner_trie.find_node(t: V, k: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    find_node_aux(t, k, vm.len(k), 0, vm, sp)?
+}
+
+// find : legacy_prefixes:bool -> 'a t -> string -> ('a, [> `Ambiguous | `Not_found ]) result
+pub fn Cmdliner_trie.find(legacy_prefixes: bool, t: V, k: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let v = try {
+        vm.f(find_node(t, k, vm, sp)?, Cmdliner_trie.v)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { return lit(16172, "1(-358247754)") }
+            fail raise(exn)
+        }
+    }
+    match vm.con(v) {
+        Cmdliner_trie.Key => {
+            let v = vm.f(v, 0)
+            vm.new1(Stdlib.Ok, v, sp)
+        }
+        Cmdliner_trie.Pre => {
+            let v = vm.f(v, 0)
+            if legacy_prefixes { vm.new1(Stdlib.Ok, v, sp) } else { lit(16172, "1(-358247754)") }
+        }
+        Cmdliner_trie.Amb => { if legacy_prefixes { lit(16176, "1(-328798100)") } else { lit(16172, "1(-358247754)") } }
+        _ => { lit(16172, "1(-358247754)") } // cmdliner.Cmdliner_trie.Nil
+    }
+}
+
+@overflow(wrap) pub fn Cmdliner_trie.ambiguities_add_char(s: V, c: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.concat(s, String.make(1, c, vm, sp + 1)?, sp + 1)
+}
+pub fn Cmdliner_trie.ambiguities_rem_char(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    String.sub(s, 0, vm.len(s) - 1, vm, sp)?
+}
+@overflow(wrap) pub fn Cmdliner_trie.ambiguities_to_list_fun(k: i64, t: V, acc: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, acc)
+    vm.cons(vm.tuple2(V.int(k), t, sp + 1), acc, sp + 1)
+}
+pub fn Cmdliner_trie.ambiguities_to_list(m: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply3(vm.f(Cmap(vm), 30), fun(16180, "cmdliner.Cmdliner_trie.ambiguities_to_list_fun"), m, NIL, sp)?
+}
+pub fn Cmdliner_trie.ambiguities_aux(acc: V, p: V, p1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (acc: V = acc, p: V = p, p1: V = p1) {
+        vm.root(sp, acc)
+        if p1 != NIL {
+            let x = vm.f(p1, 0)
+            if x != NIL {
+                let rest = vm.f(p1, 1).keep(vm, sp + 1)
+                let c: i64 = vm.f(vm.f(x, 0), 0).i()
+                let t = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+                let succs = vm.f(x, 1).keep(vm, sp + 3)
+                let p_ = ambiguities_add_char(p, c, vm, sp + 4)?.keep(vm, sp + 4)
+                let acc_ = {
+                    let v = vm.f(t, Cmdliner_trie.v)
+                    match vm.con(v) {
+                        Cmdliner_trie.Pre | Cmdliner_trie.Amb => { acc }
+                        Cmdliner_trie.Key => { vm.cons(p_, acc, sp + 5) }
+                        _ => { fail raise(vm.tuple2(Assert_failure, lit(16192, "(\"cmdliner_trie.ml\", 72, 21)"), sp + 5)) } // cmdliner.Cmdliner_trie.Nil
+                    }
+                }
+                vm.root(sp + 5, acc_)
+                continue(acc_, p_, vm.list([ambiguities_to_list(vm.f(t, Cmdliner_trie.succs), vm, sp + 6)?, succs], rest, sp + 6))
+            } else {
+                let rest = vm.f(p1, 1).keep(vm, sp + 1)
+                if rest == NIL { return acc }
+                continue(acc, ambiguities_rem_char(p, vm, sp + 2)?, rest)
+            }
+        } else { fail raise(vm.tuple2(Assert_failure, lit(16200, "(\"cmdliner_trie.ml\", 77, 16)"), sp + 1)) }
+    }
+}
+// ambiguities : 'a t -> string -> string list
+@overflow(wrap) pub fn Cmdliner_trie.ambiguities(t: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    try {
+        // ambiguities of [p] in [t].
+        let t = find_node(t, p, vm, sp + 1)?
+        let v = vm.f(t, Cmdliner_trie.v)
+        if vm.con(v) == Cmdliner_trie.Key || vm.con(v) == Cmdliner_trie.Pre || vm.con(v) == Cmdliner_trie.Nil { NIL } else {
+            ambiguities_aux(NIL, p, vm.cons(ambiguities_to_list(vm.f(t, Cmdliner_trie.succs), vm, sp + 1)?, NIL, sp + 1), vm, sp + 1)?
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { NIL } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Cmdliner_trie.of_list_add(t: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let s = vm.f(p, 0)
+    let v = vm.f(p, 1)
+    let x = add(t, s, v, vm, sp)?
+    if vm.variant(x) == Q.New {
+        let t = vm.f(x, 1)
+        t
+    } else {
+        let t = vm.f(vm.f(x, 1), 1)
+        t
+    }
+}
+// of_list : (string * 'a) list -> 'a t
+pub fn Cmdliner_trie.of_list(l: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.fold_left(fun(16208, "cmdliner.Cmdliner_trie.of_list_add"), empty(vm), l, vm, sp)?
+}
+
+// legacy_prefixes : env:(string -> string option) -> bool
+pub fn Cmdliner_trie.legacy_prefixes(env: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let x = vm.apply1(env, lit(16212, "CMDLINER_LEGACY_PREFIXES"), sp)?
+    if x == NONE { false } else {
+        let s = vm.f(x, 0)
+        let x = String.lowercase_ascii(s, vm, sp)?
+        if vm.is(x, "true") || vm.is(x, "yes") || vm.is(x, "y") || vm.is(x, "1") { true } else { false }
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn Cmdliner_trie.start(vm: VM, sp: u64) {
+    Cmdliner_trie.Cmap_init(vm, sp)
+    Cmdliner_trie.empty_init(vm, sp)
+}

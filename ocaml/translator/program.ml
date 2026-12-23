@@ -40,54 +40,63 @@ let start_functions u =
       u.entries;
   u.start <- List.rev u.start
 
-(** Marks what the programs use. Libraries are written only as far as they are needed. *)
-let reach () =
+(** Marks what the programs use, and gives the units that each of them starts. Libraries are written only as far as they are
+    needed; a unit of which nothing is needed does not start. *)
+let reach programs =
   let globs : (string, fn) Hashtbl.t = Hashtbl.create 1000 in
+  let exns : (string, fn) Hashtbl.t = Hashtbl.create 100 in
+  let unit_of : (int, unit_out) Hashtbl.t = Hashtbl.create 10000 in
   List.iter
     (fun u ->
+      List.iter (fun f -> f.live <- false; f.valued <- false; Hashtbl.replace unit_of f.fid u) (functions u @ u.start);
       List.iter
         (fun (e : entry) ->
           match e.item, List.rev e.fns with
           | Global (g, _), f :: _ -> Hashtbl.replace globs (u.src.Load.space ^ "\n" ^ g.gname) f
+          | Exn d, f :: _ -> Hashtbl.replace exns (d.xunit ^ "." ^ d.xname) f
           | _ -> ())
         u.entries)
     !all;
-  let exns : (string, fn) Hashtbl.t = Hashtbl.create 100 in
-  List.iter (fun u -> List.iter (fun (e : entry) -> match e.item, List.rev e.fns with Exn d, f :: _ -> Hashtbl.replace exns (d.xunit ^ "." ^ d.xname) f | _ -> ()) u.entries) !all;
-  let todo = Queue.create () in
-  let need f = if not f.live then (f.live <- true; Queue.add f todo) in
-  List.iter
-    (fun u ->
-      List.iter (fun f -> f.live <- false; f.valued <- false) (functions u);
-      List.iter (fun f -> f.live <- false; f.valued <- false) u.start)
-    !all;
-  List.iter
-    (fun u ->
-      if u.src.Load.library then
-        List.iter
-          (fun (e : entry) ->
-            match e.item, List.rev e.fns with
-            | Global (_, x), f :: _ -> if not (Analyze.droppable x) then need f
-            | Effect _, f :: _ -> need f
-            | _ -> ())
-          u.entries
-      else begin
-        List.iter need (functions u);
-        List.iter need u.start
-      end)
-    !all;
-  while not (Queue.is_empty todo) do
-    let f = Queue.pop todo in
-    Analyze.iter_exp
-      (fun e ->
-        match e.d with
-        | Call (g, _) -> need g
-        | FnVal g -> g.valued <- true; need g
-        | Const (Cexn d) -> ( match Hashtbl.find_opt exns (d.xunit ^ "." ^ d.xname) with Some f -> need f | None -> ())
-        | Glob g -> ( match Hashtbl.find_opt globs (g.gunit ^ "\n" ^ g.gname) with Some f -> need f | None -> ())
-        | _ -> ())
-      f.body
-  done
+  let of_program p =
+    let todo = Queue.create () in
+    let seen = Hashtbl.create 10000 and touched = Hashtbl.create 100 in
+    let rec need f =
+      if not (Hashtbl.mem seen f.fid) then begin
+        Hashtbl.replace seen f.fid ();
+        f.live <- true;
+        Queue.add f todo;
+        Option.iter touch (Hashtbl.find_opt unit_of f.fid)
+      end
+    and touch u =
+      if not (Hashtbl.mem touched u.src.Load.uname) then begin
+        Hashtbl.replace touched u.src.Load.uname ();
+        if u.src.Load.library then
+          List.iter
+            (fun (e : entry) ->
+              match e.item, List.rev e.fns with
+              | Global (_, x), f :: _ -> if not (Analyze.droppable x) then need f
+              | Effect _, f :: _ -> need f
+              | _ -> ())
+            u.entries
+        else List.iter need u.start
+      end
+    in
+    List.iter (fun u -> if (not u.src.Load.library) && u.src.Load.space = p then (touch u; List.iter need (functions u))) !all;
+    while not (Queue.is_empty todo) do
+      let f = Queue.pop todo in
+      Analyze.iter_exp
+        (fun e ->
+          match e.d with
+          | Call (g, _) -> need g
+          | FnVal g -> g.valued <- true; need g
+          | Const (Cexn d) -> Option.iter need (Hashtbl.find_opt exns (d.xunit ^ "." ^ d.xname))
+          | Glob g -> Option.iter need (Hashtbl.find_opt globs (g.gunit ^ "\n" ^ g.gname))
+          | _ -> ())
+        f.body
+    done;
+    p, List.filter (fun u -> Hashtbl.mem touched u.src.Load.uname) !all
+  in
+  List.map of_program programs
 
 (* ---------------------------------------------------------------- objects *)
 
@@ -139,7 +148,6 @@ let classes (fs : fn list) =
 let arity f = if f.tupled > 0 then 1 else List.length f.params
 
 let by_arity : (int, fn list) Hashtbl.t = Hashtbl.create 20
-let space_of : (int, string) Hashtbl.t = Hashtbl.create 1000
 
 let number fs =
   List.iter
@@ -158,7 +166,7 @@ let from_v r s = match r with I -> s ^ ".i()" | B -> s ^ ".b()" | F -> s ^ ".fl(
 let arm f =
   let ps = if f.tupled > 0 then List.mapi (fun i (p : var) -> from_v p.vrepr (Printf.sprintf "vm.f(a1, %d)" i)) f.params else List.concat (List.mapi (fun i (p : var) -> if p.vrepr = U then [] else [ from_v p.vrepr (Printf.sprintf "a%d" (i + 1)) ]) f.params) in
   let ex = List.mapi (fun i (v : var) -> from_v v.vrepr (Printf.sprintf "vm.f(env, %d)" (i + 1))) f.free in
-  let call = Printf.sprintf "%s%s(%s)%s" (match Hashtbl.find_opt space_of f.fid with Some "" | None -> "" | Some s -> s ^ ".") f.fname (String.concat ", " (ps @ ex @ (if f.feff.vm then [ "vm" ] else []) @ if f.feff.gc then [ "sp" ] else [])) (if f.feff.fail then "?" else "") in
+  let call = Printf.sprintf "%s(%s)%s" f.fname (String.concat ", " (ps @ ex @ (if f.feff.vm then [ "vm" ] else []) @ if f.feff.gc then [ "sp" ] else [])) (if f.feff.fail then "?" else "") in
   let v = match f.ret with V -> call | I -> Printf.sprintf "V.int(%s)" call | B -> Printf.sprintf "V.bool(%s)" call | F -> Printf.sprintf "vm.flt(%s, sp)" call | U -> Printf.sprintf "{ %s; UNIT }" call in
   Printf.sprintf "%d => %s" (f.code / 256) v
 
@@ -311,7 +319,7 @@ let unit_file dir u =
   List.iter
     (fun (e : entry) ->
       let live = List.filter (fun f -> f.live) e.fns in
-      let shown = match e.item with Function f -> f.live | Global _ | Effect _ | Exn _ -> live <> [] | Constant _ | Lines _ | Slots _ -> true in
+      let shown = match e.item with Function f -> f.live || live <> [] | Global _ | Effect _ | Exn _ -> live <> [] | Constant _ | Lines _ | Slots _ -> true in
       let real = e.at != Location.none && start e.at >= !pos in
       (* Comments that stand before it. *)
       if shown || not src.Load.library then begin
@@ -353,7 +361,7 @@ let unit_file dir u =
     let e = List.fold_left (fun x f -> join x f.feff) pure l in
     let taken = List.map (fun f -> f.fname) (functions u @ u.start) in
     let rec free n = if List.mem n taken then free (n ^ "_") else n in
-    u.start_name <- free (src.Load.short ^ ".start");
+    u.start_name <- free ((if src.Load.space = "" then "" else src.Load.space ^ ".") ^ src.Load.short ^ ".start");
     sep ();
     Buffer.add_string b "// What runs when the program starts, in order.\n";
     Buffer.add_string b
@@ -366,4 +374,4 @@ let unit_file dir u =
   ignore blank;
   let path = Filename.concat dir src.Load.out in
   Hashtbl.replace written path ();
-  write_file path (Buffer.contents b)
+  write_file path (Names.without_space src.Load.space (Buffer.contents b))

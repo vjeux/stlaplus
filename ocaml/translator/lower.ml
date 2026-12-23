@@ -74,6 +74,9 @@ type st = {
 
 type cx = { prefix : string;  (** of the module *) owner : string;  (** of the definition we are in *) static : bool }
 
+(** Takes the namespace off a name of this unit. *)
+let local_ : (string -> string) ref = ref Fun.id
+
 let bug loc s =
   let p = loc.Location.loc_start in
   failwith (Printf.sprintf "%s:%d: %s" p.Lexing.pos_fname p.Lexing.pos_lnum s)
@@ -98,6 +101,16 @@ let toplevel_name st prefix name =
   let n = try Hashtbl.find st.later k with Not_found -> 1 in
   Hashtbl.replace st.later k (n - 1);
   if n > 1 then fresh_name st prefix (b ^ "_" ^ string_of_int (n - 1)) else fresh_name st prefix b
+
+(** Modules whose calls at the toplevel of a module are left out, and how many there were. *)
+let left_out : (string, int ref) Hashtbl.t = Hashtbl.create 5
+
+let is_left_out it =
+  let rec head p = match p with Path.Pident id -> Ident.name id | Path.Pdot (p, _) -> head p | _ -> "" in
+  let rec calls e = match e.exp_desc with Texp_apply (f, _) -> calls f | Texp_ident (p, _, _) -> Hashtbl.find_opt left_out (head p) | _ -> None in
+  let rec is_unit p = match p.pat_desc with Tpat_construct (_, { cstr_name = "()"; _ }, _, _) -> true | Tpat_alias (p, _, _, _, _) -> is_unit p | _ -> false in
+  let e = match it.str_desc with Tstr_eval (e, _) -> Some e | Tstr_value (Nonrecursive, [ { vb_pat; vb_expr; _ } ]) when is_unit vb_pat -> Some vb_expr | _ -> None in
+  match Option.bind e calls with Some n -> incr n; true | None -> false
 
 (* ---------------------------------------------------------------- types *)
 
@@ -170,8 +183,11 @@ let label_name l =
 
 let is_type c path = match get_desc c.cstr_res with Tconstr (p, _, _) -> Path.same p path | _ -> false
 
+(** Lists, and types that look the same. *)
+let is_list c = c.cstr_consts = 1 && c.cstr_nonconsts = 1 && ((c.cstr_name = "[]" && c.cstr_tag = Cstr_constant 0) || (c.cstr_name = "::" && c.cstr_tag = Cstr_block 0))
+
 let con_name c =
-  if (c.cstr_name = "[]" && c.cstr_tag = Cstr_constant 0) || (c.cstr_name = "::" && c.cstr_tag = Cstr_block 0) || is_type c Predef.path_option then c.cstr_name
+  if is_list c || is_type c Predef.path_option then c.cstr_name
   else Option.value ~default:"" (Hashtbl.find_opt type_names (unit_of_uid c.cstr_uid, res_name c.cstr_res, c.cstr_name))
 
 (** Number of a constructor: twice the tag of a block, or the value of a constant one. *)
@@ -225,7 +241,11 @@ let rec resolve_module st env (p : Path.t) : modval = force_module (resolve_modu
 and resolve_module0 st env (p : Path.t) : modval =
   match p with
   | Path.Pident id when Ident.global id -> unit_module (Ident.name id)
-  | Path.Pident id -> (try Hashtbl.find st.imods (key id) with Not_found -> raise (Unknown_module (key id)))
+  | Path.Pident id -> (
+      match Hashtbl.find_opt st.imods (key id), Hashtbl.find_opt st.ivals (key id) with
+      | Some m, _ -> m
+      | None, Some (Val e) -> Dyn (e, None) (* a pattern (module X) binds a value and a module *)
+      | None, _ -> raise (Unknown_module (key id)))
   | Path.Pdot (q, s) -> (
       match resolve_module st env q with
       | Struct m -> (try Hashtbl.find m.mods s with Not_found -> raise (Unknown_module (Path.name p)))
@@ -790,7 +810,7 @@ and mk_block st cx loc tag name l =
   { (block ~name tag xs) with loc }
 
 and construct st cx loc env c args =
-  if c.cstr_name = "::" && c.cstr_tag = Cstr_block 0 then list st cx loc args
+  if c.cstr_name = "::" && is_list c then list st cx loc args
   else
     match c.cstr_tag, args with
     | Cstr_constant n, _ -> constant_con ~loc c n
@@ -1511,7 +1531,7 @@ and prim_exp st cx loc env _path (p : Primitive.description) types result xs ori
         | "%loc_LINE" -> Cint line
         | "%loc_POS" -> Cblock (0, [ Cstr file; Cint line; Cint char; Cint last ])
         | "%loc_MODULE" -> Cstr st.src.Load.uname
-        | _ -> Cstr (cx.prefix ^ "." ^ cx.owner)
+        | _ -> Cstr (!local_ cx.prefix ^ "." ^ cx.owner)
       in
       if xs = [] then mk ~loc V (Const c) else block 0 (mk V (Const c) :: xs)
   | "%big_endian" | "%ostype_win32" | "%ostype_cygwin" -> mk ~loc B (Bool false)
@@ -1817,12 +1837,13 @@ and extension_name cx id = cx.prefix ^ "." ^ Names.ident (Ident.name id)
 (** What [Printexc] calls a constructor: with its module, but as the compiler names that. *)
 and shown_name st cx id =
   let u = st.src.Load.uname in
-  let parts = String.split_on_char '.' cx.prefix in
+  let parts = String.split_on_char '.' (!local_ cx.prefix) in
   String.concat "." ((u :: List.tl parts) @ [ Ident.name id ])
 
 and items st cx l into (k : unit -> exp) : exp =
   match l with
   | [] -> k ()
+  | it :: rest when is_left_out it -> items st cx rest into k
   | it :: rest -> (
       let next () = items st cx rest into k in
       let env = it.str_env in
@@ -2071,15 +2092,6 @@ let short_of st cx f = ignore st; String.sub f.fname (String.length cx.prefix + 
 
 let new_glob st cx name = { gname = cx.prefix ^ "." ^ toplevel_name st cx.prefix name; gunit = st.src.Load.space; gslot = -1; grepr = V; gused = true }
 
-(** Modules whose calls at the toplevel are left out, and how many there were. *)
-let left_out : (string, int ref) Hashtbl.t = Hashtbl.create 5
-
-let is_left_out it =
-  let rec head p = match p with Path.Pident id -> Ident.name id | Path.Pdot (p, _) -> head p | _ -> "" in
-  let rec calls e = match e.exp_desc with Texp_apply (f, _) -> calls f | Texp_ident (p, _, _) -> Hashtbl.find_opt left_out (head p) | _ -> None in
-  let e = match it.str_desc with Tstr_eval (e, _) -> Some e | Tstr_value (Nonrecursive, [ { vb_pat; vb_expr; _ } ]) when is_unit_pat vb_pat -> Some vb_expr | _ -> None in
-  match Option.bind e calls with Some n -> incr n; true | None -> false
-
 let rec top_items st cx (into : modul) l =
   let some = Some into in
   List.iter
@@ -2122,8 +2134,66 @@ let rec top_items st cx (into : modul) l =
                   add st (if f.fname = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt ^ ".new" || f.fname = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt ^ ".init" then Location.none else loc) (Function f))
                 c)
             l
-      | Tstr_recmodule _ -> bug at "recursive modules")
+      | Tstr_recmodule l -> top_recmodule st cx some at l)
     l
+
+(** Recursive modules, as Translmod compiles them: a module that has only functions is a block first, which the others can
+    refer to, and its functions come into the block when all are there. The others must not refer to a later one. *)
+and top_recmodule st cx into at l =
+  let library name = match resolve_value st Env.empty (Path.Pdot (Path.Pident (Ident.create_persistent "CamlinternalMod"), name)) with Fun f -> f | _ -> assert false in
+  let rec shape env mty =
+    match signature_of env mty with
+    | None -> raise Exit
+    | Some sg ->
+        let env = Env.add_signature sg (Load.env env) in
+        Cblock (0, [ Cblock (0, List.map (part env) (runtime_parts sg)) ])
+  and part env = function
+    | `Val, _, Some (`V (d : Types.value_description)) -> (
+        match get_desc (Ctype.expand_head env d.val_type) with
+        | Tarrow _ -> Cint 0
+        | Tconstr (p, _, _) when Path.same p Predef.path_lazy_t -> Cint 1
+        | _ -> raise Exit)
+    | `Mod, _, Some (`M (md : Types.module_declaration)) -> shape env md.md_type
+    | _ -> raise Exit
+  in
+  let l =
+    List.map
+      (fun b ->
+        let id = match b.mb_id with Some id -> id | None -> bug at "recursive module without a name" in
+        let m = b.mb_expr in
+        let s = try Some (shape m.mod_env m.mod_type) with Exit -> None in
+        let block =
+          Option.map
+            (fun s ->
+              let file, line, char = Location.get_pos_info m.mod_loc.Location.loc_start in
+              let g = new_glob st cx (Names.ident (Ident.name id) ^ "_rec") in
+              add st m.mod_loc (Global (g, coerce V (direct m.mod_loc (library "init_mod") [ mk V (Const (Cblock (0, [ Cstr file; Cint line; Cint char ]))); mk V (Const s) ])));
+              Hashtbl.replace st.imods (key id) (Dyn (mk V (Glob g), layout_of m.mod_env m.mod_type));
+              s, g)
+            s
+        in
+        id, b, block)
+      l
+  in
+  let define id b k =
+    let m = b.mb_expr in
+    let mv = top_module st cx (Ident.name id) m in
+    k m mv;
+    fun () -> Hashtbl.replace st.imods (key id) mv; export into `Mod id (`Mod mv)
+  in
+  List.iter (fun (id, b, block) -> if block = None then define id b (fun _ _ -> ()) ()) l;
+  let last =
+    List.filter_map
+      (fun (id, b, block) ->
+        Option.map
+          (fun (s, g) ->
+            define id b (fun m mv ->
+                let n = fresh_name st cx.prefix "do" in
+                add st m.mod_loc (Effect (cx.prefix ^ "." ^ n, coerce U (direct m.mod_loc (library "update_mod") [ mk V (Const s); mk V (Glob g); module_block st cx m.mod_loc m.mod_env mv m.mod_type ])))))
+          block)
+      l
+  in
+  List.iter (fun f -> f ()) last
 
 (** A module at the toplevel: its parts get names of their own. *)
 and top_module st cx name m : modval =
@@ -2210,7 +2280,9 @@ and top_binding st cx into b =
 and top_value st cx at name x r =
   let x = if r = U then x else coerce r x in
   match x.d with
-  | FnVal f when f.stub = false -> Fun f
+  | FnVal f when f.stub = false ->
+      if List.memq f st.pending then (st.pending <- List.filter (fun g -> g != f) st.pending; add st at (Function f));
+      Fun f
   | Named (_, _) -> Val x
   | Unit -> Val unit_
   | Int _ | Bool _ | Char _ | Float _ | Const _ ->
@@ -2270,13 +2342,16 @@ and scan st prefix l =
 let new_state src = { src; ivals = Hashtbl.create 500; imods = Hashtbl.create 50; iexts = Hashtbl.create 50; iclasses = Hashtbl.create 10; smeths = Hashtbl.create 10; ameths = Hashtbl.create 10; svars = Hashtbl.create 10; entries = []; pending = []; used = Hashtbl.create 500; later = Hashtbl.create 200 }
 
 let unit_ (src : Load.source) : entry list =
+  let local s = let n = String.length src.space in if n > 0 && Prims.starts s (src.space ^ ".") then String.sub s (n + 1) (String.length s - n - 1) else s in
+  local_ := local;
   let st = new_state src in
-  let m = new_modul src.short in
+  let prefix = if src.space = "" then src.short else src.space ^ "." ^ src.short in
+  let m = new_modul prefix in
   Hashtbl.replace units src.uname m;
-  let cx = { prefix = src.short; owner = ""; static = true } in
+  let cx = { prefix; owner = ""; static = true } in
   (match src.tree with
   | Cmt_format.Implementation s ->
-      scan st src.short s.str_items;
+      scan st prefix s.str_items;
       top_items st cx m s.str_items
   | Cmt_format.Interface s ->
       (* A module with types only. *)

@@ -1,0 +1,1544 @@
+namespace eio_posix
+
+// Translated from lib_eio_posix/low_level.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// There are some things that should be improved here:
+//
+// - Blocking FDs (e.g. stdout) wait for the FD to become ready and then do a blocking operation.
+//   This might not succeed, and will block the whole domain in that case.
+//   Ideally, all blocking operations should happen in a sys-thread instead.
+//
+// - Various other operations, such as listing a directory, should also be done in a sys-thread
+//   to avoid high latencies in the main domain.
+
+// type ty = Read | Write
+pub const Low_level.Read: u64 = 1
+pub const Low_level.Write: u64 = 3
+
+// type dir_fd =
+// | Fd of Fd.t
+// | Cwd         (* Confined to "." *)
+// | Fs
+pub const Low_level.Fd: u64 = 0
+pub const Low_level.Cwd: u64 = 1
+pub const Low_level.Fs: u64 = 3
+
+// Unconfined "."; also allows absolute paths
+// in_worker_thread : string -> (unit -> 'a) -> 'a
+pub fn Low_level.in_worker_thread(label: V, vm: VM, sp: u64) -> V {
+    vm.partial(fun(218732, "eio_unix.Thread_pool.run_in_systhread"), [vm.some(label, sp)], sp)
+}
+
+// macOS poll rejects some character devices like /dev/[tty,null]
+// with POLLNVAL. The scheduler reports these by raising [Sched.Unpollable]
+// and falling back to select(2) with a short timeout.
+pub const Low_level.unpollable_select_timeout: f64 = std.f64.from_bits(4596373779694328218)
+
+@overflow(wrap) pub fn Low_level.await_unpollable_fun(ty: V, fd: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, ty)
+    vm.root(sp + 1, fd)
+    try {
+        vm.absent("caml_eio_posix_select_one", [fd, V.bool(ty == V.con(Low_level.Write)), vm.flt(unpollable_select_timeout, sp + 2)])?.b()
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let x = vm.f(exn, 1)
+                if x.v == Unix.EINTR { return false }
+            }
+            fail raise(exn)
+        }
+    }
+}
+// await_unpollable : ty -> Unix.file_descr -> unit
+@overflow(wrap) pub fn Low_level.await_unpollable(ty: V, fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (ty: V = ty, fd: V = fd) {
+        vm.root(sp, ty)
+        vm.root(sp + 1, fd)
+        let t1 = in_worker_thread(lit(218736, "select"), vm, sp + 2).keep(vm, sp + 2)
+        let ready = vm.apply1(t1, vm.closure(889345, "await_unpollable_fun", [ty, fd], sp + 3), sp + 3)?.b()
+        // Retry, rechecking cancellation.
+        if !ready { continue(ty, fd) } else { return }
+    }
+}
+
+pub fn Low_level.await_readable_fun_fun(t: V, k: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Sched.await_readable(t, k, fd, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.await_readable_fun(fd: V, op: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    try {
+        let t1 = vm.partial(fun(218740, "eio_posix.Sched.enter"), [op], sp + 1).keep(vm, sp + 1)
+        let _ = vm.apply1(t1, vm.closure(384770, "await_readable_fun_fun", [fd], sp + 2), sp + 2)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Sched.Unpollable { await_unpollable(V.con(Low_level.Read), fd, vm, sp + 1)? } else { fail raise(exn) }
+        }
+    }
+}
+// await_readable : string -> Fd.t -> unit
+@overflow(wrap) pub fn Low_level.await_readable(op: V, fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218744, "await_readable"), fd], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(889601, "await_readable_fun", [op], sp + 2), sp + 2)?
+}
+
+pub fn Low_level.await_writable_fun_fun(t: V, k: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Sched.await_writable(t, k, fd, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.await_writable_fun(fd: V, op: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    try {
+        let t1 = vm.partial(fun(218740, "eio_posix.Sched.enter"), [op], sp + 1).keep(vm, sp + 1)
+        let _ = vm.apply1(t1, vm.closure(385026, "await_writable_fun_fun", [fd], sp + 2), sp + 2)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Sched.Unpollable { await_unpollable(V.con(Low_level.Write), fd, vm, sp + 1)? } else { fail raise(exn) }
+        }
+    }
+}
+// await_writable : string -> Fd.t -> unit
+@overflow(wrap) pub fn Low_level.await_writable(op: V, fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218750, "await_writable"), fd], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(889857, "await_writable_fun", [op], sp + 2), sp + 2)?
+}
+
+pub fn Low_level.do_nonblocking_1_fun(t: V, k: V, ty: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if ty.v == Low_level.Read { Sched.await_readable(t, k, fd, vm, sp)? } else { Sched.await_writable(t, k, fd, vm, sp)? }
+}
+// do_nonblocking_1 : ty -> string -> (Unix.file_descr -> 'a) -> Unix.file_descr -> 'a
+@overflow(wrap) pub fn Low_level.do_nonblocking_1(ty: V, op: V, fn_: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (ty: V = ty, op: V = op, fn_: V = fn_, fd: V = fd) {
+        vm.root(sp, ty)
+        vm.root(sp + 1, op)
+        vm.root(sp + 2, fn_)
+        vm.root(sp + 3, fd)
+        try {
+            return vm.apply1(fn_, fd, sp + 4)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if vm.f(exn, 0) == Unix.Unix_error {
+                    let x = vm.f(exn, 1)
+                    if x.v == Unix.EINTR { continue(ty, op, fn_, fd) }
+                }
+                if vm.f(exn, 0) == Unix.Unix_error {
+                    let x = vm.f(exn, 1)
+                    if x.v == Unix.EAGAIN || x.v == Unix.EWOULDBLOCK {
+                        try {
+                            // Just in case
+                            let _ = Sched.enter(op, vm.closure(385282, "do_nonblocking_1_fun", [ty, fd], sp + 4), vm, sp + 4)?
+                        } catch {
+                            caught => {
+                                let exn = V.of(caught)
+                                if exn == Sched.Unpollable { await_unpollable(ty, fd, vm, sp + 4)? } else { fail raise(exn) }
+                            }
+                        }
+                        continue(ty, op, fn_, fd)
+                    }
+                }
+                fail raise(exn)
+            }
+        }
+    }
+}
+
+pub fn Low_level.do_nonblocking_fun(ty: V, op: V, fn_: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    do_nonblocking_1(ty, op, fn_, fd, vm, sp)?
+}
+// do_nonblocking : ty -> string -> (Unix.file_descr -> 'a) -> Unix.file_descr -> 'a
+@overflow(wrap) pub fn Low_level.do_nonblocking(ty: V, op: V, fn_: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ty)
+    vm.root(sp + 1, op)
+    vm.root(sp + 2, fn_)
+    vm.root(sp + 3, fd)
+    eio.Fiber.yield(vm, sp + 4)?
+    eio.Trace.with_span(op, vm.closure(890113, "do_nonblocking_fun", [ty, op, fn_, fd], sp + 4), vm, sp + 4)?
+}
+
+pub fn Low_level.read_fun_fun(fd: V, buf_: V, start: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    Unix.read(fd.i(), buf_, start, len, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.read_fun(fd: V, buf_: V, start: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    do_nonblocking(V.con(Low_level.Read), lit(218756, "read"), vm.closure(890625, "read_fun_fun", [buf_, V.int(start), V.int(len)], sp + 1), fd, vm, sp + 1)?.i()
+}
+// read : Fd.t -> bytes -> int -> int -> int
+@overflow(wrap) pub fn Low_level.read(fd: V, buf_: V, start: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    vm.root(sp + 1, buf_)
+    if eio_unix.Fd.is_blocking(fd, vm, sp + 2)? { await_readable(lit(218756, "read"), fd, vm, sp + 2)? }
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218756, "read"), fd], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(890369, "read_fun", [buf_, V.int(start), V.int(len)], sp + 3), sp + 3)?.i()
+}
+
+pub fn Low_level.sleep_until_fun(t: V, k: V, time: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Sched.await_timeout(t, k, time, vm, sp)?
+}
+// sleep_until : Mtime.t -> unit
+@overflow(wrap) pub fn Low_level.sleep_until(time: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, time)
+    let t1 = vm.partial(fun(218740, "eio_posix.Sched.enter"), [lit(218760, "sleep")], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(385538, "sleep_until_fun", [time], sp + 2), sp + 2)?
+}
+
+pub fn Low_level.socket_socket(a1: V, a2: V, a3: V, a4: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    V.int(caml_unix_socket(a1, a2.i(), a3.i(), a4, vm, sp)?)
+}
+pub fn Low_level.socket_set_nonblock(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_set_nonblock(a1.i(), vm, sp)?
+}
+// socket : sw:Eio.Std.Switch.t -> Unix.socket_domain -> Unix.socket_type -> int -> Fd.t
+@overflow(wrap) pub fn Low_level.socket(sw: V, socket_domain: V, socket_type: V, protocol: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, socket_domain)
+    vm.root(sp + 2, socket_type)
+    eio.Switch.check(sw, vm, sp + 3)?
+    let sock_unix = socket_socket(lit(218764, "(1)"), socket_domain, socket_type, protocol, vm, sp + 3)?.keep(vm, sp + 3)
+    socket_set_nonblock(sock_unix, vm, sp + 4)?
+    eio_unix.Fd.of_unix(sw, lit(218768, "(0)"), NONE, true, sock_unix, vm, sp + 4)?
+}
+
+pub fn Low_level.connect_fun_connect(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_connect(a1.i(), a2, vm, sp)?
+}
+pub fn Low_level.connect_fun(fd: V, addr: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    connect_fun_connect(fd, addr, vm, sp)?
+}
+// connect : Fd.t -> Unix.sockaddr -> unit
+@overflow(wrap) pub fn Low_level.connect(fd: V, addr: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    try {
+        let _ = eio_unix.Fd.use_exn(lit(218772, "connect"), fd, vm.closure(890881, "connect_fun", [addr], sp + 1), vm, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let x = vm.f(exn, 1)
+                if x.v == Unix.EINTR || x.v == Unix.EAGAIN || x.v == Unix.EWOULDBLOCK || x.v == Unix.EINPROGRESS {
+                    await_writable(lit(218772, "connect"), fd, vm, sp + 1)?
+                    let x = eio_unix.Fd.use_exn(lit(218772, "connect"), fd, fun(218776, "Unix.getsockopt_error"), vm, sp + 1)?
+                    if x == NONE { return } else {
+                        let code = vm.f(x, 0)
+                        fail raise(eio_unix.Err.v(code, lit(218780, "connect-in-progress"), lit(218788, ""), vm, sp + 1)?)
+                    }
+                }
+            }
+            fail raise(exn)
+        }
+    }
+}
+
+pub fn Low_level.accept_fun_fun_accept(a1: V, a2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_unix_accept(a1, a2.i(), vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.accept_fun_fun(fd: V, sw: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    eio.Switch.check(sw, vm, sp + 1)?
+    accept_fun_fun_accept(lit(218764, "(1)"), fd, vm, sp + 1)?
+}
+pub fn Low_level.accept_fun_set_nonblock(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_set_nonblock(a1.i(), vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.accept_fun(sock: V, sw: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sock)
+    vm.root(sp + 1, sw)
+    let t = do_nonblocking(V.con(Low_level.Read), lit(218792, "accept"), vm.closure(891393, "accept_fun_fun", [sw], sp + 2), sock, vm, sp + 2)?
+    let client = vm.f(t, 0).keep(vm, sp + 2)
+    let addr = vm.f(t, 1).keep(vm, sp + 3)
+    accept_fun_set_nonblock(client, vm, sp + 4)?
+    vm.tuple2(eio_unix.Fd.of_unix(sw, lit(218768, "(0)"), NONE, true, client, vm, sp + 4)?, addr, sp + 4)
+}
+// accept : sw:Eio.Std.Switch.t -> Fd.t -> Fd.t * Unix.sockaddr
+@overflow(wrap) pub fn Low_level.accept(sw: V, sock: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218792, "accept"), sock], sp + 1).keep(vm, sp + 1)
+    vm.apply1(t1, vm.closure(891137, "accept_fun", [sw], sp + 2), sp + 2)?
+}
+
+pub fn Low_level.shutdown_fun_shutdown(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_shutdown(a1.i(), a2.i(), vm, sp)?
+}
+pub fn Low_level.shutdown_fun(fd: V, cmd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    shutdown_fun_shutdown(fd, cmd, vm, sp)?
+}
+// shutdown : Fd.t -> Unix.shutdown_command -> unit
+@overflow(wrap) pub fn Low_level.shutdown(sock: V, cmd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sock)
+    let _ = eio_unix.Fd.use_exn(lit(218796, "shutdown"), sock, vm.closure(891649, "shutdown_fun", [cmd], sp + 1), vm, sp + 1)?
+}
+
+pub fn Low_level.send_msg_fun_fun_fun(fd: V, dst: V, buf_: V, fds: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.absent("caml_eio_posix_send_msg", [fd, V.int(List.length(fds, vm)), fds, dst, buf_])?.i()
+}
+@overflow(wrap) pub fn Low_level.send_msg_fun_fun(fds: V, dst: V, buf_: V, fd: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    do_nonblocking(V.con(Low_level.Write), lit(218802, "send_msg"), vm.closure(892417, "send_msg_fun_fun_fun", [dst, buf_, fds], sp + 1), fd, vm, sp + 1)?.i()
+}
+@overflow(wrap) pub fn Low_level.send_msg_fun(fd: V, dst: V, buf_: V, fds: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    vm.root(sp + 1, dst)
+    vm.root(sp + 2, buf_)
+    let t1 = vm.partial(fun(216458, "eio_unix.Fd.use_exn_list"), [lit(218802, "send_msg"), fds], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(892161, "send_msg_fun_fun", [dst, buf_, fd], sp + 4), sp + 4)?.i()
+}
+// send_msg : Fd.t -> ?fds:Fd.t list -> ?dst:Unix.sockaddr -> Cstruct.t array -> int
+@overflow(wrap) pub fn Low_level.send_msg(fd: V, fds_opt: V, dst: V, buf_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, dst)
+    vm.root(sp + 1, buf_)
+    let fds = (if fds_opt == NONE { NIL } else { vm.f(fds_opt, 0) }).keep(vm, sp + 2)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218802, "send_msg"), fd], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(891905, "send_msg_fun", [dst, buf_, fds], sp + 4), sp + 4)?.i()
+}
+
+pub fn Low_level.recv_msg_fun_fun(fd: V, buf_: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_eio_posix_recv_msg", [fd, V.int(0), buf_, V.int(flags)])?
+}
+@overflow(wrap) pub fn Low_level.recv_msg_fun(fd: V, buf_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let flags: i64 = 0
+    do_nonblocking(V.con(Low_level.Read), lit(218808, "recv_msg"), vm.closure(892929, "recv_msg_fun_fun", [buf_, V.int(flags)], sp + 1), fd, vm, sp + 1)?
+}
+// recv_msg : Fd.t -> Cstruct.t array -> Unix.sockaddr * int
+@overflow(wrap) pub fn Low_level.recv_msg(fd: V, buf_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218808, "recv_msg"), fd], sp + 1).keep(vm, sp + 1)
+    let t = vm.apply1(t1, vm.closure(892673, "recv_msg_fun", [buf_], sp + 2), sp + 2)?
+    let addr = vm.f(t, 0)
+    let got: i64 = vm.f(t, 1).i()
+    vm.tuple2(addr, V.int(got), sp + 1)
+}
+
+pub fn Low_level.recv_msg_with_fds_fun_fun(fd: V, max_fds: i64, buf_: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_eio_posix_recv_msg", [fd, V.int(max_fds), buf_, V.int(flags)])?
+}
+@overflow(wrap) pub fn Low_level.recv_msg_with_fds_fun(fd: V, max_fds: i64, buf_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let flags: i64 = 0
+    do_nonblocking(V.con(Low_level.Read), lit(218808, "recv_msg"), vm.closure(893441, "recv_msg_with_fds_fun_fun", [V.int(max_fds), buf_, V.int(flags)], sp + 1), fd, vm, sp + 1)?
+}
+// recv_msg_with_fds : sw:Eio.Std.Switch.t -> max_fds:int -> Fd.t -> Cstruct.t array -> Unix.sockaddr * int * Eio_unix.Fd.t list
+@overflow(wrap) pub fn Low_level.recv_msg_with_fds(sw: V, max_fds: i64, fd: V, buf_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, buf_)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218808, "recv_msg"), fd], sp + 2).keep(vm, sp + 2)
+    let t = vm.apply1(t1, vm.closure(893185, "recv_msg_with_fds_fun", [V.int(max_fds), buf_], sp + 3), sp + 3)?
+    let addr = vm.f(t, 0).keep(vm, sp + 2)
+    let got: i64 = vm.f(t, 1).i()
+    let fds = vm.f(t, 2)
+    vm.tuple3(addr, V.int(got), eio_unix.Fd.of_unix_list(sw, fds, vm, sp + 3)?, sp + 3)
+}
+
+pub fn Low_level.getrandom_loop_(n: i64, buffer: V, off: i64, len: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buffer)
+    loop (n: i64 = n) {
+        if n == len { return } else {
+            continue(i63(n + vm.absent("caml_eio_posix_getrandom", [buffer, V.int(i63(off + n)), V.int(i63(len - n))])?.i()))
+        }
+    }
+}
+pub fn Low_level.getrandom_fun(buffer: V, off: i64, len: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    getrandom_loop_(0, buffer, off, len, vm, sp)?
+}
+// getrandom : Cstruct.t -> unit
+@overflow(wrap) pub fn Low_level.getrandom(p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let buffer = vm.f(p, Cstruct.t.buffer).keep(vm, sp)
+    let off: i64 = vm.f(p, Cstruct.off).i()
+    let len: i64 = vm.f(p, Cstruct.len).i()
+    let t1 = in_worker_thread(lit(218814, "getrandom"), vm, sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(893697, "getrandom_fun", [buffer, V.int(off), V.int(len)], sp + 2), sp + 2)?
+}
+
+pub fn Low_level.read_entries_aux_readdir(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_unix_readdir", [a1])?
+}
+@overflow(wrap) pub fn Low_level.read_entries_aux(acc: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    loop (acc: V = acc) {
+        vm.root(sp + 1, acc)
+        let leaf = try {
+            read_entries_aux_readdir(h, vm, sp + 2)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == End_of_file { return Array.of_list(acc, vm, sp + 2)? }
+                fail raise(exn)
+            }
+        }
+        if vm.is(leaf, ".") || vm.is(leaf, "..") { continue(acc) }
+        continue(vm.cons(leaf, acc, sp + 2))
+    }
+}
+// read_entries : Unix.dir_handle -> string array
+pub fn Low_level.read_entries(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    read_entries_aux(NIL, h, vm, sp)?
+}
+
+pub fn Low_level.readv_fun_fun(fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_eio_posix_readv(fd.i(), bufs, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.readv_fun(fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    do_nonblocking(V.con(Low_level.Read), lit(218820, "readv"), vm.closure(894209, "readv_fun_fun", [bufs], sp + 1), fd, vm, sp + 1)?.i()
+}
+// readv : Fd.t -> Cstruct.t array -> int
+@overflow(wrap) pub fn Low_level.readv(fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    vm.root(sp + 1, bufs)
+    if eio_unix.Fd.is_blocking(fd, vm, sp + 2)? { await_readable(lit(218820, "readv"), fd, vm, sp + 2)? }
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218820, "readv"), fd], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(893953, "readv_fun", [bufs], sp + 3), sp + 3)?.i()
+}
+
+pub fn Low_level.writev_fun_fun(fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_eio_posix_writev(fd.i(), bufs, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.writev_fun(fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    do_nonblocking(V.con(Low_level.Write), lit(218824, "writev"), vm.closure(894721, "writev_fun_fun", [bufs], sp + 1), fd, vm, sp + 1)?.i()
+}
+// writev : Fd.t -> Cstruct.t array -> int
+@overflow(wrap) pub fn Low_level.writev(fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    vm.root(sp + 1, bufs)
+    if eio_unix.Fd.is_blocking(fd, vm, sp + 2)? { await_writable(lit(218824, "writev"), fd, vm, sp + 2)? }
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218824, "writev"), fd], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(894465, "writev_fun", [bufs], sp + 3), sp + 3)?.i()
+}
+
+pub fn Low_level.preadv_fun_fun(fd: V, file_offset: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.absent("caml_eio_posix_preadv", [fd, bufs, file_offset])?.i()
+}
+@overflow(wrap) pub fn Low_level.preadv_fun(fd: V, file_offset: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    do_nonblocking(V.con(Low_level.Read), lit(218828, "preadv"), vm.closure(895233, "preadv_fun_fun", [file_offset, bufs], sp + 1), fd, vm, sp + 1)?.i()
+}
+// preadv : file_offset:Optint.Int63.t -> Fd.t -> Cstruct.t array -> int
+@overflow(wrap) pub fn Low_level.preadv(file_offset: V, fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, file_offset)
+    vm.root(sp + 1, fd)
+    vm.root(sp + 2, bufs)
+    if eio_unix.Fd.is_blocking(fd, vm, sp + 3)? { await_readable(lit(218828, "preadv"), fd, vm, sp + 3)? }
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218828, "preadv"), fd], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(894977, "preadv_fun", [file_offset, bufs], sp + 4), sp + 4)?.i()
+}
+
+pub fn Low_level.pwritev_fun_fun(fd: V, file_offset: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.absent("caml_eio_posix_pwritev", [fd, bufs, file_offset])?.i()
+}
+@overflow(wrap) pub fn Low_level.pwritev_fun(fd: V, file_offset: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    do_nonblocking(V.con(Low_level.Write), lit(218832, "pwritev"), vm.closure(895745, "pwritev_fun_fun", [file_offset, bufs], sp + 1), fd, vm, sp + 1)?.i()
+}
+// pwritev : file_offset:Optint.Int63.t -> Fd.t -> Cstruct.t array -> int
+@overflow(wrap) pub fn Low_level.pwritev(file_offset: V, fd: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, file_offset)
+    vm.root(sp + 1, fd)
+    vm.root(sp + 2, bufs)
+    if eio_unix.Fd.is_blocking(fd, vm, sp + 3)? { await_writable(lit(218832, "pwritev"), fd, vm, sp + 3)? }
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218832, "pwritev"), fd], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(895489, "pwritev_fun", [file_offset, bufs], sp + 4), sp + 4)?.i()
+}
+
+// type t = int
+
+pub const Low_level.Open_flags.empty: i64 = 0
+
+pub fn Low_level.Open_flags.op_plus_lor(a1: i64, a2: i64) -> i64 {
+    a1 | a2
+}
+pub fn Low_level.Open_flags.op_plus_init(vm: VM) {
+    vm.set_global(1311, fun(218836, "eio_posix.Low_level.Open_flags.op_plus_lor"))
+}
+@inline(always) pub fn Low_level.Open_flags.op_plus(vm: VM) -> V { vm.global(1311) }
+
+// mem : int -> int -> bool
+pub fn Low_level.Open_flags.mem(a: i64, b: i64) -> bool {
+    a & b == a
+}
+
+// op_plus_quest : int -> int option -> int
+pub fn Low_level.Open_flags.op_plus_quest(x: i64, p: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    if p == NONE { x } else {
+        let y: i64 = vm.f(p, 0).i()
+        vm.apply2(op_plus(vm), V.int(x), V.int(y), sp)?.i()
+    }
+}
+
+pub fn Low_level.at_fdcwd_init(vm: VM) {
+    vm.set_global(1312, V.int(Config.at_fdcwd))
+}
+@inline(always) pub fn Low_level.at_fdcwd(vm: VM) -> V { vm.global(1312) }
+
+// eio_openat : Unix.file_descr option -> string -> int -> int -> Unix.file_descr
+@overflow(wrap) pub fn Low_level.eio_openat(fd: V, path: V, flags: i64, mode: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    let fd = Option.value(fd, at_fdcwd(vm), vm).keep(vm, sp + 1)
+    V.int(caml_eio_posix_openat(fd.i(), path, vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(flags), V.int(Config.o_cloexec), sp + 2)?.i(), mode, vm, sp + 2)?)
+}
+
+// Resolve a path one step at a time.
+// This simulates how the kernel does path resolution using O_RESOLVE_BENEATH,
+// for kernels that don't support it.
+//
+// These functions should be called from a worker sys-thread, since lookups can
+// be slow, especially on network file-systems and user-space mounts.
+//
+// When doing lookups, we cannot ask the kernel to follow ".." links, since the
+// directory might get moved during the operation. e.g.
+//
+// Process 1: openat [/tmp/sandbox/] "foo/../bar"
+// Process 2: mv /tmp/sandbox/foo /var/foo
+//
+// Process 1 starts by opening "foo", then process 2 moves it, then process 1
+// follows the "../bar", opening /var/bar, to which it should not have access.
+// Instead, we keep a stack of opened directories and pop one when we see "..".
+// todo: possibly we should check we have search permission on ".." before
+// doing this.
+// type dir_stack =
+// | Base of Unix.file_descr option          (* Base dir from user (do not close). None if cwd *)
+// | Tmp of Unix.file_descr * dir_stack
+pub const Low_level.Resolve.Base: u64 = 0
+pub const Low_level.Resolve.Tmp: u64 = 2
+
+// Will be closed if in [dir_stack] at end.
+// type state = {
+//   mutable dir_stack : dir_stack;            (* Directories already opened, for ".." *)
+//   mutable max_follows : int;                (* Max symlinks before reporting ELOOP *)
+// }
+pub const Low_level.Resolve.dir_stack: u64 = 0
+pub const Low_level.Resolve.max_follows: u64 = 1
+
+// current_dir : state -> Unix.file_descr option
+pub fn Low_level.Resolve.current_dir(state: V, vm: VM, sp: u64) -> V {
+    let dir_stack = vm.f(state, Low_level.Resolve.dir_stack)
+    if vm.con(dir_stack) == Low_level.Resolve.Base {
+        let b = vm.f(dir_stack, 0)
+        b
+    } else {
+        let x = vm.f(dir_stack, 0)
+        vm.some(x, sp)
+    }
+}
+
+// parse_rel : string -> Eio_posix__.Path.Rel.t
+pub fn Low_level.Resolve.parse_rel(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = Path.parse(s, vm, sp)?
+    if vm.con(x) == Path.Relative {
+        let r = vm.f(x, 0)
+        r
+    } else { fail raise(eio.Fs.err(vm.new1(eio.Fs.Permission_denied, Err.Absolute_path, sp), vm, sp)) }
+}
+
+// decr_max_follows : state -> string -> unit
+pub fn Low_level.Resolve.decr_max_follows(state: V, x: V, vm: VM, sp: u64) fails { Ex } {
+    if vm.f(state, Low_level.Resolve.max_follows).i() > 0 {
+        vm.seti(state, Low_level.Resolve.max_follows, V.int(i63(vm.f(state, Low_level.Resolve.max_follows).i() - 1)))
+    } else { fail raise(vm.tuple4(Unix.Unix_error, V.con(Unix.ELOOP), lit(218840, "resolve"), x, sp)) }
+}
+
+// Fallback for systems without O_RESOLVE_BENEATH:
+pub fn Low_level.Resolve.resolve_close(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_close(a1.i(), vm, sp)?
+}
+// resolve : follow_trailing_slash:bool -> state -> Eio_posix__.Path.Rel.t -> string
+pub fn Low_level.Resolve.resolve(follow_trailing_slash: bool, state: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    loop (path: V = path) {
+        // traceln "Consider %a" Path.Rel.dump path;
+        match vm.con(path) {
+            Path.Rel.Leaf => {
+                let trailing_slash = vm.f(path, Path.Rel.trailing_slash).b()
+                if trailing_slash {
+                    let basename = vm.f(path, Path.Rel.basename)
+                    if follow_trailing_slash { continue(vm.new2(Path.Rel.Child, basename, V.con(Path.Rel.Self_), sp + 1)) }
+                }
+                let basename = vm.f(path, Path.Rel.basename)
+                return basename
+            }
+            Path.Rel.Self_ => { return lit(218844, ".") }
+            Path.Rel.Parent => {
+                let xs = vm.f(path, 0).keep(vm, sp + 1)
+                let dir_stack = vm.f(state, Low_level.Resolve.dir_stack)
+                if vm.con(dir_stack) == Low_level.Resolve.Base {
+                    fail raise(eio.Fs.err(vm.new1(eio.Fs.Permission_denied, vm.tuple2(Err.Outside_sandbox, Path.Rel.to_string(path, vm, sp + 2)?, sp + 2), sp + 2), vm, sp + 2))
+                } else {
+                    let p = vm.f(dir_stack, 0)
+                    let ps = vm.f(dir_stack, 1).keep(vm, sp + 2)
+                    resolve_close(p, vm, sp + 3)?
+                    vm.set(state, Low_level.Resolve.dir_stack, ps)
+                    continue(xs)
+                }
+            }
+            _ => {
+                let x = vm.f(path, 0).keep(vm, sp + 1)
+                let xs = vm.f(path, 1).keep(vm, sp + 2)
+                let base = current_dir(state, vm, sp + 3).keep(vm, sp + 3)
+                let new_base = try {
+                    Low_level.eio_openat(base, x, Low_level.Open_flags.op_plus_quest(vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(Config.o_nofollow), V.int(Config.o_directory), sp + 4)?.i(), Config.o_path, vm, sp + 4)?, 0, vm, sp + 4)?
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if vm.f(exn, 0) == Unix.Unix_error {
+                            let x1 = vm.f(exn, 1)
+                            if vm.con(x1) == Unix.ELOOP || vm.con(x1) == Unix.ENOTDIR || vm.con(x1) == Unix.EMLINK || vm.con(x1) == Unix.EUNKNOWNERR {
+                                let e = exn.keep(vm, sp + 4)
+                                // Note: Linux uses ELOOP or ENOTDIR. FreeBSD uses EMLINK. NetBSD uses EFTYPE.
+                                let target = try {
+                                    eio_unix.Private.read_link_unix(base, x, vm, sp + 5)?
+                                } catch {
+                                    caught => {
+                                        let exn = V.of(caught)
+                                        if vm.f(exn, 0) == Unix.Unix_error { fail raise(e) }
+                                        fail raise(exn)
+                                    }
+                                }
+                                vm.root(sp + 5, target)
+                                decr_max_follows(state, x, vm, sp + 6)?
+                                continue(Path.Rel.concat(parse_rel(target, vm, sp + 6)?, xs, vm, sp + 6))
+                            }
+                        }
+                        fail raise(exn)
+                    }
+                }
+                vm.set(state, Low_level.Resolve.dir_stack, vm.new2(Low_level.Resolve.Tmp, new_base, vm.f(state, Low_level.Resolve.dir_stack), sp + 4))
+                continue(xs)
+            } // eio_posix.Path.Rel.Child
+        }
+    }
+}
+
+// Not a symlink; report original error instead
+pub fn Low_level.Resolve.close_tmp_aux_close(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_close(a1.i(), vm, sp)?
+}
+pub fn Low_level.Resolve.close_tmp_aux(p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (p: V = p) {
+        if vm.con(p) == Low_level.Resolve.Base { return } else {
+            let x = vm.f(p, 0)
+            let xs = vm.f(p, 1).keep(vm, sp)
+            close_tmp_aux_close(x, vm, sp + 1)?
+            continue(xs)
+        }
+    }
+}
+// close_tmp : state -> unit
+pub fn Low_level.Resolve.close_tmp(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    close_tmp_aux(vm.f(state, Low_level.Resolve.dir_stack), vm, sp)?
+}
+
+pub fn Low_level.Resolve.with_state_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+// with_state : Unix.file_descr option -> (state -> 'a) -> 'a
+@overflow(wrap) pub fn Low_level.Resolve.with_state(base: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    // [max_follows] matches Linux's value; see path_resolution(7)
+    let state = vm.tuple2(vm.new1(Low_level.Resolve.Base, base, sp + 1), V.int(40), sp + 1).keep(vm, sp + 1)
+    let x = try {
+        vm.apply1(fn_, state, sp + 2)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 2)
+            let _ = with_state_get_raw_backtrace(vm)
+            close_tmp(state, vm, sp + 3)?
+            fail raise(ex)
+        }
+    }
+    vm.root(sp + 2, x)
+    close_tmp(state, vm, sp + 3)?
+    x
+}
+
+// trailing_slash : string -> bool
+pub fn Low_level.Resolve.trailing_slash(x: V, vm: VM) -> bool fails { Ex } {
+    !vm.is(x, "") && vm.char_at(x, vm.len(x) - 1)? == '/'
+}
+
+@overflow(wrap) pub fn Low_level.Resolve.open_beneath_fallback_fun_aux(leaf: V, sw: V, mode: i64, flags: i64, state: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, state)
+    loop (leaf: V = leaf) {
+        vm.root(sp + 2, leaf)
+        let base = current_dir(state, vm, sp + 3).keep(vm, sp + 3)
+        let fd = try {
+            Low_level.eio_openat(base, leaf, vm.apply2(Low_level.Open_flags.op_plus(vm), vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(flags), V.int(Config.o_nofollow), sp + 4)?, V.int(Config.o_nonblock), sp + 4)?.i(), mode, vm, sp + 4)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if vm.f(exn, 0) == Unix.Unix_error {
+                    let x = vm.f(exn, 1)
+                    if vm.con(x) == Unix.ELOOP || vm.con(x) == Unix.ENOTDIR || vm.con(x) == Unix.EMLINK || vm.con(x) == Unix.EUNKNOWNERR {
+                        let e = exn.keep(vm, sp + 4)
+                        if !Low_level.Open_flags.mem(Config.o_nofollow, flags) {
+                            // Note: Linux uses ELOOP or ENOTDIR. FreeBSD uses EMLINK. NetBSD uses EFTYPE.
+                            let target = try {
+                                eio_unix.Private.read_link_unix(base, leaf, vm, sp + 5)?
+                            } catch {
+                                caught => {
+                                    let exn = V.of(caught)
+                                    if vm.f(exn, 0) == Unix.Unix_error { fail raise(e) }
+                                    fail raise(exn)
+                                }
+                            }
+                            vm.root(sp + 5, target)
+                            decr_max_follows(state, leaf, vm, sp + 6)?
+                            continue(resolve(true, state, parse_rel(target, vm, sp + 6)?, vm, sp + 6)?)
+                        }
+                    }
+                }
+                fail raise(exn)
+            }
+        }
+        return eio_unix.Fd.of_unix(sw, lit(218768, "(0)"), NONE, true, fd, vm, sp + 4)?
+    }
+}
+@overflow(wrap) pub fn Low_level.Resolve.open_beneath_fallback_fun(state: V, sw: V, mode: i64, flags: i64, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, sw)
+    // Resolve the parent, then try to open the last component with [flags + nofollow].
+    // If it's a symlink, retry with the target.
+    open_beneath_fallback_fun_aux(resolve(true, state, path, vm, sp + 2)?, sw, mode, flags, state, vm, sp + 2)?
+}
+// open_beneath_fallback : ?dirfd:Unix.file_descr -> sw:Eio.Std.Switch.t -> mode:int -> string -> int -> Fd.t
+@overflow(wrap) pub fn Low_level.Resolve.open_beneath_fallback(base: V, sw: V, mode: i64, path: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, base)
+    vm.root(sp + 1, sw)
+    let path = parse_rel(path, vm, sp + 2)?.keep(vm, sp + 2)
+    let t1 = vm.partial(fun(218848, "eio_posix.Low_level.Resolve.with_state"), [base], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(896001, "open_beneath_fallback_fun", [sw, V.int(mode), V.int(flags), path], sp + 4), sp + 4)?
+}
+
+// Resolve until the last component and call [fn dir leaf].
+// That returns [Error `Symlink] if [leaf] is a symlink, in
+// which case we read its target and continue.
+@overflow(wrap) pub fn Low_level.Resolve.with_parent_loop_fun_aux(leaf: V, fn_: V, follow_trailing_slash: bool, state: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    vm.root(sp + 1, state)
+    loop (leaf: V = leaf) {
+        vm.root(sp + 2, leaf)
+        let base = current_dir(state, vm, sp + 3).keep(vm, sp + 3)
+        let x = vm.apply2(fn_, base, leaf, sp + 4)?
+        if vm.con(x) == Stdlib.Ok {
+            let x = vm.f(x, 0)
+            return x
+        } else {
+            let x = vm.f(x, 0)
+            let e = vm.f(x, 1).keep(vm, sp + 4)
+            decr_max_follows(state, leaf, vm, sp + 5)?
+            let target = try {
+                eio_unix.Private.read_link_unix(base, leaf, vm, sp + 5)?
+            } catch {
+                caught => {
+                    let exn = V.of(caught)
+                    if vm.f(exn, 0) == Unix.Unix_error { if Option.is_some(e, vm) { fail raise(Option.get(e, vm, sp + 5)?) } }
+                    fail raise(exn)
+                }
+            }
+            continue(resolve(follow_trailing_slash, state, parse_rel(target, vm, sp + 5)?, vm, sp + 5)?)
+        }
+    }
+}
+@overflow(wrap) pub fn Low_level.Resolve.with_parent_loop_fun(state: V, fn_: V, follow_trailing_slash: bool, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    vm.root(sp + 1, fn_)
+    with_parent_loop_fun_aux(resolve(follow_trailing_slash, state, path, vm, sp + 2)?, fn_, follow_trailing_slash, state, vm, sp + 2)?
+}
+// with_parent_loop : ?dirfd:Unix.file_descr -> ?follow_trailing_slash:bool -> string -> (Unix.file_descr option -> string -> ('a, [< `Symlink of exn option ]) result) -> 'a
+@overflow(wrap) pub fn Low_level.Resolve.with_parent_loop(base: V, follow_trailing_slash_opt: V, path: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, base)
+    vm.root(sp + 1, fn_)
+    let follow_trailing_slash = if follow_trailing_slash_opt == NONE { true } else { vm.f(follow_trailing_slash_opt, 0).b() }
+    let path = parse_rel(path, vm, sp + 2)?.keep(vm, sp + 2)
+    let t1 = vm.partial(fun(218848, "eio_posix.Low_level.Resolve.with_state"), [base], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(896257, "with_parent_loop_fun", [fn_, V.bool(follow_trailing_slash), path], sp + 4), sp + 4)?
+}
+
+// If confined, resolve until the last component and call [fn dir leaf].
+// If unconfined, just call [fn None path].
+// If you need to follow [leaf] if it turns out to be a symlink,
+// use [with_parent_loop] instead.
+pub fn Low_level.Resolve.with_parent_fun(x: V, y: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.new1(Stdlib.Ok, vm.apply2(fn_, x, y, sp)?, sp)
+}
+pub fn Low_level.Resolve.with_parent_fun2_fun(x: V, y: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.new1(Stdlib.Ok, vm.apply2(fn_, x, y, sp)?, sp)
+}
+@overflow(wrap) pub fn Low_level.Resolve.with_parent_fun2(dirfd: V, path: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = vm.closure(387330, "with_parent_fun2_fun", [fn_], sp + 2).keep(vm, sp + 2)
+    with_parent_loop(vm.some(dirfd, sp + 3), lit(218768, "(0)"), path, t1, vm, sp + 3)?
+}
+// with_parent : string -> dir_fd -> string -> (Unix.file_descr option -> string -> 'a) -> 'a
+@overflow(wrap) pub fn Low_level.Resolve.with_parent(op: V, fd: V, path: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    vm.root(sp + 1, fn_)
+    // todo: use o_resolve_beneath if available
+    match vm.con(fd) {
+        Low_level.Fs => {
+            let path = if vm.is(path, "") { lit(218844, ".") } else { path }
+            vm.apply2(fn_, NONE, path, sp + 2)?
+        }
+        Low_level.Cwd => {
+            with_parent_loop(NONE, lit(218768, "(0)"), path, vm.closure(387074, "with_parent_fun", [fn_], sp + 2), vm, sp + 2)?
+        }
+        _ => {
+            let dirfd = vm.f(fd, 0)
+            let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [op, dirfd], sp + 2).keep(vm, sp + 2)
+            vm.apply1(t1, vm.closure(896513, "with_parent_fun2", [path, fn_], sp + 3), sp + 3)?
+        } // eio_posix.Low_level.Fd
+    }
+}
+
+pub fn Low_level.Resolve.open_unconfined_fun_fun(p: V, func: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(func, p, V.int(1), sp)?
+}
+@overflow(wrap) pub fn Low_level.Resolve.open_unconfined_fun(dirfd: V, sw: V, mode: i64, path: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = {
+        let func = vm.partial(fun(216446, "eio_unix.Fd.of_unix"), [sw, lit(218768, "(0)")], sp + 2)
+        vm.closure(897025, "open_unconfined_fun_fun", [func], sp + 2)
+    }
+    vm.root(sp + 2, t1)
+    vm.apply2(t1, NONE, Low_level.eio_openat(dirfd, path, vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(flags), V.int(Config.o_nonblock), sp + 3)?.i(), mode, vm, sp + 3)?, sp + 3)?
+}
+// open_unconfined : sw:Eio.Std.Switch.t -> mode:int -> Fd.t option -> string -> int -> Fd.t
+@overflow(wrap) pub fn Low_level.Resolve.open_unconfined(sw: V, mode: i64, dirfd: V, path: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, dirfd)
+    vm.root(sp + 2, path)
+    let flags: i64 = if trailing_slash(path, vm)? { vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(flags), V.int(Config.o_directory), sp + 3)?.i() } else { flags }
+    let t1 = vm.partial(fun(218852, "eio_unix.Fd.use_exn_opt"), [lit(218856, "openat"), dirfd], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(896769, "open_unconfined_fun", [sw, V.int(mode), path, V.int(flags)], sp + 4), sp + 4)?
+}
+
+pub fn Low_level.Resolve.open_beneath_fun(dirfd: V, sw: V, mode: i64, path: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    open_beneath_fallback(dirfd, sw, mode, path, flags, vm, sp)?
+}
+// open_beneath : ?dirfd:Fd.t -> sw:Eio.Std.Switch.t -> mode:int -> string -> int -> Fd.t
+@overflow(wrap) pub fn Low_level.Resolve.open_beneath(dirfd: V, sw: V, mode: i64, path: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, sw)
+    vm.root(sp + 2, path)
+    let x = NONE
+    if x != NONE {
+        let o_resolve_beneath = vm.f(x, 0)
+        open_unconfined(sw, mode, dirfd, path, vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(flags), o_resolve_beneath, sp + 3)?.i(), vm, sp + 3)?
+    } else {
+        let t1 = vm.partial(fun(218852, "eio_unix.Fd.use_exn_opt"), [lit(218860, "open_beneath"), dirfd], sp + 3).keep(vm, sp + 3)
+        vm.apply1(t1, vm.closure(897281, "open_beneath_fun", [sw, V.int(mode), path, V.int(flags)], sp + 4), sp + 4)?
+    }
+}
+
+@overflow(wrap) pub fn Low_level.openat_fun(sw: V, mode: i64, fd: V, flags: i64, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, path)
+    match vm.con(fd) {
+        Low_level.Fs => { Low_level.Resolve.open_unconfined(sw, mode, NONE, path, flags, vm, sp + 2)? }
+        Low_level.Cwd => { Low_level.Resolve.open_beneath(NONE, sw, mode, path, flags, vm, sp + 2)? }
+        _ => {
+            let dirfd = vm.f(fd, 0)
+            Low_level.Resolve.open_beneath(vm.some(dirfd, sp + 2), sw, mode, path, flags, vm, sp + 2)?
+        } // eio_posix.Low_level.Fd
+    }
+}
+// openat : sw:Eio.Std.Switch.t -> mode:int -> dir_fd -> string -> int -> Fd.t
+@overflow(wrap) pub fn Low_level.openat(sw: V, mode: i64, fd: V, path: V, flags: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, fd)
+    let path = (if vm.is(path, "") { lit(218844, ".") } else { path }).keep(vm, sp + 2)
+    let t1 = in_worker_thread(lit(218856, "openat"), vm, sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(897537, "openat_fun", [sw, V.int(mode), fd, V.int(flags), path], sp + 4), sp + 4)?
+}
+
+@overflow(wrap) pub fn Low_level.open_dir_handle_use_confined_fun(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let fd = try {
+        eio_openat(dirfd, path, vm.apply2(Low_level.Open_flags.op_plus(vm), vm.apply2(Low_level.Open_flags.op_plus(vm), V.int(Config.o_rdonly), V.int(Config.o_directory), sp + 2)?, V.int(Config.o_nofollow), sp + 2)?.i(), 0, vm, sp + 2)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let x = vm.f(exn, 1)
+                if vm.con(x) == Unix.ELOOP || vm.con(x) == Unix.ENOTDIR || vm.con(x) == Unix.EMLINK || vm.con(x) == Unix.EUNKNOWNERR {
+                    let e = exn
+                    return vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Symlink), vm.some(e, sp + 2), sp + 2), sp + 2)
+                }
+            }
+            fail raise(exn)
+        }
+    }
+    vm.new1(Stdlib.Ok, vm.absent("caml_eio_posix_fdopendir", [fd])?, sp + 2)
+}
+pub fn Low_level.open_dir_handle_use_confined(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.partial(fun(218866, "eio_posix.Low_level.Resolve.with_parent_loop"), [dirfd, NONE, path], sp), fun(218870, "eio_posix.Low_level.open_dir_handle_use_confined_fun"), sp)?
+}
+pub fn Low_level.open_dir_handle_opendir(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_unix_opendir", [a1])?
+}
+@overflow(wrap) pub fn Low_level.open_dir_handle_fun(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    open_dir_handle_use_confined(vm.some(dirfd, sp + 1), path, vm, sp + 1)?
+}
+// open_dir_handle : string -> dir_fd -> string -> Unix.dir_handle
+pub fn Low_level.open_dir_handle(label: V, dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    match vm.con(dirfd) {
+        Low_level.Fs => {
+            let path = if vm.is(path, "") { lit(218844, ".") } else { path }
+            open_dir_handle_opendir(path, vm, sp + 1)?
+        }
+        Low_level.Cwd => { open_dir_handle_use_confined(NONE, path, vm, sp + 1)? }
+        _ => {
+            let dirfd = vm.f(dirfd, 0)
+            let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [label, dirfd], sp + 1).keep(vm, sp + 1)
+            vm.apply1(t1, vm.closure(897793, "open_dir_handle_fun", [path], sp + 2), sp + 2)?
+        } // eio_posix.Low_level.Fd
+    }
+}
+
+pub fn Low_level.readdir_fun_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+pub fn Low_level.readdir_fun_closedir(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_unix_closedir", [a1])?
+}
+pub fn Low_level.readdir_fun_closedir2(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_unix_closedir", [a1])?
+}
+@overflow(wrap) pub fn Low_level.readdir_fun(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let h = open_dir_handle(lit(218874, "readdir"), dirfd, path, vm, sp)?.keep(vm, sp)
+    let r = try {
+        read_entries(h, vm, sp + 1)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 1)
+            let _ = readdir_fun_get_raw_backtrace(vm)
+            readdir_fun_closedir(h, vm, sp + 2)?
+            fail raise(ex)
+        }
+    }
+    vm.root(sp + 1, r)
+    readdir_fun_closedir2(h, vm, sp + 2)?
+    r
+}
+// readdir : dir_fd -> string -> string array
+@overflow(wrap) pub fn Low_level.readdir(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = in_worker_thread(lit(218874, "readdir"), vm, sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(898049, "readdir_fun", [dirfd, path], sp + 3), sp + 3)?
+}
+
+// read_entry : Unix.dir_handle -> (Eio.File.Stat.kind * string) option
+@overflow(wrap) pub fn Low_level.read_entry(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (h: V = h) {
+        vm.root(sp, h)
+        let v = try {
+            vm.absent("caml_eio_posix_readdir", [h])?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == End_of_file { return NONE }
+                fail raise(exn)
+            }
+        }
+        let x = vm.f(v, 1)
+        if vm.is(x, ".") || vm.is(x, "..") { continue(h) }
+        return vm.some(v, sp + 1)
+    }
+}
+
+pub fn Low_level.dir_entry_seq_read_batch_fun_fun(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Err.run(fun(218878, "eio_posix.Low_level.read_entry"), h, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.dir_entry_seq_read_batch_fun(h: V, read_dir_batch_size: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let t1 = vm.partial(fun(218882, "Seq.take"), [V.int(read_dir_batch_size)], sp + 1).keep(vm, sp + 1)
+    List.of_seq(vm.apply1(t1, Seq.of_dispenser(vm.closure(898817, "dir_entry_seq_read_batch_fun_fun", [h], sp + 2), vm, sp + 2), sp + 2)?, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Low_level.dir_entry_seq_read_batch(h: V, read_dir_batch_size: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let t1 = in_worker_thread(lit(218886, "with_dir_entries"), vm, sp + 1).keep(vm, sp + 1)
+    vm.apply1(t1, vm.closure(898561, "dir_entry_seq_read_batch_fun", [h, V.int(read_dir_batch_size)], sp + 2), sp + 2)?
+}
+@overflow(wrap) pub fn Low_level.dir_entry_seq_aux(h: V, read_dir_batch_size: i64, aux: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, aux)
+    let items = dir_entry_seq_read_batch(h, read_dir_batch_size, vm, sp + 1)?
+    let maybe_more = List.length(items, vm) == read_dir_batch_size
+    if maybe_more { Seq.append(List.to_seq(items, vm, sp + 1), aux, vm, sp + 1)? } else { vm.apply1(List.to_seq(items, vm, sp + 1), V.int(0), sp + 1)? }
+}
+// dir_entry_seq : Unix.dir_handle -> (Eio.File.Stat.kind * string) Seq.t
+pub fn Low_level.dir_entry_seq(h: V, vm: VM, sp: u64) -> V {
+    let read_dir_batch_size: i64 = 100
+    let aux = vm.closure(899073, "dir_entry_seq_aux", [h, V.int(read_dir_batch_size), UNIT], sp)
+    vm.patch(aux, 3, aux)
+    aux
+}
+
+@overflow(wrap) pub fn Low_level.with_dir_entries_fun(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    Err.run(vm.partial(fun(218894, "eio_posix.Low_level.open_dir_handle"), [lit(218874, "readdir"), dirfd], sp + 1), path, vm, sp + 1)?
+}
+pub fn Low_level.with_dir_entries_get_raw_backtrace(vm: VM) -> V {
+    caml_get_exception_raw_backtrace(V.int(0), vm)
+}
+pub fn Low_level.with_dir_entries_closedir(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_unix_closedir", [a1])?
+}
+pub fn Low_level.with_dir_entries_closedir2(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_unix_closedir", [a1])?
+}
+// with_dir_entries : dir_fd -> string -> ((Eio.File.Stat.kind * string) Seq.t -> 'a) -> 'a
+@overflow(wrap) pub fn Low_level.with_dir_entries(dirfd: V, path: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    vm.root(sp + 2, fn_)
+    let t1 = in_worker_thread(lit(218874, "readdir"), vm, sp + 3).keep(vm, sp + 3)
+    let h = vm.apply1(t1, vm.closure(899329, "with_dir_entries_fun", [dirfd, path], sp + 4), sp + 4)?.keep(vm, sp + 3)
+    let v = try {
+        vm.apply1(fn_, dir_entry_seq(h, vm, sp + 4), sp + 4)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 4)
+            let _ = with_dir_entries_get_raw_backtrace(vm)
+            with_dir_entries_closedir(h, vm, sp + 5)?
+            fail raise(ex)
+        }
+    }
+    vm.root(sp + 4, v)
+    with_dir_entries_closedir2(h, vm, sp + 5)?
+    v
+}
+
+pub fn Low_level.mkdir_fun_fun(dirfd: V, path: V, mode: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let dirfd = Option.value(dirfd, at_fdcwd(vm), vm)
+    let _ = vm.absent("caml_eio_posix_mkdirat", [dirfd, path, V.int(mode)])?
+}
+@overflow(wrap) pub fn Low_level.mkdir_fun(mode: i64, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = vm.partial(fun(218898, "eio_posix.Low_level.Resolve.with_parent"), [lit(218902, "mkdir"), dirfd, path], sp).keep(vm, sp)
+    let _ = vm.apply1(t1, vm.closure(388098, "mkdir_fun_fun", [V.int(mode)], sp + 1), sp + 1)?
+}
+// mkdir : mode:Unix.file_perm -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.mkdir(mode: i64, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = in_worker_thread(lit(218902, "mkdir"), vm, sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(899585, "mkdir_fun", [V.int(mode), dirfd, path], sp + 3), sp + 3)?
+}
+
+pub fn Low_level.unlink_fun_fun(dirfd: V, path: V, dir: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let dirfd = Option.value(dirfd, at_fdcwd(vm), vm)
+    let _ = vm.absent("caml_eio_posix_unlinkat", [dirfd, path, V.bool(dir)])?
+}
+@overflow(wrap) pub fn Low_level.unlink_fun(dir: bool, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = vm.partial(fun(218898, "eio_posix.Low_level.Resolve.with_parent"), [lit(218906, "unlink"), dirfd, path], sp).keep(vm, sp)
+    let _ = vm.apply1(t1, vm.closure(388354, "unlink_fun_fun", [V.bool(dir)], sp + 1), sp + 1)?
+}
+// unlink : dir:bool -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.unlink(dir: bool, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = in_worker_thread(lit(218906, "unlink"), vm, sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(899841, "unlink_fun", [V.bool(dir), dirfd, path], sp + 3), sp + 3)?
+}
+
+pub fn Low_level.rename_fun_fun_fun(new_dir: V, new_path: V, old_dir: V, old_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let old_dir = Option.value(old_dir, at_fdcwd(vm), vm)
+    let new_dir = Option.value(new_dir, at_fdcwd(vm), vm)
+    let _ = vm.absent("caml_eio_posix_renameat", [old_dir, old_path, new_dir, new_path])?
+}
+@overflow(wrap) pub fn Low_level.rename_fun_fun(old_dir: V, old_path: V, new_dir: V, new_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, old_dir)
+    vm.root(sp + 1, old_path)
+    let t1 = vm.partial(fun(218898, "eio_posix.Low_level.Resolve.with_parent"), [lit(218910, "rename-new"), new_dir, new_path], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(388866, "rename_fun_fun_fun", [old_dir, old_path], sp + 3), sp + 3)?
+}
+@overflow(wrap) pub fn Low_level.rename_fun(old_dir: V, old_path: V, new_dir: V, new_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, new_dir)
+    vm.root(sp + 1, new_path)
+    let t1 = vm.partial(fun(218898, "eio_posix.Low_level.Resolve.with_parent"), [lit(218916, "rename-old"), old_dir, old_path], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(388610, "rename_fun_fun", [new_dir, new_path], sp + 3), sp + 3)?
+}
+// rename : dir_fd -> string -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.rename(old_dir: V, old_path: V, new_dir: V, new_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, old_dir)
+    vm.root(sp + 1, old_path)
+    vm.root(sp + 2, new_dir)
+    vm.root(sp + 3, new_path)
+    let t1 = in_worker_thread(lit(218922, "rename"), vm, sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply1(t1, vm.closure(900097, "rename_fun", [old_dir, old_path, new_dir, new_path], sp + 5), sp + 5)?
+}
+
+pub fn Low_level.symlink_fun_fun(new_dir: V, new_path: V, link_to: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let new_dir = Option.value(new_dir, at_fdcwd(vm), vm)
+    let _ = vm.absent("caml_eio_posix_symlinkat", [link_to, new_dir, new_path])?
+}
+@overflow(wrap) pub fn Low_level.symlink_fun(link_to: V, new_dir: V, new_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, link_to)
+    let t1 = vm.partial(fun(218898, "eio_posix.Low_level.Resolve.with_parent"), [lit(218926, "symlink-new"), new_dir, new_path], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(389122, "symlink_fun_fun", [link_to], sp + 2), sp + 2)?
+}
+// symlink : link_to:string -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.symlink(link_to: V, new_dir: V, new_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, link_to)
+    vm.root(sp + 1, new_dir)
+    vm.root(sp + 2, new_path)
+    let t1 = in_worker_thread(lit(218932, "symlink"), vm, sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply1(t1, vm.closure(900353, "symlink_fun", [link_to, new_dir, new_path], sp + 4), sp + 4)?
+}
+
+pub fn Low_level.read_link_fun_fun(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    eio_unix.Private.read_link_unix(dirfd, path, vm, sp)?
+}
+pub fn Low_level.read_link_fun(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.partial(fun(218898, "eio_posix.Low_level.Resolve.with_parent"), [lit(218936, "read_link"), dirfd, path], sp), fun(218942, "eio_posix.Low_level.read_link_fun_fun"), sp)?
+}
+// read_link : dir_fd -> string -> string
+@overflow(wrap) pub fn Low_level.read_link(dirfd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = in_worker_thread(lit(218936, "read_link"), vm, sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(900609, "read_link_fun", [dirfd, path], sp + 3), sp + 3)?
+}
+
+// type stat
+
+pub fn Low_level.fstat_fun(fd: V, buf_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_eio_posix_fstat", [buf_, fd])?
+}
+// fstat : buf:stat -> Fd.t -> unit
+@overflow(wrap) pub fn Low_level.fstat(buf_: V, fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218946, "fstat"), fd], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(900865, "fstat_fun", [buf_], sp + 2), sp + 2)?
+}
+
+@overflow(wrap) pub fn Low_level.fstatat_confined_fun(dirfd: V, path: V, buf_: V, follow: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    let dirfd = Option.value(dirfd, at_fdcwd(vm), vm)
+    let _ = vm.absent("caml_eio_posix_fstatat", [buf_, dirfd, path, V.int(Config.at_symlink_nofollow)])?
+    if follow && vm.absent("ocaml_eio_posix_stat_kind", [buf_])? == V.int(Q.Symbolic_link) { lit(218956, "1([-419136415])") } else { lit(218768, "(0)") }
+}
+// fstatat_confined : buf:stat -> follow:bool -> Unix.file_descr option -> string -> unit
+@overflow(wrap) pub fn Low_level.fstatat_confined(buf_: V, follow: bool, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    vm.root(sp + 1, dirfd)
+    vm.root(sp + 2, path)
+    // Like eio_linux, [stat ~follow:false "foo/"] gives the type of "foo" itself.
+    let t1 = vm.partial(fun(218866, "eio_posix.Low_level.Resolve.with_parent_loop"), [dirfd, vm.some(V.bool(follow), sp + 3), path], sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply1(t1, vm.closure(389890, "fstatat_confined_fun", [buf_, V.bool(follow)], sp + 4), sp + 4)?
+}
+
+@overflow(wrap) pub fn Low_level.fstatat_fun_fun(dirfd: V, buf_: V, follow: bool, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    vm.root(sp + 1, path)
+    fstatat_confined(buf_, follow, vm.some(dirfd, sp + 2), path, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Low_level.fstatat_fun(buf_: V, follow: bool, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    vm.root(sp + 1, path)
+    match vm.con(dirfd) {
+        Low_level.Fs => {
+            let flags: i64 = if follow { 0 } else { Config.at_symlink_nofollow }
+            let path = if vm.is(path, "") { lit(218844, ".") } else { path }
+            let _ = vm.absent("caml_eio_posix_fstatat", [buf_, at_fdcwd(vm), path, V.int(flags)])?
+        }
+        Low_level.Cwd => { fstatat_confined(buf_, follow, NONE, path, vm, sp + 2)? }
+        _ => {
+            let dirfd = vm.f(dirfd, 0)
+            let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218946, "fstat"), dirfd], sp + 2).keep(vm, sp + 2)
+            let _ = vm.apply1(t1, vm.closure(901377, "fstatat_fun_fun", [buf_, V.bool(follow), path], sp + 3), sp + 3)?
+        } // eio_posix.Low_level.Fd
+    }
+}
+// fstatat : buf:stat -> follow:bool -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.fstatat(buf_: V, follow: bool, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    vm.root(sp + 1, dirfd)
+    vm.root(sp + 2, path)
+    let t1 = in_worker_thread(lit(218946, "fstat"), vm, sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply1(t1, vm.closure(901121, "fstatat_fun", [buf_, V.bool(follow), dirfd, path], sp + 4), sp + 4)?
+}
+
+// is_symlink : Unix.file_descr -> string -> bool
+@overflow(wrap) pub fn Low_level.is_symlink(dirfd: V, path: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let buf_ = vm.absent("caml_eio_posix_make_stat", [V.int(0)])?.keep(vm, sp + 2)
+    let _ = vm.absent("caml_eio_posix_fstatat", [buf_, dirfd, path, V.int(Config.at_symlink_nofollow)])?
+    vm.absent("ocaml_eio_posix_stat_kind", [buf_])? == V.int(Q.Symbolic_link)
+}
+
+@overflow(wrap) pub fn Low_level.chown_fun_use_confined_fun(dirfd: V, path: V, follow: bool, uid: V, gid: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    vm.root(sp + 1, uid)
+    vm.root(sp + 2, gid)
+    let dirfd = Option.value(dirfd, at_fdcwd(vm), vm).keep(vm, sp + 3)
+    if follow && is_symlink(dirfd, path, vm, sp + 4)? { lit(218956, "1([-419136415])") } else {
+        // Note: if [follow=true] and [path] wasn't a symlink when we checked
+        // above but is now, we'll chown the new symlink instead of its target.
+        // However, this doesn't allow escaping the sandbox.
+        eio_unix.Private.chown_unix(Config.at_symlink_nofollow, uid, gid, dirfd, path, vm, sp + 4)?
+        lit(218768, "(0)")
+    }
+}
+@overflow(wrap) pub fn Low_level.chown_fun_use_confined(dirfd: V, follow: bool, path: V, uid: V, gid: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, uid)
+    vm.root(sp + 1, gid)
+    let t1 = vm.partial(fun(218866, "eio_posix.Low_level.Resolve.with_parent_loop"), [dirfd, NONE, path], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(390146, "chown_fun_use_confined_fun", [V.bool(follow), uid, gid], sp + 3), sp + 3)?
+}
+@overflow(wrap) pub fn Low_level.chown_fun_fun(dirfd: V, follow: bool, path: V, uid: V, gid: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    vm.root(sp + 1, uid)
+    vm.root(sp + 2, gid)
+    chown_fun_use_confined(vm.some(dirfd, sp + 3), follow, path, uid, gid, vm, sp + 3)?
+}
+@overflow(wrap) pub fn Low_level.chown_fun(follow: bool, dirfd: V, path: V, uid: V, gid: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    vm.root(sp + 1, uid)
+    vm.root(sp + 2, gid)
+    match vm.con(dirfd) {
+        Low_level.Fs => {
+            let flags: i64 = if follow { 0 } else { Config.at_symlink_nofollow }
+            let path = if vm.is(path, "") { lit(218844, ".") } else { path }
+            eio_unix.Private.chown_unix(flags, uid, gid, at_fdcwd(vm), path, vm, sp + 3)?
+        }
+        Low_level.Cwd => { chown_fun_use_confined(NONE, follow, path, uid, gid, vm, sp + 3)? }
+        _ => {
+            let dirfd = vm.f(dirfd, 0)
+            let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218960, "chown"), dirfd], sp + 3).keep(vm, sp + 3)
+            let _ = vm.apply1(t1, vm.closure(901889, "chown_fun_fun", [V.bool(follow), path, uid, gid], sp + 4), sp + 4)?
+        } // eio_posix.Low_level.Fd
+    }
+}
+// chown : follow:bool -> ?uid:int64 -> ?gid:int64 -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.chown(follow: bool, uid_opt: V, gid_opt: V, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let uid = (if uid_opt == NONE { lit(218964, "-1L") } else { vm.f(uid_opt, 0) }).keep(vm, sp + 2)
+    let gid = (if gid_opt == NONE { lit(218964, "-1L") } else { vm.f(gid_opt, 0) }).keep(vm, sp + 3)
+    let t1 = vm.partial(fun(218970, "eio_posix.Err.run"), [in_worker_thread(lit(218960, "chown"), vm, sp + 4)], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply1(t1, vm.closure(901633, "chown_fun", [V.bool(follow), dirfd, path, uid, gid], sp + 5), sp + 5)?
+}
+
+@overflow(wrap) pub fn Low_level.chmod_fun_use_confined_fun(dirfd: V, path: V, follow: bool, mode: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    let dirfd = Option.value(dirfd, at_fdcwd(vm), vm).keep(vm, sp + 1)
+    if follow && is_symlink(dirfd, path, vm, sp + 2)? { lit(218956, "1([-419136415])") } else {
+        // For BSD systems
+        // Note: Same race as in [chown] here. Except on Linux, where we get
+        // EOPNOTSUPP because it can't chmod symlinks!
+        try {
+            eio_unix.Private.chmod_unix(dirfd, path, Config.at_symlink_nofollow, mode, vm, sp + 2)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if vm.f(exn, 0) == Unix.Unix_error {
+                    let x = vm.f(exn, 1)
+                    if x.v == Unix.EOPNOTSUPP {
+                        let e = exn
+                        if follow { return vm.new1(Stdlib.Error, vm.tuple2(V.int(Q.Symlink), vm.some(e, sp + 2), sp + 2), sp + 2) }
+                    }
+                }
+                fail raise(exn)
+            }
+        }
+        lit(218768, "(0)")
+    }
+    // Linux
+}
+@overflow(wrap) pub fn Low_level.chmod_fun_use_confined(dirfd: V, follow: bool, mode: i64, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = vm.partial(fun(218866, "eio_posix.Low_level.Resolve.with_parent_loop"), [dirfd, NONE, path], sp).keep(vm, sp)
+    let _ = vm.apply1(t1, vm.closure(390402, "chmod_fun_use_confined_fun", [V.bool(follow), V.int(mode)], sp + 1), sp + 1)?
+}
+@overflow(wrap) pub fn Low_level.chmod_fun_fun(dirfd: V, follow: bool, mode: i64, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    chmod_fun_use_confined(vm.some(dirfd, sp + 1), follow, mode, path, vm, sp + 1)?
+}
+pub fn Low_level.chmod_fun(follow: bool, mode: i64, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    match vm.con(dirfd) {
+        Low_level.Fs => {
+            let flags: i64 = if follow { 0 } else { Config.at_symlink_nofollow }
+            let path = if vm.is(path, "") { lit(218844, ".") } else { path }
+            eio_unix.Private.chmod_unix(at_fdcwd(vm), path, flags, mode, vm, sp + 1)?
+        }
+        Low_level.Cwd => { chmod_fun_use_confined(NONE, follow, mode, path, vm, sp + 1)? }
+        _ => {
+            let dirfd = vm.f(dirfd, 0)
+            let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218974, "chmod"), dirfd], sp + 1).keep(vm, sp + 1)
+            let _ = vm.apply1(t1, vm.closure(902401, "chmod_fun_fun", [V.bool(follow), V.int(mode), path], sp + 2), sp + 2)?
+        } // eio_posix.Low_level.Fd
+    }
+}
+// chmod : follow:bool -> mode:int -> dir_fd -> string -> unit
+@overflow(wrap) pub fn Low_level.chmod(follow: bool, mode: i64, dirfd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, dirfd)
+    vm.root(sp + 1, path)
+    let t1 = vm.partial(fun(218970, "eio_posix.Err.run"), [in_worker_thread(lit(218974, "chmod"), vm, sp + 2)], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(902145, "chmod_fun", [V.bool(follow), V.int(mode), dirfd, path], sp + 3), sp + 3)?
+}
+
+pub fn Low_level.lseek_fun_lseek(a1: V, a2: V, a3: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_unix_lseek_64", [a1, a2, a3])?
+}
+@overflow(wrap) pub fn Low_level.lseek_fun(fd: V, off: V, cmd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let cmd = match vm.variant(cmd) {
+        Q.Set => { V.con(Unix.SEEK_SET) }
+        Q.Cur => { V.con(Unix.SEEK_CUR) }
+        _ => { V.con(Unix.SEEK_END) } // Q.End
+    }
+    vm.root(sp + 1, cmd)
+    vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 25), lseek_fun_lseek(fd, vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 26), off, sp + 2)?, cmd, vm, sp + 2)?, sp + 2)?
+}
+// lseek : Fd.t -> Optint.Int63.t -> [< `Cur | `End | `Set ] -> Optint.Int63.t
+@overflow(wrap) pub fn Low_level.lseek(fd: V, off: V, cmd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, off)
+    vm.root(sp + 1, cmd)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218978, "lseek"), fd], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(902657, "lseek_fun", [off, cmd], sp + 3), sp + 3)?
+}
+
+pub fn Low_level.fsync_fun_fsync(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_fsync(a1.i(), vm, sp)?
+}
+pub fn Low_level.fsync_fun(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = eio_unix.Fd.use_exn(lit(218982, "fsync"), fd, fun(218986, "eio_posix.Low_level.fsync_fun_fsync"), vm, sp)?
+}
+// fsync : Fd.t -> unit
+@overflow(wrap) pub fn Low_level.fsync(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let t1 = vm.partial(fun(218732, "eio_unix.Thread_pool.run_in_systhread"), [lit(218990, "(\"fsync\")")], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(903169, "fsync_fun", [fd], sp + 2), sp + 2)?
+}
+
+pub fn Low_level.ftruncate_fun_fun_ftruncate(a1: V, a2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_unix_ftruncate_64", [a1, a2])?
+}
+@overflow(wrap) pub fn Low_level.ftruncate_fun_fun(fd: V, len: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    ftruncate_fun_fun_ftruncate(fd, vm.apply1(vm.f(optint.Optint.Int63.I_2(vm), 26), len, sp + 1)?, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Low_level.ftruncate_fun(fd: V, len: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, len)
+    let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(218994, "ftruncate"), fd], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(903937, "ftruncate_fun_fun", [len], sp + 2), sp + 2)?
+}
+// ftruncate : Fd.t -> Optint.Int63.t -> unit
+@overflow(wrap) pub fn Low_level.ftruncate(fd: V, len: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    vm.root(sp + 1, len)
+    let t1 = vm.partial(fun(218732, "eio_unix.Thread_pool.run_in_systhread"), [lit(219000, "(\"ftruncate\")")], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply1(t1, vm.closure(903681, "ftruncate_fun", [fd, len], sp + 3), sp + 3)?
+}
+
+pub fn Low_level.pipe_pipe(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_unix_pipe(a1, V.int(0), vm, sp)?
+}
+pub fn Low_level.pipe_set_nonblock(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_set_nonblock(a1.i(), vm, sp)?
+}
+pub fn Low_level.pipe_set_nonblock2(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_set_nonblock(a1.i(), vm, sp)?
+}
+// pipe : sw:Eio.Std.Switch.t -> Fd.t * Fd.t
+@overflow(wrap) pub fn Low_level.pipe(sw: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    let t = pipe_pipe(lit(218764, "(1)"), vm, sp + 1)?
+    let unix_r = vm.f(t, 0).keep(vm, sp + 1)
+    let unix_w = vm.f(t, 1).keep(vm, sp + 2)
+    let r = eio_unix.Fd.of_unix(sw, lit(218768, "(0)"), NONE, true, unix_r, vm, sp + 3)?.keep(vm, sp + 3)
+    let w = eio_unix.Fd.of_unix(sw, lit(218768, "(0)"), NONE, true, unix_w, vm, sp + 4)?.keep(vm, sp + 4)
+    pipe_set_nonblock(unix_r, vm, sp + 5)?
+    pipe_set_nonblock2(unix_w, vm, sp + 5)?
+    vm.tuple2(r, w, sp + 5)
+}
+
+// type t = {
+//   pid : int;
+//   exit_status : Unix.process_status Promise.t;
+//   lock : Mutex.t;
+// }
+pub const Low_level.Process.t.pid: u64 = 0
+pub const Low_level.Process.t.exit_status: u64 = 1
+pub const Low_level.Process.lock: u64 = 2
+
+// When [lock] is unlocked, [exit_status] is resolved iff the process has been reaped.
+// exit_status : t -> Unix.process_status Eio.Std.Promise.t
+pub fn Low_level.Process.exit_status(t: V, vm: VM) -> V {
+    vm.f(t, Low_level.Process.t.exit_status)
+}
+
+// pid : t -> int
+pub fn Low_level.Process.pid(t: V, vm: VM) -> i64 {
+    vm.f(t, Low_level.Process.t.pid).i()
+}
+
+// Read a (typically short) error message from a child process.
+// read_response : Fd.t -> string
+@overflow(wrap) pub fn Low_level.Process.read_response(fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let buf_ = caml_create_bytes(256, vm, sp + 1)?.keep(vm, sp + 1)
+    let n: i64 = Low_level.read(fd, buf_, 0, vm.len(buf_), vm, sp + 2)?
+    if n == 0 { return lit(218788, "") }
+    let t1 = read_response(fd, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.concat(Bytes.sub_string(buf_, 0, n, vm, sp + 3)?, t1, sp + 3)
+}
+
+@overflow(wrap) pub fn Low_level.Process.with_pipe_fun(sw: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    let t = Low_level.pipe(sw, vm, sp + 1)?
+    let r = vm.f(t, 0)
+    let w = vm.f(t, 1)
+    vm.apply2(fn_, r, w, sp + 1)?
+}
+// with_pipe : (Fd.t -> Fd.t -> 'a) -> 'a
+pub fn Low_level.Process.with_pipe(fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    eio.Switch.run(NONE, vm.closure(904449, "with_pipe_fun", [fn_], sp), vm, sp)?
+}
+
+pub fn Low_level.Process.signal_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Low_level.Process.signal_fun_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+pub fn Low_level.Process.signal_fun(t: V, vm: VM, sp: u64) fails { Ex } {
+    signal_fun_unlock(vm.f(t, Low_level.Process.lock), vm, sp)?
+}
+pub fn Low_level.Process.signal_fun2_kill(a1: i64, a2: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_unix_kill(a1, a2, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.Process.signal_fun2(t: V, signal: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    if !eio.Promise.is_resolved(vm.f(t, Low_level.Process.t.exit_status), vm, sp + 1)? { signal_fun2_kill(vm.f(t, Low_level.Process.t.pid).i(), signal, vm, sp + 1)? }
+}
+// signal : t -> Sys.signal -> unit
+@overflow(wrap) pub fn Low_level.Process.signal(t: V, signal: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    // We need the lock here so that one domain can't signal the process exactly as another is reaping it.
+    signal_lock(vm.f(t, Low_level.Process.lock), vm, sp + 1)?
+    let t1 = vm.partial(fun(205048, "Fun.protect"), [vm.closure(904705, "signal_fun", [t], sp + 1)], sp + 1).keep(vm, sp + 1)
+    let _ = vm.apply1(t1, vm.closure(904961, "signal_fun2", [t, V.int(signal)], sp + 2), sp + 2)?
+}
+
+// else process has been reaped and t.pid is invalid
+// Wait for [pid] to exit and then resolve [exit_status] to its status.
+pub fn Low_level.Process.reap_fun_lock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_lock(a1, vm, sp)?
+}
+pub fn Low_level.Process.reap_fun_waitpid(a1: V, a2: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_unix_waitpid(a1, a2, vm, sp)?
+}
+pub fn Low_level.Process.reap_fun_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+pub fn Low_level.Process.reap_fun_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.Process.reap_fun(t: V, exit_status: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, exit_status)
+    reap_fun_lock(vm.f(t, Low_level.Process.lock), vm, sp + 2)?
+    let x = reap_fun_waitpid(lit(219004, "[0]"), vm.f(t, Low_level.Process.t.pid).i(), vm, sp + 2)?
+    let p: i64 = vm.f(x, 0).i()
+    if p == 0 {
+        reap_fun_unlock(vm.f(t, Low_level.Process.lock), vm, sp + 2)?
+        return NONE
+    }
+    let status = vm.f(x, 1)
+    // Not ready; wait for next SIGCHLD
+    if p == vm.f(t, Low_level.Process.t.pid).i() {} else {
+        fail raise(vm.tuple2(Assert_failure, lit(219020, "(\"lib_eio_posix/low_level.ml\", 665, 10)"), sp + 2))
+    }
+    eio.Promise.resolve(exit_status, status, vm, sp + 2)?
+    reap_fun_unlock2(vm.f(t, Low_level.Process.lock), vm, sp + 2)?
+    lit(218768, "(0)")
+}
+// reap : t -> Unix.process_status Eio.Std.Promise.u -> unit
+pub fn Low_level.Process.reap(t: V, exit_status: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = eio.Eio__Condition.loop_no_mutex(eio_unix.Process.sigchld(vm), vm.closure(905217, "reap_fun", [t, exit_status], sp), vm, sp)?
+}
+
+pub fn Low_level.Process.spawn_fun_fun_fun_fun(c_actions: V, errors_w: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_eio_posix_spawn(errors_w.i(), c_actions, vm, sp)?
+}
+@overflow(wrap) pub fn Low_level.Process.spawn_fun_fun_fun(errors_w: V, c_actions: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, errors_w)
+    vm.root(sp + 1, c_actions)
+    let t1 = vm.partial(fun(205056, "eio.Trace.with_span"), [lit(219028, "spawn")], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(905985, "spawn_fun_fun_fun_fun", [c_actions, errors_w], sp + 3), sp + 3)?.i()
+}
+pub fn Low_level.Process.spawn_fun_fun_create(vm: VM, sp: u64) -> V {
+    caml_ml_mutex_new(V.int(0), vm, sp)
+}
+@overflow(wrap) pub fn Low_level.Process.spawn_fun_fun_fun2(set_exit_status: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, set_exit_status)
+    vm.root(sp + 1, t)
+    // Kill process (if still running)
+    signal(t, Sys.sigkill, vm, sp + 2)?
+    // The switch is being released, so either the daemon fiber got
+    // cancelled or it hasn't started yet (and never will start).
+    if !eio.Promise.is_resolved(vm.f(t, Low_level.Process.t.exit_status), vm, sp + 2)? { reap(t, set_exit_status, vm, sp + 2)? }
+    // Do a (non-cancellable) waitpid here to reap the child.
+}
+@overflow(wrap) pub fn Low_level.Process.spawn_fun_fun_fun3(set_exit_status: V, t: V, hook: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, hook)
+    reap(t, set_exit_status, vm, sp + 1)?
+    eio.Switch.remove_hook(NONE, hook, vm, sp + 1)?
+    V.int(Q.Stop_daemon)
+}
+@overflow(wrap) pub fn Low_level.Process.spawn_fun_fun(c_actions: V, sw: V, errors_r: V, errors_w: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, c_actions)
+    vm.root(sp + 1, sw)
+    vm.root(sp + 2, errors_r)
+    vm.root(sp + 3, errors_w)
+    eio.Switch.check(sw, vm, sp + 4)?
+    let t = eio.Promise.create(NONE, vm, sp + 4)?
+    let exit_status = vm.f(t, 0).keep(vm, sp + 4)
+    let set_exit_status = vm.f(t, 1).keep(vm, sp + 5)
+    let t = {
+        let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(219032, "errors-w"), errors_w], sp + 6).keep(vm, sp + 6)
+        let pid: i64 = vm.apply1(t1, vm.closure(905729, "spawn_fun_fun_fun", [c_actions], sp + 7), sp + 7)?.i()
+        eio_unix.Fd.close(errors_w, vm, sp + 6)?
+        vm.tuple3(V.int(pid), exit_status, spawn_fun_fun_create(vm, sp + 6), sp + 6)
+    }
+    vm.root(sp + 6, t)
+    let hook = eio.Switch.on_release_cancellable(sw, vm.closure(906241, "spawn_fun_fun_fun2", [set_exit_status, t], sp + 7), vm, sp + 7)?
+    eio.Fiber.fork_daemon(sw, vm.closure(906497, "spawn_fun_fun_fun3", [set_exit_status, t, hook], sp + 7), vm, sp + 7)?
+    // Check for errors starting the process.
+    let err = read_response(errors_r, vm, sp + 7)?
+    if vm.is(err, "") { t } else {
+        // Success! Execing the child closed [errors_w] and we got EOF.
+        eio_unix.Fork_action.report_spawn_error(err, vm, sp + 7)?
+    }
+}
+@overflow(wrap) pub fn Low_level.Process.spawn_fun(errors_r: V, errors_w: V, sw: V, actions: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, errors_r)
+    vm.root(sp + 1, errors_w)
+    vm.root(sp + 2, sw)
+    let t1 = vm.partial(fun(218644, "eio_unix.Fork_action.with_actions"), [actions], sp + 3).keep(vm, sp + 3)
+    vm.apply1(t1, vm.closure(905473, "spawn_fun_fun", [sw, errors_r, errors_w], sp + 4), sp + 4)?
+}
+// spawn : sw:Eio.Std.Switch.t -> Eio_unix.Private.Fork_action.t list -> t
+pub fn Low_level.Process.spawn(sw: V, actions: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    with_pipe(vm.closure(391170, "spawn_fun", [sw, actions], sp), vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Low_level.start(vm: VM, sp: u64) {
+    Low_level.Open_flags.op_plus_init(vm)
+    Low_level.at_fdcwd_init(vm)
+}

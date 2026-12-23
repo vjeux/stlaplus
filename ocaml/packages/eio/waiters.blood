@@ -1,0 +1,116 @@
+namespace eio
+
+// Translated from lib_eio/waiters.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// type 'a waiter = {
+//   finished : bool Atomic.t;
+//   enqueue : ('a, exn) result -> unit;
+// }
+pub const Waiters.finished: u64 = 0
+pub const Waiters.enqueue: u64 = 1
+
+// type 'a t = 'a waiter Lwt_dllist.t
+
+// add_waiter_protected : mutex:Mutex.t -> 'a Lwt_dllist.t -> 'a -> Eio__.Hook.t
+@overflow(wrap) pub fn Waiters.add_waiter_protected(mutex: V, t: V, cb: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, mutex)
+    let w = Lwt_dllist.add_l(cb, t, vm, sp + 1)
+    vm.new2(Hook.Node_with_mutex, w, mutex, sp + 1)
+}
+
+// add_waiter : 'a Lwt_dllist.t -> 'a -> Eio__.Hook.t
+pub fn Waiters.add_waiter(t: V, cb: V, vm: VM, sp: u64) -> V {
+    let w = Lwt_dllist.add_l(cb, t, vm, sp)
+    vm.new1(Hook.Node, w, sp)
+}
+
+// Wake a waiter with the result.
+// Returns [false] if the waiter got cancelled while we were trying to wake it.
+// wake : 'a waiter -> 'a -> bool
+pub fn Waiters.wake(p: V, r: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let finished = vm.f(p, Waiters.finished)
+    let enqueue = vm.f(p, Waiters.enqueue).keep(vm, sp)
+    if Atomic.compare_and_set(finished, V.int(0), V.int(1), vm) {
+        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Ok, r, sp + 1), sp + 1)?
+        true
+    } else { false }
+}
+
+// [cancel] gets called and we enqueue an error
+// wake_all : 'a t -> 'a -> unit
+@overflow(wrap) pub fn Waiters.wake_all(t: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, v)
+    try {
+        while true {
+            {
+                let waiter = Lwt_dllist.take_r(t, vm)?.keep(vm, sp + 2)
+                let _ = wake(waiter, v, vm, sp + 3)?
+            }
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Lwt_dllist.Empty {} else { fail raise(exn) }
+        }
+    }
+}
+
+// wake_one : 'a waiter Lwt_dllist.t -> 'a -> [> `Ok | `Queue_empty ]
+@overflow(wrap) pub fn Waiters.wake_one(t: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (t: V = t, v: V = v) {
+        vm.root(sp, t)
+        vm.root(sp + 1, v)
+        let x = Lwt_dllist.take_opt_r(t, vm, sp + 2)
+        if x == NONE { return V.int(Q.Queue_empty) } else {
+            let waiter = vm.f(x, 0)
+            if wake(waiter, v, vm, sp + 2)? { return V.int(Q.Ok) } else { continue(t, v) }
+        }
+    }
+}
+
+pub fn Waiters.await_internal_unlock(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+@overflow(wrap) pub fn Waiters.await_internal_cancel(ex: V, enqueue: V, resolved_waiter: V, finished: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ex)
+    vm.root(sp + 1, enqueue)
+    if Atomic.compare_and_set(finished, V.int(0), V.int(1), vm) {
+        Hook.remove(vm.f(resolved_waiter, 0), vm, sp + 2)?
+        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 2), sp + 2)?
+    }
+}
+pub fn Waiters.await_internal_unlock2(a1: V, vm: VM, sp: u64) fails { Ex } {
+    caml_ml_mutex_unlock(a1, vm, sp)?
+}
+// await_internal : mutex:Mutex.t option -> 'a t -> Eio__core.Private.Fiber_context.t -> (('a, exn) result -> unit) -> unit
+@overflow(wrap) pub fn Waiters.await_internal(mutex: V, t: V, ctx: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, mutex)
+    vm.root(sp + 1, t)
+    vm.root(sp + 2, ctx)
+    vm.root(sp + 3, enqueue)
+    let x = Cancel.Fiber_context.get_error(ctx, vm, sp + 4)
+    if x != NONE {
+        let ex = vm.f(x, 0).keep(vm, sp + 4)
+        Option.iter(fun(209440, "eio.Waiters.await_internal_unlock"), mutex, vm, sp + 5)?
+        let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 5), sp + 5)?
+    } else {
+        let resolved_waiter = vm.new_ref(V.con(Hook.Null), sp + 4).keep(vm, sp + 4)
+        let finished = Atomic.make(V.int(0), vm, sp + 5).keep(vm, sp + 5)
+        let cancel = vm.closure(817409, "await_internal_cancel", [enqueue, resolved_waiter, finished], sp + 6)
+        Cancel.Fiber_context.set_cancel_fn(ctx, cancel, vm)
+        let waiter = vm.tuple2(finished, enqueue, sp + 6)
+        if mutex == NONE { vm.set(resolved_waiter, 0, add_waiter(t, waiter, vm, sp + 6)) } else {
+            let mutex = vm.f(mutex, 0).keep(vm, sp + 6)
+            vm.set(resolved_waiter, 0, add_waiter_protected(mutex, t, waiter, vm, sp + 7))
+            await_internal_unlock2(mutex, vm, sp + 7)?
+        }
+    }
+}
+
+// Returns a result if the wait succeeds, or raises if cancelled.
+// await : mutex:Mutex.t option -> string -> 'a t -> 'a
+@overflow(wrap) pub fn Waiters.await(mutex: V, op: V, waiters: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    Suspend.enter_unchecked(op, vm.partial(fun(209444, "eio.Waiters.await_internal"), [mutex, waiters], sp + 1), vm, sp + 1)?
+}

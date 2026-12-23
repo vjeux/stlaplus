@@ -218,6 +218,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
 }
 @cold @overflow(wrap) pub fn VM.collect_all(vm: VM, sp: u64) {
     vm.st(G_COLOR, vm.ld(G_COLOR) ^ COLOR)
+    vm.st(G_OLD, 0)
     let i = vm.gc.start / BLOCK * 4
     let top = vm.ld(G_TOP) * 4
     while i < top { set_at64(vm.gc.lines, i, 0); i += 1 }
@@ -232,7 +233,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     let work: Vec<u64> = Vec.with_capacity(4096)
     vm.scan(G_ROOTS, G_ROOTS_END, color, mut work)
     vm.scan(GLOBALS_START, GLOBALS_END, color, mut work)
-    vm.scan(vm.gc.end, sp, color, mut work)
+    vm.scan_stacks(sp, color, mut work)
     vm.mark_pending(color, mut work)
     if !all {
         let i: u64 = 0
@@ -262,11 +263,13 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
 }
 @overflow(wrap) fn VM.scan(vm: VM, from: u64, end: u64, color: u64, mut work: Vec<u64>) { let a = from; while a < end { vm.reach(vm.ld(a), color, mut work); a += 1 } }
 @overflow(wrap) pub fn VM.trace(vm: VM, color: u64, mut work: Vec<u64>) {
+    let words: u64 = 0
     while work.len() > 0 {
         let p = work[work.len() - 1]
         work.truncate(work.len() - 1)
         let h = vm.ld(p - 1)
         let n = h >> 10
+        words += n + 1
         if (h & 255) < NO_SCAN { let i = n; while i > 0 { i -= 1; vm.reach(vm.ld(p + i), color, mut work) } }
         // A long object may also lie in a memory block for small ones, if it fitted into a gap.
         if n + 1 >= LARGE && at(vm.gc.blocks, p / BLOCK) >= B_LARGE { continue }
@@ -274,6 +277,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
         let last = (p - 1 + n) / LINE
         while line <= last { let k = line >> 6; set_at64(vm.gc.lines, k, at64(vm.gc.lines, k) | (1u64 << (line & 63))); line += 1 }
     }
+    vm.st(G_OLD, vm.ld(G_OLD) + words)
 }
 /// Finds out which memory blocks are free, and which have room.
 @overflow(wrap) fn VM.sweep(vm: VM, color: u64) {

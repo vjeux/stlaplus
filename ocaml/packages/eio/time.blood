@@ -1,0 +1,87 @@
+namespace eio
+
+// Translated from lib_eio/time.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// type 'a clock_ty = [`Clock of 'a]
+
+// type 'a clock_base = 'a r constraint 'a = [> _ clock_ty]
+
+pub fn Time.Pi.Clock_init(vm: VM) {
+    vm.define(Time.Pi.Clock)
+}
+pub const Time.Pi.Clock: V = V { v: 214374 }
+
+// clock : (module X : CLOCK with type t = 't and type time = 'time) -> (X.t, 'a) Eio__.Resource.handler
+pub fn Time.Pi.clock(x_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Array.of_list(vm.cons(vm.new2(Resource.H, Clock, x_, sp), NIL, sp), vm, sp)?
+}
+
+// type 'a clock = ([> float clock_ty] as 'a) r
+
+// now : [> 'time clock_ty ] Eio__.Std.r -> 'time
+@overflow(wrap) pub fn Time.now(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.f(vm.f(t, 0), 0).keep(vm, sp)
+    let ops = vm.f(vm.f(t, 0), 1)
+    let x_ = Resource.get(ops, Time.Pi.Clock, vm, sp + 1)?
+    vm.apply1(vm.f(x_, 0), t1, sp + 1)?
+}
+
+// sleep_until : [> 'time clock_ty ] Eio__.Std.r -> 'time -> unit
+@overflow(wrap) pub fn Time.sleep_until(t: V, time: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, time)
+    let t1 = vm.f(vm.f(t, 0), 0).keep(vm, sp + 1)
+    let ops = vm.f(vm.f(t, 0), 1)
+    let x_ = Resource.get(ops, Time.Pi.Clock, vm, sp + 2)?
+    let _ = vm.apply2(vm.f(x_, 1), t1, time, sp + 2)?
+}
+
+// sleep : [> float clock_ty ] Eio__.Std.r -> float -> unit
+@overflow(wrap) pub fn Time.sleep(t: V, d: f64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    sleep_until(t, vm.flt(now(t, vm, sp + 1)?.fl(vm) + d, sp + 1), vm, sp + 1)?
+}
+
+// type ty = Mtime.t clock_ty
+
+// type 'a t = ([> ty] as 'a) r
+
+// sleep_span : [> Mtime.t clock_ty ] Eio__.Std.r -> Mtime.span -> unit
+@overflow(wrap) pub fn Time.Mono.sleep_span(t: V, span: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, span)
+    let x = Mtime.add_span(Time.now(t, vm, sp + 2)?, span, vm, sp + 2)
+    if x != NONE {
+        let time = vm.f(x, 0)
+        Time.sleep_until(t, time, vm, sp + 2)?
+    } else { let _ = Fiber.await_cancel(vm, sp + 2)? }
+}
+
+// Converting floats via int64 is tricky when things overflow or go negative.
+// Since we don't need to wait for more than 100 years, limit it to this:
+pub const Time.Mono.too_many_ns: f64 = std.f64.from_bits(4890909195324358656)
+
+// span_of_s : float -> Mtime.span
+pub fn Time.Mono.span_of_s(s: f64, vm: VM, sp: u64) -> V {
+    if s >= 0.0 {
+        let ns: f64 = s * 1000000000.0
+        if ns >= too_many_ns { Mtime.Span.max_span } else { Mtime.Span.of_uint64_ns(caml_int64_of_float(ns, vm, sp)) }
+    } else { Mtime.Span.zero }
+}
+
+// Also happens for NaN and negative infinity
+// sleep : [> Mtime.t clock_ty ] Eio__.Std.r -> float -> unit
+@overflow(wrap) pub fn Time.Mono.sleep(t: V, s: f64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    sleep_span(t, span_of_s(s, vm, sp + 1), vm, sp + 1)?
+}
+
+// type t =
+// | Timeout of Mono.ty r * Mtime.Span.t
+// | Unlimited
+pub const Time.Timeout2.Timeout: u64 = 0
+pub const Time.Timeout2.Unlimited: u64 = 1
+
+// What runs when the program starts, in order.
+pub fn Time.start(vm: VM, sp: u64) {
+    Time.Pi.Clock_init(vm)
+}

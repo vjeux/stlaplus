@@ -1,0 +1,615 @@
+namespace eio_unix
+
+// Translated from lib_eio/unix/private.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// type t = Unix.file_descr
+
+pub fn Private.Signal_fd.get_singleton_create(vm: VM, sp: u64) -> V {
+    caml_ml_mutex_new(V.int(0), vm, sp)
+}
+pub fn Private.Signal_fd.get_singleton_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    V.int(eio_unix_init_signals(V.int(0), vm, sp)?)
+}
+pub fn Private.Signal_fd.get_singleton_fun_fun(fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.forced(fd) { vm.forced_value(fd) } else { CamlinternalLazy.force_lazy_block(fd, vm, sp)? }
+}
+@overflow(wrap) pub fn Private.Signal_fd.get_singleton_fun(lock: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, lock)
+    Mutex.protect(lock, vm.closure(865281, "get_singleton_fun_fun", [fd], sp + 1), vm, sp + 1)?
+}
+@overflow(wrap) pub fn Private.Signal_fd.get_singleton_init(vm: VM, sp: u64) {
+    let t1 = {
+        let lock = get_singleton_create(vm, sp).keep(vm, sp)
+        let fd = vm.lazy_(fun(216944, "eio_unix.Private.Signal_fd.get_singleton_lazy"), sp + 1)
+        vm.closure(865025, "get_singleton_fun", [lock, fd], sp + 1)
+    }
+    vm.set_global(1290, t1)
+}
+@inline(always) pub fn Private.Signal_fd.get_singleton(vm: VM) -> V { vm.global(1290) }
+
+// ack : Unix.file_descr -> unit
+@overflow(wrap) pub fn Private.Signal_fd.ack(fd: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (fd: V = fd) {
+        vm.root(sp, fd)
+        let buf_ = caml_create_bytes(8, vm, sp + 1)?
+        try {
+            // Read up to 8 events at a time
+            let _ = Unix.read(fd.i(), buf_, 0, vm.len(buf_), vm, sp + 1)?
+            return
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if vm.f(exn, 0) == Unix.Unix_error {
+                    let x = vm.f(exn, 1)
+                    if x.v == Unix.EAGAIN || x.v == Unix.EWOULDBLOCK { return }
+                }
+                if vm.f(exn, 0) == Unix.Unix_error {
+                    let x = vm.f(exn, 1)
+                    if x.v == Unix.EINTR { continue(fd) }
+                }
+                fail raise(exn)
+            }
+        }
+    }
+}
+
+// Interrupted before reading; try again
+// set_signal : Sys.signal -> Sys.signal_behavior -> unit
+@overflow(wrap) pub fn Private.Signal_fd.set_signal(sig_num: i64, sig_beh: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sig_beh)
+    Sys.set_signal(sig_num, sig_beh, vm, sp + 1)?
+    if vm.con(sig_beh) == Sys.Signal_handle {
+        let _ = vm.apply1(get_singleton(vm), V.int(0), sp + 1)?
+        eio_unix_override_signal_handler(sig_num)
+        return
+    }
+}
+
+pub fn Private.Await_readable_init(vm: VM) {
+    vm.define(Private.Await_readable)
+}
+pub const Private.Await_readable: V = V { v: 216960 }
+
+pub fn Private.Await_writable_init(vm: VM) {
+    vm.define(Private.Await_writable)
+}
+pub const Private.Await_writable: V = V { v: 216978 }
+
+pub fn Private.Get_monotonic_clock_init(vm: VM) {
+    vm.define(Private.Get_monotonic_clock)
+}
+pub const Private.Get_monotonic_clock: V = V { v: 216996 }
+
+pub fn Private.Pipe_init(vm: VM) {
+    vm.define(Private.Pipe)
+}
+pub const Private.Pipe: V = V { v: 217010 }
+
+pub fn Private.Import_file_init(vm: VM) {
+    vm.define(Private.Import_file)
+}
+pub const Private.Import_file: V = V { v: 217026 }
+
+// pipe : Eio.Std.Switch.t -> [< Eio_unix__.Types.source_ty ] Eio.Std.r * [< Eio_unix__.Types.sink_ty ] Eio.Std.r
+pub fn Private.pipe(sw: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = caml_perform(vm.tuple2(Pipe, sw, sp), vm, sp)?
+    let r = vm.f(t, 0)
+    let w = vm.f(t, 1)
+    let r = r
+    let w = w
+    vm.tuple2(r, w, sp)
+}
+
+pub fn Private.read_link_unix_readlink(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_unix_readlink", [a1])?
+}
+@overflow(wrap) pub fn Private.read_link_unix_aux(size: i64, path: V, fd: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    vm.root(sp + 1, fd)
+    loop (size: i64 = size) {
+        let buf_ = Cstruct.create_unsafe(size, vm, sp + 2)?.keep(vm, sp + 2)
+        let len: i64 = vm.absent("eio_unix_readlinkat", [fd, path, buf_])?.i()
+        if len < size { return Cstruct.to_string(NONE, vm.some(V.int(len), sp + 3), buf_, vm, sp + 3)? } else { continue(i63(size * 4)) }
+    }
+}
+// read_link_unix : Unix.file_descr option -> string -> string
+pub fn Private.read_link_unix(fd: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if fd == NONE { read_link_unix_readlink(path, vm, sp)? } else {
+        let fd = vm.f(fd, 0)
+        read_link_unix_aux(1024, path, fd, vm, sp)?
+    }
+}
+
+// chmod_unix : Unix.file_descr -> string -> flags:int -> mode:int -> unit
+pub fn Private.chmod_unix(fd: V, path: V, flags: i64, mode: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("eio_unix_fchmodat", [fd, path, V.int(mode), V.int(flags)])?
+}
+
+// chown_unix : flags:int -> uid:int64 -> gid:int64 -> Unix.file_descr -> string -> unit
+pub fn Private.chown_unix(flags: i64, uid: V, gid: V, fd: V, path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("eio_unix_fchownat", [fd, path, uid, gid, V.int(flags)])?
+}
+
+// type sockaddr = [ `Tcp of Eio.Net.Ipaddr.v4v6 * int
+// | `Udp of Eio.Net.Ipaddr.v4v6 * int ]
+
+// getaddrinfo : service:string -> string -> Eio.Net.Sockaddr.t list
+pub fn Private.getaddrinfo(service_: V, node: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = vm.absent("eio_unix_getaddrinfo", [node, service_])?
+    if vm.con(x) == Stdlib.Ok {
+        let x = vm.f(x, 0)
+        List.rev(x, vm, sp)
+    } else {
+        let e = vm.f(x, 0)
+        fail raise(eio.Net.err(vm.new1(eio.Net.Address_lookup_failed, e, sp), vm, sp))
+    }
+}
+
+// Keep in sync with [find_sockopt] C function.
+// type t =
+// (* bool *)
+// | TCP_CORK
+// | TCP_QUICKACK
+// | IP_FREEBIND
+// | IP_BIND_ADDRESS_NO_PORT
+// (* int *)
+// | TCP_KEEPIDLE
+// | TCP_KEEPINTVL
+// | TCP_KEEPCNT
+// | TCP_USER_TIMEOUT
+// | TCP_MAXSEG
+// | TCP_DEFER_ACCEPT
+// | TCP_SYNCNT
+// | TCP_WINDOW_CLAMP
+// | TCP_FASTOPEN
+// | IP_LOCAL_PORT_RANGE
+// | IP_MTU_DISCOVER
+// | IP_TTL
+// | IP_MTU
+// (* int option *)
+// | TCP_LINGER2
+// (* string option *)
+// | TCP_CONGESTION
+pub const Private.Sockopt.TCP_CORK: u64 = 1
+pub const Private.Sockopt.TCP_QUICKACK: u64 = 3
+pub const Private.Sockopt.IP_FREEBIND: u64 = 5
+pub const Private.Sockopt.IP_BIND_ADDRESS_NO_PORT: u64 = 7
+pub const Private.Sockopt.TCP_KEEPIDLE: u64 = 9
+pub const Private.Sockopt.TCP_KEEPINTVL: u64 = 11
+pub const Private.Sockopt.TCP_KEEPCNT: u64 = 13
+pub const Private.Sockopt.TCP_USER_TIMEOUT: u64 = 15
+pub const Private.Sockopt.TCP_MAXSEG: u64 = 17
+pub const Private.Sockopt.TCP_DEFER_ACCEPT: u64 = 19
+pub const Private.Sockopt.TCP_SYNCNT: u64 = 21
+pub const Private.Sockopt.TCP_WINDOW_CLAMP: u64 = 23
+pub const Private.Sockopt.TCP_FASTOPEN: u64 = 25
+pub const Private.Sockopt.IP_LOCAL_PORT_RANGE: u64 = 27
+pub const Private.Sockopt.IP_MTU_DISCOVER: u64 = 29
+pub const Private.Sockopt.IP_TTL: u64 = 31
+pub const Private.Sockopt.IP_MTU: u64 = 33
+pub const Private.Sockopt.TCP_LINGER2: u64 = 35
+pub const Private.Sockopt.TCP_CONGESTION: u64 = 37
+
+// err_run_sock : ('a -> 'b) -> 'a -> 'b
+pub fn Private.err_run_sock(fn_: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        vm.apply1(fn_, x, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let code = vm.f(exn, 1)
+                let name = vm.f(exn, 2)
+                let arg = vm.f(exn, 3)
+                fail raise(Err.v(code, name, arg, vm, sp)?)
+            }
+            if exn == Not_found { fail raise(eio.Net.err(V.con(eio.Net.Invalid_option), vm, sp)) } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Private.getsockopt_int_fun_getsockopt_int(a1: V, a2: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.absent("caml_eio_sockopt_int_get", [a1, a2])?.i()
+}
+@overflow(wrap) pub fn Private.getsockopt_int_fun(fd: V, opt: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, opt)
+    err_run_sock(vm.partial(fun(217032, "eio_unix.Private.getsockopt_int_fun_getsockopt_int"), [fd], sp + 1), opt, vm, sp + 1)?.i()
+}
+// getsockopt_int : Eio_unix__.Fd.t -> Sockopt.t -> int
+@overflow(wrap) pub fn Private.getsockopt_int(fd: V, opt: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    Fd.use_exn(lit(217036, "getsockopt_int"), fd, vm.closure(865537, "getsockopt_int_fun", [opt], sp + 1), vm, sp + 1)?.i()
+}
+
+pub fn Private.getsockopt_string_fun_getsockopt_string(a1: V, a2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.absent("caml_eio_sockopt_string_get", [a1, a2])?
+}
+@overflow(wrap) pub fn Private.getsockopt_string_fun(fd: V, opt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, opt)
+    err_run_sock(vm.partial(fun(217042, "eio_unix.Private.getsockopt_string_fun_getsockopt_string"), [fd], sp + 1), opt, vm, sp + 1)?
+}
+// getsockopt_string : Eio_unix__.Fd.t -> Sockopt.t -> string
+@overflow(wrap) pub fn Private.getsockopt_string(fd: V, opt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    Fd.use_exn(lit(217046, "getsockopt_string"), fd, vm.closure(865793, "getsockopt_string_fun", [opt], sp + 1), vm, sp + 1)?
+}
+
+pub fn Private.setsockopt_int_fun_setsockopt_int(a1: V, a2: V, a3: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_eio_sockopt_int_set", [a1, a2, V.int(a3)])?
+}
+pub fn Private.setsockopt_int_fun(fd: V, opt: V, v: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = err_run_sock(vm.partial(fun(217054, "eio_unix.Private.setsockopt_int_fun_setsockopt_int"), [fd, opt], sp), V.int(v), vm, sp)?
+}
+// setsockopt_int : Eio_unix__.Fd.t -> Sockopt.t -> int -> unit
+@overflow(wrap) pub fn Private.setsockopt_int(fd: V, opt: V, v: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let _ = Fd.use_exn(lit(217058, "setsockopt_int"), fd, vm.closure(866049, "setsockopt_int_fun", [opt, V.int(v)], sp + 1), vm, sp + 1)?
+}
+
+pub fn Private.setsockopt_string_fun_setsockopt_string(a1: V, a2: V, a3: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.absent("caml_eio_sockopt_string_set", [a1, a2, a3])?
+}
+@overflow(wrap) pub fn Private.setsockopt_string_fun(fd: V, opt: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    let _ = err_run_sock(vm.partial(fun(217064, "eio_unix.Private.setsockopt_string_fun_setsockopt_string"), [fd, opt], sp + 1), v, vm, sp + 1)?
+}
+// setsockopt_string : Eio_unix__.Fd.t -> Sockopt.t -> string -> unit
+@overflow(wrap) pub fn Private.setsockopt_string(fd: V, opt: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    let _ = Fd.use_exn(lit(217068, "setsockopt_string"), fd, vm.closure(866305, "setsockopt_string_fun", [opt, v], sp + 1), vm, sp + 1)?
+}
+
+pub fn Private.setsockopt_fun(fd: V, opt: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    try {
+        if opt == eio.Net.Sockopt.SO_DEBUG {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_DEBUG), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_BROADCAST {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_BROADCAST), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_REUSEADDR {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_REUSEADDR), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_KEEPALIVE {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_KEEPALIVE), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_DONTROUTE {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_DONTROUTE), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_OOBINLINE {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_OOBINLINE), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.TCP_NODELAY {
+            Unix.setsockopt(fd.i(), V.con(Unix.TCP_NODELAY), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.IPV6_ONLY {
+            Unix.setsockopt(fd.i(), V.con(Unix.IPV6_ONLY), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_REUSEPORT {
+            Unix.setsockopt(fd.i(), V.con(Unix.SO_REUSEPORT), v.b(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_SNDBUF {
+            Unix.setsockopt_int(fd.i(), V.con(Unix.SO_SNDBUF), v.i(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_RCVBUF {
+            Unix.setsockopt_int(fd.i(), V.con(Unix.SO_RCVBUF), v.i(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_RCVLOWAT {
+            Unix.setsockopt_int(fd.i(), V.con(Unix.SO_RCVLOWAT), v.i(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_SNDLOWAT {
+            Unix.setsockopt_int(fd.i(), V.con(Unix.SO_SNDLOWAT), v.i(), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_LINGER {
+            Unix.setsockopt_optint(fd.i(), V.con(Unix.SO_LINGER), v, vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_RCVTIMEO {
+            Unix.setsockopt_float(fd.i(), V.con(Unix.SO_RCVTIMEO), v.fl(vm), vm, sp)?
+            return
+        }
+        if opt == eio.Net.Sockopt.SO_SNDTIMEO {
+            Unix.setsockopt_float(fd.i(), V.con(Unix.SO_SNDTIMEO), v.fl(vm), vm, sp)?
+            return
+        }
+        if vm.f(opt, 0) == Net.Sockopt_bool {
+            let bo = vm.f(opt, 1)
+            Unix.setsockopt(fd.i(), bo, v.b(), vm, sp)?
+            return
+        }
+        if vm.f(opt, 0) == Net.Sockopt_int {
+            let bo = vm.f(opt, 1)
+            Unix.setsockopt_int(fd.i(), bo, v.i(), vm, sp)?
+            return
+        }
+        if vm.f(opt, 0) == Net.Sockopt_optint {
+            let bo = vm.f(opt, 1)
+            Unix.setsockopt_optint(fd.i(), bo, v, vm, sp)?
+            return
+        }
+        if vm.f(opt, 0) == Net.Sockopt_float {
+            let bo = vm.f(opt, 1)
+            Unix.setsockopt_float(fd.i(), bo, v.fl(vm), vm, sp)?
+        } else { fail raise(eio.Net.err(V.con(eio.Net.Invalid_option), vm, sp)) }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let code = vm.f(exn, 1)
+                let name = vm.f(exn, 2)
+                let arg = vm.f(exn, 3)
+                fail raise(Err.v(code, name, arg, vm, sp)?)
+            } else { fail raise(exn) }
+        }
+    }
+}
+// setsockopt : 'a. Eio_unix__.Fd.t -> 'a Eio.Net.Sockopt.t -> 'a -> unit
+@overflow(wrap) pub fn Private.setsockopt(fd: V, opt: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fd)
+    vm.root(sp + 1, opt)
+    vm.root(sp + 2, v)
+    if opt == eio.Net.Sockopt.TCP_CORK {
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_CORK), if v.b() { 1 } else { 0 }, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_KEEPIDLE {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217118, "(11(\"TCP_KEEPIDLE must be non-negative, got \", 4(0, 0, 0,..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_KEEPIDLE), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_KEEPINTVL {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217158, "(11(\"TCP_KEEPINTVL must be non-negative, got \", 4(0, 0, 0..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_KEEPINTVL), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_KEEPCNT {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217196, "(11(\"TCP_KEEPCNT must be non-negative, got \", 4(0, 0, 0, ..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_KEEPCNT), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_USER_TIMEOUT {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217236, "(11(\"TCP_USER_TIMEOUT must be non-negative, got \", 4(0, 0..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_USER_TIMEOUT), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_MAXSEG {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217272, "(11(\"TCP_MAXSEG must be non-negative, got \", 4(0, 0, 0, 0..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_MAXSEG), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_LINGER2 {
+        let v: i64 = if v == NONE { 0 } else {
+            let n: i64 = vm.f(v, 0).i()
+            if n < 0 {
+                vm.apply1(Fmt.invalid_arg(lit(217310, "(11(\"TCP_LINGER2 must be non-negative, got \", 4(0, 0, 0, ..."), vm, sp + 3)?, V.int(n), sp + 3)?.i()
+            } else {
+                let n: i64 = vm.f(v, 0).i()
+                n
+            }
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_LINGER2), v, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_DEFER_ACCEPT {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217350, "(11(\"TCP_DEFER_ACCEPT must be non-negative, got \", 4(0, 0..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_DEFER_ACCEPT), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_CONGESTION {
+        setsockopt_string(fd, V.con(Private.Sockopt.TCP_CONGESTION), v, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_SYNCNT {
+        if v.i() < 1 || v.i() > 255 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217390, "(11(\"TCP_SYNCNT must be between 1 and 255, got \", 4(0, 0,..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_SYNCNT), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_WINDOW_CLAMP {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217430, "(11(\"TCP_WINDOW_CLAMP must be non-negative, got \", 4(0, 0..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_WINDOW_CLAMP), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_QUICKACK {
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_QUICKACK), if v.b() { 1 } else { 0 }, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.TCP_FASTOPEN {
+        if v.i() < 0 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217474, "(11(\"TCP_FASTOPEN queue length must be non-negative, got ..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.TCP_FASTOPEN), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.IP_FREEBIND {
+        setsockopt_int(fd, V.con(Private.Sockopt.IP_FREEBIND), if v.b() { 1 } else { 0 }, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.IP_BIND_ADDRESS_NO_PORT {
+        setsockopt_int(fd, V.con(Private.Sockopt.IP_BIND_ADDRESS_NO_PORT), if v.b() { 1 } else { 0 }, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.IP_LOCAL_PORT_RANGE {
+        let t = v
+        let lower: i64 = vm.f(t, 0).i()
+        let upper: i64 = vm.f(t, 1).i()
+        if lower < 0 || lower > 65535 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217518, "(11(\"IP_LOCAL_PORT_RANGE lower bound must be 0-65535, got..."), vm, sp + 3)?, V.int(lower), sp + 3)?
+        }
+        if upper < 0 || upper > 65535 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217562, "(11(\"IP_LOCAL_PORT_RANGE upper bound must be 0-65535, got..."), vm, sp + 3)?, V.int(upper), sp + 3)?
+        }
+        if lower != 0 && (upper != 0 && lower > upper) {
+            let _ = vm.apply2(Fmt.invalid_arg(lit(217648, "(11(\"IP_LOCAL_PORT_RANGE lower bound (\", 4(0, 0, 0, 11(\")..."), vm, sp + 3)?, V.int(lower), V.int(upper), sp + 3)?
+        }
+        let combined: i64 = V.lsl(upper, 16) | lower
+        setsockopt_int(fd, V.con(Private.Sockopt.IP_LOCAL_PORT_RANGE), combined, vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.IP_TTL {
+        if v.i() < 1 || v.i() > 255 {
+            let _ = vm.apply1(Fmt.invalid_arg(lit(217686, "(11(\"IP_TTL must be between 1 and 255, got \", 4(0, 0, 0, ..."), vm, sp + 3)?, v, sp + 3)?
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.IP_TTL), v.i(), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.IP_MTU {
+        let _ = Stdlib.invalid_arg(lit(217692, "IP_MTU is a read-only socket option"), vm, sp + 3)?
+        return
+    }
+    if opt == eio.Net.Sockopt.IP_MTU_DISCOVER {
+        let i: i64 = match vm.variant(v) {
+            Q.Dont => { 0 }
+            Q.Want => { 1 }
+            Q.Do => { 2 }
+            _ => { 3 } // Q.Probe
+        }
+        setsockopt_int(fd, V.con(Private.Sockopt.IP_MTU_DISCOVER), i, vm, sp + 3)?
+    } else {
+        let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(217704, "setsockopt"), fd], sp + 3).keep(vm, sp + 3)
+        let _ = vm.apply1(t1, vm.closure(866561, "setsockopt_fun", [opt, v], sp + 4), sp + 4)?
+    }
+}
+
+pub fn Private.getsockopt_fun(fd: V, opt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        if opt == eio.Net.Sockopt.SO_DEBUG { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_DEBUG), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_BROADCAST { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_BROADCAST), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_REUSEADDR { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_REUSEADDR), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_KEEPALIVE { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_KEEPALIVE), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_DONTROUTE { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_DONTROUTE), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_OOBINLINE { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_OOBINLINE), vm, sp)?) }
+        if opt == eio.Net.Sockopt.TCP_NODELAY { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.TCP_NODELAY), vm, sp)?) }
+        if opt == eio.Net.Sockopt.IPV6_ONLY { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.IPV6_ONLY), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_REUSEPORT { return V.bool(Unix.getsockopt(fd.i(), V.con(Unix.SO_REUSEPORT), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_SNDBUF { return V.int(Unix.getsockopt_int(fd.i(), V.con(Unix.SO_SNDBUF), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_RCVBUF { return V.int(Unix.getsockopt_int(fd.i(), V.con(Unix.SO_RCVBUF), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_RCVLOWAT { return V.int(Unix.getsockopt_int(fd.i(), V.con(Unix.SO_RCVLOWAT), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_SNDLOWAT { return V.int(Unix.getsockopt_int(fd.i(), V.con(Unix.SO_SNDLOWAT), vm, sp)?) }
+        if opt == eio.Net.Sockopt.SO_LINGER { return Unix.getsockopt_optint(fd.i(), V.con(Unix.SO_LINGER), vm, sp)? }
+        if opt == eio.Net.Sockopt.SO_RCVTIMEO { return vm.flt(Unix.getsockopt_float(fd.i(), V.con(Unix.SO_RCVTIMEO), vm, sp)?, sp) }
+        if opt == eio.Net.Sockopt.SO_SNDTIMEO { return vm.flt(Unix.getsockopt_float(fd.i(), V.con(Unix.SO_SNDTIMEO), vm, sp)?, sp) }
+        if vm.f(opt, 0) == Net.Sockopt_bool {
+            let bo = vm.f(opt, 1)
+            return V.bool(Unix.getsockopt(fd.i(), bo, vm, sp)?)
+        }
+        if vm.f(opt, 0) == Net.Sockopt_int {
+            let bo = vm.f(opt, 1)
+            return V.int(Unix.getsockopt_int(fd.i(), bo, vm, sp)?)
+        }
+        if vm.f(opt, 0) == Net.Sockopt_optint {
+            let bo = vm.f(opt, 1)
+            return Unix.getsockopt_optint(fd.i(), bo, vm, sp)?
+        }
+        if vm.f(opt, 0) == Net.Sockopt_float {
+            let bo = vm.f(opt, 1)
+            vm.flt(Unix.getsockopt_float(fd.i(), bo, vm, sp)?, sp)
+        } else { fail raise(eio.Net.err(V.con(eio.Net.Invalid_option), vm, sp)) }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Unix.Unix_error {
+                let code = vm.f(exn, 1)
+                let name = vm.f(exn, 2)
+                let arg = vm.f(exn, 3)
+                fail raise(Err.v(code, name, arg, vm, sp)?)
+            } else { fail raise(exn) }
+        }
+    }
+}
+// getsockopt : 'a. Eio_unix__.Fd.t -> 'a Eio.Net.Sockopt.t -> 'a
+pub fn Private.getsockopt(fd: V, opt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, opt)
+    if opt == eio.Net.Sockopt.TCP_CORK { return V.bool(getsockopt_int(fd, V.con(Private.Sockopt.TCP_CORK), vm, sp + 1)? != 0) }
+    if opt == eio.Net.Sockopt.TCP_KEEPIDLE { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_KEEPIDLE), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_KEEPINTVL { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_KEEPINTVL), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_KEEPCNT { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_KEEPCNT), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_USER_TIMEOUT { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_USER_TIMEOUT), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_MAXSEG { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_MAXSEG), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_LINGER2 {
+        let v: i64 = getsockopt_int(fd, V.con(Private.Sockopt.TCP_LINGER2), vm, sp + 1)?
+        if v < 0 { return NONE } else { return vm.some(V.int(v), sp + 1) }
+    }
+    if opt == eio.Net.Sockopt.TCP_DEFER_ACCEPT { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_DEFER_ACCEPT), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_CONGESTION { return getsockopt_string(fd, V.con(Private.Sockopt.TCP_CONGESTION), vm, sp + 1)? }
+    if opt == eio.Net.Sockopt.TCP_SYNCNT { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_SYNCNT), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_WINDOW_CLAMP { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_WINDOW_CLAMP), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.TCP_QUICKACK { return V.bool(getsockopt_int(fd, V.con(Private.Sockopt.TCP_QUICKACK), vm, sp + 1)? != 0) }
+    if opt == eio.Net.Sockopt.TCP_FASTOPEN { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.TCP_FASTOPEN), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.IP_FREEBIND { return V.bool(getsockopt_int(fd, V.con(Private.Sockopt.IP_FREEBIND), vm, sp + 1)? != 0) }
+    if opt == eio.Net.Sockopt.IP_BIND_ADDRESS_NO_PORT {
+        return V.bool(getsockopt_int(fd, V.con(Private.Sockopt.IP_BIND_ADDRESS_NO_PORT), vm, sp + 1)? != 0)
+    }
+    if opt == eio.Net.Sockopt.IP_LOCAL_PORT_RANGE {
+        let combined: i64 = getsockopt_int(fd, V.con(Private.Sockopt.IP_LOCAL_PORT_RANGE), vm, sp + 1)?
+        let lower: i64 = combined & 65535
+        let upper: i64 = V.lsr(combined, 16) & 65535
+        return vm.tuple2(V.int(lower), V.int(upper), sp + 1)
+    }
+    if opt == eio.Net.Sockopt.IP_TTL { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.IP_TTL), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.IP_MTU { return V.int(getsockopt_int(fd, V.con(Private.Sockopt.IP_MTU), vm, sp + 1)?) }
+    if opt == eio.Net.Sockopt.IP_MTU_DISCOVER {
+        let i: i64 = getsockopt_int(fd, V.con(Private.Sockopt.IP_MTU_DISCOVER), vm, sp + 1)?
+        match i {
+            0 => {
+                // IP_PMTUDISC_DONT
+                return V.int(Q.Dont)
+            }
+            1 => {
+                // IP_PMTUDISC_WANT
+                return V.int(Q.Want)
+            }
+            2 => {
+                // IP_PMTUDISC_DO
+                return V.int(Q.Do)
+            }
+            3 => {
+                // IP_PMTUDISC_PROBE
+                return V.int(Q.Probe)
+            }
+            _ => {}
+        }
+        vm.apply1(Fmt.failwith(lit(217738, "(11(\"Unknown IP_MTU_DISCOVER value: \", 4(0, 0, 0, 0)), \"U..."), vm, sp + 1)?, V.int(i), sp + 1)?
+    } else {
+        let t1 = vm.partial(fun(216462, "eio_unix.Fd.use_exn"), [lit(217744, "getsockopt"), fd], sp + 1).keep(vm, sp + 1)
+        vm.apply1(t1, vm.closure(866817, "getsockopt_fun", [opt], sp + 2), sp + 2)?
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn Private.start(vm: VM, sp: u64) {
+    Private.Signal_fd.get_singleton_init(vm, sp)
+    Private.Await_readable_init(vm)
+    Private.Await_writable_init(vm)
+    Private.Get_monotonic_clock_init(vm)
+    Private.Pipe_init(vm)
+    Private.Import_file_init(vm)
+}

@@ -87,13 +87,15 @@ fn digit(c: u8) -> u64 { if c <= '9' { (c - '0').to_u64() } else { (c - 'a').to_
 }
 
 /// `words` is the size of the heap.
-fn boot(words: u64, stress: u64, minimum: u64, stats: u64, move args: Vec<Vec<u8>>, move env: Vec<Vec<u8>>) -> VM {
+fn boot(words: u64, fibers: u64, stress: u64, minimum: u64, least: u64, stats: u64, move args: Vec<Vec<u8>>, move env: Vec<Vec<u8>>) -> VM {
     let start = (GLOBALS_END + BLOCK - 1) / BLOCK * BLOCK
     let blocks = words / BLOCK
     let end = start + blocks * BLOCK
     let all = end / BLOCK
     let vm = VM {
-        mem: Vec.zeroed_atomic_u64(end + ROOTS)
+        mem: Vec.zeroed_atomic_u64(end + ROOTS + fibers * FIBER_ROOTS)
+        turn: turns(fibers)
+        spawn: std.sync.Semaphore.new(0)
         gc: Gc { start: start, end: end, blocks: Vec.zeroed_atomic_u32(all), lines: Vec.zeroed_atomic_u64(all * 4), part: Vec.zeroed_atomic_u32(all), free: Vec.zeroed_atomic_u32(all), log: Vec.zeroed_atomic_u64(LOG), weak: Vec.zeroed_atomic_u64(LOG) }
         args: args
         env: env
@@ -110,15 +112,21 @@ fn boot(words: u64, stress: u64, minimum: u64, stats: u64, move args: Vec<Vec<u8
     vm.st(G_NURSERY_NOW, minimum)
     vm.st(G_STATS, stats)
     vm.st(G_NURSERY, minimum)
+    vm.st(G_LEAST, least)
     vm.st(G_FIRST_ALL, FIRST_FULL)
     vm.st(G_NEXT_ALL, FIRST_FULL)
     let i = G_ROOTS
     while i < G_ROOTS_END { vm.st(i, 1); i += 1 }
     i = GLOBALS_START
     while i < GLOBALS_END { vm.st(i, 1); i += 1 }
+    i = 0
+    while i < F_WORDS { vm.st(end + i, 1); i += 1 }
+    vm.st(end + F_PARENT, V.int(-1).v)
+    vm.st(G_FIBERS, 1)
     vm.load_data()
     vm
 }
+fn turns(n: u64) -> Vec<std.sync.Semaphore> { let l: Vec<std.sync.Semaphore> = Vec.new(); let i: u64 = 0; while i < n { l.push(std.sync.Semaphore.new(0)); i += 1 }; l }
 
 /// A number behind an option.
 fn number(b: [u8], from: u64) -> u64 { let n: u64 = 0; let i = from; while i < b.len() && b[i] >= '0' && b[i] <= '9' { n = n * 10 + (b[i] - '0').to_u64(); i += 1 }; n }
@@ -136,9 +144,9 @@ fn plain(b: [u8]) -> Vec<u8> { let r: Vec<u8> = Vec.new(); for c in b { r.push(c
 fn ended(b: [u8]) -> Vec<u8> { let r = plain(b); r.push(0); r }
 fn is_program(name: [u8]) -> bool { for n in PROGRAMS { let b: [u8] = n; if b == name { return true } }; false }
 
-pub fn main() -> u8 needs { std.sys.Env } { provide { Os } { launch() } }
+pub fn main() -> u8 needs { std.sys.Env } { provide { Os, std.tasks.PoolTasks } { launch() } }
 
-fn launch() -> u8 needs { Os, std.sys.Env } {
+fn launch() -> u8 needs { Os, std.sys.Env, std.tasks.Tasks } {
     let all = std.os.args_bytes()
     let env = std.os.environ_bytes()
     let own: Vec<u8> = if std.os.argv0_bytes() is .Some(n) { plain(n.view_of()) } else { Vec.new() }
@@ -147,10 +155,12 @@ fn launch() -> u8 needs { Os, std.sys.Env } {
     let names: Vec<Vec<u8>> = Vec.new()
     for e in env { names.push(ended(e.view_of())) }
     deep_stack(words, names)
-    // Settings of the runtime, for tests: STLA_OCAML=stress=N,minimum=N (words between collections), stats=1 (numbers of the collector at the end)
+    // Settings of the runtime, for tests: STLA_OCAML=stress=N,minimum=N (words between collections, at first), least=N (the same, whatever the program asks for),
+    // stats=1 (numbers of the collector at the end)
     let stress: u64 = 0
     let stats: u64 = 0
     let minimum: u64 = 262144
+    let least: u64 = 0
     for e in env {
         let b = e.view_of()
         if b.len() > 11 && b[0..11] == b"STLA_OCAML=" {
@@ -159,6 +169,7 @@ fn launch() -> u8 needs { Os, std.sys.Env } {
                 if b.len() > i + 7 && b[i..i + 7] == b"stress=" { stress = number(b, i + 7) }
                 if b.len() > i + 6 && b[i..i + 6] == b"stats=" { stats = number(b, i + 6) }
                 if b.len() > i + 8 && b[i..i + 8] == b"minimum=" { minimum = number(b, i + 8) }
+                if b.len() > i + 6 && b[i..i + 6] == b"least=" { least = number(b, i + 6); minimum = least }
                 while i < b.len() && b[i] != ',' { i += 1 }
                 i += 1
             }
@@ -176,9 +187,22 @@ fn launch() -> u8 needs { Os, std.sys.Env } {
     let name = file_name(args[0])
     let vars: Vec<Vec<u8>> = Vec.new()
     for e in env { vars.push(plain(e.view_of())) }
-    let vm = boot(memory / 16, stress, minimum, stats, args, vars)
-    let sp = vm.gc.end
-    run(vm, name, sp)
+    let fibers = uses_fibers(name)
+    let vm = boot(memory / 16, if fibers { FIBERS } else { 0 }, stress, minimum, least, stats, args, vars)
+    let sp = vm.gc.end + F_WORDS
+    if fibers { with_fibers(vm, name, sp) } else { run(vm, name, sp) }
+}
+/// Runs a program that uses effects.
+fn with_fibers(vm: VM, name: Vec<u8>, sp: u64) -> u8 needs { Os, std.tasks.Tasks } {
+    let code: u8 = 0
+    scope {
+        let s = fork { spawner(vm) }
+        code = run(vm, name, sp)
+        // Fibers that nobody will continue wait forever.
+        Os.exit(code.to_i32())
+        std.tasks.Task.join_ok(move s)
+    }
+    code
 }
 const USAGE: str = "usage: stla_ocaml <program> [arguments]\n"
 

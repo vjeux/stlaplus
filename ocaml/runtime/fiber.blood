@@ -1,0 +1,196 @@
+// Fibers: effects and their handlers. Translated from runtime/fiber.c and the code for effects in runtime/amd64.S of OCaml
+// 5.5.2 (Copyright 2021 Indian Institute of Technology, Madras, LGPL 2.1 with the linking exception, see LICENSE in this
+// directory).
+//
+// A fiber has a stack of its own. Here it is a thread, but only one of them runs at a time: who gives the control to
+// another one waits until it comes back. Fiber 0 is the program itself. The others are started by `spawner`, which runs
+// beside a program that uses effects.
+
+/// How many fibers there can be, and the words of the stack that each has for the collector. The first words tell about it.
+pub const FIBERS: u64 = 1024
+pub const FIBER_ROOTS: u64 = 1000000
+
+// The words of a fiber. All of them are values, so the collector can look at them.
+/// What the fiber got from the one that gave it the control: one of the numbers below and up to three values.
+const F_KIND: u64 = 0
+const F_A: u64 = 1
+const F_B: u64 = 2
+const F_C: u64 = 3
+/// Its handler: what to do with its result, with an exception, and with an effect.
+const F_RETC: u64 = 4
+const F_EXNC: u64 = 5
+const F_EFFC: u64 = 6
+/// The fiber that handles its effects, -1 if there is none.
+const F_PARENT: u64 = 7
+/// 0 free, 1 in use; its thread was started.
+const F_STATE: u64 = 8
+const F_THREAD: u64 = 9
+/// Its stack for the collector while it waits.
+const F_SP: u64 = 10
+pub const F_WORDS: u64 = 16
+
+const K_START: i64 = 1
+const K_RETURN: i64 = 2
+const K_RAISE: i64 = 3
+const K_EFFECT: i64 = 4
+const K_RESUME: i64 = 5
+
+@overflow(wrap) pub fn VM.fiber(vm: VM, i: u64) -> u64 { if i == 0 { vm.gc.end } else { vm.gc.end + ROOTS + (i - 1) * FIBER_ROOTS } }
+fn VM.fiber_int(vm: VM, i: u64, k: u64) -> i64 { V { v: vm.ld(vm.fiber(i) + k) }.i() }
+fn VM.fiber_value(vm: VM, i: u64, k: u64) -> V { V { v: vm.ld(vm.fiber(i) + k) } }
+fn VM.set_fiber(vm: VM, i: u64, k: u64, x: V) { vm.st(vm.fiber(i) + k, x.v) }
+
+/// The stacks of all fibers, for the collector.
+@overflow(wrap) pub fn VM.scan_stacks(vm: VM, sp: u64, color: u64, mut work: Vec<u64>) {
+    let me = vm.ld(G_FIBER)
+    vm.scan(vm.fiber(me), sp, color, mut work)
+    let i: u64 = 0
+    while i < vm.ld(G_FIBERS) {
+        if i != me && (i == 0 || vm.fiber_int(i, F_STATE) != 0) { vm.scan(vm.fiber(i), vm.fiber_int(i, F_SP).to_u64(), color, mut work) }
+        i += 1
+    }
+}
+
+/// Gives the control to another fiber and waits until it comes back.
+@overflow(wrap) fn VM.give(vm: VM, to: u64, kind: i64, a: V, b: V, c: V, sp: u64) {
+    let me = vm.ld(G_FIBER)
+    vm.set_fiber(me, F_SP, V.int(sp.to_i64()))
+    vm.set_fiber(to, F_KIND, V.int(kind))
+    vm.set_fiber(to, F_A, a)
+    vm.set_fiber(to, F_B, b)
+    vm.set_fiber(to, F_C, c)
+    vm.st(G_FIBER, to)
+    vm.turn[to].release(1)
+    vm.turn[me].acquire(1)
+}
+/// Runs what the fiber was resumed with.
+fn VM.resumed(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let me = vm.ld(G_FIBER)
+    let f = vm.fiber_value(me, F_A)
+    if vm.fiber_int(me, F_KIND) == K_RAISE { fail raise(f) }
+    let x = vm.fiber_value(me, F_B)
+    vm.set_fiber(me, F_A, UNIT)
+    vm.set_fiber(me, F_B, UNIT)
+    vm.apply1(f, x, sp)?
+}
+/// Goes on when the control comes back from `child`, which ended or performed an effect.
+fn VM.handle(vm: VM, child: u64, sp: u64) -> V needs { Os } fails { Ex } {
+    let me = vm.ld(G_FIBER)
+    let kind = vm.fiber_int(me, F_KIND)
+    let a = vm.fiber_value(me, F_A)
+    let b = vm.fiber_value(me, F_B)
+    let c = vm.fiber_value(me, F_C)
+    vm.set_fiber(me, F_A, UNIT)
+    vm.set_fiber(me, F_B, UNIT)
+    if kind == K_EFFECT { return vm.apply3(vm.fiber_value(child, F_EFFC), a, b, c, sp)? }
+    let f = vm.fiber_value(child, if kind == K_RETURN { F_RETC } else { F_EXNC })
+    vm.set_fiber(child, F_STATE, V.int(0))
+    vm.apply1(f, a, sp)?
+}
+/// Makes a fiber with a handler. A fiber is a number, never 0.
+pub fn caml_alloc_stack(retc: V, exnc: V, effc: V, vm: VM) -> V {
+    let i: u64 = 1
+    while i < vm.ld(G_FIBERS) && vm.fiber_int(i, F_STATE) != 0 { i += 1 }
+    assert i < FIBERS
+    if i >= vm.ld(G_FIBERS) { let k: u64 = 0; while k < F_WORDS { vm.set_fiber(i, k, UNIT); k += 1 }; vm.st(G_FIBERS, i + 1) }
+    vm.set_fiber(i, F_STATE, V.int(1))
+    vm.set_fiber(i, F_SP, V.int((vm.fiber(i) + F_WORDS).to_i64()))
+    vm.set_fiber(i, F_PARENT, V.int(-1))
+    vm.set_fiber(i, F_RETC, retc)
+    vm.set_fiber(i, F_EXNC, exnc)
+    vm.set_fiber(i, F_EFFC, effc)
+    V.int(i.to_i64())
+}
+/// Runs a function on a new fiber.
+pub fn caml_runstack(stack: V, f: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let i = stack.i().to_u64()
+    let me = vm.ld(G_FIBER)
+    vm.set_fiber(i, F_PARENT, V.int(me.to_i64()))
+    if vm.fiber_int(i, F_THREAD) == 0 { vm.set_fiber(i, F_THREAD, V.int(1)); vm.st(G_SPAWN, i); vm.spawn.release(1) }
+    vm.give(i, K_START, f, x, UNIT, sp)
+    vm.handle(i, sp)?
+}
+pub fn caml_perform(eff: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let me = vm.ld(G_FIBER)
+    let parent = vm.fiber_int(me, F_PARENT)
+    if parent < 0 { fail vm.unhandled(eff, sp) }
+    vm.root(sp, eff)
+    let k = vm.new2(TAG_CONT, V.int(me.to_i64()), V.int(me.to_i64()), sp + 1).keep(vm, sp + 1)
+    vm.set_fiber(me, F_PARENT, V.int(-1))
+    vm.give(parent.to_u64(), K_EFFECT, eff, k, V.int(me.to_i64()), sp + 2)
+    vm.resumed(sp + 2)?
+}
+/// The handler does not handle this effect: the next one is asked.
+pub fn caml_reperform(eff: V, k: V, last: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let me = vm.ld(G_FIBER)
+    let child = last.i().to_u64()
+    let parent = vm.fiber_int(me, F_PARENT)
+    vm.set_fiber(child, F_PARENT, V.int(me.to_i64()))
+    if parent < 0 {
+        // Nobody handles it. The exception appears where the effect was performed.
+        vm.root(sp, k)
+        let e = V.of(vm.unhandled(eff, sp + 1))
+        let i = caml_continuation_use_noexc(k, vm).i().to_u64()
+        vm.give(i, K_RAISE, e, UNIT, UNIT, sp + 1)
+    } else {
+        vm.set_fiber(me, F_PARENT, V.int(-1))
+        vm.set(k, 1, V.int(me.to_i64()))
+        vm.give(parent.to_u64(), K_EFFECT, eff, k, V.int(me.to_i64()), sp)
+    }
+    vm.handle(child, sp)?
+}
+/// Goes on with a fiber: runs `f x` where it performed its effect. `last` is the outermost of the fibers that wait with it.
+pub fn caml_resume(stack: V, f: V, x: V, last: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if stack.i() == 0 { fail raise(vm.named("Effect.Continuation_already_resumed")) }
+    let child = last.i().to_u64()
+    vm.set_fiber(child, F_PARENT, V.int(vm.ld(G_FIBER).to_i64()))
+    vm.give(stack.i().to_u64(), K_RESUME, f, x, UNIT, sp)
+    vm.handle(child, sp)?
+}
+/// Takes the fiber out of a continuation, which can be used only once.
+pub fn caml_continuation_use_noexc(k: V, vm: VM) -> V { let s = vm.f(k, 0); vm.set(k, 0, V.int(0)); s }
+pub fn caml_continuation_use_and_update_handler_noexc(k: V, retc: V, exnc: V, effc: V, vm: VM) -> V {
+    let s = caml_continuation_use_noexc(k, vm)
+    if s.i() == 0 { return s }
+    let last = vm.f(k, 1).i().to_u64()
+    vm.set_fiber(last, F_RETC, retc)
+    vm.set_fiber(last, F_EXNC, exnc)
+    vm.set_fiber(last, F_EFFC, effc)
+    s
+}
+fn VM.unhandled(vm: VM, eff: V, sp: u64) -> Ex needs { Os } {
+    let exn = vm.named("Effect.Unhandled")
+    if exn.is_int() { return vm.invalid_arg("Unhandled effect without the module Effect", sp) }
+    raise(vm.new2(0, exn, eff, sp))
+}
+
+/// The thread of a fiber. When the fiber ends, the next one with the same number uses it.
+fn VM.run_fiber(vm: VM, i: u64) needs { Os } {
+    let sp = vm.fiber(i) + F_WORDS
+    loop {
+        if endless() { break }
+        vm.turn[i].acquire(1)
+        let kind = K_RETURN
+        let v = try { vm.resumed(sp)? } catch { e => { kind = K_RAISE; V.of(e) } }
+        let to = vm.fiber_int(i, F_PARENT).to_u64()
+        vm.set_fiber(i, F_SP, V.int(sp.to_i64()))
+        vm.set_fiber(to, F_KIND, V.int(kind))
+        vm.set_fiber(to, F_A, v)
+        vm.st(G_FIBER, to)
+        vm.turn[to].release(1)
+    }
+}
+/// Starts threads for fibers.
+pub fn spawner(vm: VM) needs { Os, std.tasks.Tasks } {
+    scope {
+        let l: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            vm.spawn.acquire(1)
+            let i = vm.ld(G_SPAWN)
+            if i == 0 { break }
+            let t = fork { vm.run_fiber(i) }
+            l.push_linear(move t)
+        }
+        for t in move l { t.join_ok() }
+    }
+}

@@ -5,8 +5,8 @@
      out DIR               where the files go
      path DIR              directory with .cmi files
      sources DIR           where source files are, if the compiled units do not say it
-     search DIR OUT TEXT   libraries: compiled units and their sources; they are translated when something needs them;
-                           the text says where they come from
+     search DIR OUT SPACE TEXT  libraries: compiled units and their sources; they are translated when something needs them.
+                           They get the namespace SPACE, - for none, and the text says where they come from
      program NAME DIR      the units that follow belong to this program and go to this directory
      unit FILE.cmt [SOURCE]
      instead NAME FILE.ml  this source of our own stands for the unit NAME, wherever it comes from
@@ -21,7 +21,7 @@ let expand s =
   Buffer.add_substitute b (fun v -> try Hashtbl.find vars v with Not_found -> failwith ("no value for $" ^ v)) s;
   Buffer.contents b
 
-type place = { dir : string; into : string; about : string; files : (string, string) Hashtbl.t }
+type place = { dir : string; into : string; space : string; about : string; files : (string, string) Hashtbl.t }
 
 let out = ref "."
 let searches : place list ref = ref []
@@ -31,6 +31,7 @@ let program = ref ""
 let roots : string list ref = ref []
 let program_dir = ref ""
 let programs : (string * Program.unit_out list ref) list ref = ref []
+let with_effects : string list ref = ref []
 let loading : (string, unit) Hashtbl.t = Hashtbl.create 100
 let done_ : (string, Program.unit_out) Hashtbl.t = Hashtbl.create 100
 let verbose = ref false
@@ -47,6 +48,10 @@ let find_source cmt_file (c : Cmt_format.cmt_infos) =
 (** Units that a source of our own stands for. *)
 let own : (string, string) Hashtbl.t = Hashtbl.create 10
 
+(** Does a library without a namespace have a module of this name? Then no other one can have it. *)
+let is_root short =
+  List.exists (fun p -> p.space = "" && (Hashtbl.mem p.files ("stdlib__" ^ short ^ ".cmt") || Hashtbl.mem p.files (String.uncapitalize_ascii short ^ ".cmt"))) !searches
+
 let rec make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
   let c = Load.read file in
   match Hashtbl.find_opt own c.cmt_modname with
@@ -55,7 +60,7 @@ let rec make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
   let uname = c.cmt_modname in
   let short = Names.short_unit uname in
   let key = space ^ "." ^ short in
-  let short = match Hashtbl.find_opt shorts key with Some u when u <> uname -> uname | _ -> Hashtbl.replace shorts key uname; short in
+  let short = match Hashtbl.find_opt shorts key with Some u when u <> uname -> uname | _ when space <> "" && is_root short -> uname | _ -> Hashtbl.replace shorts key uname; short in
   let source = match source with Some s -> Some s | None -> find_source file c in
   let text = match source with Some s -> Load.read_file s | None -> "" in
   let shown = match c.cmt_sourcefile with Some s -> s | None -> uname in
@@ -101,7 +106,7 @@ and load name =
   | None -> failwith ("no typed tree for the module " ^ name)
   | Some (f, p) ->
       if !verbose then prerr_endline ("  needs " ^ name);
-      add_unit (make_source ~library:true ~space:"" ~dir:p.into ~about:p.about f)
+      add_unit (make_source ~library:true ~space:p.space ~dir:p.into ~about:p.about f)
 
 let instruction l =
   let words = List.filter (( <> ) "") (String.split_on_char ' ' l) in
@@ -111,10 +116,10 @@ let instruction l =
   | "out" :: d :: _ -> out := d
   | "sources" :: ds -> roots := !roots @ ds
   | "path" :: ds -> paths := !paths @ ds; Load.set_path !paths
-  | "search" :: d :: into :: about ->
+  | "search" :: d :: into :: space :: about ->
       let files = Hashtbl.create 100 in
       Array.iter (fun f -> if Filename.check_suffix f ".cmt" || Filename.check_suffix f ".cmti" then Hashtbl.replace files (String.uncapitalize_ascii f) (Filename.concat d f)) (Sys.readdir d);
-      searches := !searches @ [ { dir = d; into; files; about = String.concat " " about } ];
+      searches := !searches @ [ { dir = d; into; space = (if space = "-" then "" else space); files; about = String.concat " " about } ];
       paths := !paths @ [ d ];
       Load.set_path !paths
   | "program" :: n :: d :: _ ->
@@ -126,6 +131,7 @@ let instruction l =
       let l = List.assoc !program !programs in
       l := !l @ [ u ]
   | "instead" :: n :: f :: _ -> Hashtbl.replace own n f
+  | "effects" :: _ -> with_effects := !program :: !with_effects
   | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
 
@@ -160,9 +166,8 @@ let () =
   let every = List.sort_uniq (fun (a : Ir.fn) b -> compare a.fid b.fid) (fns @ starts) in
   Analyze.clean_all every;
   phase "cleaned";
-  Program.reach ();
+  let started = Program.reach (List.map fst !programs) in
   let live = List.filter (fun (f : Ir.fn) -> f.live) every in
-  List.iter (fun u -> List.iter (fun (e : entry) -> List.iter (fun (f : Ir.fn) -> Hashtbl.replace Program.space_of f.fid u.Program.src.Load.space) (e.fns @ match e.item with Function f -> [ f ] | _ -> [])) u.Program.entries) us;
   Analyze.lift live;
   phase "lifted";
   Program.classes live;
@@ -171,13 +176,16 @@ let () =
   List.iter Analyze.roots live;
   phase "roots";
   Program.number live;
+  (* Constants that something uses. *)
+  let named = Hashtbl.create 1000 in
+  List.iter (fun (f : Ir.fn) -> Analyze.iter_exp (fun e -> match e.d with Named (n, _) -> Hashtbl.replace named n () | _ -> ()) f.body) live;
   (* Places for toplevel values. *)
   let slot = ref 0 in
   let place (g : Ir.glob) = g.gslot <- !slot; incr slot in
   List.iter (fun u -> List.iter (fun (e : entry) -> match e.item, List.rev e.fns with Global (g, _), f :: _ when f.live -> place g | Slots l, _ -> List.iter place l | _ -> ()) u.Program.entries) us;
   List.iter
     (fun u ->
-      let has = List.exists (fun (e : entry) -> match e.item with Function f -> f.live | Global _ | Effect _ | Exn _ -> List.exists (fun (f : Ir.fn) -> f.live) e.fns | Constant _ -> not u.Program.src.Load.library | Slots _ -> true | Lines l -> l <> [] && not u.Program.src.Load.library) u.Program.entries in
+      let has = List.exists (fun (e : entry) -> match e.item with Function f -> f.live | Global _ | Effect _ | Exn _ -> List.exists (fun (f : Ir.fn) -> f.live) e.fns | Constant (n, _) -> Hashtbl.mem named n || not u.Program.src.Load.library | Slots _ -> true | Lines l -> l <> [] && not u.Program.src.Load.library) u.Program.entries in
       if has || List.exists (fun (e : entry) -> match e.item with Lines l -> l <> [] | _ -> false) u.Program.entries then Program.unit_file !out u)
     us;
   phase "written";
@@ -192,17 +200,17 @@ let () =
       Buffer.add_string b (Printf.sprintf "    if name == b\"%s\" {\n" n);
       List.iter
         (fun u ->
-          let s = u.Program.src in
-          if u.Program.start_name <> "" && (s.Load.library || s.Load.space = n) then begin
+          if u.Program.start_name <> "" then begin
             let l = List.filter (fun (f : Ir.fn) -> f.live) u.Program.start in
             let fails = List.exists (fun (f : Ir.fn) -> f.feff.fail) l in
-            Buffer.add_string b (Printf.sprintf "        %s%s(vm, sp)%s\n" (if s.Load.space = "" then "" else s.Load.space ^ ".") u.Program.start_name (if fails then "?" else ""))
+            Buffer.add_string b (Printf.sprintf "        %s(vm, sp)%s\n" u.Program.start_name (if fails then "?" else ""))
           end)
-        us;
+        (List.assoc n started);
       Buffer.add_string b "        return true\n    }\n")
     !programs;
   Buffer.add_string b "    false\n}\n";
   Buffer.add_string b (Printf.sprintf "pub const PROGRAMS: [str; %d] = [%s]\n" (List.length !programs) (String.concat ", " (List.map (fun (n, _) -> Printf.sprintf "\"%s\"" n) !programs)));
+  Buffer.add_string b (Printf.sprintf "/// Programs that perform effects.\npub fn uses_fibers(name: [u8]) -> bool { %s }\n" (match !with_effects with [] -> "false" | l -> String.concat " || " (List.map (fun n -> Printf.sprintf "name == b\"%s\"" n) (List.rev l))));
   Buffer.add_string b "// Numbers of the polymorphic variants.\n";
   List.iter (fun (n, k) -> Buffer.add_string b (Printf.sprintf "pub const Q.%s: i64 = %d\n" n k)) (List.sort_uniq compare (Hashtbl.fold (fun n k l -> (n, k) :: l) Lower.variants []));
   let places p title table base =

@@ -1,0 +1,174 @@
+namespace iomux
+
+// Translated from lib/poll.ml of iomux 0.4, under the ISC license (LICENSE.md in this directory)
+
+// * Copyright (c) 2023 Christiano Haesbaert <haesbaert@haesbaert.org>
+// *
+// * Permission to use, copy, modify, and distribute this software for any
+// * purpose with or without fee is hereby granted, provided that the above
+// * copyright notice and this permission notice appear in all copies.
+// *
+// * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+// * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+// * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+// * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+// * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+// * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+// * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+// type buffer = (char, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
+
+// type t = int
+
+pub const Poll.Flags.empty: i64 = 0
+
+pub fn Poll.Flags.op_plus_lor(a1: i64, a2: i64) -> i64 {
+    a1 | a2
+}
+pub fn Poll.Flags.op_plus_init(vm: VM) {
+    vm.set_global(1293, fun(217920, "iomux.Poll.Flags.op_plus_lor"))
+}
+@inline(always) pub fn Poll.Flags.op_plus(vm: VM) -> V { vm.global(1293) }
+
+// mem : int -> int -> bool
+pub fn Poll.Flags.mem(a: i64, b: i64) -> bool {
+    a & b != 0
+}
+
+pub fn Poll.invalid_fd_init(vm: VM) {
+    vm.set_global(1294, Util.unix_of_fd(-1))
+}
+@inline(always) pub fn Poll.invalid_fd(vm: VM) -> V { vm.global(1294) }
+
+// type t = {
+//   buffer : buffer;
+//   maxfds : int;
+// }
+pub const Poll.buffer: u64 = 0
+pub const Poll.t.maxfds: u64 = 1
+
+// type poll_timeout =
+// | Infinite
+// | Nowait
+// | Milliseconds of int
+pub const Poll.Infinite: u64 = 1
+pub const Poll.Nowait: u64 = 3
+pub const Poll.Milliseconds: u64 = 0
+
+// poll : t -> int -> poll_timeout -> int
+pub fn Poll.poll(t: V, used: i64, timeout: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let timeout: i64 = match vm.con(timeout) {
+        Poll.Infinite => { -1 }
+        Poll.Nowait => { 0 }
+        _ => {
+            let ms: i64 = vm.f(timeout, 0).i()
+            ms
+        } // iomux.Poll.Milliseconds
+    }
+    vm.absent("caml_iomux_poll", [vm.f(t, Poll.buffer), V.int(used), V.int(timeout)])?.i()
+}
+
+// type ppoll_timeout =
+// | Infinite
+// | Nowait
+// | Nanoseconds of int64
+pub const Poll.ppoll_timeout.Infinite: u64 = 1
+pub const Poll.ppoll_timeout.Nowait: u64 = 3
+pub const Poll.Nanoseconds: u64 = 0
+
+// ppoll : t -> int -> ppoll_timeout -> int list -> int
+pub fn Poll.ppoll(t: V, used: i64, timeout: V, sigmask: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let timeout = match vm.con(timeout) {
+        Poll.ppoll_timeout.Infinite => { Int64.minus_one }
+        Poll.ppoll_timeout.Nowait => { Int64.zero }
+        _ => {
+            let timo = vm.f(timeout, 0)
+            timo
+        } // iomux.Poll.Nanoseconds
+    }
+    caml_iomux_ppoll(vm.f(t, Poll.buffer), used, timeout, sigmask, vm, sp)?
+}
+
+// ppoll_or_poll : t -> int -> ppoll_timeout -> int
+pub fn Poll.ppoll_or_poll(t: V, used: i64, timeout: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    if Config.has_ppoll { ppoll(t, used, timeout, NIL, vm, sp + 1)? } else {
+        let timeout = match vm.con(timeout) {
+            Poll.ppoll_timeout.Infinite => { V.con(Poll.Infinite) }
+            Poll.ppoll_timeout.Nowait => { V.con(Poll.Nowait) }
+            _ => {
+                let timo_ns = vm.f(timeout, 0)
+                vm.new1(Poll.Milliseconds, V.int(V.wrap(vm.int64_div(vm.int64_add(timo_ns, lit(217924, "999999L"), sp + 1), lit(217930, "1000000L"), sp + 1)?.j(vm))), sp + 1)
+            } // iomux.Poll.Nanoseconds
+        }
+        poll(t, used, timeout, vm, sp + 1)?
+    }
+}
+
+// guard_index : t -> int -> unit
+pub fn Poll.guard_index(t: V, index: i64, vm: VM, sp: u64) fails { Ex } {
+    if index >= vm.f(t, Poll.t.maxfds).i() || index < 0 { let _ = Stdlib.invalid_arg(lit(217936, "index out of bounds"), vm, sp)? }
+}
+
+// set_index : t -> int -> Unix.file_descr -> int -> unit
+@overflow(wrap) pub fn Poll.set_index(t: V, index: i64, fd: V, events: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, fd)
+    guard_index(t, index, vm, sp + 2)?
+    caml_iomux_poll_set_index(vm.f(t, Poll.buffer), index, Util.fd_of_unix(fd), events, vm)
+}
+
+// invalidate_index : t -> int -> unit
+@overflow(wrap) pub fn Poll.invalidate_index(t: V, index: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    guard_index(t, index, vm, sp + 1)?
+    caml_iomux_poll_set_index(vm.f(t, Poll.buffer), index, -1, 0, vm)
+}
+
+// get_revents : t -> int -> int
+@overflow(wrap) pub fn Poll.get_revents(t: V, index: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, t)
+    guard_index(t, index, vm, sp + 1)?
+    caml_iomux_poll_get_revents(vm.f(t, Poll.buffer), index, vm)
+}
+
+// get_fd : t -> int -> Unix.file_descr
+@overflow(wrap) pub fn Poll.get_fd(t: V, index: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, t)
+    guard_index(t, index, vm, sp + 1)?
+    Util.unix_of_fd(caml_iomux_poll_get_fd(vm.f(t, Poll.buffer), index, vm))
+}
+
+// create : ?maxfds:int -> unit -> t
+@overflow(wrap) pub fn Poll.create(maxfds_opt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let maxfds: i64 = if maxfds_opt == NONE { vm.apply1(Util.max_open_files(vm), V.int(0), sp)?.i() } else { vm.f(maxfds_opt, 0).i() }
+    let len: i64 = i63(maxfds * Config.sizeof_pollfd)
+    let buffer = Bigarray.Array1.create(V.con(Bigarray.Char), V.con(Bigarray.C_layout), len, vm, sp)?.keep(vm, sp)
+    let t = vm.tuple2(buffer, V.int(maxfds), sp + 1)
+    caml_iomux_poll_init(buffer, maxfds, vm)
+    t
+}
+
+@overflow(wrap) pub fn Poll.iter_ready_loop_(index: i64, nready: i64, t: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, f)
+    loop (index: i64 = index, nready: i64 = nready) {
+        if nready == 0 { return }
+        let fd = get_fd(t, index, vm, sp + 2)?.keep(vm, sp + 2)
+        let revents: i64 = get_revents(t, index, vm, sp + 3)?
+        if !vm.equal(fd, invalid_fd(vm))? && revents != 0 {
+            let _ = vm.apply3(f, V.int(index), fd, V.int(revents), sp + 3)?
+            continue(i63(index + 1), i63(nready - 1))
+        } else { continue(i63(index + 1), nready) }
+    }
+}
+// iter_ready : t -> int -> (int -> Unix.file_descr -> Flags.t -> unit) -> unit
+pub fn Poll.iter_ready(t: V, nready: i64, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    iter_ready_loop_(0, nready, t, f, vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Poll.start(vm: VM, sp: u64) {
+    Poll.Flags.op_plus_init(vm)
+    Poll.invalid_fd_init(vm)
+}

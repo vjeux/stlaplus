@@ -171,6 +171,9 @@ fn VM.signal_fd(vm: VM) -> i32 { vm.ld(G_SIGNAL_FD).to_i32() - 1 }
         }
         dst += 1
     }
+    vm.start_with(path, args, env, search, mut act, defaults)
+}
+@overflow(wrap) pub fn VM.start_with(vm: VM, path: [u8], args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, search: bool, mut act: SpawnFiles, defaults: u64) -> i32 needs { Os } {
     let attrs = SpawnAttrs { w: [0; 42] }
     let _ = Os.attrs_init(mut attrs)
     let mask = signal_set(vm.ld(G_SIGNAL_MASK))
@@ -356,6 +359,25 @@ pub fn caml_unix_stat(path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     let s = empty_stat()
     let _ = try { Os.stat(p, mut s)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "stat", path, sp + 1) } }
     vm.stats(s, sp + 1)
+}
+pub fn caml_unix_fstat(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } { let s = empty_stat(); let _ = try { Os.fstat(fd.to_i32(), mut s)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fstat", UNIT, sp) } }; vm.stats(s, sp) }
+pub fn caml_unix_fsync(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.fsync(fd.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fsync", UNIT, sp) } } }
+pub fn caml_unix_unlink(path: V, vm: VM, sp: u64) needs { Os } fails { Ex } { vm.root(sp, path); let p = vm.unix_path(path, "unlink", sp + 1)?; let _ = try { Os.unlink(p)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "unlink", path, sp + 1) } } }
+/// Reading and writing give EAGAIN instead of waiting.
+pub fn caml_unix_set_nonblock(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let e = set_blocking(fd.to_i32(), false); if e != 0 { fail vm.unix_error(e, "set_nonblock", UNIT, sp) } }
+pub fn caml_unix_clear_nonblock(fd: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let e = set_blocking(fd.to_i32(), true); if e != 0 { fail vm.unix_error(e, "clear_nonblock", UNIT, sp) } }
+@overflow(wrap) pub fn caml_unix_single_write(fd: i64, buf: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let n = if len > 65536 { 65536 } else { len }
+    let b = vm.text(buf, ofs.to_u64(), n.to_u64())
+    try { Os.write(fd.to_i32(), b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "single_write", UNIT, sp) } }
+}
+pub fn caml_unix_environment(u: V, vm: VM, sp: u64) -> V {
+    let a = V.block(vm.alloc(vm.env.len(), 0, sp)).keep(vm, sp)
+    let i: u64 = 0
+    while i < vm.env.len() { vm.set(a, i, UNIT); i += 1 }
+    i = 0
+    while i < vm.env.len() { let s = vm.string(vm.env[i], sp + 1); vm.set(a, i, s); i += 1 }
+    if vm.env.len() == 0 { V.ATOM } else { a }
 }
 pub fn caml_unix_mkdir(path: V, perm: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
     vm.root(sp, path)

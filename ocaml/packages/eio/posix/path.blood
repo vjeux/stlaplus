@@ -1,0 +1,182 @@
+namespace eio_posix
+
+// Translated from lib_eio_posix/path.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+// type token =
+// | Empty
+// | DotDot
+// | String of string
+pub const Path.Empty: u64 = 1
+pub const Path.DotDot: u64 = 3
+pub const Path.String: u64 = 0
+
+// tokenise : string list -> token list
+pub fn Path.tokenise(p: V, vm: VM, sp: u64) -> V {
+    loop (p: V = p) {
+        if p == NIL { return NIL } else {
+            let x = vm.f(p, 0).keep(vm, sp)
+            if vm.is(x, ".") {
+                let x = vm.f(p, 1)
+                if x == NIL { return lit(218516, "[0]") }
+            }
+            if vm.is(x, ".") {
+                let xs = vm.f(p, 1)
+                // "path/." is the same as "path/"
+                continue(xs)
+            }
+            if vm.is(x, "") {
+                let xs = vm.f(p, 1)
+                // Skip dot if not at end
+                return vm.cons(V.con(Path.Empty), tokenise(xs, vm, sp + 1), sp + 1)
+            }
+            if vm.is(x, "..") {
+                let xs = vm.f(p, 1)
+                return vm.cons(V.con(Path.DotDot), tokenise(xs, vm, sp + 1), sp + 1)
+            }
+            let xs = vm.f(p, 1)
+            let t1 = tokenise(xs, vm, sp + 1).keep(vm, sp + 1)
+            return vm.cons(vm.new1(Path.String, x, sp + 2), t1, sp + 2)
+        }
+    }
+}
+
+// type t =
+// | Leaf of { basename : string; trailing_slash : bool }
+// | Self    (* A final "." *)
+// | Child of string * t
+// | Parent of t
+pub const Path.Rel.Leaf: u64 = 0
+pub const Path.Rel.basename: u64 = 0
+pub const Path.Rel.trailing_slash: u64 = 1
+pub const Path.Rel.Self_: u64 = 1
+pub const Path.Rel.Child: u64 = 2
+pub const Path.Rel.Parent: u64 = 4
+
+// parse_1 : token list -> t
+pub fn Path.Rel.parse_1(p: V, vm: VM, sp: u64) -> V {
+    loop (p: V = p) {
+        if p == NIL { return V.con(Path.Rel.Self_) } else {
+            let x = vm.f(p, 0)
+            if vm.con(x) == Path.String {
+                let x1 = vm.f(p, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(x1, 0)
+                    if x2.v == Path.Empty {
+                        let x1 = vm.f(x1, 1)
+                        if x1 == NIL {
+                            let basename = vm.f(x, 0)
+                            return vm.tuple2(basename, V.int(1), sp)
+                        }
+                    }
+                } else {
+                    let basename = vm.f(x, 0)
+                    return vm.tuple2(basename, V.int(0), sp)
+                }
+            } else if x.v == Path.DotDot {
+                let xs = vm.f(p, 1)
+                if xs == NIL { return lit(218522, "2(0)") }
+                return vm.new1(Path.Rel.Parent, parse_1(xs, vm, sp), sp)
+            }
+            if vm.con(x) == Path.String {
+                let xs = vm.f(p, 1)
+                let s = vm.f(x, 0).keep(vm, sp)
+                return vm.new2(Path.Rel.Child, s, parse_1(xs, vm, sp + 1), sp + 1)
+            } else {
+                let xs = vm.f(p, 1)
+                continue(xs)
+            }
+        }
+    }
+}
+
+// parse : string list -> t
+pub fn Path.Rel.parse(s: V, vm: VM, sp: u64) -> V {
+    parse_1(Path.tokenise(s, vm, sp), vm, sp)
+}
+
+// concat : t -> t -> t
+pub fn Path.Rel.concat(a: V, b: V, vm: VM, sp: u64) -> V {
+    match vm.con(a) {
+        Path.Rel.Leaf => {
+            let basename = vm.f(a, Path.Rel.basename)
+            vm.new2(Path.Rel.Child, basename, b, sp)
+        }
+        Path.Rel.Child => {
+            let name = vm.f(a, 0).keep(vm, sp)
+            let xs = vm.f(a, 1)
+            vm.new2(Path.Rel.Child, name, concat(xs, b, vm, sp + 1), sp + 1)
+        }
+        Path.Rel.Parent => {
+            let xs = vm.f(a, 0)
+            vm.new1(Path.Rel.Parent, concat(xs, b, vm, sp), sp)
+        }
+        _ => { b } // eio_posix.Path.Rel.Self_
+    }
+}
+
+// segs : t -> string list
+pub fn Path.Rel.segs(p: V, vm: VM, sp: u64) -> V {
+    match vm.con(p) {
+        Path.Rel.Leaf => {
+            let basename = vm.f(p, Path.Rel.basename)
+            let trailing_slash = vm.f(p, Path.Rel.trailing_slash).b()
+            vm.cons(if trailing_slash { vm.concat(basename, lit(218526, "/"), sp) } else { basename }, NIL, sp)
+        }
+        Path.Rel.Self_ => { lit(218534, "[\"\"]") }
+        Path.Rel.Child => {
+            let x = vm.f(p, 0).keep(vm, sp)
+            let xs = vm.f(p, 1)
+            vm.cons(x, segs(xs, vm, sp + 1), sp + 1)
+        }
+        _ => {
+            let xs = vm.f(p, 0)
+            if xs.v == Path.Rel.Self_ { return lit(218544, "[\"..\"]") }
+            vm.cons(lit(218540, ".."), segs(xs, vm, sp), sp)
+        } // eio_posix.Path.Rel.Parent
+    }
+}
+
+// to_string : t -> string
+pub fn Path.Rel.to_string(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if t.v == Path.Rel.Self_ { return lit(218550, ".") }
+    String.concat(lit(218526, "/"), segs(t, vm, sp), vm, sp)?
+}
+
+// type t =
+// | Relative of Rel.t
+// | Absolute of Rel.t
+pub const Path.Relative: u64 = 0
+pub const Path.Absolute: u64 = 2
+
+// parse_abs : string list -> t
+pub fn Path.parse_abs(xs: V, vm: VM, sp: u64) -> V {
+    loop (xs: V = xs) {
+        if xs != NIL {
+            let x = vm.f(xs, 0)
+            if vm.is(x, "") {
+                let x = vm.f(xs, 1)
+                if x == NIL { return lit(218554, "1(0)") }
+            }
+            if vm.is(x, "") {
+                let xs = vm.f(xs, 1)
+                continue(xs)
+            }
+        }
+        return vm.new1(Path.Absolute, Path.Rel.parse(xs, vm, sp), sp)
+    }
+}
+
+// parse : string -> t
+pub fn Path.parse(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.is(s, "") { lit(218558, "(0)") } else {
+        let path = String.split_on_char('/', s, vm, sp)?
+        if path != NIL {
+            let x = vm.f(path, 0)
+            if vm.is(x, "") {
+                let path = vm.f(path, 1)
+                return parse_abs(path, vm, sp)
+            }
+        }
+        vm.new1(Path.Relative, Path.Rel.parse(path, vm, sp), sp)
+    }
+}

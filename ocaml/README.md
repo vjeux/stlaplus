@@ -7,12 +7,10 @@ The TLA+ proof manager and the programs it comes with are written in OCaml. This
 | `translate` | `ptl_to_trp`, which turns temporal formulas into the input of LS4 | `translate` in tlapm |
 | `zenon` | the prover Zenon | `zenon` in tlapm |
 | `tlapm` | the proof manager itself | `src` in tlapm |
+| `lsp` | its language server; it translates and builds, checking it has not begun | `lsp` in tlapm |
 | `stdlib` | the part of OCaml's standard library, of its libraries `unix` and `str` that they use | OCaml 5.5.2 |
-| `cmdliner` | the command line of `translate` | cmdliner 2.1.2 |
-| `xmlm`, `base32`, `camlzip`, `deriving` | small libraries: XML, base 32, zip files, printing of types | xmlm 1.4.0, base32 1.0.0, camlzip 1.14, ppx_deriving 6.2.0 |
-| `own` | two modules that dune makes when it builds tlapm, written by hand | |
-
-The language server follows.
+| `packages` | the parts of other packages that they use, each with its license | see the first line of each file |
+| `own` | modules that stand for others: two that dune makes when it builds tlapm, and small replacements for `re2`, `eio_main`, tracing and threads | |
 
 The proof manager starts the provers as separate programs with the same command lines as the original, and looks for its
 library and for them in `../lib/tlapm/stdlib` and `../lib/tlapm/backends` beside its own directory.
@@ -22,7 +20,30 @@ translator in `translator`, which is written in OCaml: it reads the typed trees 
 files), so it knows the type of every expression and what every name stands for.
 
 `runtime` is written by hand. It does what OCaml's runtime does: blocks laid out in the same way, comparison, hashing,
-channels, the automata for ocamllex and ocamlyacc, number formats, and a collector.
+channels, structured output, signals, effects, the automata for ocamllex and ocamlyacc, number formats, and a collector.
+
+## What was compared
+
+The original programs, built from the same sources, ran beside the port, and everything had to be the same byte for byte:
+output, messages, exit code, the calls of the provers with their input files, fingerprints, and the other files.
+
+| Program | Inputs | The same |
+|---|---|---|
+| `tlapm` | all 583 modules in its `test`, `examples` and `library`, run as its own tests do it: 4,144 calls of provers, 51,623 files | 583 |
+| | 582 of them, twice in the same directory so that the second run uses the fingerprints of the first, which are printed as well | 582 |
+| | 582 of them with all other provers asked before the usual ones, so that every way to write an obligation is used: 16,485 calls | 582 |
+| `translate` | the 231 formulas that tlapm made in these runs, and 2,000 random ones with 7 sets of options | all |
+| `zenon` | 519 obligations that tlapm made in these runs | see below |
+
+The only things that are not compared are the paths of the two programs and OCaml's backtraces, which the port does not have.
+The clock stood still in both programs, and random numbers started from the same seed, so times are the same too.
+
+**Zenon** keeps its formulas in a weak hash table. When OCaml's collector clears an entry, a later formula gets a new name for
+its bound variable, so the names in Zenon's proofs depend on when the collector runs, which the port does not imitate
+exactly. Of 519 obligations, 441 gave the same output with the usual settings; the others that ended in 20 seconds had other
+names or numbers in the proof. To see that nothing else differs, both programs were also built with the ordinary hash table
+that `expr.ml` has in a comment beside the weak one: 512 were the same, 3 did not end in 20 seconds with either, and 4 stopped
+in the port at Zenon's limit for its memory, which counts words that OCaml's collector would already have given back.
 
 ## Reading the translation
 
@@ -33,6 +54,7 @@ channels, the automata for ocamllex and ocamlyacc, number formats, and a collect
   needed after something that allocates.
 - Exceptions are Blood failures. Operands are evaluated from right to left, as OCaml's native compiler does it.
 - A local function is a toplevel function whose name starts with the name of the function around it.
+- Each program and each package has a namespace; OCaml's own library has none.
 
 ## Building
 
@@ -48,6 +70,10 @@ directories it wants.
 
 ## Checking
 
-`tests/compare.ml` runs an original program and its port on the same inputs and compares what they write and how they end.
-`tests/formulas.ml` makes random inputs for `translate`. With `STLA_OCAML=stress=1` in the environment the collector runs at
-every allocation and overwrites what is free, which finds references that it does not know.
+- `tests/proofs.ml` runs tlapm and its port on modules and compares everything. `tests/prover.ml` stands in for the provers:
+  it notes the calls and keeps the answers of the real ones. `tests/steady.c` stops the clock.
+- `tests/compare.ml` runs an original program and its port on the same inputs and compares what they write and how they end.
+  `tests/formulas.ml` makes random inputs for `translate`.
+- `tests/programs` has small programs that test the translator and the runtime.
+- With `STLA_OCAML=stress=1` in the environment the collector runs at every allocation and overwrites what is free, which
+  finds references that it does not know.

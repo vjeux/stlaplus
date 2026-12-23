@@ -1,0 +1,251 @@
+namespace tlapm_lsp
+
+// Translated from lsp/lib/prover/prover.ml
+
+// cSpell:words obligationsnumber getcwd nonblocking submatches
+
+// Max size for the read buffer, a line should fit into it.
+pub fn Prover.read_buf_max_size_init(vm: VM) {
+    vm.set_global(1254, V.int(1024 * 1024))
+}
+@inline(always) pub fn Prover.read_buf_max_size(vm: VM) -> V { vm.global(1254) }
+
+// ***** Prover process management ******************************************
+// Returns the tlapm executable path or error, if there is no such in known
+// places. If installed, both files are in the same dir:
+// - .../bin/tlapm
+// - .../bin/tlapm_lsp
+//
+// Otherwise, if that's development environment, the files are:
+// - .../src/tlapm.exe
+// - .../lsp/bin/tlapm_lsp.exe
+//
+// And during the inline tests:
+// - .../src/tlapm.exe
+// - .../lsp/lib/.tlapm_lsp_lib.inline-tests/inline_test_runner_tlapm_lsp_lib.exe
+pub fn Prover.tlapm_exe_file_exists(a1: V, vm: VM) -> bool needs { Os } {
+    caml_sys_file_exists(a1, vm)
+}
+// tlapm_exe : unit -> (string, string) result
+@overflow(wrap) pub fn Prover.tlapm_exe(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let this_exe = Sys.executable_name(vm).keep(vm, sp)
+    let this_abs = {
+        let x = vm.apply1(vm.f(Filename.Sysdeps(vm), 5), this_exe, sp + 1)?
+        let x = x.b()
+        if x { Filename.concat(vm.f(Filename.Sysdeps(vm), 1), this_exe, vm, sp + 1)? } else { this_exe }
+    }
+    vm.root(sp + 1, this_abs)
+    let tlapm_in_bin = Filename.concat(vm.apply1(vm.f(Filename.Sysdeps(vm), 12), this_abs, sp + 2)?, lit(207256, "tlapm"), vm, sp + 2)?.keep(vm, sp + 2)
+    let tlapm_in_src = {
+        let base_dir = vm.apply1(vm.f(Filename.Sysdeps(vm), 12), vm.apply1(vm.f(Filename.Sysdeps(vm), 12), vm.apply1(vm.f(Filename.Sysdeps(vm), 12), this_abs, sp + 3)?, sp + 3)?, sp + 3)?
+        Filename.concat(Filename.concat(base_dir, lit(207260, "src"), vm, sp + 3)?, lit(207264, "tlapm.exe"), vm, sp + 3)?
+    }
+    vm.root(sp + 3, tlapm_in_src)
+    let tlapm_in_tst = {
+        let base_dir = vm.apply1(vm.f(Filename.Sysdeps(vm), 12), vm.apply1(vm.f(Filename.Sysdeps(vm), 12), vm.apply1(vm.f(Filename.Sysdeps(vm), 12), vm.apply1(vm.f(Filename.Sysdeps(vm), 12), this_abs, sp + 4)?, sp + 4)?, sp + 4)?, sp + 4)?
+        Filename.concat(Filename.concat(base_dir, lit(207260, "src"), vm, sp + 4)?, lit(207264, "tlapm.exe"), vm, sp + 4)?
+    }
+    let paths_to_check = vm.list([tlapm_in_bin, tlapm_in_src, tlapm_in_tst], NIL, sp + 4).keep(vm, sp + 4)
+    let x = List.find_opt(fun(207270, "tlapm_lsp.Prover.tlapm_exe_file_exists"), paths_to_check, vm, sp + 5)?
+    if x != NONE {
+        let path = vm.f(x, 0)
+        vm.new1(Stdlib.Ok, path, sp + 5)
+    } else {
+        vm.new1(Stdlib.Error, vm.concat(lit(207278, "tlapm not found, expected it among these: "), String.concat(lit(207274, ", "), paths_to_check, vm, sp + 5)?, sp + 5), sp + 5)
+    }
+}
+
+// Currently forked tlapm process.
+// type tf = {
+//   proc : [ `Generic | `Unix ] Eio.Process.ty Eio__.Std.r;
+//   complete : unit Eio.Promise.or_exn;
+//   cancel : unit Eio.Promise.u;
+// }
+pub const Prover.proc: u64 = 0
+pub const Prover.complete: u64 = 1
+pub const Prover.cancel: u64 = 2
+
+// type t = {
+//   sw : Eio.Switch.t;
+//   fs : Eio__.Fs.dir_ty Eio.Path.t;
+//   mgr : Eio_unix.Process.mgr_ty Eio.Process.mgr;
+//   forked : tf option;
+// }
+pub const Prover.sw: u64 = 0
+pub const Prover.fs: u64 = 1
+pub const Prover.mgr: u64 = 2
+pub const Prover.forked: u64 = 3
+
+// Create instance of a prover process manager.
+// create : Eio.Switch.t -> Eio__.Fs.dir_ty Eio.Path.t -> Eio_unix.Process.mgr_ty Eio.Process.mgr -> t
+pub fn Prover.create(sw: V, fs: V, mgr: V, vm: VM, sp: u64) -> V {
+    vm.tuple4(sw, fs, mgr, NONE, sp)
+}
+
+// Cancel (all) the preceding prover instances.
+// cancel_all : t -> t
+pub fn Prover.cancel_all(st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    let forked = vm.f(st, Prover.forked)
+    if forked == NONE { st } else {
+        let proc = vm.f(vm.f(forked, 0), Prover.proc).keep(vm, sp + 1)
+        let complete = vm.f(vm.f(forked, 0), Prover.complete).keep(vm, sp + 2)
+        let cancel = vm.f(vm.f(forked, 0), Prover.cancel).keep(vm, sp + 3)
+        eio.Process.signal(proc, Sys.sigint, vm, sp + 4)?
+        {
+            let x = eio.Process.await(proc, vm, sp + 4)?
+            if vm.variant(x) == Q.Exited {
+                let x: i64 = vm.f(x, 1).i()
+                let _ = vm.apply1(eio.Debug.traceln(NONE, lit(207326, "(11(\"[TLAPM] Process exited \", 4(0, 0, 0, 0)), \"[TLAPM] P..."), vm, sp + 4)?, V.int(x), sp + 4)?
+            } else {
+                let x: i64 = vm.f(x, 1).i()
+                let _ = vm.apply1(eio.Debug.traceln(NONE, lit(207358, "(11(\"[TLAPM] Process signalled \", 4(0, 0, 0, 0)), \"[TLAPM..."), vm, sp + 4)?, V.int(x), sp + 4)?
+                eio.Promise.resolve(cancel, V.int(0), vm, sp + 4)?
+            }
+        }
+        {
+            let x = eio.Promise.await(complete, vm, sp + 4)?
+            if vm.con(x) == Stdlib.Ok {
+                let _ = eio.Debug.traceln(NONE, lit(207378, "(11(\"[TLAPM] Fiber exited\", 0), \"[TLAPM] Fiber exited\")"), vm, sp + 4)?
+            } else {
+                let e = vm.f(x, 0)
+                let t = Printexc.to_string(e, vm, sp + 4)?.keep(vm, sp + 4)
+                let _ = vm.apply1(eio.Debug.traceln(NONE, lit(207416, "(11(\"[TLAPM] Fiber failed with \", 2(0, 0)), \"[TLAPM] Fibe..."), vm, sp + 5)?, t, sp + 5)?
+            }
+        }
+        vm.tuple4(vm.f(st, Prover.sw), vm.f(st, Prover.fs), vm.f(st, Prover.mgr), NONE, sp + 4)
+    }
+}
+
+// Start a fiber to read the tlapm stdout asynchronously.
+@overflow(wrap) pub fn Prover.fork_read_fib_read_read_fun_(br: V, acc: V, stream: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, br)
+    vm.root(sp + 1, stream)
+    loop (acc: V = acc) {
+        vm.root(sp + 2, acc)
+        let line = eio.Buf_read.line(br, vm, sp + 3)?.keep(vm, sp + 3)
+        let _ = vm.apply1(eio.Debug.traceln(NONE, lit(207440, "(11(\"[TLAPM][O] \", 2(0, 0)), \"[TLAPM][O] %s\")"), vm, sp + 4)?, line, sp + 4)?
+        let acc_ = Toolbox.parse_line(line, acc, stream, vm, sp + 4)?.keep(vm, sp + 4)
+        if eio.Buf_read.at_end_of_input(br, vm, sp + 5)? { return } else { continue(acc_) }
+    }
+}
+pub fn Prover.fork_read_fib_read_read_fun(br: V, stream: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    fork_read_fib_read_read_fun_(br, V.con(Toolbox.Empty), stream, vm, sp)?
+}
+@overflow(wrap) pub fn Prover.fork_read_fib_read(stream: V, r: V, w: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, stream)
+    vm.root(sp + 1, r)
+    eio.Resource.close(w, vm, sp + 2)?
+    let read_fun = vm.closure(799233, "fork_read_fib_read_read_fun", [stream], sp + 2)
+    let read_result = eio.Buf_read.parse(lit(207446, "(5)"), read_buf_max_size(vm).i(), read_fun, r, vm, sp + 2)?
+    if vm.con(read_result) == Stdlib.Ok {
+        let _ = eio.Debug.traceln(NONE, lit(207466, "(11(\"[TLAPM] process completed.\", 0), \"[TLAPM] process co..."), vm, sp + 2)?
+    } else {
+        let x = vm.f(read_result, 0)
+        let msg = vm.f(x, 1).keep(vm, sp + 2)
+        let _ = vm.apply1(eio.Debug.traceln(NONE, lit(207498, "(11(\"[TLAPM] process failed with: \", 2(0, 0)), \"[TLAPM] p..."), vm, sp + 3)?, msg, sp + 3)?
+    }
+    eio.Resource.close(r, vm, sp + 2)?
+    let _ = eio.Debug.traceln(NONE, lit(207520, "(11(\"[TLAPM] read fiber completed.\", 0), \"[TLAPM] read fi..."), vm, sp + 2)?
+}
+pub fn Prover.fork_read_fib_cancel(cancel: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = eio.Promise.await(cancel, vm, sp)?
+}
+@overflow(wrap) pub fn Prover.fork_read_fun(stream: V, fib_read: V, fib_cancel: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, stream)
+    let _ = eio.Fiber.first(NONE, fib_read, fib_cancel, vm, sp + 1)?
+    let _ = vm.apply1(stream, V.con(Toolbox.Msg.TlapmTerminated), sp + 1)?
+    let _ = eio.Debug.traceln(NONE, lit(207542, "(11(\"[TLAPM] main fiber completed\", 0), \"[TLAPM] main fib..."), vm, sp + 1)?
+}
+// fork_read : Eio__core.Switch.t -> (Toolbox.Msg.t -> unit) -> [> `Close | `Flow | `R ] Eio__.Flow.source -> [> `Close ] Eio__.Std.r -> unit Eio.Promise.t -> unit Eio__core.Promise.or_exn
+@overflow(wrap) pub fn Prover.fork_read(sw: V, stream: V, r: V, w: V, cancel: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, stream)
+    vm.root(sp + 2, cancel)
+    let fib_read = vm.closure(798977, "fork_read_fib_read", [stream, r, w], sp + 3).keep(vm, sp + 3)
+    let fib_cancel = vm.closure(799489, "fork_read_fib_cancel", [cancel], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.partial(fun(207548, "eio.Fiber.fork_promise"), [sw], sp + 5).keep(vm, sp + 5)
+    vm.apply1(t1, vm.closure(799745, "fork_read_fun", [stream, fib_read, fib_cancel], sp + 6), sp + 6)?
+}
+
+// Start the TLAPM process and attach the reader fiber to it.
+pub fn Prover.start_async_with_exec_fun(p: V, vm: VM, sp: u64) -> V {
+    vm.list([lit(207552, "-I"), p], NIL, sp)
+}
+// start_async_with_exec : t -> LspT.DocumentUri.t -> string -> Tlapm_lsp_lib__.Range.t -> string list -> (Toolbox.Msg.t -> unit) -> string -> t
+@overflow(wrap) pub fn Prover.start_async_with_exec(st: V, doc_uri: V, doc_text: V, range: V, paths: V, events_adder: V, executable: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, doc_text)
+    vm.root(sp + 2, range)
+    vm.root(sp + 3, paths)
+    vm.root(sp + 4, events_adder)
+    vm.root(sp + 5, executable)
+    let mod_path = lsp.Uri0.to_path(doc_uri, vm, sp + 6)?.keep(vm, sp + 6)
+    let mod_dir = eio.Path.op_slash(vm.f(st, Prover.fs), vm.apply1(vm.f(Filename.Sysdeps(vm), 12), mod_path, sp + 7)?, vm, sp + 7)?.keep(vm, sp + 7)
+    let mod_name = vm.apply1(vm.f(Filename.Sysdeps(vm), 11), mod_path, sp + 8)?.keep(vm, sp + 8)
+    let stdin = vm.apply1(eio.Flow.string_source(vm), doc_text, sp + 9)?.keep(vm, sp + 9)
+    let t = eio.Process.pipe(vm.f(st, Prover.sw), vm.f(st, Prover.mgr), vm, sp + 10)?
+    let r = vm.f(t, 0).keep(vm, sp + 10)
+    let w = vm.f(t, 1).keep(vm, sp + 11)
+    // First arg s ignored, if executable is specified.
+    let t1 = Stdlib.string_of_int(Range.line_till(range, vm), vm, sp + 12).keep(vm, sp + 12)
+    let proc_args = vm.list([executable, lit(207556, "--toolbox"), Stdlib.string_of_int(Range.line_from(range, vm), vm, sp + 13), t1, lit(207562, "--toolbox-vsn"), lit(207568, "2"), lit(207572, "--printallobs"), lit(207578, "--prefer-stdlib"), lit(207584, "--stdin"), mod_name], NIL, sp + 13).keep(vm, sp + 12)
+    // "--verbose";
+    let proc_args = Stdlib.op_at(proc_args, List.flatten(List.map(fun(207588, "tlapm_lsp.Prover.start_async_with_exec_fun"), paths, vm, sp + 13)?, vm, sp + 13), vm, sp + 13).keep(vm, sp + 13)
+    {
+        let t = String.concat(lit(207592, " "), proc_args, vm, sp + 14)?.keep(vm, sp + 14)
+        let t1 = eio.Path.native_exn(mod_dir, vm, sp + 15)?.keep(vm, sp + 15)
+        let _ = vm.apply2(eio.Debug.traceln(NONE, lit(207636, "(11(\"[TLAPM] cwd=\", 2(0, 11(\", command: \", 2(0, 0)))), \"[..."), vm, sp + 16)?, t1, t, sp + 16)?
+    }
+    let t2 = vm.some(executable, sp + 14).keep(vm, sp + 14)
+    let t3 = vm.some(w, sp + 15).keep(vm, sp + 15)
+    let t4 = vm.some(w, sp + 16).keep(vm, sp + 16)
+    let t5 = vm.some(stdin, sp + 17).keep(vm, sp + 17)
+    let proc = eio.Process.spawn(vm.f(st, Prover.sw), vm.f(st, Prover.mgr), vm.some(mod_dir, sp + 18), t5, t4, t3, NONE, t2, proc_args, vm, sp + 18)?.keep(vm, sp + 14)
+    let t = eio.Promise.create(NONE, vm, sp + 15)?
+    let cancel_p = vm.f(t, 0)
+    let cancel_r = vm.f(t, 1).keep(vm, sp + 15)
+    let complete = fork_read(vm.f(st, Prover.sw), events_adder, r, w, cancel_p, vm, sp + 16)?
+    let forked = vm.tuple3(proc, complete, cancel_r, sp + 16)
+    vm.tuple4(vm.f(st, Prover.sw), vm.f(st, Prover.fs), vm.f(st, Prover.mgr), vm.some(forked, sp + 16), sp + 16)
+}
+
+// Run the tlapm prover, cancel the preceding one, if any.
+// start_async : t -> LspT.DocumentUri.t -> string -> Tlapm_lsp_lib__.Range.t -> string list -> (Toolbox.Msg.t -> unit) -> ?tlapm_locator:(unit -> (string, string) result) -> unit -> (t, string) result
+@overflow(wrap) pub fn Prover.start_async(st: V, doc_uri: V, doc_text: V, range: V, paths: V, events_adder: V, tlapm_locator_opt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, doc_uri)
+    vm.root(sp + 2, doc_text)
+    vm.root(sp + 3, range)
+    vm.root(sp + 4, paths)
+    vm.root(sp + 5, events_adder)
+    let tlapm_locator = (if tlapm_locator_opt == NONE { fun(207642, "tlapm_lsp.Prover.tlapm_exe") } else { vm.f(tlapm_locator_opt, 0) }).keep(vm, sp + 6)
+    let _ = vm.apply1(eio.Debug.traceln(NONE, lit(207664, "(11(\"[TLAPM][I]\\n\", 2(0, 0)), \"[TLAPM][I]\\n%s\")"), vm, sp + 7)?, doc_text, sp + 7)?
+    let x = vm.apply1(tlapm_locator, V.int(0), sp + 7)?
+    if vm.con(x) == Stdlib.Ok {
+        let executable = vm.f(x, 0).keep(vm, sp + 7)
+        let st_ = cancel_all(st, vm, sp + 8)?
+        vm.new1(Stdlib.Ok, start_async_with_exec(st_, doc_uri, doc_text, range, paths, events_adder, executable, vm, sp + 8)?, sp + 8)
+    } else {
+        let reason = vm.f(x, 0)
+        vm.new1(Stdlib.Error, reason, sp + 7)
+    }
+}
+
+// Check a document which outputs a warning then sleeps for 3s and then
+// outputs another. We will cancel it in 0.5s, only the first warning
+// should be received, and the overall time should be less than a second.
+
+// Check if abnormal tlapm termination don't cause any side effects.
+// We con't sleep or cancel a process here, just wait for expected messages.
+
+// Check if output of running tlapm on a document with no proofs works.
+
+// Check if output of running tlapm on a document with some proofs works.
+
+// Check if STDIN is passed properly to the TLAPM process.
+
+// What runs when the program starts, in order.
+pub fn Prover.start(vm: VM, sp: u64) {
+    Prover.read_buf_max_size_init(vm)
+}

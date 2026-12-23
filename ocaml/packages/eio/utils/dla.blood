@@ -1,0 +1,41 @@
+namespace eio_utils
+
+// Translated from lib_eio/utils/dla.ml of eio 1.7, under the ISC license (LICENSE.md in the directory above)
+
+pub fn Dla.prepare_for_await_release(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if Atomic.get(state, vm) != V.int(Q.Released) {
+        let x = Atomic.exchange(state, V.int(Q.Released), vm)
+        if vm.variant(x) == Q.Awaiting {
+            let enqueue = vm.f(x, 1)
+            let _ = vm.apply1(enqueue, lit(218242, "(0)"), sp)?
+            return
+        }
+    }
+}
+pub fn Dla.prepare_for_await_await_fun_fun(ex: V, state: V, enqueue: V, awaiting: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, enqueue)
+    if Atomic.compare_and_set(state, awaiting, V.int(Q.Released), vm) { let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 1), sp + 1)? }
+}
+@overflow(wrap) pub fn Dla.prepare_for_await_await_fun(ctx: V, enqueue: V, state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ctx)
+    vm.root(sp + 1, enqueue)
+    vm.root(sp + 2, state)
+    let awaiting = vm.tuple2(V.int(Q.Awaiting), enqueue, sp + 3)
+    if Atomic.compare_and_set(state, V.int(Q.Init), awaiting, vm) {
+        eio.Cancel.Fiber_context.set_cancel_fn(ctx, vm.closure(879617, "prepare_for_await_await_fun_fun", [state, enqueue, awaiting], sp + 3), vm)
+    } else { let _ = vm.apply1(enqueue, lit(218242, "(0)"), sp + 3)? }
+}
+pub fn Dla.prepare_for_await_await(state: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, state)
+    if Atomic.get(state, vm) != V.int(Q.Released) {
+        let t1 = vm.partial(fun(204802, "eio.Suspend.enter"), [lit(218246, "domain-local-await")], sp + 1).keep(vm, sp + 1)
+        let _ = vm.apply1(t1, vm.closure(381698, "prepare_for_await_await_fun", [state], sp + 2), sp + 2)?
+    }
+}
+// prepare_for_await : unit -> Domain_local_await.t
+@overflow(wrap) pub fn Dla.prepare_for_await(vm: VM, sp: u64) -> V {
+    let state = Atomic.make(V.int(Q.Init), vm, sp).keep(vm, sp)
+    let release = vm.closure(879105, "prepare_for_await_release", [state], sp + 1).keep(vm, sp + 1)
+    let await = vm.closure(879361, "prepare_for_await_await", [state], sp + 2)
+    vm.tuple2(release, await, sp + 2)
+}

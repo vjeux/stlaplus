@@ -1,0 +1,580 @@
+namespace eio
+
+// Translated from lib_eio/buf_write.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// This module is based on code from Faraday (0.7.2), which had the following
+//  license:
+//
+// ----------------------------------------------------------------------------
+//   Copyright (c) 2016 Inhabited Type LLC.
+//
+//   All rights reserved.
+//
+//   Redistribution and use in source and binary forms, with or without
+//   modification, are permitted provided that the following conditions
+//   are met:
+//
+//   1. Redistributions of source code must retain the above copyright
+//      notice, this list of conditions and the following disclaimer.
+//
+//   2. Redistributions in binary form must reproduce the above copyright
+//      notice, this list of conditions and the following disclaimer in the
+//      documentation and/or other materials provided with the distribution.
+//
+//   3. Neither the name of the author nor the names of his contributors
+//      may be used to endorse or promote products derived from this software
+//      without specific prior written permission.
+//
+//   THIS SOFTWARE IS PROVIDED BY THE CONTRIBUTORS ``AS IS'' AND ANY EXPRESS
+//   OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+//   WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+//   DISCLAIMED.  IN NO EVENT SHALL THE AUTHORS OR CONTRIBUTORS BE LIABLE FOR
+//   ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+//   DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+//   OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+//   HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+//   STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+//   ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+//   POSSIBILITY OF SUCH DAMAGE.
+// ----------------------------------------------------------------------------
+
+// type bigstring = Bigstringaf.t
+
+pub fn Buf_write.Dequeue_empty_init(vm: VM) {
+    vm.define(Buf_write.Dequeue_empty)
+}
+pub const Buf_write.Dequeue_empty: V = V { v: 207680 }
+
+// [t = create n] creates a new deque with initial capacity [n].
+//
+// [to_list t = []]
+// [is_empty t = (to_list t = [])
+// [enqueue elem t]
+//
+// [to_list t'] = to_list t @ [elem]
+// [dequeue_exn t = List.hd (to_list t)]
+//
+// [to_list t' = List.tl (to_list t)]
+// [enqueue_front elem t]
+//
+// to_list t' = elem :: to_list t
+// type elem = T.t
+
+// type t =
+// { mutable elements : elem array
+// ; mutable front    : int
+// ; mutable back     : int }
+pub const Buf_write.Deque.elements: u64 = 0
+pub const Buf_write.Deque.front: u64 = 1
+pub const Buf_write.Deque.back: u64 = 2
+pub fn Buf_write.Deque.create(size: i64, sentinel: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.tuple3(caml_array_make(size, sentinel, vm, sp)?, V.int(0), V.int(0), sp)
+}
+pub fn Buf_write.Deque.is_empty(t: V, vm: VM) -> bool {
+    vm.f(t, Buf_write.Deque.front) == vm.f(t, Buf_write.Deque.back)
+}
+@overflow(wrap) pub fn Buf_write.Deque.ensure_space(t: V, sentinel: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, sentinel)
+    if vm.f(t, Buf_write.Deque.back).i() == vm.size(vm.f(t, Buf_write.Deque.elements)) - 1 {
+        let len: i64 = i63(vm.f(t, Buf_write.Deque.back).i() - vm.f(t, Buf_write.Deque.front).i())
+        if vm.f(t, Buf_write.Deque.front).i() > 0 {
+            // Shift everything to the front of the array and then clear out
+            // * dangling pointers to elements from their previous locations.
+            Array.blit(vm.f(t, Buf_write.Deque.elements), vm.f(t, Buf_write.Deque.front).i(), vm.f(t, Buf_write.Deque.elements), 0, len, vm, sp + 2)?
+            Array.fill(vm.f(t, Buf_write.Deque.elements), len, vm.f(t, Buf_write.Deque.front).i(), sentinel, vm, sp + 2)?
+        } else {
+            let old = vm.f(t, Buf_write.Deque.elements).keep(vm, sp + 2)
+            let new_ = caml_array_make(2 * vm.size(old), sentinel, vm, sp + 3)?.keep(vm, sp + 3)
+            Array.blit(old, vm.f(t, Buf_write.Deque.front).i(), new_, 0, len, vm, sp + 4)?
+            vm.set(t, Buf_write.Deque.elements, new_)
+        }
+        vm.seti(t, Buf_write.Deque.front, V.int(0))
+        vm.seti(t, Buf_write.Deque.back, V.int(len))
+    }
+}
+@overflow(wrap) pub fn Buf_write.Deque.enqueue(e: V, t: V, sentinel: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, t)
+    ensure_space(t, sentinel, vm, sp + 2)?
+    vm.aset(vm.f(t, Buf_write.Deque.elements), vm.f(t, Buf_write.Deque.back).i(), e)?
+    vm.seti(t, Buf_write.Deque.back, V.int(i63(vm.f(t, Buf_write.Deque.back).i() + 1)))
+}
+@overflow(wrap) pub fn Buf_write.Deque.dequeue_exn(t: V, sentinel: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, sentinel)
+    if is_empty(t, vm) { fail raise(Buf_write.Dequeue_empty) }
+    let result = vm.aget_u(vm.f(t, Buf_write.Deque.elements), vm.f(t, Buf_write.Deque.front).i(), sp + 2)
+    vm.aset_u(vm.f(t, Buf_write.Deque.elements), vm.f(t, Buf_write.Deque.front).i(), sentinel)
+    vm.seti(t, Buf_write.Deque.front, V.int(i63(vm.f(t, Buf_write.Deque.front).i() + 1)))
+    result
+}
+@overflow(wrap) pub fn Buf_write.Deque.enqueue_front(e: V, t: V, vm: VM, sp: u64) fails { Ex } {
+    // This is in general not true for Deque data structures, but the usage
+    // * below ensures that there is always space to push an element back on the
+    // * front. An [enqueue_front] is always preceded by a [dequeue], with no
+    // * intervening operations.
+    if vm.f(t, Buf_write.Deque.front).i() > 0 {} else { fail raise(vm.tuple2(Assert_failure, lit(207694, "(\"lib_eio/buf_write.ml\", 124, 4)"), sp)) }
+    vm.seti(t, Buf_write.Deque.front, V.int(i63(vm.f(t, Buf_write.Deque.front).i() - 1)))
+    vm.aset(vm.f(t, Buf_write.Deque.elements), vm.f(t, Buf_write.Deque.front).i(), e)?
+}
+@overflow(wrap) pub fn Buf_write.Deque.to_list(t: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, t)
+    let result = NIL.keep(vm, sp + 1)
+    let t1: i64 = vm.f(t, Buf_write.Deque.front).i()
+    loop (i: i64 = i63(vm.f(t, Buf_write.Deque.back).i() - 1)) {
+        if i < t1 { break }
+        let t2 = result.keep(vm, sp + 2)
+        result = vm.cons(vm.aget(vm.f(t, Buf_write.Deque.elements), i, sp + 3)?, t2, sp + 3).keep(vm, sp + 1)
+        continue(i - 1)
+    }
+    result
+}
+@overflow(wrap) pub fn Buf_write.Deque(t_: V, vm: VM, sp: u64) -> V {
+    let sentinel = vm.f(t_, 0).keep(vm, sp)
+    let create = vm.closure(800257, "create", [sentinel], sp + 1).keep(vm, sp + 1)
+    let enqueue = vm.closure(339970, "enqueue", [sentinel], sp + 2).keep(vm, sp + 2)
+    let dequeue_exn = vm.closure(800769, "dequeue_exn", [sentinel], sp + 3)
+    vm.tuple6(create, fun(207702, "eio.Buf_write.Deque.is_empty"), enqueue, dequeue_exn, fun(207706, "eio.Buf_write.Deque.enqueue_front"), fun(207710, "eio.Buf_write.Deque.to_list"), sp + 3)
+}
+
+// type t = Cstruct.t
+pub fn Buf_write.Buffers_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let sentinel = {
+            let deadbeef = lit(207714, "")
+            Cstruct.of_string(NONE, NONE, NONE, deadbeef, vm, sp)?
+        }
+        vm.tuple1(sentinel, sp)
+    }
+    vm.set_global(1255, Deque(t1, vm, sp))
+}
+@inline(always) pub fn Buf_write.Buffers(vm: VM) -> V { vm.global(1255) }
+
+// type t = int * ((unit, exn) result Promise.u)
+@overflow(wrap) pub fn Buf_write.Flushes_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let sentinel = {
+            let t = Promise.create(NONE, vm, sp)?
+            let r = vm.f(t, 1).keep(vm, sp)
+            Promise.resolve_ok(r, V.int(0), vm, sp + 1)?
+            vm.tuple2(V.int(0), r, sp + 1)
+        }
+        vm.tuple1(sentinel, sp)
+    }
+    vm.set_global(1256, Deque(t1, vm, sp))
+}
+@inline(always) pub fn Buf_write.Flushes(vm: VM) -> V { vm.global(1256) }
+
+// type state =
+// | Active
+// | Paused
+// | Closed
+pub const Buf_write.Active: u64 = 1
+pub const Buf_write.Paused: u64 = 3
+pub const Buf_write.Closed: u64 = 5
+
+// type t =
+// { mutable buffer         : bigstring
+// ; mutable scheduled_pos  : int        (* How much of [buffer] is in [scheduled] *)
+// ; mutable write_pos      : int        (* How much of [buffer] has been written to *)
+// ; scheduled              : Buffers.t
+// ; flushed                : Flushes.t
+// ; mutable bytes_received : int        (* Total scheduled bytes. Wraps. *)
+// ; mutable bytes_written  : int        (* Total written bytes. Wraps. *)
+// ; mutable state          : state
+// ; mutable wake_writer    : unit -> unit
+// ; mutable printf         : (Format.formatter * bool ref) option
+// }
+pub const Buf_write.buffer: u64 = 0
+pub const Buf_write.scheduled_pos: u64 = 1
+pub const Buf_write.write_pos: u64 = 2
+pub const Buf_write.scheduled: u64 = 3
+pub const Buf_write.flushed: u64 = 4
+pub const Buf_write.bytes_received: u64 = 5
+pub const Buf_write.bytes_written: u64 = 6
+pub const Buf_write.state: u64 = 7
+pub const Buf_write.t.wake_writer: u64 = 8
+pub const Buf_write.t.printf: u64 = 9
+
+// Invariant: [write_pos >= scheduled_pos]
+pub fn Buf_write.Flush_aborted_init(vm: VM) {
+    vm.define(Buf_write.Flush_aborted)
+}
+pub const Buf_write.Flush_aborted: V = V { v: 207728 }
+
+// writable_exn : t -> unit
+pub fn Buf_write.writable_exn(t: V, vm: VM, sp: u64) fails { Ex } {
+    let state = vm.f(t, Buf_write.state)
+    if state.v == Buf_write.Active || state.v == Buf_write.Paused {} else { let _ = Stdlib.failwith(lit(207734, "cannot write to closed writer"), vm, sp)? }
+}
+
+pub fn Buf_write.wake_writer_ignore() {
+}
+pub fn Buf_write.wake_writer_ignore2() {
+}
+// wake_writer : t -> unit
+pub fn Buf_write.wake_writer(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let state = vm.f(t, Buf_write.state)
+    if state.v == Buf_write.Paused {} else {
+        let wake = vm.f(t, Buf_write.t.wake_writer)
+        if wake != fun(207744, "eio.Buf_write.wake_writer_ignore") {
+            vm.set(t, Buf_write.t.wake_writer, fun(207748, "eio.Buf_write.wake_writer_ignore2"))
+            let _ = vm.apply1(wake, V.int(0), sp)?
+        }
+    }
+}
+
+// Schedule [cs] now, without any checks. Users use {!schedule_cstruct} instead.
+// schedule_iovec : t -> Buffers.elem -> unit
+@overflow(wrap) pub fn Buf_write.schedule_iovec(t: V, cs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.seti(t, Buf_write.bytes_received, V.int(i63(vm.f(t, Buf_write.bytes_received).i() + Cstruct.length(cs, vm))))
+    let _ = vm.apply2(vm.f(Buffers(vm), 2), cs, vm.f(t, Buf_write.scheduled), sp)?
+}
+
+// Schedule all pending data in [buffer].
+// flush_buffer : t -> unit
+@overflow(wrap) pub fn Buf_write.flush_buffer(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let len: i64 = i63(vm.f(t, Buf_write.write_pos).i() - vm.f(t, Buf_write.scheduled_pos).i())
+    if len > 0 {
+        let off: i64 = vm.f(t, Buf_write.scheduled_pos).i()
+        let t1 = vm.f(t, Buf_write.buffer).keep(vm, sp + 1)
+        let t2 = vm.some(V.int(len), sp + 2).keep(vm, sp + 2)
+        schedule_iovec(t, Cstruct.of_bigarray(vm.some(V.int(off), sp + 3), t2, t1, vm, sp + 3)?, vm, sp + 3)?
+        vm.set(t, Buf_write.scheduled_pos, V.int(vm.f(t, Buf_write.write_pos).i()))
+    }
+}
+
+// free_bytes_in_buffer : t -> int
+@overflow(wrap) pub fn Buf_write.free_bytes_in_buffer(t: V, vm: VM) -> i64 {
+    let buf_len: i64 = Bigstringaf.length(vm.f(t, Buf_write.buffer), vm)
+    i63(buf_len - vm.f(t, Buf_write.write_pos).i())
+}
+
+// ensure_space : t -> int -> unit
+pub fn Buf_write.ensure_space(t: V, len: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    if free_bytes_in_buffer(t, vm) < len {
+        flush_buffer(t, vm, sp + 1)?
+        vm.set(t, Buf_write.buffer, Bigstringaf.create(Stdlib.max(V.int(Bigstringaf.length(vm.f(t, Buf_write.buffer), vm)), V.int(len), vm)?.i(), vm, sp + 1)?)
+        vm.seti(t, Buf_write.write_pos, V.int(0))
+        vm.seti(t, Buf_write.scheduled_pos, V.int(0))
+    }
+}
+
+// advance_pos : t -> int -> unit
+@overflow(wrap) pub fn Buf_write.advance_pos(t: V, n: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.seti(t, Buf_write.write_pos, V.int(i63(vm.f(t, Buf_write.write_pos).i() + n)))
+    wake_writer(t, vm, sp)?
+}
+
+// write_gen : t -> blit:('a -> src_off:'b -> bigstring -> dst_off:int -> len:int -> 'c) -> off:'b -> len:int -> 'a -> unit
+@overflow(wrap) pub fn Buf_write.write_gen(t: V, blit: V, off: V, len: i64, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, blit)
+    vm.root(sp + 2, off)
+    vm.root(sp + 3, a)
+    writable_exn(t, vm, sp + 4)?
+    ensure_space(t, len, vm, sp + 4)?
+    let _ = vm.apply5(blit, a, off, vm.f(t, Buf_write.buffer), vm.f(t, Buf_write.write_pos), V.int(len), sp + 4)?
+    advance_pos(t, len, vm, sp + 4)?
+}
+
+pub fn Buf_write.string_fun(t: V, off_opt: V, len: V, a: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let off: i64 = if off_opt == NONE { 0 } else { vm.f(off_opt, 0).i() }
+    let len: i64 = if len == NONE { i63(vm.len(a) - off) } else {
+        let len: i64 = vm.f(len, 0).i()
+        len
+    }
+    write_gen(t, fun(207752, "Bigstringaf.blit_from_string"), V.int(off), len, a, vm, sp)?
+}
+
+// close : t -> unit
+@overflow(wrap) pub fn Buf_write.close(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.set(t, Buf_write.state, V.int(V.con(Buf_write.Closed).i()))
+    flush_buffer(t, vm, sp + 1)?
+    wake_writer(t, vm, sp + 1)?
+}
+
+@overflow(wrap) pub fn Buf_write.abort_aux(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    loop () {
+        let x = try {
+            vm.apply1(vm.f(Flushes(vm), 3), vm.f(t, Buf_write.flushed), sp + 1)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Dequeue_empty { return }
+                fail raise(exn)
+            }
+        }
+        let r = vm.f(x, 1)
+        Promise.resolve_error(r, Flush_aborted, vm, sp + 1)?
+        continue()
+    }
+}
+// abort : t -> unit
+@overflow(wrap) pub fn Buf_write.abort(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    close(t, vm, sp + 1)?
+    abort_aux(t, vm, sp + 1)?
+}
+
+pub fn Buf_write.of_buffer_ignore() {
+}
+pub fn Buf_write.of_buffer_fun(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    abort(t, vm, sp)?
+}
+// of_buffer : ?sw:Eio__core.Switch.t -> bigstring -> t
+@overflow(wrap) pub fn Buf_write.of_buffer(sw: V, buffer: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, buffer)
+    let t1 = vm.apply1(vm.f(Flushes(vm), 0), V.int(1), sp + 2)?.keep(vm, sp + 2)
+    let t = vm.new(0, [buffer, V.int(0), V.int(0), vm.apply1(vm.f(Buffers(vm), 0), V.int(4), sp + 3)?, t1, V.int(0), V.int(0), V.con(Buf_write.Active), fun(207756, "eio.Buf_write.of_buffer_ignore"), NONE], sp + 3).keep(vm, sp + 2)
+    if sw != NONE {
+        let sw = vm.f(sw, 0).keep(vm, sp + 3)
+        Switch.on_release(sw, vm.closure(802049, "of_buffer_fun", [t], sp + 4), vm, sp + 4)?
+    } else {}
+    t
+}
+
+// create : ?sw:Eio__core.Switch.t -> int -> t
+@overflow(wrap) pub fn Buf_write.create(sw: V, size: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    of_buffer(sw, Bigstringaf.create(size, vm, sp + 1)?, vm, sp + 1)?
+}
+
+// pending_bytes : t -> int
+@overflow(wrap) pub fn Buf_write.pending_bytes(t: V, vm: VM) -> i64 {
+    i63(vm.f(t, Buf_write.write_pos).i() - vm.f(t, Buf_write.scheduled_pos).i() + (vm.f(t, Buf_write.bytes_received).i() - vm.f(t, Buf_write.bytes_written).i()))
+}
+
+// has_pending_output : t -> bool
+pub fn Buf_write.has_pending_output(t: V, vm: VM) -> bool {
+    pending_bytes(t, vm) != 0
+}
+
+// unpause : t -> unit
+pub fn Buf_write.unpause(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let state = vm.f(t, Buf_write.state)
+    if state.v == Buf_write.Active || state.v == Buf_write.Closed {} else {
+        vm.set(t, Buf_write.state, V.int(V.con(Buf_write.Active).i()))
+        if has_pending_output(t, vm) { wake_writer(t, vm, sp)? }
+    }
+}
+
+// flush : t -> unit
+@overflow(wrap) pub fn Buf_write.flush(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    flush_buffer(t, vm, sp + 1)?
+    unpause(t, vm, sp + 1)?
+    if !vm.apply1(vm.f(Buffers(vm), 1), vm.f(t, Buf_write.scheduled), sp + 1)?.b() {
+        let t1 = Promise.create(NONE, vm, sp + 1)?
+        let p = vm.f(t1, 0).keep(vm, sp + 1)
+        let r = vm.f(t1, 1)
+        let _ = vm.apply2(vm.f(Flushes(vm), 2), vm.tuple2(vm.f(t, Buf_write.bytes_received), r, sp + 2), vm.f(t, Buf_write.flushed), sp + 2)?
+        let _ = Promise.await_exn(p, vm, sp + 2)?
+    }
+}
+
+// As per the Format module manual, an explicit flush writes to the
+// output channel and ensures that "all pending text is displayed"
+// and "these explicit flush calls [...] could dramatically impact efficiency".
+// Therefore it is clear that we need to call `flush t` instead of `flush_buffer t`.
+// Ensure that [ppf]'s internal buffer is flushed to [t], but without flushing [t] itself:
+// shift_buffers : t -> int -> unit
+@overflow(wrap) pub fn Buf_write.shift_buffers(t: V, written: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    loop (written: i64 = written) {
+        let iovec = try {
+            vm.apply1(vm.f(Buffers(vm), 3), vm.f(t, Buf_write.scheduled), sp + 1)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Dequeue_empty {
+                    if written == 0 {} else { fail raise(vm.tuple2(Assert_failure, lit(207760, "(\"lib_eio/buf_write.ml\", 462, 4)"), sp + 1)) }
+                    if vm.f(t, Buf_write.scheduled_pos) == vm.f(t, Buf_write.write_pos) {
+                        vm.seti(t, Buf_write.scheduled_pos, V.int(0))
+                        vm.seti(t, Buf_write.write_pos, V.int(0))
+                        return
+                    } else { return }
+                }
+                fail raise(exn)
+            }
+        }
+        let len: i64 = vm.f(iovec, Cstruct.len).i()
+        if len <= written { continue(i63(written - len)) } else {
+            let _ = vm.apply2(vm.f(Buffers(vm), 4), Cstruct.shift(iovec, written, vm, sp + 1)?, vm.f(t, Buf_write.scheduled), sp + 1)?
+            return
+        }
+    }
+}
+
+// Resolve any flushes that are now due.
+// shift_flushes : t -> unit
+@overflow(wrap) pub fn Buf_write.shift_flushes(t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    loop (t: V = t) {
+        vm.root(sp, t)
+        let flush = try {
+            vm.apply1(vm.f(Flushes(vm), 3), vm.f(t, Buf_write.flushed), sp + 1)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Dequeue_empty { return }
+                fail raise(exn)
+            }
+        }
+        let threshold: i64 = vm.f(flush, 0).i()
+        let r = vm.f(flush, 1)
+        // Be careful: [bytes_written] and [threshold] both wrap, so subtract first.
+        if i63(vm.f(t, Buf_write.bytes_written).i() - threshold) >= 0 {
+            // We have written at least up to [threshold]
+            // (or we're more than [max_int] behind, which we assume won't happen).
+            Promise.resolve_ok(r, V.int(0), vm, sp + 1)?
+            continue(t)
+        } else {
+            let _ = vm.apply2(vm.f(Flushes(vm), 4), flush, vm.f(t, Buf_write.flushed), sp + 1)?
+            return
+        }
+    }
+}
+
+// shift : t -> int -> unit
+@overflow(wrap) pub fn Buf_write.shift(t: V, written: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    shift_buffers(t, written, vm, sp + 1)?
+    vm.seti(t, Buf_write.bytes_written, V.int(i63(vm.f(t, Buf_write.bytes_written).i() + written)))
+    shift_flushes(t, vm, sp + 1)?
+}
+
+pub fn Buf_write.await_batch_fun_fun_ignore() {
+}
+@overflow(wrap) pub fn Buf_write.await_batch_fun_fun(ex: V, t: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, enqueue)
+    vm.set(t, Buf_write.t.wake_writer, fun(207768, "eio.Buf_write.await_batch_fun_fun_ignore"))
+    let _ = vm.apply1(enqueue, vm.new1(Stdlib.Error, ex, sp + 1), sp + 1)?
+}
+pub fn Buf_write.await_batch_fun_fun2(ctx: V, enqueue: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    // Our caller has already set [wake_writer <- ignore].
+    Cancel.Fiber_context.clear_cancel_fn(ctx, vm)
+    let _ = vm.apply1(enqueue, lit(207772, "(0)"), sp)?
+}
+@overflow(wrap) pub fn Buf_write.await_batch_fun(ctx: V, enqueue: V, t: V, vm: VM, sp: u64) {
+    vm.root(sp, ctx)
+    vm.root(sp + 1, enqueue)
+    vm.root(sp + 2, t)
+    Cancel.Fiber_context.set_cancel_fn(ctx, vm.closure(802305, "await_batch_fun_fun", [t, enqueue], sp + 3), vm)
+    vm.set(t, Buf_write.t.wake_writer, vm.closure(802817, "await_batch_fun_fun2", [ctx, enqueue], sp + 3))
+}
+// await_batch : t -> Buffers.elem list
+@overflow(wrap) pub fn Buf_write.await_batch(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (t: V = t) {
+        vm.root(sp, t)
+        flush_buffer(t, vm, sp + 1)?
+        let t1 = has_pending_output(t, vm)
+        let t2 = vm.f(t, Buf_write.state)
+        if t2.v == Buf_write.Closed { if !t1 { fail raise(End_of_file) } }
+        if t2.v == Buf_write.Active || t2.v == Buf_write.Closed { if t1 { return vm.apply1(vm.f(Buffers(vm), 5), vm.f(t, Buf_write.scheduled), sp + 1)? } }
+        let _ = Suspend.enter(lit(207776, "Buf_write.await_batch"), vm.closure(340482, "await_batch_fun", [t], sp + 1), vm, sp + 1)?
+        continue(t)
+    }
+}
+
+// We have to do our own copy, because we can't [shift] until the write is complete.
+@overflow(wrap) pub fn Buf_write.copy__aux(t: V, flow: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, flow)
+    loop () {
+        if endless() { return UNIT }
+        let iovecs = await_batch(t, vm, sp + 2)?
+        let wrote: i64 = Flow.single_write(flow, iovecs, vm, sp + 2)?
+        shift(t, wrote, vm, sp + 2)?
+        continue()
+    }
+}
+// copy_ : t -> [> Eio__.Flow.sink_ty ] Eio__.Flow.sink -> unit
+pub fn Buf_write.copy_(t: V, flow: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    try {
+        let _ = copy__aux(t, flow, vm, sp)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file {} else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Buf_write.with_flow_fun_fun(flow: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    copy_(t, flow, vm, sp)?
+}
+@overflow(wrap) pub fn Buf_write.with_flow_fun(sw: V, flow: V, fn_: V, initial_size: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sw)
+    vm.root(sp + 1, flow)
+    vm.root(sp + 2, fn_)
+    let t = create(vm.some(sw, sp + 3), initial_size, vm, sp + 3)?.keep(vm, sp + 3)
+    Fiber.fork_(sw, vm.closure(803329, "with_flow_fun_fun", [flow, t], sp + 4), vm, sp + 4)?
+    let x = try {
+        vm.apply1(fn_, t, sp + 4)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 4)
+            close(t, vm, sp + 5)?
+            // Raising the exception will cancel the writer thread, so do a flush first.
+            // We don't want to flush if cancelled, but in that case the switch will
+            // end the writer thread itself (and [flush] will raise).
+            flush(t, vm, sp + 5)?
+            fail raise(ex)
+        }
+    }
+    vm.root(sp + 4, x)
+    close(t, vm, sp + 5)?
+    x
+}
+// with_flow : ?initial_size:int -> [> Eio__.Flow.sink_ty ] Eio__.Flow.sink -> (t -> 'a) -> 'a
+@overflow(wrap) pub fn Buf_write.with_flow(initial_size_opt: V, flow: V, fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, flow)
+    vm.root(sp + 1, fn_)
+    let initial_size: i64 = if initial_size_opt == NONE { 4096 } else { vm.f(initial_size_opt, 0).i() }
+    let t1 = vm.partial(fun(204774, "eio.Switch.run"), [lit(207792, "(\"Buf_write.with_flow\")")], sp + 2).keep(vm, sp + 2)
+    vm.apply1(t1, vm.closure(803073, "with_flow_fun", [flow, fn_, V.int(initial_size)], sp + 3), sp + 3)?
+}
+
+@overflow(wrap) pub fn Buf_write.drain_loop_(t: V, acc: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    loop (acc: i64 = acc) {
+        let iovecs = try {
+            await_batch(t, vm, sp + 1)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == End_of_file { return acc }
+                fail raise(exn)
+            }
+        }
+        let len: i64 = Cstruct.lenv(iovecs, vm, sp + 1)?
+        shift(t, len, vm, sp + 1)?
+        continue(i63(len + acc))
+    }
+}
+pub fn Buf_write.drain_fun(t: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    drain_loop_(t, 0, vm, sp)?
+}
+pub fn Buf_write.drain_init(vm: VM) {
+    let t1 = {
+        fun(207796, "eio.Buf_write.drain_fun")
+    }
+    vm.set_global(1257, t1)
+}
+@inline(always) pub fn Buf_write.drain(vm: VM) -> V { vm.global(1257) }
+
+// What runs when the program starts, in order.
+pub fn Buf_write.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Buf_write.Dequeue_empty_init(vm)
+    Buf_write.Buffers_init(vm, sp)?
+    Buf_write.Flushes_init(vm, sp)?
+    Buf_write.Flush_aborted_init(vm)
+    Buf_write.drain_init(vm)
+}

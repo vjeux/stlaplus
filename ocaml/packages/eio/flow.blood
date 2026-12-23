@@ -1,0 +1,337 @@
+namespace eio
+
+// Translated from lib_eio/flow.ml of eio 1.7, under the ISC license (LICENSE.md in this directory)
+
+// type shutdown_command = [ `Receive | `Send | `All ]
+
+// type 't read_method = ..
+
+pub fn Flow.Read_source_buffer_init(vm: VM) {
+    vm.define(Flow.Read_source_buffer)
+}
+pub const Flow.Read_source_buffer: V = V { v: 205798 }
+
+// type source_ty = [`R | `Flow]
+
+// type 'a source = ([> source_ty] as 'a) r
+
+// type sink_ty = [`W | `Flow]
+
+// type 'a sink = ([> sink_ty] as 'a) r
+
+// type shutdown_ty = [`Shutdown]
+
+// type 'a shutdown = ([> shutdown_ty] as 'a) r
+
+pub fn Flow.Pi.Source_init(vm: VM) {
+    vm.define(Flow.Pi.Source)
+}
+pub const Flow.Pi.Source: V = V { v: 205812 }
+
+pub fn Flow.Pi.Sink_init(vm: VM) {
+    vm.define(Flow.Pi.Sink)
+}
+pub const Flow.Pi.Sink: V = V { v: 205826 }
+
+pub fn Flow.Pi.Shutdown_init(vm: VM) {
+    vm.define(Flow.Pi.Shutdown)
+}
+pub const Flow.Pi.Shutdown: V = V { v: 205840 }
+
+// source : (module X : SOURCE with type t = 't) -> (X.t, 'a) Eio__.Resource.handler
+pub fn Flow.Pi.source(x_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Array.of_list(vm.cons(vm.new2(Resource.H, Source, x_, sp), NIL, sp), vm, sp)?
+}
+
+// sink : (module X : SINK with type t = 't) -> (X.t, 'a) Eio__.Resource.handler
+pub fn Flow.Pi.sink(x_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Array.of_list(vm.cons(vm.new2(Resource.H, Sink, x_, sp), NIL, sp), vm, sp)?
+}
+
+// shutdown : (module X : SHUTDOWN with type t = 't) -> (X.t, 'a) Eio__.Resource.handler
+pub fn Flow.Pi.shutdown(x_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Array.of_list(vm.cons(vm.new2(Resource.H, Shutdown, x_, sp), NIL, sp), vm, sp)?
+}
+
+// two_way : (module X : TWO_WAY with type t = 't) -> (X.t, 'a) Eio__.Resource.handler
+@overflow(wrap) pub fn Flow.Pi.two_way(x_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, x_)
+    let t1 = vm.new2(Resource.H, Sink, vm.tuple2(vm.f(x_, 3), vm.f(x_, 4), sp + 1), sp + 1).keep(vm, sp + 1)
+    let t2 = vm.new2(Resource.H, Source, vm.tuple2(vm.f(x_, 1), vm.f(x_, 2), sp + 2), sp + 2).keep(vm, sp + 2)
+    Array.of_list(vm.list([vm.new2(Resource.H, Shutdown, vm.tuple1(vm.f(x_, 0), sp + 3), sp + 3), t2, t1], NIL, sp + 3), vm, sp + 3)?
+}
+
+// Copy using the [Read_source_buffer] optimisation.
+// Avoids a copy if the source already has the data.
+// copy_with_rsb : single_write:('a -> 'b) -> ('b -> 'c) -> 'a -> unit
+@overflow(wrap) pub fn Flow.Pi.copy_with_rsb(single_write: V, rsb: V, dst: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, single_write)
+    vm.root(sp + 1, rsb)
+    vm.root(sp + 2, dst)
+    try {
+        while true {
+            let _ = vm.apply1(rsb, vm.apply1(single_write, dst, sp + 3)?, sp + 3)?
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file {} else { fail raise(exn) }
+        }
+    }
+}
+
+@overflow(wrap) pub fn Flow.Pi.simple_copy_write_all(buf_: V, single_write: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, single_write)
+    vm.root(sp + 1, t)
+    loop (buf_: V = buf_) {
+        vm.root(sp + 2, buf_)
+        if !Cstruct.is_empty(buf_, vm) {
+            let sent: i64 = vm.apply2(single_write, t, vm.cons(buf_, NIL, sp + 3), sp + 3)?.i()
+            continue(Cstruct.shift(buf_, sent, vm, sp + 3)?)
+        } else { return }
+    }
+}
+@overflow(wrap) pub fn Flow.Pi.simple_copy_aux(p: V, single_write: V, t: V, src: V, src_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, single_write)
+    vm.root(sp + 1, t)
+    vm.root(sp + 2, src)
+    vm.root(sp + 3, src_)
+    loop (p: V = p) {
+        if p != NIL {
+            let x = vm.f(p, 0)
+            if vm.f(x, 0) == Flow.Read_source_buffer {
+                let rsb = vm.f(x, 1)
+                copy_with_rsb(single_write, vm.apply1(rsb, src, sp + 4)?, t, vm, sp + 4)?
+                return
+            }
+            let xs = vm.f(p, 1)
+            continue(xs)
+        } else {
+            try {
+                let buf_ = Cstruct.create(4096, vm, sp + 4)?.keep(vm, sp + 4)
+                while true {
+                    {
+                        let got: i64 = vm.apply2(vm.f(src_, 1), src, buf_, sp + 5)?.i()
+                        simple_copy_write_all(Cstruct.sub(buf_, 0, got, vm, sp + 5)?, single_write, t, vm, sp + 5)?
+                    }
+                }
+                return
+            } catch {
+                caught => {
+                    let exn = V.of(caught)
+                    if exn == End_of_file { return } else { fail raise(exn) }
+                }
+            }
+        }
+    }
+}
+// simple_copy : single_write:('a -> Cstruct.t list -> int) -> 'a -> src:[> source_ty ] Eio__.Resource.t -> unit
+@overflow(wrap) pub fn Flow.Pi.simple_copy(single_write: V, t: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, single_write)
+    vm.root(sp + 1, t)
+    let src = vm.f(vm.f(p, 0), 0).keep(vm, sp + 2)
+    let src_ops = vm.f(vm.f(p, 0), 1)
+    let src_ = Resource.get(src_ops, Source, vm, sp + 3)?
+    simple_copy_aux(vm.f(src_, 0), single_write, t, src, src_, vm, sp + 3)?
+}
+
+// single_read : [> source_ty ] Eio__.Resource.t -> Cstruct.t -> int
+@overflow(wrap) pub fn Flow.single_read(p: V, buf_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    let t = vm.f(vm.f(p, 0), 0).keep(vm, sp + 1)
+    let ops = vm.f(vm.f(p, 0), 1)
+    let x_ = Resource.get(ops, Flow.Pi.Source, vm, sp + 2)?
+    let got: i64 = vm.apply2(vm.f(x_, 1), t, buf_, sp + 2)?.i()
+    if got > 0 && got <= Cstruct.length(buf_, vm) {} else { fail raise(vm.tuple2(Assert_failure, lit(205852, "(\"lib_eio/flow.ml\", 99, 2)"), sp + 2)) }
+    got
+}
+
+// type t = Cstruct.t list ref
+
+// create : 'a -> 'a ref
+pub fn Flow.Cstruct_source.create(data: V, vm: VM, sp: u64) -> V {
+    vm.new_ref(data, sp)
+}
+
+@overflow(wrap) pub fn Flow.Cstruct_source.read_source_buffer_aux(t: V, fn_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, fn_)
+    loop () {
+        let xs = vm.f(t, 0).keep(vm, sp + 2)
+        if xs == NIL { fail raise(End_of_file) } else if xs != NIL {
+            let x = vm.f(xs, 0)
+            let xs = vm.f(xs, 1)
+            if Cstruct.length(x, vm) == 0 {
+                vm.set(t, 0, xs)
+                continue()
+            }
+        }
+        let n: i64 = vm.apply1(fn_, xs, sp + 3)?.i()
+        vm.set(t, 0, Cstruct.shiftv(xs, n, vm, sp + 3)?)
+        return
+    }
+}
+// read_source_buffer : Cstruct.t list ref -> (Cstruct.t list -> int) -> unit
+pub fn Flow.Cstruct_source.read_source_buffer(t: V, fn_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    read_source_buffer_aux(t, fn_, vm, sp)?
+}
+
+pub fn Flow.Cstruct_source.read_methods_init(vm: VM, sp: u64) {
+    vm.set_global(1215, vm.cons(vm.tuple2(Flow.Read_source_buffer, fun(205860, "eio.Flow.Cstruct_source.read_source_buffer"), sp), NIL, sp))
+}
+@inline(always) pub fn Flow.Cstruct_source.read_methods(vm: VM) -> V { vm.global(1215) }
+
+// single_read : Cstruct.t list ref -> Cstruct.t -> int
+@overflow(wrap) pub fn Flow.Cstruct_source.single_read(t: V, dst: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let t1 = Cstruct.fillv(vm.f(t, 0), dst, vm, sp + 1)?
+    let avail: i64 = vm.f(t1, 0).i()
+    let src = vm.f(t1, 1)
+    if avail == 0 { fail raise(End_of_file) }
+    vm.set(t, 0, src)
+    avail
+}
+
+@overflow(wrap) pub fn Flow.cstruct_source_fun(data: V, ops: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ops)
+    vm.new1(Resource.T, vm.tuple2(Flow.Cstruct_source.create(data, vm, sp + 1), ops, sp + 1), sp + 1)
+}
+pub fn Flow.cstruct_source_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let ops = Flow.Pi.source(vm.tuple2(Flow.Cstruct_source.read_methods(vm), fun(205864, "eio.Flow.Cstruct_source.single_read"), sp), vm, sp)?
+        vm.closure(796673, "cstruct_source_fun", [ops], sp)
+    }
+    vm.set_global(1216, t1)
+}
+@inline(always) pub fn Flow.cstruct_source(vm: VM) -> V { vm.global(1216) }
+
+// type t = {
+//   s : string;
+//   mutable offset : int;
+// }
+pub const Flow.String_source.s: u64 = 0
+pub const Flow.String_source.offset: u64 = 1
+
+// single_read : t -> Cstruct.t -> int
+@overflow(wrap) pub fn Flow.String_source.single_read(t: V, dst: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    if vm.f(t, Flow.String_source.offset).i() == vm.len(vm.f(t, Flow.String_source.s)) { fail raise(End_of_file) }
+    let len: i64 = Stdlib.min(V.int(Cstruct.length(dst, vm)), V.int(i63(vm.len(vm.f(t, Flow.String_source.s)) - vm.f(t, Flow.String_source.offset).i())), vm)?.i()
+    Cstruct.blit_from_string(vm.f(t, Flow.String_source.s), vm.f(t, Flow.String_source.offset).i(), dst, 0, len, vm, sp + 1)?
+    vm.seti(t, Flow.String_source.offset, V.int(i63(vm.f(t, Flow.String_source.offset).i() + len)))
+    len
+}
+
+// create : string -> t
+pub fn Flow.String_source.create(s: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(s, V.int(0), sp)
+}
+
+@overflow(wrap) pub fn Flow.string_source_fun(s: V, ops: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ops)
+    vm.new1(Resource.T, vm.tuple2(Flow.String_source.create(s, vm, sp + 1), ops, sp + 1), sp + 1)
+}
+pub fn Flow.string_source_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let ops = Flow.Pi.source(vm.tuple2(NIL, fun(205868, "eio.Flow.String_source.single_read"), sp), vm, sp)?
+        vm.closure(796929, "string_source_fun", [ops], sp)
+    }
+    vm.set_global(1217, t1)
+}
+@inline(always) pub fn Flow.string_source(vm: VM) -> V { vm.global(1217) }
+
+// single_write : [> sink_ty ] Eio__.Resource.t -> Cstruct.t list -> int
+@overflow(wrap) pub fn Flow.single_write(p: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, bufs)
+    let t = vm.f(vm.f(p, 0), 0).keep(vm, sp + 1)
+    let ops = vm.f(vm.f(p, 0), 1)
+    let x_ = Resource.get(ops, Flow.Pi.Sink, vm, sp + 2)?
+    vm.apply2(vm.f(x_, 0), t, bufs, sp + 2)?.i()
+}
+
+// copy_ : [> source_ty ] source -> [> sink_ty ] Eio__.Resource.t -> unit
+@overflow(wrap) pub fn Flow.copy_(src: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, src)
+    let t = vm.f(vm.f(p, 0), 0).keep(vm, sp + 1)
+    let ops = vm.f(vm.f(p, 0), 1)
+    let x_ = Resource.get(ops, Flow.Pi.Sink, vm, sp + 2)?
+    let _ = vm.apply2(vm.f(x_, 1), t, src, sp + 2)?
+}
+
+// type t = Buffer.t
+
+@overflow(wrap) pub fn Flow.Buffer_sink.single_write_fun(buf_: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    Buffer.add_bytes(t, Cstruct.to_bytes(NONE, NONE, buf_, vm, sp + 1)?, vm, sp + 1)?
+}
+// single_write : Buffer.t -> Cstruct.t list -> int
+@overflow(wrap) pub fn Flow.Buffer_sink.single_write(t: V, bufs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, bufs)
+    let old_length: i64 = Buffer.length(t, vm)
+    List.iter(vm.closure(797185, "single_write_fun", [t], sp + 2), bufs, vm, sp + 2)?
+    i63(Buffer.length(t, vm) - old_length)
+}
+
+// copy_ : Buffer.t -> src:[> source_ty ] Eio__.Resource.t -> unit
+pub fn Flow.Buffer_sink.copy_(t: V, src: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Flow.Pi.simple_copy(fun(205872, "eio.Flow.Buffer_sink.single_write"), t, src, vm, sp)?
+}
+
+pub fn Flow.buffer_sink_fun(b: V, ops: V, vm: VM, sp: u64) -> V {
+    vm.new1(Resource.T, vm.tuple2(b, ops, sp), sp)
+}
+pub fn Flow.buffer_sink_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let ops = Flow.Pi.sink(vm.tuple2(fun(205872, "eio.Flow.Buffer_sink.single_write"), fun(205876, "eio.Flow.Buffer_sink.copy_"), sp), vm, sp)?
+        vm.closure(797441, "buffer_sink_fun", [ops], sp)
+    }
+    vm.set_global(1218, t1)
+}
+@inline(always) pub fn Flow.buffer_sink(vm: VM) -> V { vm.global(1218) }
+
+// type t = unit
+
+// single_read : unit -> 'a -> 'b
+pub fn Flow.Null.single_read(_dst: V) -> V fails { Ex } {
+    fail raise(End_of_file)
+}
+
+// single_write : unit -> Cstruct.t list -> int
+pub fn Flow.Null.single_write(bufs: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    Cstruct.lenv(bufs, vm, sp)?
+}
+
+// copy_ : unit -> src:[> source_ty ] Eio__.Resource.t -> unit
+pub fn Flow.Null.copy_(src: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Flow.Pi.simple_copy(fun(205880, "eio.Flow.Null.single_write"), V.int(0), src, vm, sp)?
+}
+
+@overflow(wrap) pub fn Flow.null_handler_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = vm.new2(Resource.H, Flow.Pi.Sink, vm.tuple2(fun(205880, "eio.Flow.Null.single_write"), fun(205884, "eio.Flow.Null.copy_"), sp), sp).keep(vm, sp)
+    vm.set_global(1219, Array.of_list(vm.list([vm.new2(Resource.H, Flow.Pi.Source, vm.tuple2(NIL, fun(205888, "eio.Flow.Null.single_read"), sp + 1), sp + 1), t1], NIL, sp + 1), vm, sp + 1)?)
+}
+@inline(always) pub fn Flow.null_handler(vm: VM) -> V { vm.global(1219) }
+
+pub fn Flow.null_init(vm: VM, sp: u64) {
+    vm.set_global(1220, vm.new1(Resource.T, vm.tuple2(V.int(0), null_handler(vm), sp), sp))
+}
+@inline(always) pub fn Flow.null(vm: VM) -> V { vm.global(1220) }
+
+// type two_way_ty = [source_ty | sink_ty | shutdown_ty]
+
+// type 'a two_way = ([> two_way_ty] as 'a) r
+
+// What runs when the program starts, in order.
+pub fn Flow.start(vm: VM, sp: u64) fails { Ex } {
+    Flow.Read_source_buffer_init(vm)
+    Flow.Pi.Source_init(vm)
+    Flow.Pi.Sink_init(vm)
+    Flow.Pi.Shutdown_init(vm)
+    Flow.Cstruct_source.read_methods_init(vm, sp)
+    Flow.cstruct_source_init(vm, sp)?
+    Flow.string_source_init(vm, sp)?
+    Flow.buffer_sink_init(vm, sp)?
+    Flow.null_handler_init(vm, sp)?
+    Flow.null_init(vm, sp)
+}

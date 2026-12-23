@@ -19,6 +19,22 @@
 pub const Seq.Nil: u64 = 1
 pub const Seq.Cons: u64 = 0
 
+// empty : unit -> 'a node
+pub fn Seq.empty() -> V {
+    V.con(Seq.Nil)
+}
+
+// append : 'a t -> (unit -> 'a node) -> unit -> 'a node
+@overflow(wrap) pub fn Seq.append(seq1: V, seq2: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, seq2)
+    let x = vm.apply1(seq1, V.int(0), sp + 1)?
+    if x.v == Seq.Nil { vm.apply1(seq2, V.int(0), sp + 1)? } else {
+        let x1 = vm.f(x, 0).keep(vm, sp + 1)
+        let next = vm.f(x, 1)
+        vm.new2(Seq.Cons, x1, vm.partial(fun(3308, "Seq.append"), [next, seq2], sp + 2), sp + 2)
+    }
+}
+
 // map : ('a -> 'b) -> 'a t -> unit -> 'b node
 @overflow(wrap) pub fn Seq.map(f: V, seq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, f)
@@ -26,7 +42,7 @@ pub const Seq.Cons: u64 = 0
     if x.v == Seq.Nil { V.con(Seq.Nil) } else {
         let x1 = vm.f(x, 0).keep(vm, sp + 1)
         let next = vm.f(x, 1)
-        let t1 = vm.partial(fun(3292, "Seq.map"), [f, next], sp + 2).keep(vm, sp + 2)
+        let t1 = vm.partial(fun(3312, "Seq.map"), [f, next], sp + 2).keep(vm, sp + 2)
         vm.new2(Seq.Cons, vm.apply1(f, x1, sp + 3)?, t1, sp + 3)
     }
 }
@@ -60,5 +76,57 @@ pub const Seq.Cons: u64 = 0
     }
 }
 
+// uncons : (unit -> 'a node) -> ('a * 'a t) option
+pub fn Seq.uncons(xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = vm.apply1(xs, V.int(0), sp)?
+    if vm.con(x) == Seq.Cons {
+        let x1 = vm.f(x, 0)
+        let xs = vm.f(x, 1)
+        vm.some(vm.tuple2(x1, xs, sp), sp)
+    } else { NONE }
+}
+
+// [take] is defined in such a way that [take 0 xs] returns [empty]
+// immediately, without allocating any memory.
+pub fn Seq.take_aux_fun(n: i64, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = vm.apply1(xs, V.int(0), sp)?
+    if x.v == Seq.Nil { V.con(Seq.Nil) } else {
+        let x1 = vm.f(x, 0).keep(vm, sp)
+        let xs = vm.f(x, 1)
+        vm.new2(Seq.Cons, x1, take_aux(i63(n - 1), xs, vm, sp + 1), sp + 1)
+    }
+}
+// take_aux : int -> 'a t -> 'a t
+pub fn Seq.take_aux(n: i64, xs: V, vm: VM, sp: u64) -> V {
+    if n == 0 { fun(3316, "Seq.empty") } else { vm.closure(4865, "take_aux_fun", [V.int(n), xs], sp) }
+}
+
+// take : int -> 'a t -> 'a t
+@overflow(wrap) pub fn Seq.take(n: i64, xs: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, xs)
+    if n < 0 { let _ = Stdlib.invalid_arg(lit(3320, "Seq.take"), vm, sp + 1)? }
+    take_aux(n, xs, vm, sp + 1)
+}
+
 // type 'a suspension =
 // unit -> 'a
+
+@overflow(wrap) pub fn Seq.of_dispenser_c(it: V, c: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, c)
+    let x = vm.apply1(it, V.int(0), sp + 1)?
+    if x == NONE { V.con(Seq.Nil) } else {
+        let x = vm.f(x, 0)
+        vm.new2(Seq.Cons, x, c, sp + 1)
+    }
+}
+// of_dispenser : (unit -> 'a option) -> unit -> 'a node
+pub fn Seq.of_dispenser(it: V, vm: VM, sp: u64) -> V {
+    let c = vm.closure(5121, "of_dispenser_c", [it, UNIT], sp)
+    vm.patch(c, 2, c)
+    c
+}
+
+// ints : int -> unit -> int node
+@overflow(wrap) pub fn Seq.ints(i: i64, vm: VM, sp: u64) -> V {
+    vm.new2(Seq.Cons, V.int(i), vm.partial(fun(3326, "Seq.ints"), [V.int(i63(i + 1))], sp), sp)
+}

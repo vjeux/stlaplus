@@ -127,6 +127,10 @@ let table : (string, op) Hashtbl.t =
   add "%caml_ba_dim_1" (op ~eff:looks "badim" "vm.big_size(%0)" [ V ] I);
   add "%dls_get" (op ~eff:reads "dls" "V { v: vm.ld(G_DLS) }" [ V ] V);
   add "%poll" (op "poll" "UNIT" [] V);
+  add "%perform" (op ~eff:any "perform" "caml_perform(%0, vm, sp)" [ V ] V);
+  add "%runstack" (op ~eff:any "runstack" "caml_runstack(%0, %1, %2, vm, sp)" [ V; V; V ] V);
+  add "%resume" (op ~eff:any "resume" "caml_resume(%0, %1, %2, %3, vm, sp)" [ V; V; V; V ] V);
+  add "%reperform" (op ~eff:any "reperform" "caml_reperform(%0, %1, %2, vm, sp)" [ V; V; V ] V);
   h
 
 (* The C functions, found in the Blood files of the runtime: their parameters say what they need. *)
@@ -157,7 +161,7 @@ let read_runtime file =
        if i >= 0 && String.length l > 0 && l.[0] <> ' ' && l.[0] <> '/' then begin
          let j = String.index_from l (i + 7) '(' in
          let name = String.sub l (i + 7) (j - i - 7) in
-         if List.exists (starts name) [ "caml_"; "camlzip_"; "re_"; "sysconf_" ] then begin
+         if List.exists (starts name) [ "caml_"; "camlzip_"; "re_"; "sysconf_"; "eio_"; "ocaml_"; "bigstringaf_" ] then begin
            let k = String.index_from l j ')' in
            let ps = String.split_on_char ',' (String.sub l (j + 1) (k - j - 1)) |> List.map String.trim |> List.filter (( <> ) "") in
            let ps = List.map (fun p -> match String.index_opt p ':' with Some c -> String.trim (String.sub p 0 c), String.sub p (c + 1) (String.length p - c - 1) | None -> failwith (file ^ ": " ^ l)) ps in
