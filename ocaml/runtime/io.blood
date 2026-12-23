@@ -201,11 +201,12 @@ pub fn caml_ml_pos_out_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_ou
 
 /// Reads into the buffer from `at` on. Gives the number of bytes, 0 at the end of the file.
 @overflow(wrap) fn VM.read_fd(vm: VM, ch: V, at: u64, sp: u64) -> u64 needs { Os } fails { Ex } {
+    vm.root(sp, ch)
     let b: Vec<u8> = std.Vec.zeroed_u8(vm.c(ch, C_END) - at)
     let n: i64 = 0
     loop {
         let code: i32 = 0
-        if vm.fd(ch) != -1 && vm.wait_input(vm.fd(ch)) { vm.run_signals(sp)?; continue }
+        if vm.fd(ch) != -1 && vm.wait_input(vm.fd(ch)) { vm.run_signals(sp + 1)?; continue }
         n = try { Os.read(vm.fd(ch), mut b)? } catch { std.os.Errno { code: c } => { code = c; -1 } }
         if n >= 0 { break }
         if code == 4 { continue }
@@ -217,9 +218,10 @@ pub fn caml_ml_pos_out_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_ou
     k
 }
 @overflow(wrap) fn VM.getch(vm: VM, ch: V, sp: u64) -> u64 needs { Os } fails { Ex } {
+    vm.root(sp, ch)
     let at = vm.c(ch, C_CURR)
     if at >= vm.c(ch, C_MAX) {
-        let n = vm.read_fd(ch, 0, sp)?
+        let n = vm.read_fd(ch, 0, sp + 1)?
         if n == 0 { fail raise(End_of_file) }
         vm.set_c(ch, C_MAX, n)
         at = 0
@@ -229,9 +231,10 @@ pub fn caml_ml_pos_out_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_ou
 }
 pub fn caml_ml_input_char(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } { vm.getch(ch, sp)?.to_i64() }
 @overflow(wrap) pub fn caml_ml_input_int(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ch)
     let r: u64 = 0
     let i: u64 = 0
-    while i < 4 { r = (r << 8) + vm.getch(ch, sp)?; i += 1 }
+    while i < 4 { r = (r << 8) + vm.getch(ch, sp + 1)?; i += 1 }
     r.to_u32().to_i32().to_i64()
 }
 @overflow(wrap) pub fn caml_ml_input(ch: V, buff: V, start: i64, length: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
@@ -244,7 +247,10 @@ pub fn caml_ml_input_char(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex
         vm.set_c(ch, C_CURR, curr + n)
         return n.to_i64()
     }
-    let nread = vm.read_fd(ch, 0, sp)?
+    // While it waits, a function for a signal may run.
+    vm.root(sp, ch)
+    vm.root(sp + 1, buff)
+    let nread = vm.read_fd(ch, 0, sp + 2)?
     vm.set_c(ch, C_MAX, nread)
     if n > nread { n = nread }
     vm.blit(ch, C_BUFF * 8, buff, start.to_u64(), n)
@@ -268,6 +274,7 @@ pub fn caml_ml_seek_in_64(ch: V, dest: V, vm: VM, sp: u64) needs { Os } fails { 
 @overflow(wrap) pub fn caml_ml_pos_in(ch: V, vm: VM) -> i64 { (vm.c(ch, C_OFFSET) - (vm.c(ch, C_MAX) - vm.c(ch, C_CURR))).to_i64() }
 pub fn caml_ml_pos_in_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_in(ch, vm), sp) }
 @overflow(wrap) pub fn caml_ml_input_scan_line(ch: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ch)
     let p = vm.c(ch, C_CURR)
     loop {
         if p >= vm.c(ch, C_MAX) {
@@ -284,7 +291,7 @@ pub fn caml_ml_pos_in_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_in(
             // buffer, with negative sign to indicate that no newline was encountered.
             if vm.c(ch, C_MAX) >= vm.c(ch, C_END) { return vm.c(ch, C_CURR).to_i64() - vm.c(ch, C_MAX).to_i64() }
             // Fill the buffer as much as possible
-            let n = vm.read_fd(ch, vm.c(ch, C_MAX), sp)?
+            let n = vm.read_fd(ch, vm.c(ch, C_MAX), sp + 1)?
             // End-of-file encountered. Return the number of characters in the buffer, with negative sign since we haven't
             // encountered a newline.
             if n == 0 { return vm.c(ch, C_CURR).to_i64() - vm.c(ch, C_MAX).to_i64() }
@@ -320,12 +327,13 @@ pub fn caml_ml_pos_in_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_in(
 }
 /// Gets as many bytes, or fewer at the end of the file (`caml_really_getblock`).
 @overflow(wrap) pub fn VM.get_block(vm: VM, ch: V, n: u64, sp: u64) -> Vec<u8> needs { Os } fails { Ex } {
+    vm.root(sp, ch)
     let r: Vec<u8> = Vec.new()
     while r.len() < n {
         let curr = vm.c(ch, C_CURR)
         let avail = vm.c(ch, C_MAX) - curr
         if avail == 0 {
-            let k = vm.read_fd(ch, 0, sp)?
+            let k = vm.read_fd(ch, 0, sp + 1)?
             vm.set_c(ch, C_CURR, 0)
             vm.set_c(ch, C_MAX, k)
             if k == 0 { break }

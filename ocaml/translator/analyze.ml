@@ -257,8 +257,24 @@ type plan = { first : (int * exp) list;  (** need variables of their own, in the
 (** Written where it stands without doing anything. A closure with variables of its own has to be allocated. *)
 let still e = simple e && match e.d with FnVal f -> f.free = [] || f.named | _ -> true
 
-(** Decides how to evaluate operands from right to left, although Blood goes from left to right. *)
-let plan ?(front = false) (args : exp list) =
+(** A value that comes from the heap when it is evaluated. A collection may move the block, and nobody would tell the place where
+    the value waits. Variables are different: the collector knows those that are needed later, and leaves their blocks alone. *)
+let loose a =
+  a.r = V && (not (still a)) && match a.d with Conv { r = I | B; _ } -> false | _ -> true
+
+(** Decides how to evaluate operands from right to left, although Blood goes from left to right. With [func] the last one is
+    a function, which stands before the others in the text. *)
+let rec plan ?(front = false) ?(func = false) (args : exp list) =
+  let p = plan0 ~front args in
+  let n = List.length args in
+  let place i = if func && i = n - 1 then -1 else i in
+  if p.main < 0 then p
+  else
+    let m = List.nth args p.main in
+    let waits i a = i <> p.main && (not (List.mem_assoc i p.first)) && place i < place p.main && loose a in
+    if (eff m).gc && List.exists Fun.id (List.mapi waits args) then { first = p.first @ [ p.main, m ]; main = -1 } else p
+
+and plan0 ~front (args : exp list) =
   let l = List.mapi (fun i a -> i, a) args in
   let active = List.filter (fun (_, a) -> (not (still a)) && let e = eff a in e.gc || e.fail || e.wr || e.rd || e.os) l in
   match active with
@@ -303,6 +319,9 @@ let rec vars e =
 
 and captured f = if f.free = [] then S.empty else if f.named then one f.cvar else ones f.free
 
+(** A closure that takes numbers with a fraction along: they become blocks before the closure is made. *)
+let boxes f = List.exists (fun v -> v.vrepr = F) f.free
+
 let rec live self ~tail e after =
   let live_ = live self ~tail:false in
   let gc e = (eff e).gc in
@@ -311,7 +330,7 @@ let rec live self ~tail e after =
   | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ -> after
   | Trap _ -> S.empty
   | FnVal f ->
-      if f.free <> [] && not f.named then mark after;
+      if f.free <> [] && not f.named then mark (if boxes f then S.union (ones f.free) after else after);
       S.union (captured f) after
   | Call (f, l) when tail && f == self ->
       (* Back to the start of the function: only what does not change is needed after the arguments. *)
@@ -325,7 +344,7 @@ let rec live self ~tail e after =
       operands self l after
   | Block (_, _, l) -> mark after; operands self l after
   | List (l, a) -> mark after; operands self (l @ [ a ]) after
-  | Apply (a, l) -> mark after; operands self (l @ [ a ]) after
+  | Apply (a, l) -> mark after; operands self ~func:true (l @ [ a ]) after
   | Send (a, _, l) -> mark after; operands self ~front:true (a :: l) after
   | Let (v, a, b) ->
       let s = live self ~tail b after in
@@ -339,7 +358,7 @@ let rec live self ~tail e after =
       List.fold_left
         (fun s f ->
           let s = without f.cvar s in
-          if f.valued && f.free <> [] then (mark s; S.union s (List.fold_left (fun s f -> without f.cvar s) (ones f.free) l)) else s)
+          if f.valued && f.free <> [] then (mark (if boxes f then S.union (ones f.free) s else s); S.union s (List.fold_left (fun s f -> without f.cvar s) (ones f.free) l)) else s)
         s (List.rev l)
   | LetRec (l, b) ->
       let s = live self ~tail b after in
@@ -392,8 +411,8 @@ and steps self ~tail l after fall =
           handlers := old;
           S.union r h)
 
-and operands self ?(front = false) args after =
-  let p = plan ~front args in
+and operands self ?(front = false) ?(func = false) args after =
+  let p = plan ~front ~func args in
   let done_ = List.map fst p.first in
   (* What is not evaluated beforehand is read when everything else is done. *)
   let s = ref after in
@@ -408,6 +427,7 @@ let rec tail_calls self e =
   | Call (f, _) -> f == self
   | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> tail_calls self b
   | If (_, a, b) -> tail_calls self a || tail_calls self b
+  | And (_, b) | Or (_, b) -> tail_calls self b
   | Cases l -> List.exists (tail_step self) l
   | _ -> false
 
@@ -425,6 +445,7 @@ let last_calls f =
     | Call (g, _) -> if not (List.memq g !r) then r := g :: !r
     | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> go b
     | If (_, a, b) -> go a; go b
+    | And (_, b) | Or (_, b) -> go b
     | Cases l -> List.iter step l
     | _ -> ()
   and step = function
@@ -462,7 +483,47 @@ let circles (fs : fn list) =
   List.iter (fun f -> if not (Hashtbl.mem index f.fid) then go f) fs;
   List.rev !out
 
+(** What stands to the right of [&&] and [||] is also the last thing a function does. If the function calls itself there, or
+    another one of its circle, the operator becomes an [if], so that this can be a jump. *)
+let jumps f =
+  let jump g = g == f || match f.group with Some c -> List.memq g c.members | None -> false in
+  let rec to_jump e =
+    match e.d with
+    | Call (g, _) -> jump g
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) | And (_, b) | Or (_, b) -> to_jump b
+    | If (_, a, b) -> to_jump a || to_jump b
+    | Cases l -> List.exists step l
+    | _ -> false
+  and step = function
+    | Done e -> to_jump e
+    | When (_, l) | Attempt (_, _, _, l) -> List.exists step l
+    | Switch (_, arms, _) -> List.exists (fun (_, l) -> List.exists step l) arms
+    | Bind _ -> false
+  in
+  let rec go e =
+    let d d = { e with d; ef = None } in
+    match e.d with
+    | And (a, b) when to_jump b -> d (If (a, go b, mk B (Bool false)))
+    | Or (a, b) when to_jump b -> d (If (a, mk B (Bool true), go b))
+    | Let (v, a, b) -> d (Let (v, a, go b))
+    | Seq (a, b) -> d (Seq (a, go b))
+    | LetFun (l, b) -> d (LetFun (l, go b))
+    | LetRec (l, b) -> d (LetRec (l, go b))
+    | Try (a, x, b) -> d (Try (a, x, go b))
+    | If (c, a, b) -> d (If (c, go a, go b))
+    | Cases l -> d (Cases (List.map go_step l))
+    | _ -> e
+  and go_step = function
+    | Done e -> Done (go e)
+    | When (c, l) -> When (c, List.map go_step l)
+    | Switch (e, arms, x) -> Switch (e, List.map (fun (ls, l) -> ls, List.map go_step l) arms, x)
+    | Attempt (v, e, x, l) -> Attempt (v, e, x, List.map go_step l)
+    | Bind _ as s -> s
+  in
+  if f.ret = B && to_jump f.body then f.body <- go f.body
+
 let roots f =
+  jumps f;
   f.loops <- tail_calls f f.body;
   Hashtbl.reset table;
   handlers := S.empty;

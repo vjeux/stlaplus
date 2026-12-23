@@ -254,22 +254,24 @@ let most = ref 0
 let single_line s = not (String.contains s '\n')
 
 (** Whether an expression can be written without statements before it, and is short. *)
-let flat e =
-  let left = ref 40 in
+let flat ?(size = 40) e =
+  let left = ref size in
   let rec go e =
     decr left;
     !left > 0 && (not (diverges e))
     &&
     match e.d with
-    | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ | FnVal _ -> true
+    | FnVal f -> f.free = [] || f.named || not (Analyze.boxes f)
+    | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Named _ | Glob _ -> true
     | Conv a -> (e.r <> U && a.r <> U) && go a
     | Test (a, _) -> go a
     | Call (_, l) | Op (_, l) | Block (_, _, l) -> args l
-    | List (l, a) | Apply (a, l) -> args (l @ [ a ])
+    | List (l, a) -> args (l @ [ a ])
+    | Apply (a, l) -> args ~func:true (l @ [ a ])
     | And (a, b) | Or (a, b) -> go a && go b
     | If (a, b, c) -> e.r <> U && go a && go b && go c
     | _ -> false
-  and args l = List.for_all (fun a -> a.r <> U || a.d = Unit) l && (Analyze.plan l).first = [] && List.for_all go l in
+  and args ?(func = false) l = List.for_all (fun a -> a.r <> U || a.d = Unit) l && (Analyze.plan ~func l).first = [] && List.for_all go l in
   go e
 
 let rec value c r e : string * int =
@@ -305,7 +307,7 @@ let rec value c r e : string * int =
   | Apply (f, l) -> (
       let n = List.length l in
       most := max n !most;
-      let texts = operands c (List.map (fun a -> V, a) l @ [ V, f ]) in
+      let texts = operands ~func:true c (List.map (fun a -> V, a) l @ [ V, f ]) in
       let args = List.filteri (fun i _ -> i < n) texts and f = List.nth texts n in
       Printf.sprintf "vm.apply%d(%s, %s, %s)?" n (fst f) (String.concat ", " (List.map fst args)) (sp (leaving c e)), 10)
   | Send (o, m, l) ->
@@ -374,9 +376,16 @@ and hoist c r e =
   t, 10
 
 (** Evaluates operands in OCaml's order and returns their texts. *)
-and operands ?(front = false) ?(arith = false) c (args : (repr * exp) list) =
+and operands ?(front = false) ?(func = false) ?(arith = false) c (args : (repr * exp) list) =
   let es = List.map (fun (r, a) -> coerce r a) args in
-  let p = Analyze.plan ~front es in
+  let p = Analyze.plan ~front ~func es in
+  (* What needs lines of its own comes before the line with the main operand. If that one may collect, it waits like the first ones. *)
+  let p =
+    if p.main >= 0 && (Analyze.eff (List.nth es p.main)).gc then
+      let waits = List.filter (fun (i, a) -> i <> p.main && (not (List.mem_assoc i p.first)) && Analyze.loose a && not (flat ~size:max_int a)) (List.mapi (fun i a -> i, a) es) in
+      { p with first = p.first @ waits }
+    else p
+  in
   let texts = Array.make (List.length es) ("", 10) in
   let rs = Array.of_list (List.map fst args) in
   let ea = Array.of_list es in
@@ -419,9 +428,25 @@ and call_text c f args =
   | Some g -> Printf.sprintf "%s(%s%s)%s" (global_name c g.finish) s (String.concat "" (List.map (fun x -> ", " ^ x) (context c f))) (if f.feff.fail then "?" else ""), 10
   | None -> s, 10
 
+(** The variables around a function, as values. A number with a fraction becomes a block, before the others are written. *)
+and free_values c f missing =
+  List.map
+    (fun v ->
+      match missing v with
+      | Some t -> t
+      | None when v.vrepr = F ->
+          let t = temp c in
+          c.scope <- (t, v) :: c.scope;
+          line c (Printf.sprintf "let %s = vm.flt(%s, %s).keep(vm, %s)" t (name c v) (sp c) (sp c));
+          c.depth <- c.depth + 1;
+          c.deepest <- max c.deepest c.depth;
+          t
+      | None -> fst (convert c v.vrepr V (name c v, 10)))
+    f.free
+
 (** A closure for a function that uses variables around it. *)
 and closure c f missing =
-  let vs = List.map (fun v -> match missing v with Some t -> t | None -> fst (convert c v.vrepr V (name c v, 10))) f.free in
+  let vs = free_values c f missing in
   Printf.sprintf "vm.closure(%d, \"%s\", [%s], %s)" f.code (last_part f.fname) (String.concat ", " vs) (sp c)
 
 (* ---------------------------------------------------------------- blocks *)
@@ -513,6 +538,7 @@ and block c m r e =
       c.flush c e.loc;
       let d = c.depth in
       let given = List.filter_map (fun ((p : var), a) -> if p.vrepr = U then (stmt c a; None) else Some (V, coerce V (coerce p.vrepr a))) (List.combine f.params l) in
+      if Analyze.boxes f then failwith (f.fname ^ ": a number with a fraction around a function of a circle");
       let texts = operands c given @ List.map (fun (v : var) -> convert c v.vrepr V (name c v, 10)) f.free in
       c.depth <- d;
       let rec place i = function g :: _ when g == f -> i | _ :: l -> place (i + 1) l | [] -> assert false in
@@ -530,7 +556,7 @@ and block c m r e =
       c.depth <- d;
       deliver c m r t
 
-and call_of e = match e.d with Conv a -> call_of a | _ -> e
+and call_of e = match e.d with Conv a | And (_, a) | Or (_, a) -> call_of a | _ -> e
 
 (** Makes the closures of local functions that are used as values. *)
 and closures c l b =

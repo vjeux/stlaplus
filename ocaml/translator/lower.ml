@@ -2364,7 +2364,9 @@ and top_binding st cx into b =
 and top_value st cx at name x r =
   let x = if r = U then x else coerce r x in
   match x.d with
-  | FnVal f when f.stub = false ->
+  | FnVal f ->
+      (* A primitive or a function that waits for some arguments: it gets the name. *)
+      if f.stub then (f.fname <- cx.prefix ^ "." ^ toplevel_name st cx.prefix name; f.stub <- false);
       if List.memq f st.pending then (st.pending <- List.filter (fun g -> g != f) st.pending; add st at (Function f));
       Fun f
   | Named (_, _) -> Val x

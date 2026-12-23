@@ -22,7 +22,7 @@ pub fn caml_weak_create(len: i64, vm: VM, sp: u64) -> V fails { Ex } { caml_ephe
 @overflow(wrap) fn VM.key_place(vm: VM, e: V, n: i64, what: str, sp: u64) -> u64 fails { Ex } { let i = n.to_u64() + EPHE_KEYS; if n < 0 || i >= vm.words(e) { fail vm.invalid_arg(what, sp) }; e.at() + i }
 pub fn caml_ephe_set_key(e: V, n: i64, x: V, vm: VM, sp: u64) fails { Ex } { let p = vm.key_place(e, n, "Weak.set", sp)?; vm.st(p, x.v); vm.remember_weak(p, x.v) }
 pub fn caml_ephe_unset_key(e: V, n: i64, vm: VM, sp: u64) fails { Ex } { vm.st(vm.key_place(e, n, "Weak.set", sp)?, EPHE_NONE) }
-pub fn caml_ephe_set_data(e: V, x: V, vm: VM) { vm.set(e, EPHE_DATA, x) }
+pub fn caml_ephe_set_data(e: V, x: V, vm: VM) { vm.st(G_EPHE_DATA, 1); vm.set(e, EPHE_DATA, x) }
 pub fn caml_ephe_unset_data(e: V, vm: VM) { vm.set(e, EPHE_DATA, V { v: EPHE_NONE }) }
 fn VM.key_option(vm: VM, x: u64, sp: u64) -> V { if x == EPHE_NONE { NONE } else { vm.some(V { v: x }, sp) } }
 pub fn caml_ephe_get_key(e: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } { vm.key_option(vm.ld(vm.key_place(e, n, "Weak.get", sp)?), sp) }
@@ -52,9 +52,10 @@ pub fn caml_ephe_blit_key(a: V, i: i64, b: V, j: i64, n: i64, vm: VM) { caml_wea
 pub fn caml_ephe_blit_data(a: V, b: V, vm: VM) { vm.set(b, EPHE_DATA, vm.f(a, EPHE_DATA)) }
 
 /// Whether the collection has reached a value.
-@overflow(wrap) fn VM.reached(vm: VM, x: u64, color: u64) -> bool { (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) == (color & COLOR) }
+@overflow(wrap) fn VM.reached(vm: VM, x: u64, color: u64) -> bool { (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) == color }
 /// Data lives as long as all its keys and the ephemeron do. Marks what this keeps, until nothing is new.
 @overflow(wrap) pub fn VM.mark_ephemerons(vm: VM, color: u64, mut work: Vec<u64>) {
+    if vm.ld(G_EPHE_DATA) == 0 { return }
     loop {
         let more = false
         let e = V { v: vm.ld(G_EPHEMERONS) }
@@ -93,14 +94,19 @@ pub fn caml_ephe_blit_data(a: V, b: V, vm: VM) { vm.set(b, EPHE_DATA, vm.f(a, EP
 }
 
 /// After a small collection: forgets the weak pointers to new values that were lost, and the new ephemerons that were. Data of new
-/// ephemerons stays, whatever happened to the keys: only a collection of everything decides about that.
+/// ephemerons stays, whatever happened to the keys: only a collection of everything decides about that. Ephemerons do not move.
 @overflow(wrap) pub fn VM.clean_young_ephemerons(vm: VM, color: u64, mut work: Vec<u64>) {
     let e = V { v: vm.ld(G_EPHEMERONS) }
     let old = vm.ld(G_OLD_EPHEMERON)
-    while e.v != old { let d = vm.f(e, EPHE_DATA).v; if d != EPHE_NONE && vm.reached(e.v, color) { vm.reach(d, color, mut work) }; e = vm.f(e, 0) }
-    vm.trace(color, mut work)
+    while e.v != old { if vm.f(e, EPHE_DATA).v != EPHE_NONE && vm.reached(e.v, color) { vm.renew(e.at() + EPHE_DATA, color, mut work) }; e = vm.f(e, 0) }
+    vm.follow(color, mut work)
     let i: u64 = 0
-    while i < vm.ld(G_WEAK_LOG) { let p = vm.weak_place(i); let k = vm.ld(p); if k != EPHE_NONE && !vm.reached(k, color) { vm.st(p, EPHE_NONE) }; i += 1 }
+    while i < vm.ld(G_WEAK_LOG) {
+        let p = vm.weak_place(i)
+        let k = vm.ld(p)
+        if vm.in_new_block(k) { let h = vm.ld((k >> 1) - 1); if (h & COLOR) == 0 { vm.st(p, EPHE_NONE) } else if (h & COLOR) == MOVED { vm.st(p, (h >> 10) << 1) } }
+        i += 1
+    }
     let place = G_EPHEMERONS
     e = V { v: vm.ld(G_EPHEMERONS) }
     while e.v != old { let next = vm.f(e, 0); if vm.reached(e.v, color) { vm.st(place, e.v); place = e.at() }; e = next }
@@ -141,8 +147,12 @@ pub fn caml_final_release(u: V, vm: VM) {}
     }
     vm.st(place, 0)
 }
-/// In a small collection nothing in the list is lost.
-pub fn VM.keep_final(vm: VM, color: u64, mut work: Vec<u64>) { let e = V { v: vm.ld(G_FINAL) }; while e.v > 1 { vm.reach(e.v, color, mut work); vm.reach(vm.f(e, 0).v, color, mut work); vm.reach(vm.f(e, 1).v, color, mut work); e = vm.f(e, 2) } }
+/// In a small collection nothing in the lists is lost. The blocks of the lists do not move, what they refer to does.
+pub fn VM.renew_final(vm: VM, color: u64, mut work: Vec<u64>) { vm.renew_list(vm.ld(G_FINAL), color, mut work); vm.renew_list(vm.ld(G_PENDING), color, mut work) }
+@overflow(wrap) fn VM.renew_list(vm: VM, first: u64, color: u64, mut work: Vec<u64>) {
+    let e = V { v: first }
+    while e.v > 1 { vm.pin_new(e.v, color, mut work); vm.renew(e.at(), color, mut work); vm.renew(e.at() + 1, color, mut work); e = vm.f(e, 2) }
+}
 /// What waits from an earlier collection.
 @overflow(wrap) pub fn VM.mark_pending(vm: VM, color: u64, mut work: Vec<u64>) {
     let e = V { v: vm.ld(G_PENDING) }
@@ -215,10 +225,11 @@ const BA_CHAR: i64 = 12
     let n = vm.f(dims, 0).i()
     if n < 0 { fail vm.invalid_arg("Bigarray.create: negative dimension", sp) }
     let words = if k == BA_BYTE || k == BA_CHAR { (n.to_u64() + 7) / 8 } else { n.to_u64() }
+    let order = layout.i().to_u64()
     let p = vm.alloc(words + 4, TAG_CUSTOM, sp)
     vm.st(p, V.int(KIND_BIGARRAY).v)
     vm.st(p + 1, k.to_u64())
-    vm.st(p + 2, layout.i().to_u64())
+    vm.st(p + 2, order)
     vm.st(p + 3, n.to_u64())
     let i: u64 = 0
     while i < words { vm.st(p + 4 + i, 0); i += 1 }
