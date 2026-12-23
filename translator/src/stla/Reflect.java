@@ -37,20 +37,29 @@ final class Reflect {
     StringBuilder d = new StringBuilder();
     for (Cls c : l) {
       if (c.decl == null || prefixes.stream().noneMatch(p -> c.flat.startsWith(p.replace("!", "")))) continue;
-      boolean priv = prefixes.contains(c.flat + "!"); // private members too
+      boolean priv = prefixes.stream().anyMatch(p -> p.endsWith("!") && c.flat.startsWith(p.replace("!", ""))); // private members too
       StringBuilder t = new StringBuilder();
+      String own = annotations(c.decl.mods);
+      if (!own.equals("-")) t.append("A ").append(own).append('\n');
       for (Fld v : c.fields) {
         if (!priv && (v.decl.sym.flags() & Flags.PRIVATE) != 0 || Build.isAssertFlag(v)) continue;
-        t.append("F ").append(field(c, v)).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(" -\n");
+        String as = annotations(v.decl.mods);
+        t.append("F ").append(field(c, v, !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append('\n');
       }
       for (Meth m : c.meths.values()) {
         if (m.body == null || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
         int n = method(c, m);
         t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & 0xfff | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
-            .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m)).append('\n');
+            .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m.decl.mods)).append('\n');
       }
       d.append("        C_").append(c.name).append(" => \"").append(t.toString().replace("$", "$$").replace("\n", "\\n")).append("\",\n");
     }
+    s.append("\n// For serialization: number, flags, the methods writeObject, readObject, writeReplace and readResolve, then the fields.\nfn serialData(id: u32) -> str {\n    match id {\n");
+    for (Cls c : l) {
+      if (c.iface || c.isEnum || !c.isSubOf(w.classes.get("java.io.Serializable")) || c.missing || c.lambda != null) continue;
+      s.append("        C_").append(c.name).append(" => \"").append(serial(c).replace("$", "$$").replace("\n", "\\n")).append("\",\n");
+    }
+    s.append("        _ => \"\",\n    }\n}\npub fn Reflection.serial_int(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(serialData(id.to_u32()), vm, mut th)? }\n");
     s.append("\nfn description(id: u32) -> str {\n    match id {\n").append(d).append("        _ => \"\",\n    }\n}\n");
     s.append("pub fn Reflection.describe(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(description(id.to_u32()), vm, mut th)? }\n");
     s.append("\npub fn Reflection.call(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {\n    match member {\n");
@@ -61,6 +70,26 @@ final class Reflect {
     for (int i = 0; i < notes.size(); i++) s.append("        ").append(i).append(" => ").append(notes.get(i)).append(",\n");
     return s.append("        _ => Annotation.null,\n    }\n}\n").toString();
   }
+
+  private String serial(Cls c) {
+    Object suid = null;
+    List<Fld> fs = new ArrayList<>();
+    for (Fld v : c.fields) {
+      if (v.isStatic) { if (v.jname.equals("serialVersionUID")) suid = v.constant; continue; }
+      if ((v.decl.sym.flags() & Flags.TRANSIENT) == 0 && !v.jname.startsWith("this$")) fs.add(v);
+    }
+    // Numbers first, then references, each by name.
+    fs.sort(Comparator.comparing((Fld v) -> Model.isRef(v.ty)).thenComparing(v -> v.jname));
+    if (suid == null) suid = SUIDS.getOrDefault(c.flat, "0");
+    StringBuilder t = new StringBuilder(suid + " ");
+    int write = hook(c, "writeObject(Ljava.io.ObjectOutputStream;)V"), read = hook(c, "readObject(Ljava.io.ObjectInputStream;)V");
+    t.append(write >= 0 ? 3 : 2).append(' ').append(write).append(' ').append(read).append(' ').append(hook(c, "writeReplace()Ljava.lang.Object;")).append(' ').append(hook(c, "readResolve()Ljava.lang.Object;"));
+    for (Fld v : fs) t.append('\n').append(v.ty.charAt(0)).append(' ').append(v.jname).append(' ').append(Model.isRef(v.ty) ? v.ty.replace('.', '/') : "-").append(' ').append(v.off);
+    return t.toString();
+  }
+  private int hook(Cls c, String id) { Meth m = c.meths.get(id); return m == null || m.body == null ? -1 : method(c, m); }
+  /** What Java computes for classes without a serialVersionUID: `suids.txt` has the numbers of the original classes. */
+  static final Map<String, String> SUIDS = new HashMap<>();
 
   /** Emits one function `memberN` with the same conversions that a reflective call makes. */
   private Body fake(int n) {
@@ -99,8 +128,13 @@ final class Reflect {
       return m.isStatic ? e.call(m, null, as) : e.invoke(m, self(e, c), as);
     });
   }
-  private int field(Cls c, Fld v) {
+  /** Reads a field, or writes it if there is an argument. Only fields with annotations can be written. */
+  private int field(Cls c, Fld v, boolean write) {
     return add(e -> {
+      if (write && !v.isStatic) {
+        e.fx |= Model.THR;
+        e.line("if args.r != 0 { " + self(e, c).s + "." + v.name + "set(" + e.adapt(new Emit.X("Object { r: args.at(0, vm)? }", "Ljava.lang.Object;"), v.ty).s + ", vm); return Object.null }");
+      }
       if (v.constant != null && v.isStatic) return new Emit.X(c.name + "." + v.name, v.ty);
       if (v.isStatic) { Emit.X r = new Emit.X("", v.ty); r.s = c.name + "." + v.name + "(" + e.init(c, r) + ")"; return r; }
       return new Emit.X(e.checked(self(e, c)).p() + "." + v.name + "(vm)", v.ty);
@@ -108,9 +142,9 @@ final class Reflect {
   }
 
   /** Annotations with values that programs read are written as calls of a class `X_Values` next to the annotation `X`. */
-  private String annotations(Meth m) {
+  private String annotations(JCModifiers mods) {
     List<String> r = new ArrayList<>();
-    for (JCAnnotation a : m.decl.mods.annotations) {
+    for (JCAnnotation a : mods.annotations) {
       Symbol.ClassSymbol t = (Symbol.ClassSymbol) a.annotationType.type.tsym;
       Cls v = w.classes.get(t.flatName() + "_Values");
       if (v == null) continue;
@@ -122,15 +156,20 @@ final class Reflect {
       List<Symbol.MethodSymbol> es = new ArrayList<>();
       for (Symbol e : t.members().getSymbols(x -> x.kind == Kinds.Kind.MTH, com.sun.tools.javac.code.Scope.LookupKind.NON_RECURSIVE)) es.add(0, (Symbol.MethodSymbol) e);
       for (i = 0; i < es.size(); i++) {
-        Object val = es.get(i).defaultValue == null ? null : ((Attribute.Constant) es.get(i).defaultValue).value;
+        Attribute dflt = es.get(i).defaultValue;
+        Object val = dflt == null ? null : dflt instanceof Attribute.Class ? ((Attribute.Class) dflt).classType : ((Attribute.Constant) dflt).value;
         for (JCExpression x : a.args) if (x instanceof JCAssign && TreeInfo.name(((JCAssign) x).lhs) == es.get(i).name) val = value(((JCAssign) x).rhs);
         String p = k.params.get(i);
-        s.append(val instanceof String ? b.litName((String) val) : Emit.constText(Build.coerceConst(val, p), p)).append(", ");
+        s.append(val instanceof Type ? "classOf(C_" + w.classes.get(((Symbol.ClassSymbol) ((Type) val).tsym).flatName().toString()).name + ")" : val instanceof String ? b.litName((String) val) : Emit.constText(Build.coerceConst(val, p), p)).append(", ");
       }
       notes.add("Annotation { r: " + s + "vm, mut th)?.r }");
       r.add(String.valueOf(notes.size() - 1));
     }
     return r.isEmpty() ? "-" : String.join(",", r);
   }
-  static Object value(JCExpression e) { e = TreeInfo.skipParens(e); return e.type.constValue() != null ? e.type.constValue() : ((JCLiteral) e).value; }
+  static Object value(JCExpression e) {
+    e = TreeInfo.skipParens(e);
+    if (e instanceof JCFieldAccess && ((JCFieldAccess) e).name.toString().equals("class")) return ((JCFieldAccess) e).selected.type;
+    return e.type.constValue() != null ? e.type.constValue() : ((JCLiteral) e).value;
+  }
 }

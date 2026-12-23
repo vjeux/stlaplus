@@ -17,6 +17,7 @@ public final class Method extends AccessibleObject implements Member {
   public int getParameterCount() { return types.length; }
   public int getModifiers() { return modifiers & 0xfff; }
   public boolean isSynthetic() { return (modifiers & 0x1000) != 0; }
+  public boolean isBridge() { return (modifiers & 0x40) != 0; }
   public boolean isVarArgs() { return false; }
   public int number() { return number; }
   public Object invoke(Object self, Object... args) throws IllegalAccessException, InvocationTargetException {

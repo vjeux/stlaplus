@@ -104,5 +104,6 @@ public final class Files {
   }
   public static Stream<Path> list(Path p) throws IOException { String[] a = p.toFile().list(); if (a == null) throw exists(p) ? new NotDirectoryException(p.toString()) : new NoSuchFileException(p.toString()); return Arrays.stream(a).map(s -> p.resolve(s)); }
   private static void walk(Path p, List<Path> l) { l.add(p); String[] a = isDirectory(p, LinkOption.NOFOLLOW_LINKS) ? p.toFile().list() : null; if (a != null) for (String s : a) walk(p.resolve(s), l); }
-  public static Stream<Path> walk(Path p) throws IOException { if (!exists(p)) throw new NoSuchFileException(p.toString()); List<Path> l = new ArrayList<>(); walk(p, l); return l.stream(); }
+  public static Stream<Path> walk(Path p, FileVisitOption... o) throws IOException { return walk(p); }
+  private static Stream<Path> walk(Path p) throws IOException { if (!exists(p)) throw new NoSuchFileException(p.toString()); List<Path> l = new ArrayList<>(); walk(p, l); return l.stream(); }
 }

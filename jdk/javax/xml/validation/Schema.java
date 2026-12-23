@@ -18,7 +18,7 @@ public class Schema {
   Schema(URL u) throws SAXException {
     String text;
     try (InputStream in = u.openStream()) { text = new String(in.readAllBytes(), StandardCharsets.UTF_8); } catch (IOException e) { throw new SAXException(e); }
-    Element root = new Reader(text).read();
+    Element root = new org.w3c.dom.Parser(text).read();
     for (Element e : kids(root)) {
       if (local(e).equals("element")) elements.put(e.getAttribute("name"), e);
       else if (local(e).equals("group")) groups.put(e.getAttribute("name"), e);
@@ -156,64 +156,5 @@ public class Schema {
       if (d.values != null) { v = new java.math.BigInteger(v.startsWith("+") ? v.substring(1) : v).toString(); }
     }
     if (d.values != null && !d.values.contains(v)) throw bad("cvc-enumeration-valid: Value '" + v + "' is not facet-valid with respect to enumeration '[" + String.join(", ", d.values) + "]'. It must be a value from the enumeration.");
-  }
-
-  // ---------------------------------------------------------------- reading the schema file
-
-  private static final class Reader {
-    private final String s;
-    private final Document d = Tree.document();
-    private int at;
-    Reader(String s) { this.s = s; }
-    private SAXException bad(String m) { return new SAXException(m + " at " + at); }
-    private void skip() throws SAXException {
-      while (at < s.length()) {
-        if (Character.isWhitespace(s.charAt(at))) at++;
-        else if (s.startsWith("<!--", at)) at = s.indexOf("-->", at) + 3;
-        else if (s.startsWith("<?", at)) at = s.indexOf("?>", at) + 2;
-        else if (s.startsWith("<!", at)) at = s.indexOf('>', at) + 1;
-        else return;
-      }
-    }
-    Element read() throws SAXException { skip(); return element(); }
-    private String name() { int from = at; while (at < s.length() && " \t\r\n=/><".indexOf(s.charAt(at)) < 0) at++; return s.substring(from, at); }
-    private String text(String t) throws SAXException {
-      if (t.indexOf('&') < 0) return t;
-      StringBuilder b = new StringBuilder();
-      for (int i = 0; i < t.length(); i++) {
-        if (t.charAt(i) != '&') { b.append(t.charAt(i)); continue; }
-        int e = t.indexOf(';', i);
-        String n = t.substring(i + 1, e);
-        if (n.startsWith("#x")) b.appendCodePoint(Integer.parseInt(n.substring(2), 16));
-        else if (n.startsWith("#")) b.appendCodePoint(Integer.parseInt(n.substring(1)));
-        else b.append(n.equals("lt") ? '<' : n.equals("gt") ? '>' : n.equals("amp") ? '&' : n.equals("quot") ? '"' : '\'');
-        i = e;
-      }
-      return b.toString();
-    }
-    private Element element() throws SAXException {
-      if (at >= s.length() || s.charAt(at) != '<') throw bad("an element is missing");
-      at++;
-      Element e = d.createElement(name());
-      while (true) {
-        while (Character.isWhitespace(s.charAt(at))) at++;
-        if (s.charAt(at) == '>') { at++; break; }
-        if (s.startsWith("/>", at)) { at += 2; return e; }
-        String n = name();
-        while (s.charAt(at) != '"' && s.charAt(at) != '\'') at++;
-        int end = s.indexOf(s.charAt(at), at + 1);
-        e.setAttribute(n, text(s.substring(at + 1, end)));
-        at = end + 1;
-      }
-      while (true) {
-        int from = at;
-        at = s.indexOf('<', at);
-        if (at < 0) throw bad("an element does not end");
-        if (at > from) e.appendChild(d.createTextNode(text(s.substring(from, at))));
-        if (s.startsWith("</", at)) { at = s.indexOf('>', at) + 1; return e; }
-        if (s.startsWith("<!--", at)) { at = s.indexOf("-->", at) + 3; continue; }
-        e.appendChild(element());
-      }
-    }
   }
 }

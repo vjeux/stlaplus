@@ -18,10 +18,10 @@ public final class Reflection {
   @Fx("gc") private static native Annotation annotation(int number);
   static boolean assertions() { return Sys.assertions(); }
 
-  @SuppressWarnings("unchecked") static <E extends Throwable> RuntimeException sneak(Throwable t) throws E { throw (E) t; }
+  @SuppressWarnings("unchecked") public static <E extends Throwable> RuntimeException sneak(Throwable t) throws E { throw (E) t; }
 
   /** The class for a name as in "I", "[J" or "Ljava.lang.String;". */
-  static Class<?> type(String d) {
+  public static Class<?> type(String d) {
     int i = "IJBCSZDFV".indexOf(d.charAt(0));
     if (i >= 0) return Class.primitive(i);
     try { return Class.forName(d.charAt(0) == '[' ? d : d.substring(1, d.length() - 1)); } catch (ClassNotFoundException e) { throw new NoClassDefFoundError(d); }
@@ -57,11 +57,16 @@ public final class Reflection {
     for (String[] m : members(c, "C")) if (Arrays.equals(types(m[4]), types)) return new Constructor<>(c, Integer.parseInt(m[1]), Integer.parseInt(m[3]), types);
     throw new NoSuchMethodException(c.getName() + ".<init>" + list(types));
   }
+  static Constructor<?>[] constructors(Class<?> c) { List<Constructor<?>> l = new ArrayList<>(); for (String[] m : members(c, "C")) l.add(new Constructor<>(c, Integer.parseInt(m[1]), Integer.parseInt(m[3]), types(m[4]))); return l.toArray(new Constructor<?>[0]); }
   static Field[] fields(Class<?> c) {
     List<Field> l = new ArrayList<>();
-    for (String[] m : members(c, "F")) l.add(new Field(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[5])[0]));
+    for (String[] m : members(c, "F")) l.add(new Field(c, Integer.parseInt(m[1]), m[2], Integer.parseInt(m[3]), types(m[5])[0], m[6]));
     return l.toArray(new Field[0]);
   }
+  @Fx("gc") private static native String serial(int id);
+  /** What serialization needs to know about a class, see java.io.ObjectStreamClass. */
+  public static String serial(Class<?> c) { return serial(c.id()); }
+  static List<Annotation> annotationsOf(Class<?> c) { for (String[] m : members(c, "A")) return annotations(m[1]); return new ArrayList<>(); }
   public static Object invoke(int member, Object self, Object[] args) throws InvocationTargetException { try { return call(member, self, args); } catch (Throwable t) { throw new InvocationTargetException(t); } }
   /** Without the wrapping of exceptions. */
   public static Object invokeDirect(int member, Object self, Object[] args) { return call(member, self, args); }

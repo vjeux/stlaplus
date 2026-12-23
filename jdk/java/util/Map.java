@@ -80,6 +80,11 @@ public interface Map<K, V> {
   static <K, V> Map<K, V> of(K a, V b, K c, V d, K e, V f) { return Collections.fixed(new Object[] {a, b, c, d, e, f}); }
   static <K, V> Map<K, V> of(K a, V b, K c, V d, K e, V f, K g, V h) { return Collections.fixed(new Object[] {a, b, c, d, e, f, g, h}); }
   static <K, V> Map<K, V> of(K a, V b, K c, V d, K e, V f, K g, V h, K i, V j) { return Collections.fixed(new Object[] {a, b, c, d, e, f, g, h, i, j}); }
+  static <K, V> Map<K, V> of(K k0, V v0, K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4, K k5, V v5) { return Collections.fixed(new Object[] {k0, v0, k1, v1, k2, v2, k3, v3, k4, v4, k5, v5}); }
+  static <K, V> Map<K, V> of(K k0, V v0, K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4, K k5, V v5, K k6, V v6) { return Collections.fixed(new Object[] {k0, v0, k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6}); }
+  static <K, V> Map<K, V> of(K k0, V v0, K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4, K k5, V v5, K k6, V v6, K k7, V v7) { return Collections.fixed(new Object[] {k0, v0, k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7}); }
+  static <K, V> Map<K, V> of(K k0, V v0, K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4, K k5, V v5, K k6, V v6, K k7, V v7, K k8, V v8) { return Collections.fixed(new Object[] {k0, v0, k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8}); }
+  static <K, V> Map<K, V> of(K k0, V v0, K k1, V v1, K k2, V v2, K k3, V v3, K k4, V v4, K k5, V v5, K k6, V v6, K k7, V v7, K k8, V v8, K k9, V v9) { return Collections.fixed(new Object[] {k0, v0, k1, v1, k2, v2, k3, v3, k4, v4, k5, v5, k6, v6, k7, v7, k8, v8, k9, v9}); }
   @SafeVarargs static <K, V> Map<K, V> ofEntries(Entry<? extends K, ? extends V>... es) {
     Object[] a = new Object[es.length * 2];
     for (int i = 0; i < es.length; i++) { a[2 * i] = es[i].getKey(); a[2 * i + 1] = es[i].getValue(); }

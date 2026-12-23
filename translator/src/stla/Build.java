@@ -370,6 +370,8 @@ final class Build {
       if (count.get(m.jname) > 1 && !m.params.isEmpty()) {
         StringBuilder b = new StringBuilder(base);
         for (String p : m.params) b.append('_').append(tyName(w, p));
+        // Blood allows 128 letters.
+        if (b.length() > 100) { b.setLength(base.length()); b.append('_').append(m.params.size()).append('_').append(tyName(w, m.params.get(0))); }
         base = b.toString();
       }
       m.name = unique(c, base);

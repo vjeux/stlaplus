@@ -46,6 +46,7 @@ public final class Path implements Comparable<Path>, Iterable<Path> {
   public boolean endsWith(String o) { List<String> a = parts(), b = of(o).parts(); return a.size() >= b.size() && a.subList(a.size() - b.size(), a.size()).equals(b); }
   public Path toAbsolutePath() { return isAbsolute() ? this : new Path(new File(s).getAbsolutePath()); }
   public Path toRealPath(LinkOption... o) throws java.io.IOException { if (!toFile().exists()) throw new NoSuchFileException(s); return new Path(toFile().getCanonicalPath()); }
+  public FileSystem getFileSystem() { return FileSystems.getDefault(); }
   public File toFile() { return new File(s); }
   public URI toUri() { return URI.create("file://" + toFile().toURI().getRawPath()); }
   public int compareTo(Path o) { return s.compareTo(o.s); }

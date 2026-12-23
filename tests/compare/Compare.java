@@ -241,6 +241,7 @@ public final class Compare {
       {"\\((?:jar:)?file:[^)\\s]*?/tla2sany/StandardModules/", "(JAR/"},
       {"/tmp/tlc-\\d+/|/\\S*/resources/tla2sany/StandardModules/", "MODULES/"},
       {"(?:jar:)?file:\\S*?(?:tla2tools[^/]*\\.jar!/|resources/)", "JAR/"},
+      {"/tmp/\\d{8,}/", "/tmp/N/"},
       // the machine
       {"with \\d+MB heap and \\d+MB offheap memory", "with N heap and N offheap memory"},
       {" \\[pid: \\d+\\]", ""},

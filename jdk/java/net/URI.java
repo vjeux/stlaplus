@@ -10,6 +10,15 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
     scheme = has ? s.substring(0, i) : null;
     rest = has ? s.substring(i + 1) : s;
   }
+  public URI(String scheme, String host, String path, String fragment) throws URISyntaxException { this(scheme, host, path, null, fragment); }
+  public URI(String scheme, String authority, String path, String query, String fragment) throws URISyntaxException {
+    this((scheme == null ? "" : scheme + ":") + (authority == null ? "" : "//" + authority) + (path == null ? "" : quote(path)) + (query == null ? "" : "?" + quote(query)) + (fragment == null ? "" : "#" + quote(fragment)));
+  }
+  private static String quote(String s) {
+    StringBuilder b = new StringBuilder();
+    for (byte c : s.getBytes()) if (c <= ' ' || "\"%<>[]^`{|}#?\\".indexOf(c) >= 0) b.append(String.format("%%%02X", c & 0xff)); else b.append((char) c);
+    return b.toString();
+  }
   public static URI create(String s) { try { return new URI(s); } catch (URISyntaxException e) { throw new IllegalArgumentException(e.getMessage(), e); } }
   static String plain(String s) {
     if (s.indexOf('%') < 0) return s;

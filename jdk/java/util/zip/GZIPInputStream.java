@@ -22,7 +22,11 @@ public class GZIPInputStream extends FilterInputStream {
   private int[] lit, dst;
 
   public GZIPInputStream(InputStream in) throws IOException { this(in, 512); }
-  public GZIPInputStream(InputStream in, int size) throws IOException { super(in); if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); inBuf = new byte[Math.max(size, 512)]; if (!header()) throw new EOFException(); }
+  public GZIPInputStream(InputStream in, int size) throws IOException { super(in); bare = false; if (size <= 0) throw new IllegalArgumentException("buffer size <= 0"); inBuf = new byte[Math.max(size, 512)]; if (!header()) throw new EOFException(); }
+
+  /** For the parts of a zip file: without a header, and the end is where the data ends. */
+  private final boolean bare;
+  GZIPInputStream(InputStream in, boolean bare) throws IOException { super(in); this.bare = bare; inBuf = new byte[8192]; }
 
   private int raw() throws IOException { if (inAt == inEnd) { inEnd = in.read(inBuf, 0, inBuf.length); inAt = 0; if (inEnd <= 0) { inEnd = 0; return -1; } } return inBuf[inAt++] & 0xff; }
   private int one() throws IOException { int b = raw(); if (b < 0) throw new EOFException("Unexpected end of ZLIB input stream"); return b; }
@@ -88,6 +92,7 @@ public class GZIPInputStream extends FilterInputStream {
   }
   private void finish() throws IOException {
     bits = bitCount = 0;
+    if (bare) { state = 3; return; }
     long c = 0, n = 0;
     for (int i = 0; i < 4; i++) c |= (long) one() << 8 * i;
     for (int i = 0; i < 4; i++) n |= (long) one() << 8 * i;

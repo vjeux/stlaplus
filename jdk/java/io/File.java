@@ -8,6 +8,7 @@ public class File implements Serializable, Comparable<File> {
   public static final char separatorChar = '/', pathSeparatorChar = ':';
   public static final String separator = "/", pathSeparator = ":";
   private static final Set<String> AT_EXIT = new LinkedHashSet<>();
+  private static final long serialVersionUID = 301077366599181567L;
   private final String path;
 
   /** Drops repeated and trailing slashes. */
@@ -23,7 +24,13 @@ public class File implements Serializable, Comparable<File> {
   public File(File dir, String p) { path = dir == null ? clean(p) : dir.path.isEmpty() ? join("/", clean(p)) : join(dir.path, clean(p)); }
   public File(URI u) { this(u.getPath()); }
 
+  private synchronized void writeObject(ObjectOutputStream s) throws IOException { s.defaultWriteObject(); s.writeChar(separatorChar); }
+  private synchronized void readObject(ObjectInputStream s) throws IOException, ClassNotFoundException { s.defaultReadObject(); s.readChar(); }
+
   public String getPath() { return path; }
+  private boolean mode(int bits, boolean on) { long[] s = new long[8]; byte[] p = (path + "\0").getBytes(); return Sys.stat(p, s, true) == 0 && Sys.chmod(p, (int) (on ? s[0] | bits : s[0] & ~bits) & 07777) == 0; }
+  public boolean setReadable(boolean b) { return mode(0400, b); }
+  public boolean setReadable(boolean b, boolean owner) { return mode(owner ? 0400 : 0444, b); }
   public String toString() { return path; }
   public String getName() { return path.substring(path.lastIndexOf('/') + 1); }
   public String getParent() { int i = path.lastIndexOf('/'); return i > 0 ? path.substring(0, i) : i == 0 && path.length() > 1 ? "/" : null; }

@@ -15,6 +15,7 @@ public final class Objects {
   public static <T> T requireNonNullElse(T o, T d) { return o != null ? o : requireNonNull(d, "defaultObj"); }
   public static boolean isNull(Object o) { return o == null; }
   public static boolean nonNull(Object o) { return o != null; }
+  public static int checkFromIndexSize(int off, int n, int len) { if (off < 0 || n < 0 || n > len - off) throw new IndexOutOfBoundsException("Range [" + off + ", " + off + " + " + n + ") out of bounds for length " + len); return off; }
   public static int checkIndex(int i, int n) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); return i; }
   public static boolean deepEquals(Object x, Object y) { return Arrays.deep(x, y); }
 }
