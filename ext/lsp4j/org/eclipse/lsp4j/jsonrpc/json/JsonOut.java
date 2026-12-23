@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.internal.Streams;
 import com.google.gson.stream.JsonWriter;
 import java.io.IOException;
+import java.lang.reflect.*;
 import java.util.*;
 import org.eclipse.lsp4j.jsonrpc.messages.Either;
 
@@ -13,6 +14,13 @@ public final class JsonOut {
     if (o == null) w.nullValue();
     else if (o instanceof Data) {
       w.beginObject();
+      // Fields that subclasses in other packages add come first.
+      for (Class<?> c = o.getClass(); !c.getName().startsWith("org.eclipse.lsp4j."); c = c.getSuperclass()) for (Field v : c.getDeclaredFields()) {
+        if ((v.getModifiers() & (Modifier.STATIC | Modifier.TRANSIENT)) != 0 || v.isSynthetic()) continue;
+        Object x;
+        try { v.setAccessible(true); x = v.get(o); } catch (IllegalAccessException e) { throw new IOException(e); }
+        if (x != null) { w.name(v.getName()); write(w, x); }
+      }
       Object[] f = ((Data) o).fields();
       for (int i = 0; i < f.length; i += 2) {
         if (f[i + 1] == null) continue;

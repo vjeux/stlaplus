@@ -10,12 +10,11 @@ public final class Field extends AccessibleObject implements Member {
   public Class<?> getDeclaringClass() { return owner; }
   public String getName() { return name; }
   public Class<?> getType() { return type; }
+  public boolean isSynthetic() { return name.startsWith("this$") || name.startsWith("val$"); }
   public int getModifiers() { return modifiers & 0xfff; }
   /** The runtime reads a field through a member number, like a method without parameters. */
   public Object get(Object self) throws IllegalArgumentException, IllegalAccessException { return Reflection.invokeDirect(number, self, null); }
-  /** Works for fields with annotations. */
   public void set(Object self, Object v) throws IllegalArgumentException, IllegalAccessException {
-    if (notes.equals("-")) throw new IllegalAccessException("cannot set " + owner.getName() + "." + name);
     Reflection.invokeDirect(number, self, new Object[] {v});
   }
   public void setInt(Object self, int v) throws IllegalArgumentException, IllegalAccessException { set(self, v); }

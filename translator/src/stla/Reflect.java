@@ -36,18 +36,20 @@ final class Reflect {
 
     StringBuilder d = new StringBuilder();
     for (Cls c : l) {
-      if (c.decl == null || prefixes.stream().noneMatch(p -> c.flat.startsWith(p.replace("!", "")))) continue;
-      boolean priv = prefixes.stream().anyMatch(p -> p.endsWith("!") && c.flat.startsWith(p.replace("!", ""))); // private members too
+      if (c.decl == null) continue;
+      List<String> ps = prefixes.stream().filter(p -> c.flat.startsWith(p.replaceAll("[!~]", ""))).collect(Collectors.toList());
+      if (ps.isEmpty()) continue;
+      boolean priv = ps.stream().anyMatch(p -> p.endsWith("!")), only = ps.stream().allMatch(p -> p.startsWith("~"));
       StringBuilder t = new StringBuilder();
       String own = annotations(c.decl.mods);
       if (!own.equals("-")) t.append("A ").append(own).append('\n');
       for (Fld v : c.fields) {
         if (!priv && (v.decl.sym.flags() & Flags.PRIVATE) != 0 || Build.isAssertFlag(v)) continue;
         String as = annotations(v.decl.mods);
-        t.append("F ").append(field(c, v, !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append('\n');
+        t.append("F ").append(field(c, v, priv || !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append('\n');
       }
       for (Meth m : c.meths.values()) {
-        if (m.body == null || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
+        if (only || m.body == null || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
         int n = method(c, m);
         t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & 0xfff | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
             .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m.decl.mods)).append('\n');
@@ -123,11 +125,13 @@ final class Reflect {
   }
   private Emit.X self(Body e, Cls c) { Emit.X x = new Emit.X("self_", "Ljava.lang.Object;"); x.root = x.pure = true; return e.checkCast(x, "L" + c.flat + ";"); }
 
+  /** An argument for a parameter of type long may be an Integer, and so on. */
+  private static Emit.X wide(String at, String ty) { return new Emit.X("JIFDS".contains(ty) ? "Reflection.widen(Object { r: " + at + " }, " + "BSCIJFD".indexOf(ty) + ", vm, mut th)?" : "Object { r: " + at + " }", "Ljava.lang.Object;"); }
   private int method(Cls c, Meth m) {
     return add(e -> {
       List<Emit.X> as = new ArrayList<>();
       for (int i = 0; i < m.params.size(); i++) {
-        Emit.X a = new Emit.X("Object { r: args.at(" + i + ", vm)? }", "Ljava.lang.Object;");
+        Emit.X a = wide("args.at(" + i + ", vm)?", m.params.get(i));
         e.thrPoint();
         as.add(e.adapt(a, m.params.get(i)));
       }
@@ -135,12 +139,12 @@ final class Reflect {
       return m.isStatic ? e.call(m, null, as) : e.invoke(m, self(e, c), as);
     });
   }
-  /** Reads a field, or writes it if there is an argument. Only fields with annotations can be written. */
+  /** Reads a field, or writes it if there is an argument. That works for classes with private members in the table, and fields with annotations. */
   private int field(Cls c, Fld v, boolean write) {
     return add(e -> {
-      if (write && !v.isStatic) {
+      if (write && !v.isStatic && v.constant == null) {
         e.fx |= Model.THR;
-        e.line("if args.r != 0 { " + self(e, c).s + "." + v.name + "set(" + e.adapt(new Emit.X("Object { r: args.at(0, vm)? }", "Ljava.lang.Object;"), v.ty).s + ", vm); return Object.null }");
+        e.line("if args.r != 0 { " + self(e, c).s + "." + v.name + "set(" + e.adapt(wide("args.at(0, vm)?", v.ty), v.ty).s + ", vm); return Object.null }");
       }
       if (v.constant != null && v.isStatic) return new Emit.X(c.name + "." + v.name, v.ty);
       if (v.isStatic) { Emit.X r = new Emit.X("", v.ty); r.s = c.name + "." + v.name + "(" + e.init(c, r) + ")"; return r; }

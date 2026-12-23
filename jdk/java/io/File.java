@@ -36,7 +36,7 @@ public class File implements Serializable, Comparable<File> {
   public String getParent() { int i = path.lastIndexOf('/'); return i > 0 ? path.substring(0, i) : i == 0 && path.length() > 1 ? "/" : null; }
   public File getParentFile() { String p = getParent(); return p == null ? null : new File(p); }
   public boolean isAbsolute() { return path.startsWith("/"); }
-  public String getAbsolutePath() { return isAbsolute() ? path : join(System.getProperty("user.dir"), path); }
+  public String getAbsolutePath() { return isAbsolute() ? path : join(System.dir(), path); }
   public File getAbsoluteFile() { return new File(getAbsolutePath()); }
   /** Resolves `.`, `..` and symbolic links, as far as the path exists. */
   public String getCanonicalPath() throws IOException {
@@ -136,7 +136,7 @@ public class File implements Serializable, Comparable<File> {
     if (a.length() < 3) throw new IllegalArgumentException("Prefix string \"" + a + "\" too short: length must be at least 3");
     Random r = new Random();
     while (true) {
-      File f = new File(dir == null ? new File(System.getProperty("java.io.tmpdir")) : dir, a + Long.toUnsignedString(r.nextLong()) + (z == null ? ".tmp" : z));
+      File f = new File(dir == null ? new File(System.temp()) : dir, a + Long.toUnsignedString(r.nextLong()) + (z == null ? ".tmp" : z));
       if (f.createNewFile()) return f;
     }
   }

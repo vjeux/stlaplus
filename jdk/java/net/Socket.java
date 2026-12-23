@@ -12,16 +12,17 @@ public class Socket implements Closeable {
   public void connect(SocketAddress a) throws IOException { connect(a, 0); }
   public void connect(SocketAddress a, int ms) throws IOException {
     peer = (InetSocketAddress) a;
-    fd = Sys.socket(2, 0x80001);
+    byte[] to = peer.getAddress().bytes;
+    fd = Sys.socket(to.length == 4 ? 2 : 10, 0x80001);
     if (fd < 0) throw new SocketException(Sys.error(fd));
-    int e = Sys.connect(fd, peer.getAddress().address, peer.getPort());
+    int e = Sys.connect(fd, to, peer.getPort());
     if (e < 0) { close(); throw new ConnectException(Sys.error(e)); }
     Sys.setsockopt(fd, 6, 1, 1);
   }
   public InetAddress getInetAddress() { return peer == null ? null : peer.getAddress(); }
   public int getPort() { return peer == null ? 0 : peer.getPort(); }
   public SocketAddress getRemoteSocketAddress() { return peer; }
-  public int getLocalPort() { int[] a = new int[2]; Sys.sockname(fd, a); return a[1]; }
+  public int getLocalPort() { int[] a = new int[2]; Sys.sockname(fd, new byte[16], a); return a[0]; }
   public void setTcpNoDelay(boolean b) {}
   public void setKeepAlive(boolean b) {}
   public void setSoTimeout(int ms) {}

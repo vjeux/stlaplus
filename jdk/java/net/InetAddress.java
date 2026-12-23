@@ -1,45 +1,63 @@
 package java.net;
 
 import java.io.*;
+import java.util.*;
 
-/** IPv4 addresses. Names are looked up in /etc/hosts and with the name servers of /etc/resolv.conf. */
+/** An IPv4 or IPv6 address. The system's resolver looks up names. */
 public class InetAddress implements Serializable {
   private final String host;
-  final int address;
-  InetAddress(String h, int a) { host = h; address = a; }
-  public String getHostName() { return host == null ? getHostAddress() : host; }
-  public String getCanonicalHostName() { return getHostName(); }
-  public String getHostAddress() { return (address >>> 24) + "." + (address >>> 16 & 255) + "." + (address >>> 8 & 255) + "." + (address & 255); }
-  public byte[] getAddress() { return new byte[] {(byte) (address >> 24), (byte) (address >> 16), (byte) (address >> 8), (byte) address}; }
-  public boolean isLoopbackAddress() { return address >>> 24 == 127; }
-  public boolean equals(Object o) { return o instanceof InetAddress && address == ((InetAddress) o).address; }
-  public int hashCode() { return address; }
-  public String toString() { return (host == null ? "" : host) + "/" + getHostAddress(); }
-  public static InetAddress getLoopbackAddress() { return new InetAddress("localhost", 0x7f000001); }
-  private static String file(String p) { try (InputStream in = new FileInputStream(p)) { return new String(in.readAllBytes()); } catch (IOException e) { return ""; } }
+  final byte[] bytes;
+  InetAddress(String h, byte[] b) { host = h; bytes = mapped(b) ? Arrays.copyOfRange(b, 12, 16) : b; }
+  /** IPv4 addresses come as `::ffff:a.b.c.d` from sockets for both kinds. */
+  private static boolean mapped(byte[] b) { if (b.length != 16) return false; for (int i = 0; i < 10; i++) if (b[i] != 0) return false; return b[10] == -1 && b[11] == -1; }
+
+  public String getHostName() { return host != null ? host : getCanonicalHostName(); }
+  public String getCanonicalHostName() {
+    byte[] b = new byte[1025];
+    if (Sys.nameOf(bytes, b) != 0) return getHostAddress();
+    int n = 0;
+    while (b[n] != 0) n++;
+    String h = new String(b, 0, n);
+    // Only a name that leads back here counts.
+    try { for (InetAddress a : getAllByName(h)) if (a.equals(this)) return h; } catch (UnknownHostException e) { }
+    return getHostAddress();
+  }
+  public String getHostAddress() {
+    StringBuilder b = new StringBuilder();
+    if (bytes.length == 4) for (int i = 0; i < 4; i++) b.append(i > 0 ? "." : "").append(bytes[i] & 255);
+    else for (int i = 0; i < 16; i += 2) b.append(i > 0 ? ":" : "").append(Integer.toHexString((bytes[i] & 255) << 8 | bytes[i + 1] & 255));
+    return b.toString();
+  }
+  public byte[] getAddress() { return bytes.clone(); }
+  public boolean isLoopbackAddress() { if (bytes.length == 4) return bytes[0] == 127; for (int i = 0; i < 15; i++) if (bytes[i] != 0) return false; return bytes[15] == 1; }
+  public boolean isAnyLocalAddress() { for (byte b : bytes) if (b != 0) return false; return true; }
+  @Override public boolean equals(Object o) { return o instanceof InetAddress && Arrays.equals(bytes, ((InetAddress) o).bytes); }
+  @Override public int hashCode() { int h = 0; for (int i = 0; i < bytes.length; i += 4) h += (bytes[i] & 255) << 24 | (bytes[i + 1] & 255) << 16 | (bytes[i + 2] & 255) << 8 | bytes[i + 3] & 255; return h; }
+  @Override public String toString() { return (host == null ? "" : host) + "/" + getHostAddress(); }
+
+  public static InetAddress getLoopbackAddress() { return new InetAddress("localhost", new byte[] {127, 0, 0, 1}); }
+  public static InetAddress getByAddress(byte[] b) throws UnknownHostException { return getByAddress(null, b); }
+  public static InetAddress getByAddress(String h, byte[] b) throws UnknownHostException { if (b.length != 4 && b.length != 16) throw new UnknownHostException("addr is of illegal length"); return new InetAddress(h, b.clone()); }
   public static InetAddress getLocalHost() throws UnknownHostException {
-    String h = file("/proc/sys/kernel/hostname").trim();
-    try { return new InetAddress(h, getByName(h).address); } catch (UnknownHostException e) { throw new UnknownHostException(h + ": " + e.getMessage()); }
-  }
-  private static int number(String s) {
-    String[] p = s.split("\\.");
-    if (p.length != 4) return -1;
-    int a = 0;
-    for (String x : p) { if (x.isEmpty() || x.length() > 3) return -1; for (char c : x.toCharArray()) if (!Character.isDigit(c)) return -1; int v = Integer.parseInt(x); if (v > 255) return -1; a = a << 8 | v; }
-    return a;
-  }
-  public static InetAddress getByName(String h) throws UnknownHostException {
-    if (h == null || h.isEmpty()) return getLoopbackAddress();
-    int a = number(h);
-    if (a != -1) return new InetAddress(null, a);
-    for (String l : file("/etc/hosts").split("\n")) {
-      int k = l.indexOf('#');
-      String[] w = (k < 0 ? l : l.substring(0, k)).trim().split("\\s+");
-      for (int i = 1; i < w.length; i++) if (w[i].equalsIgnoreCase(h) && number(w[0]) != -1) return new InetAddress(h, number(w[0]));
-    }
+    String h;
+    try (InputStream in = new FileInputStream("/proc/sys/kernel/hostname")) { h = new String(in.readAllBytes()).trim(); } catch (IOException e) { h = "localhost"; }
     if (h.equals("localhost")) return getLoopbackAddress();
-    try { java.util.List<String> l = Dns.query(h, Dns.A); if (l != null && !l.isEmpty()) return new InetAddress(h, number(l.get(0))); } catch (IOException e) { }
-    throw new UnknownHostException(h + ": Name or service not known");
+    try { return getAllByName(h)[0]; } catch (UnknownHostException e) { throw new UnknownHostException(h + ": " + e.getMessage()); }
   }
-  public static InetAddress[] getAllByName(String h) throws UnknownHostException { return new InetAddress[] {getByName(h)}; }
+  public static InetAddress getByName(String h) throws UnknownHostException { return getAllByName(h)[0]; }
+  /** All addresses of a name, IPv4 first. */
+  public static InetAddress[] getAllByName(String h) throws UnknownHostException {
+    if (h == null || h.isEmpty()) return new InetAddress[] {getLoopbackAddress()};
+    if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+    byte[] out = new byte[17 * 64];
+    int n = Sys.lookup((h + "\0").getBytes(), out);
+    if (n <= 0) throw new UnknownHostException(h + ": " + (n == 3 || n == -3 ? "Temporary failure in name resolution" : "Name or service not known"));
+    boolean literal = h.indexOf(':') >= 0 || h.matches("[0-9.]+");
+    List<InetAddress> l = new ArrayList<>();
+    for (int size : new int[] {4, 16}) for (int i = 0; i < n; i++) if (out[17 * i] == size) {
+      InetAddress a = new InetAddress(literal ? null : h, Arrays.copyOfRange(out, 17 * i + 1, 17 * i + 1 + size));
+      if (!l.contains(a)) l.add(a);
+    }
+    return l.toArray(new InetAddress[0]);
+  }
 }

@@ -27,6 +27,10 @@ public final class System {
   public static String lineSeparator() { return "\n"; }
 
   public static synchronized Properties getProperties() { if (props == null) props = defaults(); return props; }
+  private static String dir, temp;
+  /** The working directory and the one for temporary files: changes of the properties have no effect on them. */
+  public static String dir() { getProperties(); return dir; }
+  public static String temp() { getProperties(); return temp; }
   private static Properties defaults() {
     Properties p = new Properties();
     String home = getenv("HOME"), user = getenv("USER");
@@ -40,6 +44,8 @@ public final class System {
     p.setProperty("user.name", user == null ? "?" : user);
     String o;
     for (int i = 0; (o = Sys.option(i)) != null; i++) { int k = o.indexOf('='); if (k < 0) p.setProperty(o, ""); else p.setProperty(o.substring(0, k), o.substring(k + 1)); }
+    dir = p.getProperty("user.dir");
+    temp = p.getProperty("java.io.tmpdir");
     return p;
   }
   private static String directory() { byte[] b = new byte[4096]; int n = Sys.getcwd(b); return n < 0 ? "." : new String(b, 0, n); }

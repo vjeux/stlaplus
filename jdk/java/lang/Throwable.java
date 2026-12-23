@@ -12,10 +12,19 @@ public class Throwable implements java.io.Serializable {
   private List<Throwable> suppressed;
   private StackTraceElement[] trace = NO_TRACE;
 
-  public Throwable() {}
-  public Throwable(String message) { this.message = message; }
-  public Throwable(String message, Throwable cause) { this.message = message; this.cause = cause; }
-  public Throwable(Throwable cause) { this.message = cause == null ? null : cause.toString(); this.cause = cause; }
+  /** The option `-Xlog:exceptions` writes a line for each exception. */
+  private static final boolean LOG = Sys.logs();
+
+  public Throwable() { if (LOG) log(null); }
+  public Throwable(String message) { this.message = message; if (LOG) log(message); }
+  public Throwable(String message, Throwable cause) { this.message = message; this.cause = cause; if (LOG) log(message); }
+  public Throwable(Throwable cause) { this.message = cause == null ? null : cause.toString(); this.cause = cause; if (LOG) log(message); }
+  private void log(String m) {
+    Thread t = Thread.currentThread(); // null for those made before the first thread has an object
+    if (t == null) return;
+    byte[] b = ("[exception] " + getClass().getName() + ": " + m + " in " + t.getName() + "\n").getBytes();
+    Sys.write(2, b, 0, b.length);
+  }
   protected Throwable(String message, Throwable cause, boolean suppression, boolean writable) { this(message, cause); }
 
   public String getMessage() { return message; }

@@ -71,11 +71,11 @@ public final class Files {
     return p;
   }
   private static String unique() { synchronized (RANDOM) { return Long.toUnsignedString(RANDOM.nextLong()); } }
-  public static Path createTempDirectory(String prefix, FileAttribute<?>... a) throws IOException { return createTempDirectory(Path.of(System.getProperty("java.io.tmpdir")), prefix); }
+  public static Path createTempDirectory(String prefix, FileAttribute<?>... a) throws IOException { return createTempDirectory(Path.of(System.temp()), prefix); }
   public static Path createTempDirectory(Path dir, String prefix, FileAttribute<?>... a) throws IOException {
     while (true) { Path p = dir.resolve((prefix == null ? "" : prefix) + unique()); int e = Sys.mkdir(zero(p), 0700); if (e == 0) return p; if (e != -17) throw error(e, p); }
   }
-  public static Path createTempFile(String prefix, String suffix, FileAttribute<?>... a) throws IOException { return createTempFile(Path.of(System.getProperty("java.io.tmpdir")), prefix, suffix); }
+  public static Path createTempFile(String prefix, String suffix, FileAttribute<?>... a) throws IOException { return createTempFile(Path.of(System.temp()), prefix, suffix); }
   public static Path createTempFile(Path dir, String prefix, String suffix, FileAttribute<?>... a) throws IOException {
     while (true) { Path p = dir.resolve((prefix == null ? "" : prefix) + unique() + (suffix == null ? ".tmp" : suffix)); int fd = Sys.open(zero(p), Sys.O_RDWR | Sys.O_CREAT | Sys.O_EXCL, 0600); if (fd >= 0) { Sys.close(fd); return p; } if (fd != -17) throw error(fd, p); }
   }

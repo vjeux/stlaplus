@@ -58,6 +58,11 @@ pub shareable extern service Os {
     fn poll(mut fd: PollFd, n: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll";
     fn accept(fd: i32, @ptr mut address: [u8], mut n: u32) -> i32 fails { std.os.Errno } = "accept";
     fn sockname(fd: i32, @ptr mut address: [u8], mut n: u32) -> i32 fails { std.os.Errno } = "getsockname";
+    fn addrinfo(@ptr name: [u8], service: u64, @ptr hints: [u32], @ptr mut out: [u64]) -> i32 = "getaddrinfo";
+    fn freeAddrinfo(list: u64) -> () = "freeaddrinfo";
+    fn nameinfo(address: [u8], @ptr mut host: [u8], size: u32, service: u64, serviceSize: u32, flags: i32) -> i32 = "getnameinfo";
+    /// Copies memory of C.
+    fn fetch(@ptr mut to: [u8], from_: u64, n: u64) -> u64 = "memcpy";
     fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
     fn spawn(mut pid: i32, @ptr path: [u8], @ptr actions: [u64], attributes: u64, @ptr args: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp";
     fn actions(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init";
@@ -155,46 +160,69 @@ pub fn Sys.random(b: ByteArr, vm: VM) -> i32 needs { Os } {
 /// Bytes of the heap: 0 at most, 1 now, 2 in use.
 pub fn Sys.memory(what: i32, vm: VM) -> i64 { if what == 2 { (vm.ld(G_ALIVE).to_i64() + vm.ld(G_SPENT).to_i64()) * LINE.to_i64() * 4 } else { vm.size.to_i64() * 4 } }
 pub fn Sys.assertions(vm: VM) -> bool { !vm.noAssert }
+pub fn Sys.logs(vm: VM) -> bool { vm.logs }
+pub fn Reflection.quiet(id: i32, off: bool, vm: VM) {
+    let i: u32 = 0
+    while i < 16 {
+        let c = vm.ld(G_QUIET + i)
+        if off && c == 0 { vm.st(G_QUIET + i, id.to_u32()); return () }
+        if !off && c == id.to_u32() { vm.st(G_QUIET + i, 0) }
+        i += 1
+    }
+}
+/// Whether a failed assertion in this class counts.
+@cold pub fn VM.asserts(vm: VM, cls: u32) -> bool {
+    let i: u32 = 0
+    while i < 16 { if vm.ld(G_QUIET + i) == cls { return false }; i += 1 }
+    true
+}
 pub fn Sys.option(i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { if i.to_u64() >= vm.options.len() { return Str.null }; newString(vm.options[i.to_u64()], vm, mut th)? }
 @overflow(wrap) pub fn clockNanos(id: i32) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(id, mut t); t.s * 1000000000 + t.n }
 pub fn System.nanoTime(vm: VM, mut th: Th) -> i64 needs { Os } { clockNanos(1) }
 pub fn System.currentTimeMillis(vm: VM, mut th: Th) -> i64 needs { Os } { clockNanos(0) / 1000000 }
 
-// Sockets: an address is four bytes in an int, family 2 (IPv4).
-@overflow(wrap) fn inet(address: i32, port: i32) -> [u8; 16] {
-    let a = address.to_u32()
+// Sockets. An address has 4 or 16 bytes.
+@overflow(wrap) fn VM.sockaddr(vm: VM, a: ByteArr, port: i32) -> Vec<u8> {
+    let b = vm.bytes(a.r, 0, vm.ld(a.r + 1))
     let p = port.to_u32()
-    [2, 0, (p >> 8).to_u8(), p.to_u8(), (a >> 24).to_u8(), (a >> 16).to_u8(), (a >> 8).to_u8(), a.to_u8(), 0, 0, 0, 0, 0, 0, 0, 0]
+    let r: Vec<u8> = [if b.len() == 4 { 2 } else { 10 }, 0, ((p >> 8) & 255).to_u8(), (p & 255).to_u8()]
+    if b.len() == 16 { for x in [0u8, 0, 0, 0] { r.push(x) } }
+    for x in b { r.push(x) }
+    while r.len() < (if b.len() == 4 { 16 } else { 28 }) { r.push(0) }
+    r
 }
 pub fn Sys.socket(family: i32, type_: i32, vm: VM) -> i32 needs { Os } { try { Os.socket(family, type_, 0)? } catch { std.os.Errno { code } => -code } }
-pub fn Sys.connect(fd: i32, address: i32, port: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+pub fn Sys.connect(fd: i32, address: ByteArr, port: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let to = vm.sockaddr(address, port)
     th.outside(vm)
-    let r = try { Os.connect(fd, inet(address, port))? } catch { std.os.Errno { code } => -code }
+    let r = try { Os.connect(fd, to)? } catch { std.os.Errno { code } => -code }
     th.inside(vm)
     r
 }
-pub fn Sys.bind(fd: i32, address: i32, port: i32, vm: VM) -> i32 needs { Os } { try { Os.bind(fd, inet(address, port))? } catch { std.os.Errno { code } => -code } }
+pub fn Sys.bind(fd: i32, address: ByteArr, port: i32, vm: VM) -> i32 needs { Os } { try { Os.bind(fd, vm.sockaddr(address, port))? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.listen(fd: i32, backlog: i32, vm: VM) -> i32 needs { Os } { try { Os.listen(fd, backlog)? } catch { std.os.Errno { code } => -code } }
-/// Puts the address and the port of a socket into an array.
-@overflow(wrap) fn VM.putInet(vm: VM, out: IntArr, a: [u8]) {
-    vm.st(out.r + 2, (a[4].to_u32() << 24) | (a[5].to_u32() << 16) | (a[6].to_u32() << 8) | a[7].to_u32())
-    vm.st(out.r + 3, (a[2].to_u32() << 8) | a[3].to_u32())
+/// Takes the address and the port of a socket apart.
+@overflow(wrap) fn VM.putInet(vm: VM, address: ByteArr, out: IntArr, a: [u8]) {
+    let four = a[0] == 2
+    vm.st(out.r + 2, (a[2].to_u32() << 8) | a[3].to_u32())
+    vm.st(out.r + 3, if four { 4 } else { 16 })
+    vm.fillBytes(address.r, 0, if four { a[4..8] } else { a[8..24] })
 }
-pub fn Sys.accept(fd: i32, peer: IntArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let a: [u8; 16] = [0; 16]
-    let n: u32 = 16
+pub fn Sys.accept(fd: i32, address: ByteArr, out: IntArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let a: [u8; 28] = [0; 28]
+    let n: u32 = 28
     th.outside(vm)
     vm.ready(fd, 1)
     let r = try { Os.accept(fd, mut a, mut n)? } catch { std.os.Errno { code } => -code }
     th.inside(vm)
-    if r >= 0 { vm.putInet(peer, a) }
+    if r >= 0 { vm.putInet(address, out, a) }
     r
 }
-pub fn Sys.sockname(fd: i32, out: IntArr, vm: VM) -> i32 needs { Os } {
-    let a: [u8; 16] = [0; 16]
-    let n: u32 = 16
+pub fn Sys.sockname(fd: i32, address: ByteArr, out: IntArr, vm: VM) -> i32 needs { Os } {
+    let a: [u8; 28] = [0; 28]
+    let n: u32 = 28
     let r = try { Os.sockname(fd, mut a, mut n)? } catch { std.os.Errno { code } => -code }
-    if r == 0 { vm.putInet(out, a) }
+    if r == 0 { vm.putInet(address, out, a) }
     r
 }
 pub fn Sys.shutdown(fd: i32, how: i32, vm: VM) -> i32 needs { Os } { try { Os.shutdown(fd, how)? } catch { std.os.Errno { code } => -code } }
@@ -258,3 +286,42 @@ pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM,
     if r <= 0 { -1 } else if (s & 0x7f) != 0 { 128 + (s & 0x7f) } else { (s >> 8) & 0xff }
 }
 pub fn Sys.kill(pid: i32, signal: i32, vm: VM) -> i32 needs { Os } { try { Os.kill(pid, signal)? } catch { std.os.Errno { code } => -code } }
+
+// Names of hosts, by the resolver of the C library.
+@overflow(wrap) fn u64At(b: [u8], i: u64) -> u64 { let v: u64 = 0; let k: u64 = 8; while k > 0 { k -= 1; v = (v << 8) | b[i + k].to_u64() }; v }
+pub fn Sys.lookup(name: ByteArr, out: ByteArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let n = vm.path(name)
+    // flags, family, type of socket (TCP), protocol, and the rest of a struct addrinfo
+    let hints: Vec<u32> = [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let list: Vec<u64> = [0]
+    th.outside(vm)
+    let e = Os.addrinfo(n, 0, hints, mut list)
+    th.inside(vm)
+    if e != 0 { return if e < 0 { e } else { -e } }
+    let count: i32 = 0
+    let at = list[0]
+    while at != 0 && count < 64 {
+        let info: [u8; 48] = [0; 48]
+        let _ = Os.fetch(mut info, at, 48)
+        let a: [u8; 28] = [0; 28]
+        let size: u64 = if info[4] == 2 { 16 } else { 28 }
+        if info[4] == 2 || info[4] == 10 {
+            let _ = Os.fetch(mut a, u64At(info, 24), size)
+            vm.byteSet(out.r, count.to_u32() * 17, if size == 16 { 4 } else { 16 })
+            vm.fillBytes(out.r, count.to_u32() * 17 + 1, if size == 16 { a[4..8] } else { a[8..24] })
+            count += 1
+        }
+        at = u64At(info, 40)
+    }
+    Os.freeAddrinfo(list[0])
+    count
+}
+pub fn Sys.nameOf(address: ByteArr, out: ByteArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let a = vm.sockaddr(address, 0)
+    let h: Vec<u8> = std.Vec.zeroed_u8(1025)
+    th.outside(vm)
+    let e = Os.nameinfo(a, mut h, 1025, 0, 0, 8)
+    th.inside(vm)
+    if e == 0 { vm.fillBytes(out.r, 0, h) }
+    e
+}

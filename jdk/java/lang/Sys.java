@@ -31,16 +31,23 @@ public final class Sys {
   @Fx("vm io") public static native int random(byte[] b);
   @Fx("vm") public static native long memory(int what);
   @Fx("vm") public static native boolean assertions();
+  /** Whether exceptions are to be written down. */
+  @Fx("vm") public static native boolean logs();
   /** The i-th `-Dkey=value` of the command line, or null. */
   @Fx("gc") public static native String option(int i);
 
   // Sockets, processes.
+  /** Addresses have 4 or 16 bytes; `out` gets the port and the size of the address. */
   @Fx("vm io") public static native int socket(int family, int type);
-  @Fx("gc") public static native int connect(int fd, int address, int port);
-  @Fx("vm io") public static native int bind(int fd, int address, int port);
+  @Fx("gc") public static native int connect(int fd, byte[] address, int port);
+  @Fx("vm io") public static native int bind(int fd, byte[] address, int port);
   @Fx("vm io") public static native int listen(int fd, int backlog);
-  @Fx("gc") public static native int accept(int fd, int[] peer);
-  @Fx("vm io") public static native int sockname(int fd, int[] out);
+  @Fx("gc") public static native int accept(int fd, byte[] address, int[] out);
+  @Fx("vm io") public static native int sockname(int fd, byte[] address, int[] out);
+  /** Addresses of a name: for each one its size and up to 16 bytes. Answers their number, or an error of getaddrinfo below 0. */
+  @Fx("gc") public static native int lookup(byte[] name, byte[] out);
+  /** The name of an address, ended by a zero. */
+  @Fx("gc") public static native int nameOf(byte[] address, byte[] out);
   @Fx("vm io") public static native int shutdown(int fd, int how);
   @Fx("vm io") public static native int setsockopt(int fd, int level, int name, int value);
   @Fx("gc") public static native int poll(int fd, int events, int ms);

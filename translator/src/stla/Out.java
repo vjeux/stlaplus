@@ -40,6 +40,7 @@ final class Out {
     file("gen/dispatch.blood", dispatch());
     file("gen/reflect.blood", reflection);
     file("gen/strings.blood", strings());
+    file("gen/resources.blood", resources());
     natives();
     for (String top : new String[] {"lib", "src", "gen"}) {
       if (!Files.exists(dir.resolve(top))) continue;
@@ -353,6 +354,22 @@ final class Out {
     }
     s.append("pub const LITERALS_END: u32 = ").append(at).append("\n\npub const LITERAL_TEXTS: str = \"").append(t).append("\"\n");
     return s.toString();
+  }
+
+  static Path resources;
+
+  /** The files that lie in the jar, as strings. */
+  String resources() throws IOException {
+    StringBuilder s = new StringBuilder("namespace stla\n\n// Files that are part of the program.\n\npub fn resource(name: str) -> str {\n    match name {\n"), t = new StringBuilder();
+    if (resources != null) try (Stream<Path> l = Files.walk(resources)) {
+      int n = 0;
+      for (Path p : l.filter(Files::isRegularFile).sorted().collect(Collectors.toList())) {
+        String k = resources.relativize(p).toString();
+        s.append("        \"").append(k).append("\" => R_").append(n).append(",\n");
+        t.append("\n// ").append(k).append("\npub const R_").append(n++).append(": str = \"").append(Files.readString(p).replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "$$").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")).append("\"\n");
+      }
+    }
+    return s.append("        _ => \"\",\n    }\n}\n").append(t).toString();
   }
 
   /** A Blood string. Other characters than printable ASCII are spelled as a tilde and four hex digits. */

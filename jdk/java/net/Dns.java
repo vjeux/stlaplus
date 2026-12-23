@@ -10,7 +10,7 @@ public final class Dns {
   public static List<String> query(String name, int type) throws IOException {
     String server = "127.0.0.1";
     try (BufferedReader r = new BufferedReader(new FileReader("/etc/resolv.conf"))) {
-      for (String l; (l = r.readLine()) != null; ) { String[] w = l.trim().split("\\s+"); if (w.length > 1 && w[0].equals("nameserver") && w[1].indexOf(':') < 0) { server = w[1]; break; } }
+      for (String l; (l = r.readLine()) != null; ) { String[] w = l.trim().split("\\s+"); if (w.length > 1 && w[0].equals("nameserver")) { server = w[1]; break; } }
     } catch (IOException e) { }
     ByteArrayOutputStream q = new ByteArrayOutputStream();
     DataOutputStream o = new DataOutputStream(q);

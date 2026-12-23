@@ -150,7 +150,7 @@ final class Body extends Emit {
 
   void ifStmt(JCIf s, String prefix) {
     if (prefix.isEmpty() && nested(s) > 24) { once(new Loop(), () -> { flatIf(s); return true; }); return; }
-    line(prefix + "if " + cond(s.cond) + " {");
+    line(prefix + "if " + cond(s.cond) + (assertion(s.cond) ? " && vm.asserts(C_" + c.name + ")" : "") + " {");
     scoped(s.thenpart);
     JCStatement e = s.elsepart;
     while (e instanceof JCBlock && ((JCBlock) e).stats.size() == 1 && ((JCBlock) e).stats.head instanceof JCIf && ((JCIf) ((JCBlock) e).stats.head).elsepart != null) e = ((JCBlock) e).stats.head;
@@ -159,6 +159,15 @@ final class Body extends Emit {
     line("}");
   }
 
+  /** `!$assertionsDisabled && !condition`, which javac makes of `assert`. */
+  static boolean assertion(JCExpression e) {
+    e = TreeInfo.skipParens(e);
+    if (!(e instanceof JCBinary) || e.getTag() != JCTree.Tag.AND) return false;
+    e = TreeInfo.skipParens(((JCBinary) e).lhs);
+    if (!(e instanceof JCUnary)) return false;
+    Symbol f = TreeInfo.symbol(TreeInfo.skipParens(((JCUnary) e).arg));
+    return f != null && f.name.toString().equals("$assertionsDisabled");
+  }
   static boolean isTrue(JCExpression e) { return e == null || TreeInfo.skipParens(e).type.constValue() instanceof Number && ((Number) TreeInfo.skipParens(e).type.constValue()).intValue() == 1; }
   static boolean isFalse(JCExpression e) { return e != null && TreeInfo.skipParens(e).type.constValue() instanceof Number && ((Number) TreeInfo.skipParens(e).type.constValue()).intValue() == 0; }
 

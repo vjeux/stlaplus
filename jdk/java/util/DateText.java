@@ -92,6 +92,7 @@ public final class DateText {
         case 'y': case 'u': b.append(n == 2 ? two(year % 100) : pad(year, n)); break;
         case 'M': case 'L': b.append(n >= 4 ? MONTHS[month - 1] : n == 3 ? MONTHS[month - 1].substring(0, 3) : pad(month, n)); break;
         case 'd': b.append(pad(day, n)); break;
+        case 'D': { int k = day; for (int m = 1; m < month; m++) k += m == 2 ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28) : 30 + (m + m / 8) % 2; b.append(pad(k, n)); break; }
         case 'H': b.append(pad(hour, n)); break;
         case 'k': b.append(pad(hour == 0 ? 24 : hour, n)); break;
         case 'h': b.append(pad((hour + 11) % 12 + 1, n)); break;

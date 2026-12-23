@@ -16,6 +16,17 @@ public final class Reflection {
   @Fx("gc") private static native String describe(int id);
   @Fx("gc io") private static native Object call(int member, Object self, Object[] args);
   @Fx("gc") private static native Annotation annotation(int number);
+  /** Turns a number into one of a wider type: 1 short, 3 int, 4 long, 5 float, 6 double. */
+  static Object widen(Object o, int to) {
+    if (!(o instanceof Number || o instanceof Character) || o instanceof Double) return o;
+    int from = o instanceof Byte ? 0 : o instanceof Short ? 1 : o instanceof Character ? 2 : o instanceof Integer ? 3 : o instanceof Long ? 4 : o instanceof Float ? 5 : 7;
+    if (from >= to) return o;
+    long v = o instanceof Character ? (Character) o : from < 5 ? ((Number) o).longValue() : 0;
+    double d = from == 5 ? (Float) o : v;
+    return to == 1 ? (Object) (short) v : to == 3 ? (Object) (int) v : to == 4 ? (Object) v : to == 5 ? (Object) (from == 5 ? (Float) o : (float) v) : (Object) d;
+  }
+  /** Switches the assertions of one class off or on. */
+  @Fx("vm") static native void quiet(int id, boolean off);
   static boolean assertions() { return Sys.assertions(); }
 
   @SuppressWarnings("unchecked") public static <E extends Throwable> RuntimeException sneak(Throwable t) throws E { throw (E) t; }
@@ -24,7 +35,8 @@ public final class Reflection {
   public static Class<?> type(String d) {
     int i = "IJBCSZDFV".indexOf(d.charAt(0));
     if (i >= 0) return Class.primitive(i);
-    try { return Class.forName(d.charAt(0) == '[' ? d : d.substring(1, d.length() - 1)); } catch (ClassNotFoundException e) { throw new NoClassDefFoundError(d); }
+    if (d.charAt(0) == '[') return array(d);
+    try { return Class.forName(d.substring(1, d.length() - 1)); } catch (ClassNotFoundException e) { throw new NoClassDefFoundError(d); }
   }
   static Class<?> array(String d) {
     Class<?> c = type(d.substring(1));

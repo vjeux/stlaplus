@@ -2,7 +2,7 @@ package java.net;
 
 import java.io.*;
 
-/** Only files, and resources that are part of the program. */
+/** Files, files in jars, and HTTP. */
 public final class URL implements Serializable {
   private final String protocol, host, file, ref;
   private final int port;
@@ -10,7 +10,7 @@ public final class URL implements Serializable {
     int i = s.indexOf(':');
     if (i <= 0) throw new MalformedURLException("no protocol: " + s);
     protocol = s.substring(0, i).toLowerCase();
-    if ("file jar http https resource ftp".indexOf(protocol) < 0) throw new MalformedURLException("unknown protocol: " + protocol);
+    if ("file jar http https ftp".indexOf(protocol) < 0) throw new MalformedURLException("unknown protocol: " + protocol);
     String r = s.substring(i + 1), h = "";
     int p = -1, k = r.indexOf('#');
     ref = k < 0 ? null : r.substring(k + 1);
@@ -24,7 +24,13 @@ public final class URL implements Serializable {
     }
     host = h; port = p; file = r;
   }
-  public URL(URL base, String s) throws MalformedURLException { this(s.indexOf(':') > 0 ? s : base.protocol + ":" + (s.startsWith("/") ? s : base.file.substring(0, base.file.lastIndexOf('/') + 1) + s)); }
+  public URL(URL base, String s) throws MalformedURLException { this(s.indexOf(':') > 0 ? s : base.protocol + ":" + (s.startsWith("/") ? s : plain(base.file.substring(0, base.file.lastIndexOf('/') + 1) + s))); }
+  /** Takes `.` and `..` out of a path. */
+  private static String plain(String s) {
+    for (int i; (i = s.indexOf("/./")) >= 0; ) s = s.substring(0, i) + s.substring(i + 2);
+    for (int i = 0; (i = s.indexOf("/../", i)) >= 0; ) { int k = i > 0 ? s.lastIndexOf('/', i - 1) : -1; if (k < 0 || s.startsWith("/..", k)) { i += 3; continue; } s = s.substring(0, k) + s.substring(i + 3); i = 0; }
+    return s.endsWith("/.") ? s.substring(0, s.length() - 1) : s;
+  }
   public String getProtocol() { return protocol; }
   public String getHost() { return host; }
   public int getPort() { return port; }
@@ -39,7 +45,7 @@ public final class URL implements Serializable {
   public int hashCode() { return toString().hashCode(); }
   public InputStream openStream() throws IOException {
     if (protocol.equals("file")) return new FileInputStream(URI.plain(file));
-    if (protocol.equals("resource")) { InputStream i = Resources.open(file); if (i != null) return i; throw new FileNotFoundException(file); }
+    if (protocol.equals("jar")) return Resources.openInJar(file);
     throw new UnknownServiceException("protocol doesn't support input: " + protocol);
   }
   public URLConnection openConnection() throws IOException { return protocol.startsWith("http") ? new HttpURLConnection(this) : new URLConnection(this); }

@@ -101,7 +101,13 @@ public class Thread implements Runnable {
   public final int getPriority() { return priority; }
   public final void setPriority(int p) { if (p < 1 || p > 10) throw new IllegalArgumentException(); priority = p; }
   public final ThreadGroup getThreadGroup() { return ThreadGroup.MAIN; }
-  public State getState() { return state == 0 ? State.NEW : state == 1 ? State.RUNNABLE : State.TERMINATED; }
+  /** Why the thread waits: 0 it does not, 1 to enter a monitor, 2 for a notification, 3 it sleeps, 4 for a notification or some time. */
+  @Fx("vm") private static native int waits(int slot);
+  public State getState() {
+    int s = slot;
+    if (state != 1 || s == 0) return state == 0 ? State.NEW : state == 1 ? State.RUNNABLE : State.TERMINATED;
+    switch (waits(s)) { case 1: return State.BLOCKED; case 2: return State.WAITING; case 3: case 4: return State.TIMED_WAITING; default: return State.RUNNABLE; }
+  }
   public StackTraceElement[] getStackTrace() { return new StackTraceElement[0]; }
   public static void dumpStack() { new Exception("Stack trace").printStackTrace(); }
   public ClassLoader getContextClassLoader() { return loader == null ? ClassLoader.getSystemClassLoader() : loader; }
