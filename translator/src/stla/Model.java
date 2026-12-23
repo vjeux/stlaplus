@@ -13,7 +13,8 @@ import java.util.*;
  */
 final class Model {
   // What a method uses. Emission of all methods is repeated until these stop growing.
-  static final int VM = 1, TH = 2, IO = 4, THR = 8, GC = 16;
+  // SPIN: it reads something that another thread may change, so a loop around it may wait for that.
+  static final int VM = 1, TH = 2, IO = 4, THR = 8, GC = 16, SPIN = 32;
 
   static final class Cls {
     String flat, name; // Java binary name; Blood name
@@ -61,6 +62,7 @@ final class Model {
     boolean dispatchDone;
     String body; // last emitted text
     final Set<Symbol> slotted = new HashSet<>(); // locals that have to survive a collection
+    final Set<JCTree> polls = Collections.newSetFromMap(new IdentityHashMap<>()); // loops that have to let a collection happen
     @Override public String toString() { return cls == null ? "?" : cls.flat + "." + jname + desc; }
     /** javac marks default methods as abstract too. */
     boolean isAbstract() { return (flags & Flags.ABSTRACT) != 0 && (flags & Flags.DEFAULT) == 0; }

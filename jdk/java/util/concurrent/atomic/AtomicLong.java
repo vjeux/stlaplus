@@ -6,9 +6,9 @@ public class AtomicLong extends Number {
   private volatile long value; // the runtime expects it to be the first field
   public AtomicLong() {}
   public AtomicLong(long v) { value = v; }
-  @Fx("vm") public final native boolean compareAndSet(long a, long b);
-  @Fx("vm") public final native long getAndAdd(long d);
-  @Fx("vm") public final native long getAndSet(long v);
+  @Fx("vm spin") public final native boolean compareAndSet(long a, long b);
+  @Fx("vm spin") public final native long getAndAdd(long d);
+  @Fx("vm spin") public final native long getAndSet(long v);
   public final boolean weakCompareAndSet(long a, long b) { return compareAndSet(a, b); }
   public final long get() { return value; }
   public final void set(long v) { value = v; }

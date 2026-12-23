@@ -44,13 +44,14 @@ public final class Main {
     }
     int pass = 0;
     List<String> bugs = Collections.synchronizedList(new ArrayList<>());
+    String reflection = "";
     for (boolean changed = true; changed; pass++) {
       changed = false;
       bugs.clear();
       // javac completes symbols on first use, so only one thread may run the first round.
       Stream<Meth> s = pass == 0 ? all.stream() : all.parallelStream();
       List<Boolean> grew = s.map(m -> {
-        int fx = m.fx, slotted = m.slotted.size();
+        int fx = m.fx, slotted = m.slotted.size() + m.polls.size();
         try {
           Body e = new Body(b, m.cls, m);
           m.body = e.emit();
@@ -58,9 +59,11 @@ public final class Main {
           m.callees.clear();
           m.callees.addAll(e.callees);
         } catch (RuntimeException x) { bugs.add(m + ": " + x + (x instanceof IllegalStateException ? "" : " " + x.getStackTrace()[0])); m.body = null; }
-        return m.fx != fx || m.slotted.size() != slotted;
+        return m.fx != fx || m.slotted.size() + m.polls.size() != slotted;
       }).collect(Collectors.toList());
       for (boolean g : grew) changed |= g;
+      // Calls by reflection need dispatchers too.
+      reflection = new Reflect(b, reflect).write();
       changed |= b.recursion(all);
       changed |= b.dispatchEffects();
       if (pass > 200) throw new IllegalStateException("effects do not settle");
@@ -75,7 +78,7 @@ public final class Main {
       Files.writeString(out.resolve("missing.txt"), s.toString());
       System.err.println(w.missing.size() + " library members missing, see missing.txt");
     }
-    new Out(b, out, reflect).write();
+    new Out(b, out, reflection).write();
     lap("output", t);
     if (!bugs.isEmpty()) System.exit(1);
   }

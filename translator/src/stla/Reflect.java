@@ -36,14 +36,15 @@ final class Reflect {
 
     StringBuilder d = new StringBuilder();
     for (Cls c : l) {
-      if (c.decl == null || prefixes.stream().noneMatch(p -> c.flat.startsWith(p))) continue;
+      if (c.decl == null || prefixes.stream().noneMatch(p -> c.flat.startsWith(p.replace("!", "")))) continue;
+      boolean priv = prefixes.contains(c.flat + "!"); // private members too
       StringBuilder t = new StringBuilder();
       for (Fld v : c.fields) {
-        if ((v.decl.sym.flags() & Flags.PRIVATE) != 0 || Build.isAssertFlag(v)) continue;
+        if (!priv && (v.decl.sym.flags() & Flags.PRIVATE) != 0 || Build.isAssertFlag(v)) continue;
         t.append("F ").append(field(c, v)).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(" -\n");
       }
       for (Meth m : c.meths.values()) {
-        if (m.body == null || m.decl == null || (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
+        if (m.body == null || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
         int n = method(c, m);
         t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & 0xfff | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
             .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m)).append('\n');

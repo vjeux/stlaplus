@@ -19,6 +19,10 @@ public final class Resources {
     return dir;
   }
   public static URL home() { try { return dir().toURI().toURL(); } catch (MalformedURLException e) { return null; } }
-  public static URL url(String name) { File f = new File(dir(), name); try { return f.exists() ? f.toURI().toURL() : null; } catch (MalformedURLException e) { return null; } }
+  /** Where a resource lies. Classes are inside of the program, but have an address too. */
+  public static URL url(String name) {
+    File f = new File(dir(), name);
+    try { return f.exists() || name.endsWith(".class") && Class.exists(name.substring(0, name.length() - 6).replace('/', '.')) ? f.toURI().toURL() : null; } catch (MalformedURLException e) { return null; }
+  }
   public static InputStream open(String name) { try { File f = new File(dir(), name); return f.isFile() ? new BufferedInputStream(new FileInputStream(f)) : null; } catch (FileNotFoundException e) { return null; } }
 }

@@ -105,4 +105,5 @@ public final class Class<T> implements java.io.Serializable {
     throw new NoSuchFieldException(name);
   }
   public Field getField(String name) throws NoSuchFieldException { return getDeclaredField(name); }
+  static boolean exists(String name) { return find(name) != 0; }
 }

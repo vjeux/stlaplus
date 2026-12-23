@@ -18,9 +18,9 @@ final class Out {
   final Set<String> called = new HashSet<>(); // names of all functions that generated code calls
   final Set<Path> written = new HashSet<>();
 
-  final List<String> prefixes;
+  final String reflection;
 
-  Out(Build b, Path dir, List<String> prefixes) { this.b = b; this.w = b.w; this.dir = dir; this.prefixes = prefixes; }
+  Out(Build b, Path dir, String reflection) { this.b = b; this.w = b.w; this.dir = dir; this.reflection = reflection; }
 
   void write() throws IOException {
     for (Cls c : w.classes.values()) if (c.id == 0) { c.id = c.last = b.classCount++; b.size(c); }
@@ -30,6 +30,7 @@ final class Out {
       if (c.clinit != null) ms.add(c.clinit);
       for (Meth m : ms) if (m.body != null) { Matcher x = call.matcher(m.body); while (x.find()) called.add(x.group(1)); }
     }
+    for (Matcher x = call.matcher(reflection); x.find(); ) called.add(x.group(1));
     try (Stream<Path> s = Files.walk(dir.resolve("runtime"))) {
       for (Path p : s.filter(x -> x.toString().endsWith(".blood")).collect(Collectors.toList())) { Matcher x = call.matcher(Files.readString(p)); while (x.find()) called.add(x.group(1)); }
     }
@@ -37,7 +38,7 @@ final class Out {
     file("gen/absent.blood", absent());
     file("gen/classes.blood", classes());
     file("gen/dispatch.blood", dispatch());
-    file("gen/reflect.blood", new Reflect(b, prefixes).write());
+    file("gen/reflect.blood", reflection);
     file("gen/strings.blood", strings());
     natives();
     for (String top : new String[] {"lib", "src", "gen"}) {

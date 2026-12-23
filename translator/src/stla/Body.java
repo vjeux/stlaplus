@@ -172,14 +172,18 @@ final class Body extends Emit {
   }
 
   /** Emits a loop. Locals that live from one round to the next need slots if a round can collect. */
-  void looping(Runnable r) {
-    int gc0 = gcSeq;
+  void looping(JCStatement s, Runnable r) {
+    int gc0 = gcSeq, spin0 = spinSeq;
     Set<Symbol> before = new HashSet<>(names.keySet()), outer = new HashSet<>(loopReads);
     loopReads.clear();
     r.run();
-    if (gcSeq > gc0) for (Symbol s : loopReads) if (before.contains(s)) m.slotted.add(s);
+    // A loop that may wait for another thread must not keep that one from collecting.
+    if (gcSeq == gc0 && spinSeq > spin0) m.polls.add(s);
+    if (gcSeq > gc0) for (Symbol v : loopReads) if (before.contains(v)) m.slotted.add(v);
     loopReads.addAll(outer);
   }
+
+  void poll(JCStatement s) { if (!m.polls.contains(s)) return; ind++; line("th.poll(vm)"); ind--; gcPoint(); }
 
   void body(Loop l, JCStatement s) {
     levels.add(l);
@@ -202,8 +206,9 @@ final class Body extends Emit {
 
   void whileLoop(JCWhileLoop s, JCStatement outer) {
     Loop l = loop(s, outer);
-    looping(() -> {
+    looping(s, () -> {
       line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
+      poll(s);
       body(l, s.body);
       line("}");
     });
@@ -213,7 +218,7 @@ final class Body extends Emit {
   void doLoop(JCDoWhileLoop s, JCStatement outer) {
     Loop l = loop(s, outer);
     boolean cont = jumpsTo(s.body, s, true);
-    looping(() -> {
+    looping(s, () -> {
       if (cont) {
         // `continue` goes to the condition; the first round skips it.
         String go = fresh("go");
@@ -221,10 +226,12 @@ final class Body extends Emit {
         String head = capture(() -> body(l, s.body));
         line("while " + go + " || " + cond(s.cond) + " {");
         ind++; line(go + " = false"); ind--;
+        poll(s);
         out.append(head);
         line("}");
       } else {
         line(isTrue(s.cond) ? head(s) : "loop {");
+        poll(s);
         body(l, s.body);
         if (!isTrue(s.cond) && completes(s.body)) { ind++; line("if !(" + ex(s.cond, "Z").s + ") { break }"); ind--; }
         line("}");
@@ -240,8 +247,9 @@ final class Body extends Emit {
     stmts(s.init);
     Loop l = loop(s, outer);
     l.update = () -> { for (JCExpressionStatement u : s.step) { int k = slots; line(discard(u.expr).s); slots = k; } };
-    looping(() -> {
+    looping(s, () -> {
       line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
+      poll(s);
       body(l, s.body);
       if (completes(s.body)) { ind++; l.update.run(); ind--; }
       line("}");

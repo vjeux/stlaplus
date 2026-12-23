@@ -26,7 +26,7 @@ abstract class Emit {
   final Set<Symbol> nonNull = new HashSet<>();
   final Set<Symbol> params = new HashSet<>();
   /** Counts places where the collector can run and places that can throw, in evaluation order. */
-  int gcSeq, thrSeq;
+  int gcSeq, thrSeq, spinSeq;
   final Map<Symbol, Integer> defSeq = new HashMap<>();
   final Set<Symbol> loopReads = new HashSet<>();
   boolean arith;
@@ -160,6 +160,9 @@ abstract class Emit {
     r.root = true; r.nn = x.nn; r.pure = x.pure;
     return r;
   }
+
+  /** Something that can collect was put before this expression after it was emitted, so the locals in it need slots. */
+  void behindGc(X x) { for (Symbol s : x.reads) if (Model.isRef(Model.desc(f, s.type))) m.slotted.add(s); }
 
   /** Operands evaluated left to right. A value that must outlive a later one, or the call itself, is kept. */
   static final class Seq { String pre = ""; List<X> xs; List<X> all; }
@@ -389,6 +392,7 @@ abstract class Emit {
 
   /** Here the collector can run, and an exception can come out. */
   void gcPoint() { gcSeq++; thrPoint(); fx |= Model.VM | Model.TH | Model.THR | Model.GC; }
+  void spin() { spinSeq++; fx |= Model.SPIN; }
   void thrPoint() { thrSeq++; fx |= Model.THR; }
 
   /** Code that has to run before a static member is used through an expression that is not a type name. */
@@ -410,6 +414,7 @@ abstract class Emit {
     }
     X r = new X("", v.ty);
     r.pure = true;
+    if (v.vol) spin();
     r.root = v.fin || v.neverReassigned;
     r.s = v.cls.name + "." + v.name + "(" + init(v.cls, r) + ")";
     return r;
@@ -425,6 +430,7 @@ abstract class Emit {
 
   X fieldGet(X obj, Symbol s) {
     Fld v = fld(s);
+    if (v.vol) spin();
     X o = checked(as(obj, "L" + v.cls.flat + ";"));
     fx |= Model.VM;
     X r = new X(o.p() + "." + v.name + "(vm)", v.ty).with(o);
@@ -636,6 +642,7 @@ abstract class Emit {
     String ty;
     Set<Symbol> writes = Set.of();
     boolean gc, storeFails;
+    boolean starts; // storing runs a class initializer first
     Set<Symbol> reads = Set.of();
   }
 
@@ -686,7 +693,10 @@ abstract class Emit {
       X r = new X("", v.ty);
       String on = init(v.cls, r);
       p.gc = r.gc;
-      if (!on.equals("vm") && (twice || !valuePure)) { p.pre += "let _ = " + on + "; "; on = "vm"; }
+      if (!on.equals("vm")) {
+        if (twice) { p.pre += "let _ = " + on + "; "; on = "vm"; }
+        else p.starts = true;
+      }
       String vmArg = on;
       p.load = staticGet(s);
       p.store = x -> v.cls.name + "." + v.name + "set(" + x.s + ", " + vmArg + ")";
@@ -713,6 +723,7 @@ abstract class Emit {
     String t = ty(e.lhs);
     X v = ex(e.rhs, t);
     Place p = place(e.lhs, false, v);
+    if (p.starts) v = keep(v); else if (p.gc) behindGc(v);
     X r = new X("", t);
     r.gc = p.gc || v.gc;
     r.reads = X.union(p.reads, v.reads);
@@ -751,6 +762,7 @@ abstract class Emit {
     boolean str = t.equals("Ljava.lang.String;");
     if (str) rhs = toStr(rhs);
     Place p = place(e.lhs, true, rhs);
+    if (p.gc) behindGc(rhs);
     X now;
     if (str) now = cat(new ArrayList<>(List.of(p.load, rhs)));
     else {
@@ -884,7 +896,11 @@ abstract class Emit {
     Cls o = w.cls(f, (ClassSymbol) s.owner);
     Meth k = lookup(o, s.name.toString(), ps, ret, e);
     if (recv != null && !direct) return invoke(k, recv, args);
-    if (s.isStatic() && meth instanceof JCFieldAccess) return block(base(((JCFieldAccess) meth).selected), call(k, recv, args));
+    if (s.isStatic() && meth instanceof JCFieldAccess) {
+      String first = base(((JCFieldAccess) meth).selected);
+      if (!first.isEmpty()) for (X a : args) behindGc(a);
+      return block(first, call(k, recv, args));
+    }
     return call(k, recv, args);
   }
 
@@ -958,6 +974,7 @@ abstract class Emit {
     r.gc |= (kfx & Model.GC) != 0 || start;
     if ((kfx & Model.GC) != 0) gcPoint();
     if ((kfx & Model.THR) != 0) thrPoint();
+    if ((kfx & Model.SPIN) != 0) spinSeq++;
     return block(q.pre, r);
   }
 
@@ -980,7 +997,9 @@ abstract class Emit {
     X y = new X(r.s, "L" + o.flat + ";").with(r).impure();
     y.atom = r.atom;
     y.gc = y.nn = true;
-    return init.equals("vm") ? y : block("let _ = " + init + "; ", y);
+    if (init.equals("vm")) return y;
+    for (X a : args) behindGc(a);
+    return block("let _ = " + init + "; ", y);
   }
 
   X lambda(JCMethodInvocation e) {

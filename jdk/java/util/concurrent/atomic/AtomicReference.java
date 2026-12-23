@@ -6,7 +6,7 @@ public class AtomicReference<V> implements java.io.Serializable {
   private volatile V value; // the runtime expects it to be the first field
   public AtomicReference() {}
   public AtomicReference(V v) { value = v; }
-  @Fx("vm") private native boolean cas(Object a, Object b);
+  @Fx("vm spin") private native boolean cas(Object a, Object b);
   public final V get() { return value; }
   public final void set(V v) { value = v; }
   public final void lazySet(V v) { value = v; }

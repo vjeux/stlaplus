@@ -5,13 +5,13 @@ public final class Unsafe {
   private static final Unsafe theUnsafe = new Unsafe();
   public static Unsafe getUnsafe() { return theUnsafe; }
   public int addressSize() { return 8; }
-  @Fx("vm") private static native long allocate(long words);
-  @Fx("vm") private static native void free(long word);
+  @Fx("vm spin") private static native long allocate(long words);
+  @Fx("vm spin") private static native void free(long word);
   public long allocateMemory(long bytes) { long a = allocate(bytes + 7 >>> 3); if (a == 0) throw new OutOfMemoryError("Unable to allocate " + bytes + " bytes"); return a << 3; }
   public void freeMemory(long a) { free(a >>> 3); }
-  @Fx("vm") private static native long load(long word);
-  @Fx("vm") private static native void store(long word, long v);
-  @Fx("vm") private static native boolean cas(long word, long a, long b);
+  @Fx("vm spin") private static native long load(long word);
+  @Fx("vm spin") private static native void store(long word, long v);
+  @Fx("vm spin") private static native boolean cas(long word, long a, long b);
   public long getAddress(long a) { return load(a >>> 3); }
   public void putAddress(long a, long v) { store(a >>> 3, v); }
   public long getLong(long a) { return load(a >>> 3); }

@@ -164,7 +164,7 @@ final class Build {
     }
   }
 
-  /** `@Fx("vm th io thr gc")` on a native method says what its Blood code uses. */
+  /** `@Fx("vm th io thr gc spin")` on a native method says what its Blood code uses. */
   int nativeEffects(Meth m) {
     for (JCAnnotation a : m.decl.mods.annotations) {
       if (!a.annotationType.type.tsym.getSimpleName().contentEquals("Fx")) continue;
@@ -178,6 +178,7 @@ final class Build {
           case "th": fx |= Model.TH; break;
           case "io": fx |= Model.IO; break;
           case "thr": fx |= Model.THR; break;
+          case "spin": fx |= Model.SPIN; break;
           case "gc": fx |= Model.GC | Model.VM | Model.TH | Model.THR; break;
           default: throw new IllegalStateException("effect " + s + " in " + m);
         }

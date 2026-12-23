@@ -6,9 +6,9 @@ public class AtomicInteger extends Number {
   private volatile int value; // the runtime expects it to be the first field
   public AtomicInteger() {}
   public AtomicInteger(int v) { value = v; }
-  @Fx("vm") public final native boolean compareAndSet(int a, int b);
-  @Fx("vm") public final native int getAndAdd(int d);
-  @Fx("vm") public final native int getAndSet(int v);
+  @Fx("vm spin") public final native boolean compareAndSet(int a, int b);
+  @Fx("vm spin") public final native int getAndAdd(int d);
+  @Fx("vm spin") public final native int getAndSet(int v);
   public final boolean weakCompareAndSet(int a, int b) { return compareAndSet(a, b); }
   public final int get() { return value; }
   public final void set(int v) { value = v; }
