@@ -129,7 +129,27 @@ final class Body extends Emit {
     slots = keep;
   }
 
+  /** How many `if`s without `else` stand inside each other, each at the end of the one around it. */
+  static int nested(JCStatement s) {
+    int n = 0;
+    while (true) {
+      while (s instanceof JCBlock && !((JCBlock) s).stats.isEmpty()) s = ((JCBlock) s).stats.last();
+      if (!(s instanceof JCIf) || ((JCIf) s).elsepart != null) return n;
+      n++;
+      s = ((JCIf) s).thenpart;
+    }
+  }
+
+  /** Blood allows about 100 levels, and generated parsers have more. */
+  void flatIf(JCStatement s) {
+    if (s instanceof JCBlock) { List<JCStatement> l = ((JCBlock) s).stats; for (int i = 0; i < l.size() - 1; i++) stmt(l.get(i)); if (!l.isEmpty()) flatIf(l.get(l.size() - 1)); return; }
+    if (!(s instanceof JCIf) || ((JCIf) s).elsepart != null) { stmt(s); return; }
+    line("if !(" + ex(((JCIf) s).cond, "Z").s + ") { break }");
+    flatIf(((JCIf) s).thenpart);
+  }
+
   void ifStmt(JCIf s, String prefix) {
+    if (prefix.isEmpty() && nested(s) > 24) { once(new Loop(), () -> { flatIf(s); return true; }); return; }
     line(prefix + "if " + cond(s.cond) + " {");
     scoped(s.thenpart);
     JCStatement e = s.elsepart;
@@ -167,10 +187,23 @@ final class Body extends Emit {
     levels.remove(levels.size() - 1);
   }
 
+  /** The start of an endless loop. Blood wants a `loop` to have some exit; one that only ends with an exception is a `while`. */
+  static String head(JCStatement s) {
+    boolean[] exit = {false};
+    Set<JCTree> in = Collections.newSetFromMap(new IdentityHashMap<>());
+    new TreeScanner() { @Override public void scan(JCTree t) { if (t != null) in.add(t); super.scan(t); } }.scan(s);
+    new TreeScanner() {
+      @Override public void visitReturn(JCReturn t) { exit[0] = true; }
+      @Override public void visitBreak(JCBreak t) { exit[0] |= t.target == s || !in.contains(t.target); }
+      @Override public void visitContinue(JCContinue t) { exit[0] |= !in.contains(t.target); }
+    }.scan(s);
+    return exit[0] ? "loop {" : "while true {";
+  }
+
   void whileLoop(JCWhileLoop s, JCStatement outer) {
     Loop l = loop(s, outer);
     looping(() -> {
-      line(isTrue(s.cond) ? "loop {" : "while " + cond(s.cond) + " {");
+      line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
       body(l, s.body);
       line("}");
     });
@@ -191,7 +224,7 @@ final class Body extends Emit {
         out.append(head);
         line("}");
       } else {
-        line("loop {");
+        line(isTrue(s.cond) ? head(s) : "loop {");
         body(l, s.body);
         if (!isTrue(s.cond) && completes(s.body)) { ind++; line("if !(" + ex(s.cond, "Z").s + ") { break }"); ind--; }
         line("}");
@@ -208,7 +241,7 @@ final class Body extends Emit {
     Loop l = loop(s, outer);
     l.update = () -> { for (JCExpressionStatement u : s.step) { int k = slots; line(discard(u.expr).s); slots = k; } };
     looping(() -> {
-      line(isTrue(s.cond) ? "loop {" : "while " + cond(s.cond) + " {");
+      line(isTrue(s.cond) ? head(s) : "while " + cond(s.cond) + " {");
       body(l, s.body);
       if (completes(s.body)) { ind++; l.update.run(); ind--; }
       line("}");
@@ -767,7 +800,7 @@ final class Body extends Emit {
   }
 
   /** Conversions a method reference makes between its interface's types and the method's. */
-  X adapt(X x, String t) {
+  @Override X adapt(X x, String t) {
     if (t.equals("V") || x.ty.equals(t)) return x;
     boolean a = Model.isRef(x.ty), z = Model.isRef(t);
     if (a && z) return checkCast(x, t);

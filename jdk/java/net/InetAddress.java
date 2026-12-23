@@ -38,6 +38,7 @@ public class InetAddress implements Serializable {
       for (int i = 1; i < w.length; i++) if (w[i].equalsIgnoreCase(h) && number(w[0]) != -1) return new InetAddress(h, number(w[0]));
     }
     if (h.equals("localhost")) return getLoopbackAddress();
+    try { java.util.List<String> l = Dns.query(h, Dns.A); if (l != null && !l.isEmpty()) return new InetAddress(h, number(l.get(0))); } catch (IOException e) { }
     throw new UnknownHostException(h + ": Name or service not known");
   }
   public static InetAddress[] getAllByName(String h) throws UnknownHostException { return new InetAddress[] {getByName(h)}; }

@@ -53,7 +53,12 @@ pub struct VM {
     /// Two numbers for each recent exception that needs them in its message.
     pub notes: Vec<std.sync.Atomic<u32>>
     pub noteAt: std.sync.Atomic<u32>
-    pub longLock: std.sync.Atomic<u32>
+    /// Locks for 64-bit values that threads share, 16 words apart.
+    pub longLocks: Vec<std.sync.Atomic<u32>>
+    /// Memory outside of the heap, in 64-bit words.
+    pub raw: Vec<std.sync.Atomic<u64>>
+    pub rawNext: std.sync.Atomic<u64>
+    pub rawLock: std.sync.Atomic<u32>
     /// Where the next free memory starts.
     pub next: std.sync.Atomic<u32>
     /// From the command line, and the environment as `name=value` strings that end in zeros.
@@ -144,17 +149,20 @@ pub struct Th {
 @inline(always) @overflow(wrap) pub fn VM.putIv(vm: VM, o: u32, k: u32, v: i32) { vm.stv(o + k, v.to_u32()) }
 @inline(always) @overflow(wrap) pub fn VM.putZv(vm: VM, o: u32, k: u32, v: bool) { vm.stv(o + k, if v { 1 } else { 0 }) }
 
-/// Volatile 64-bit values take two words, so a lock keeps the halves together.
-pub fn VM.lockLong(vm: VM) {
+/// Takes a lock that is held for a few instructions only.
+pub fn spinLock(l: std.sync.Atomic<u32>) {
     loop {
-        let (_, ok) = vm.longLock.compare_exchange(0, 1, std.sync.Ordering.Acquire, std.sync.Ordering.Relaxed)
+        let (_, ok) = l.compare_exchange(0, 1, std.sync.Ordering.Acquire, std.sync.Ordering.Relaxed)
         if ok { return () }
-        while vm.longLock.load(std.sync.Ordering.Relaxed) != 0 {}
+        while l.load(std.sync.Ordering.Relaxed) != 0 {}
     }
 }
-@inline(always) pub fn VM.unlockLong(vm: VM) { vm.longLock.store(0, std.sync.Ordering.Release) }
-@overflow(wrap) pub fn VM.getJv(vm: VM, o: u32, k: u32) -> i64 { vm.lockLong(); let v = vm.ld64(o + k); vm.unlockLong(); v.to_i64() }
-@overflow(wrap) pub fn VM.putJv(vm: VM, o: u32, k: u32, v: i64) { vm.lockLong(); vm.st64(o + k, v.to_u64()); vm.unlockLong() }
+@inline(always) pub fn spinUnlock(l: std.sync.Atomic<u32>) { l.store(0, std.sync.Ordering.Release) }
+/// Volatile 64-bit values take two words, so a lock keeps the halves together. The address picks one of 64.
+@inline(always) @overflow(wrap) pub fn VM.lockLong(vm: VM, a: u32) { let l: [std.sync.Atomic<u32>] = vm.longLocks.view_of(); spinLock(l[((a >> 1) & 63) << 4]) }
+@inline(always) @overflow(wrap) pub fn VM.unlockLong(vm: VM, a: u32) { let l: [std.sync.Atomic<u32>] = vm.longLocks.view_of(); spinUnlock(l[((a >> 1) & 63) << 4]) }
+@overflow(wrap) pub fn VM.getJv(vm: VM, o: u32, k: u32) -> i64 { vm.lockLong(o + k); let v = vm.ld64(o + k); vm.unlockLong(o + k); v.to_i64() }
+@overflow(wrap) pub fn VM.putJv(vm: VM, o: u32, k: u32, v: i64) { vm.lockLong(o + k); vm.st64(o + k, v.to_u64()); vm.unlockLong(o + k) }
 pub fn VM.getDv(vm: VM, o: u32, k: u32) -> f64 { std.f64.from_bits(vm.getJv(o, k).to_u64()) }
 pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_i64()) }
 
@@ -530,3 +538,5 @@ pub fn classOfArray(elem: u32, vm: VM, mut th: Th) -> Class needs { Os } fails {
     let elem = if c == A_REF { vm.ld(o + 2) } else { c + 15 }
     classOfArray(elem, vm, mut th)?
 }
+/// The error for a class or member that does not exist in this program.
+@cold pub fn absent(name: str, vm: VM, mut th: Th) -> Ex needs { Os } { try { thrown(Native.absent(newString(name, vm, mut th)?, vm, mut th)?.r) } catch { x => x } }

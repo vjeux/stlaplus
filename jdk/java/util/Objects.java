@@ -16,4 +16,5 @@ public final class Objects {
   public static boolean isNull(Object o) { return o == null; }
   public static boolean nonNull(Object o) { return o != null; }
   public static int checkIndex(int i, int n) { if (i < 0 || i >= n) throw new IndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); return i; }
+  public static boolean deepEquals(Object x, Object y) { return Arrays.deep(x, y); }
 }

@@ -23,6 +23,7 @@ final class Out {
   Out(Build b, Path dir, List<String> prefixes) { this.b = b; this.w = b.w; this.dir = dir; this.prefixes = prefixes; }
 
   void write() throws IOException {
+    for (Cls c : w.classes.values()) if (c.id == 0) { c.id = c.last = b.classCount++; b.size(c); }
     Pattern call = Pattern.compile("\\.([A-Za-z_][A-Za-z0-9_]*)\\(");
     for (Cls c : w.classes.values()) {
       List<Meth> ms = new ArrayList<>(c.meths.values());
@@ -33,6 +34,7 @@ final class Out {
       for (Path p : s.filter(x -> x.toString().endsWith(".blood")).collect(Collectors.toList())) { Matcher x = call.matcher(Files.readString(p)); while (x.find()) called.add(x.group(1)); }
     }
     for (Front f : b.fronts) for (Front.Unit u : f.units) file((u.library ? "lib/" : "src/") + u.rel + ".blood", unit(u));
+    file("gen/absent.blood", absent());
     file("gen/classes.blood", classes());
     file("gen/dispatch.blood", dispatch());
     file("gen/reflect.blood", new Reflect(b, prefixes).write());
@@ -212,12 +214,14 @@ final class Out {
     int fx = c.clinit.fx | Model.VM | Model.TH | Model.THR | Model.GC | Model.IO;
     s.append("@inline(always) pub fn ").append(c.name).append(".on(vm: VM, mut th: Th) -> view VM from { vm }").append(Body.effects(fx)).append(" { if vm.started(").append(c.initFlag).append(") { return vm }; ").append(c.name).append(".start(vm, mut th)?; vm }\n");
     s.append("@cold pub fn ").append(c.name).append(".start(vm: VM, mut th: Th)").append(Body.effects(fx)).append(" {\n");
-    s.append("    if !initBegin(").append(c.initFlag).append(", C_").append(c.name).append(", vm, mut th)? { return () }\n    try {\n");
-    if (c.sup != null && c.sup.starter != null) s.append("        let _ = ").append(c.sup.starter.name).append(".on(vm, mut th)?\n");
-    if (!c.iface) for (Cls i : Build.defaults(c)) s.append("        let _ = ").append(i.name).append(".on(vm, mut th)?\n");
+    s.append("    if !initBegin(").append(c.initFlag).append(", C_").append(c.name).append(", vm, mut th)? { return () }\n");
+    StringBuilder t = new StringBuilder();
+    if (c.sup != null && c.sup.starter != null) t.append("        let _ = ").append(c.sup.starter.name).append(".on(vm, mut th)?\n");
+    if (!c.iface) for (Cls i : Build.defaults(c)) t.append("        let _ = ").append(i.name).append(".on(vm, mut th)?\n");
     String args = ((c.clinit.fx & Model.VM) != 0 ? "vm" : "") + ((c.clinit.fx & Model.TH) != 0 ? ", mut th" : "");
-    s.append("        ").append(c.name).append('.').append(c.clinit.name).append('(').append(args).append(')').append((c.clinit.fx & Model.THR) != 0 ? "?" : "").append('\n');
-    s.append("    } catch { e => { fail initFailed(").append(c.initFlag).append(", C_").append(c.name).append(", e, vm, mut th) } }\n");
+    t.append("        ").append(c.name).append('.').append(c.clinit.name).append('(').append(args).append(')').append((c.clinit.fx & Model.THR) != 0 ? "?" : "").append('\n');
+    if (t.indexOf(")?") < 0) s.append(t.toString().replace("        ", "    "));
+    else s.append("    try {\n").append(t).append("    } catch { e => { fail initFailed(").append(c.initFlag).append(", C_").append(c.name).append(", e, vm, mut th) } }\n");
     s.append("    initEnd(").append(c.initFlag).append(", vm)\n}\n");
   }
 
@@ -231,6 +235,28 @@ final class Out {
     s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");
     for (Fld v : c.fields) s.append("    vm.put").append(acc(v.ty)).append("(this.r, ").append(v.off).append(", ").append(v.jname).append(Model.isRef(v.ty) ? ".r" : "").append(")\n");
     s.append("    return this\n}\n").append(m.body);
+  }
+
+  /** Classes and members that the program names but nobody has provided. */
+  String absent() {
+    StringBuilder s = new StringBuilder("namespace stla\n\n// Parts of the Java library that the program names and that do not exist here. Using one fails like a missing class.\n");
+    List<Cls> l = new ArrayList<>(w.classes.values());
+    l.sort(Comparator.comparing(c -> c.flat));
+    for (Cls c : l) {
+      if (c.missing) { s.append('\n').append(header(c)); object(s, c); }
+      for (Meth m : c.meths.values()) {
+        if (!m.absent) continue;
+        String n = m.jname.equals("<init>") ? m.name.replaceFirst("^init", "new") : m.name;
+        for (int k = 0; k < (m.jname.equals("<init>") ? 2 : 1); k++) {
+          s.append("pub fn ").append(c.name).append('.').append(k == 0 ? n : m.name).append('(');
+          for (int i = 0; i < m.params.size(); i++) s.append('a').append(i).append(": ").append(bty(c, m.params.get(i))).append(", ");
+          s.append("vm: VM, mut th: Th)");
+          String t = m.jname.equals("<init>") && k == 0 ? c.name : m.ret.equals("V") ? "" : bty(c, m.ret);
+          s.append(t.isEmpty() ? "" : " -> " + t).append(" needs { Os } fails { Ex } { fail absent(").append(quote(c.flat.replace('.', '/'))).append(", vm, mut th) }\n");
+        }
+      }
+    }
+    return s.toString();
   }
 
   // ---------------------------------------------------------------- tables

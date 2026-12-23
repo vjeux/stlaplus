@@ -314,8 +314,12 @@ final class Build {
     return KEYWORDS.contains(s) ? s + "_" : s;
   }
 
+  /** Functions of the runtime that generated code calls by a bare name. */
+  static final Set<String> RUNTIME = Set.of("leave thrown caught npe idiv irem ldiv lrem drem frem band bor classOf classOfArray newMulti cat1 cat2 cat3 cat4 cat5 cat6 cat7 cat8".split(" "));
+
   static String local(String s) {
     s = ident(s);
+    if (RUNTIME.contains(s)) return s + "_";
     return Character.isUpperCase(s.charAt(0)) || s.charAt(0) == '_' ? "v_" + s : s;
   }
 
@@ -331,7 +335,7 @@ final class Build {
     for (Map.Entry<String, List<Cls>> e : by.entrySet()) {
       for (Cls c : e.getValue()) {
         String n = c.flat.equals("java.lang.String") ? "Str" : e.getKey(); // Blood reserves the name String
-        boolean clash = e.getValue().size() > 1;
+        boolean clash = e.getValue().size() > 1 && !c.flat.startsWith("java.lang."); // the runtime knows java.lang by its plain names
         if (clash) {
           String pkg = c.flat.substring(0, c.flat.lastIndexOf('.'));
           n += c.library ? "_java" : "_" + pkg.substring(pkg.lastIndexOf('.') + 1);

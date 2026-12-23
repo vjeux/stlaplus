@@ -24,4 +24,5 @@ public final class Float extends Number implements Comparable<Float> {
   @Fx("") public static native float intBitsToFloat(int v);
   @Fx("gc") static native String digits(float v);
   public static String toString(float v) { return Decimal.toString(v); }
+  @SuppressWarnings("unchecked") public static final Class<Float> TYPE = (Class<Float>) Class.primitive(7);
 }

@@ -22,4 +22,5 @@ public final class Short extends Number implements Comparable<Short> {
   public int compareTo(Short o) { return value - o.value; }
   public static int compare(short a, short b) { return a - b; }
   public static int toUnsignedInt(short v) { return v & 0xffff; }
+  @SuppressWarnings("unchecked") public static final Class<Short> TYPE = (Class<Short>) Class.primitive(4);
 }

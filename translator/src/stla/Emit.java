@@ -95,8 +95,7 @@ abstract class Emit {
 
   Cls clsOf(String ty) {
     Cls k = w.byDesc(ty);
-    if (k == null) throw new IllegalStateException("unknown class " + ty + " in " + m);
-    return k;
+    return k != null ? k : w.absent(ty.substring(1, ty.length() - 1), 0);
   }
 
   String zero(String ty) {
@@ -320,7 +319,9 @@ abstract class Emit {
     if (e.name == f.names._super) return as(thisX(), "L" + c.sup.flat + ";");
     if (!(e.sym instanceof VarSymbol)) throw bug(e, "identifier");
     if (!isField(e.sym)) return local(e.sym);
-    return e.sym.isStatic() ? staticGet(e.sym) : fieldGet(thisX(), e.sym);
+    if (e.sym.isStatic()) return staticGet(e.sym);
+    Object k = ((VarSymbol) e.sym).getConstValue();
+    return k != null ? constant(k, Model.desc(f, e.sym.type)) : fieldGet(thisX(), e.sym);
   }
 
   X select(JCFieldAccess e) {
@@ -334,7 +335,12 @@ abstract class Emit {
     if (e.name == f.names._this || e.name == f.names._super) return as(thisX(), Model.desc(f, e.type));
     if (!(e.sym instanceof VarSymbol)) throw bug(e, "selection");
     if (e.sym.isStatic()) return block(base(e.selected), staticGet(e.sym));
-    return fieldGet(ex(e.selected), e.sym);
+    X o = ex(e.selected);
+    Object k = ((VarSymbol) e.sym).getConstValue();
+    if (k == null) return fieldGet(o, e.sym);
+    // Java compiles the value in, and still looks whether the object is null.
+    X v = constant(k, Model.desc(f, e.sym.type)), n = checked(o);
+    return n.pure ? v : block("let _ = " + n.s + "; ", v.with(n).impure());
   }
 
   /** Numbers of the classes of the primitive types and void. */
@@ -807,6 +813,7 @@ abstract class Emit {
     return r;
   }
 
+  abstract X adapt(X x, String t);
   abstract void declareLocal(Symbol s);
   abstract String letLine(Symbol s, X init);
 
@@ -856,6 +863,18 @@ abstract class Emit {
       r.gc = r.nn = true;
       return as(r, ret);
     }
+    if (s.owner.flatName().contentEquals("java.lang.invoke.MethodHandle") && (s.name.contentEquals("invoke") || s.name.contentEquals("invokeExact"))) {
+      // MethodHandle.invoke takes and returns whatever the call says.
+      List<X> packed = new ArrayList<>();
+      for (X a : args) packed.add(adapt(a, "Ljava.lang.Object;"));
+      Seq q = seq(packed, true);
+      gcPoint();
+      StringBuilder l = new StringBuilder();
+      for (X a : q.xs) l.append(l.length() == 0 ? "" : ", ").append(a.p()).append(".r");
+      X arr = new X("Arr." + (args.isEmpty() ? "new(0" : "from([" + l + "]") + ", C_Object, vm, mut th)?", "[Ljava.lang.Object;").with(q).impure();
+      arr.gc = arr.nn = true;
+      return adapt(call(lookup(w.cls(f, (ClassSymbol) s.owner), "invokeWithArguments", List.of("[Ljava.lang.Object;"), "Ljava.lang.Object;", e), recv, List.of(block(q.pre, arr))), ret);
+    }
     if (s.isConstructor()) {
       Cls o = w.cls(f, (ClassSymbol) s.owner);
       if (o.flat.equals("java.lang.Object")) return new X("()", "V");
@@ -879,7 +898,7 @@ abstract class Emit {
       if (k == null) {
         k = new Meth();
         k.cls = o; k.jname = name; k.params = ps; k.ret = ret; k.desc = key.substring(name.length());
-        k.nat = true; k.isStatic = true; k.fx = Model.VM | Model.TH | Model.THR;
+        k.nat = k.absent = true; k.isStatic = true; k.fx = Model.VM | Model.TH | Model.THR | Model.IO | Model.GC;
         k.name = Build.unique(o, Build.ident(name.equals("<init>") ? "init" : name));
         o.meths.put(key, k);
       }

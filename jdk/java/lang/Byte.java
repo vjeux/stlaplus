@@ -23,4 +23,5 @@ public final class Byte extends Number implements Comparable<Byte> {
   public static int compare(byte a, byte b) { return a - b; }
   public static int toUnsignedInt(byte v) { return v & 0xff; }
   public static long toUnsignedLong(byte v) { return v & 0xffL; }
+  @SuppressWarnings("unchecked") public static final Class<Byte> TYPE = (Class<Byte>) Class.primitive(2);
 }

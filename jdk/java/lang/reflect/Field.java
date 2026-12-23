@@ -12,4 +12,7 @@ public final class Field extends AccessibleObject implements Member {
   /** The runtime reads a field through a member number, like a method without parameters. */
   public Object get(Object self) throws IllegalArgumentException, IllegalAccessException { return Reflection.invokeDirect(number, self, null); }
   public int getInt(Object self) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(self)).intValue(); }
+  public long getLong(Object self) throws IllegalArgumentException, IllegalAccessException { Object o = get(self); return o instanceof Character ? (Character) o : ((Number) o).longValue(); }
+  public double getDouble(Object self) throws IllegalArgumentException, IllegalAccessException { return ((Number) get(self)).doubleValue(); }
+  public boolean getBoolean(Object self) throws IllegalArgumentException, IllegalAccessException { return (Boolean) get(self); }
 }

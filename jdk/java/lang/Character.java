@@ -100,4 +100,5 @@ public final class Character implements java.io.Serializable, Comparable<Charact
     return isHighSurrogate(h) && i + 1 < n && isLowSurrogate(v[i + 1]) ? toCodePoint(h, v[i + 1]) : h;
   }
   public static char[] toChars(int c) { return toString(c).toCharArray(); }
+  @SuppressWarnings("unchecked") public static final Class<Character> TYPE = (Class<Character>) Class.primitive(3);
 }

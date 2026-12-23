@@ -1,0 +1,78 @@
+namespace stla
+
+// java.util.concurrent.atomic, and the memory behind sun.misc.Unsafe.
+
+// The value is the first field of each of these classes.
+pub fn AtomicInteger.compareAndSet(this: AtomicInteger, a: i32, b: i32, vm: VM) -> bool { vm.cas(this.r + 1, a.to_u32(), b.to_u32()) }
+@inline(always) @overflow(wrap) pub fn AtomicInteger.getAndAdd(this: AtomicInteger, d: i32, vm: VM) -> i32 {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[this.r + 1].fetch_add(d.to_u32(), std.sync.Ordering.SeqCst).to_i32()
+}
+@overflow(wrap) pub fn AtomicInteger.getAndSet(this: AtomicInteger, v: i32, vm: VM) -> i32 {
+    let m: [std.sync.Atomic<u32>] = vm.mem.view_of()
+    m[this.r + 1].swap(v.to_u32(), std.sync.Ordering.SeqCst).to_i32()
+}
+pub fn AtomicReference.cas(this: AtomicReference, a: Object, b: Object, vm: VM) -> bool { vm.cas(this.r + 1, a.r, b.r) }
+
+@overflow(wrap) pub fn AtomicLong.compareAndSet(this: AtomicLong, a: i64, b: i64, vm: VM) -> bool {
+    let p = this.r + 1
+    vm.lockLong(p)
+    let ok = vm.ld64(p) == a.to_u64()
+    if ok { vm.st64(p, b.to_u64()) }
+    vm.unlockLong(p)
+    ok
+}
+@overflow(wrap) pub fn AtomicLong.getAndAdd(this: AtomicLong, d: i64, vm: VM) -> i64 {
+    let p = this.r + 1
+    vm.lockLong(p)
+    let v = vm.ld64(p)
+    vm.st64(p, v + d.to_u64())
+    vm.unlockLong(p)
+    v.to_i64()
+}
+@overflow(wrap) pub fn AtomicLong.getAndSet(this: AtomicLong, v: i64, vm: VM) -> i64 {
+    let p = this.r + 1
+    vm.lockLong(p)
+    let o = vm.ld64(p)
+    vm.st64(p, v.to_u64())
+    vm.unlockLong(p)
+    o.to_i64()
+}
+
+// ---------------------------------------------------------------- memory outside of the heap
+
+// Word 0 has the first free block. Each block has its size in the word before it, and a free one the next free one in its first word.
+
+/// Finds room for `words` 64-bit words: a freed block that is large enough, or the end. 0 if there is none.
+@overflow(wrap) pub fn Unsafe.allocate(words: i64, vm: VM) -> i64 {
+    let n: u64 = if words < 1 { 1 } else { words.to_u64() }
+    let m: [std.sync.Atomic<u64>] = vm.raw.view_of()
+    spinLock(vm.rawLock)
+    let before: u64 = 0
+    let p = m[0].load(std.sync.Ordering.Relaxed)
+    while p != 0 && m[p - 1].load(std.sync.Ordering.Relaxed) < n { before = p; p = m[p].load(std.sync.Ordering.Relaxed) }
+    if p != 0 { m[before].store(m[p].load(std.sync.Ordering.Relaxed), std.sync.Ordering.Relaxed) } else {
+        let at = vm.rawNext.load(std.sync.Ordering.Relaxed)
+        if at + 1 + n < m.len() {
+            m[at].store(n, std.sync.Ordering.Relaxed)
+            p = at + 1
+            vm.rawNext.store(p + n, std.sync.Ordering.Relaxed)
+        }
+    }
+    spinUnlock(vm.rawLock)
+    p.to_i64()
+}
+@overflow(wrap) pub fn Unsafe.free(word: i64, vm: VM) {
+    let m: [std.sync.Atomic<u64>] = vm.raw.view_of()
+    spinLock(vm.rawLock)
+    m[word.to_u64()].store(m[0].load(std.sync.Ordering.Relaxed), std.sync.Ordering.Relaxed)
+    m[0].store(word.to_u64(), std.sync.Ordering.Relaxed)
+    spinUnlock(vm.rawLock)
+}
+@inline(always) pub fn Unsafe.load(word: i64, vm: VM) -> i64 { let m: [std.sync.Atomic<u64>] = vm.raw.view_of(); m[word.to_u64()].load(std.sync.Ordering.Acquire).to_i64() }
+@inline(always) pub fn Unsafe.store(word: i64, v: i64, vm: VM) { let m: [std.sync.Atomic<u64>] = vm.raw.view_of(); m[word.to_u64()].store(v.to_u64(), std.sync.Ordering.Release) }
+@inline(always) pub fn Unsafe.cas(word: i64, a: i64, b: i64, vm: VM) -> bool {
+    let m: [std.sync.Atomic<u64>] = vm.raw.view_of()
+    let (_, ok) = m[word.to_u64()].compare_exchange(a.to_u64(), b.to_u64(), std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
+    ok
+}

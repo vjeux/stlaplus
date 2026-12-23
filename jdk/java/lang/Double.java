@@ -42,4 +42,5 @@ public final class Double extends Number implements Comparable<Double> {
 
   public static String toString(double v) { return Decimal.toString(v); }
   public static double parseDouble(String s) { return Decimal.parse(s); }
+  @SuppressWarnings("unchecked") public static final Class<Double> TYPE = (Class<Double>) Class.primitive(6);
 }

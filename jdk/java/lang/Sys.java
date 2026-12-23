@@ -24,6 +24,7 @@ public final class Sys {
   @Fx("vm io") public static native int getcwd(byte[] b);
   @Fx("vm io") public static native int readlink(byte[] path, byte[] b);
   @Fx("gc io") public static native byte[] environment();
+  @Fx("io") public static native boolean isatty(int fd);
   @Fx("vm io") public static native int getpid();
   @Fx("io") public static native int processors();
   @Fx("vm io") public static native void exit(int code);

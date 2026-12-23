@@ -61,6 +61,7 @@ final class Native {
   private static final HashMap<Integer, String> FAILED = new HashMap<>();
   /** Remembers why a class could not be initialized. */
   static void badInit(int cls, Throwable t) { synchronized (FAILED) { FAILED.put(cls, "Exception " + t + " [in thread \"" + Thread.currentThread().getName() + "\"]"); } }
+  static Throwable absent(String name) { return new NoClassDefFoundError(name); }
   static Throwable badClass(int cls) { synchronized (FAILED) { return new NoClassDefFoundError("Could not initialize class " + className(cls), new ExceptionInInitializerError(FAILED.get(cls))); } }
 
   private static final HashMap<Integer, Class<?>> ARRAYS = new HashMap<>();

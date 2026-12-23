@@ -13,4 +13,5 @@ public class Date implements java.io.Serializable, Cloneable, Comparable<Date> {
   public int hashCode() { return Long.hashCode(time); }
   public Object clone() { return new Date(time); }
   public String toString() { return new DateText(time, TimeZone.getDefault()).format("EEE MMM dd HH:mm:ss zzz yyyy", TimeZone.getDefault()); }
+  public java.time.Instant toInstant() { return java.time.Instant.ofEpochMilli(time); }
 }

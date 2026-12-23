@@ -33,4 +33,6 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
   public boolean equals(Object o) { return o instanceof URI && text.equals(((URI) o).text); }
   public int hashCode() { return text.hashCode(); }
   public int compareTo(URI o) { return text.compareTo(o.text); }
+  public String getFragment() { int i = rest.indexOf('#'); return i < 0 ? null : plain(rest.substring(i + 1)); }
+  public String getQuery() { int i = rest.indexOf('?'), j = rest.indexOf('#'); return i < 0 || j >= 0 && j < i ? null : plain(rest.substring(i + 1, j < 0 ? rest.length() : j)); }
 }

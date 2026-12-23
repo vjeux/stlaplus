@@ -54,7 +54,7 @@ final class Model {
     JCMethodDecl decl;
     String name; // Blood name of the body
     int fx; // what the body uses
-    boolean nat, ctor, isStatic, recursive;
+    boolean nat, ctor, isStatic, recursive, absent;
     final Set<Meth> callees = new HashSet<>();
     // Set when calls have to choose by class.
     Dispatch dispatch;
@@ -139,24 +139,28 @@ final class Model {
   static String key(String name, List<String> params, String ret) { return name + "(" + String.join("", params) + ")" + ret; }
 
   Cls cls(Front f, ClassSymbol s) {
-    String flat = s.flatName().toString();
-    Cls c = classes.get(flat);
-    if (c == null) {
-      synchronized (classes) {
-        c = classes.get(flat);
-        if (c != null) return c;
-        c = new Cls();
-        c.flat = flat;
-        c.missing = true;
-        c.name = Build.simple(flat).replace("$", "_");
-        c.flags = s.flags();
-        c.iface = (c.flags & Flags.INTERFACE) != 0;
-        c.abs = (c.flags & Flags.ABSTRACT) != 0;
-        classes.put(flat, c);
-        miss("class " + flat, "");
-      }
+    Cls c = classes.get(s.flatName().toString());
+    return c != null ? c : absent(s.flatName().toString(), s.flags());
+  }
+
+  /** A class that the program names but nobody has provided. Using it ends in NoClassDefFoundError. */
+  Cls absent(String flat, long flags) {
+    synchronized (classes) {
+      Cls c = classes.get(flat);
+      if (c != null) return c;
+      c = new Cls();
+      c.flat = flat;
+      c.missing = true;
+      c.name = Build.simple(flat).replace("$", "_") + "_absent";
+      for (Cls o : classes.values()) if (c.name.equals(o.name)) { c.name += "_" + classes.size(); break; }
+      c.flags = flags;
+      c.iface = (flags & Flags.INTERFACE) != 0;
+      c.abs = (flags & Flags.ABSTRACT) != 0;
+      if (!flat.equals("java.lang.Object")) c.sup = classes.get("java.lang.Object");
+      classes.put(flat, c);
+      miss("class " + flat, "");
+      return c;
     }
-    return c;
   }
 
   Cls byDesc(String ty) { return classes.get(ty.substring(1, ty.length() - 1)); }

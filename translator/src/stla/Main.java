@@ -6,18 +6,20 @@ import java.util.stream.*;
 import stla.Model.*;
 
 /**
- * Translates Java sources to Blood: `Main --lib DIR --src DIR... --cp JARS --out DIR --reflect PREFIXES`.
+ * Translates Java sources to Blood: `Main --lib DIR --ext DIRS --src DIR... --cp JARS --out DIR --reflect PREFIXES`.
+ * `--lib` has the Java library, `--ext` other libraries, `--src` the program.
  * OUT/runtime has the part that is written by hand; `--reflect` names the classes whose members programs look up.
  */
 public final class Main {
   public static void main(String[] a) throws Exception {
-    List<Path> src = new ArrayList<>(), lib = new ArrayList<>();
+    List<Path> src = new ArrayList<>(), lib = new ArrayList<>(), ext = new ArrayList<>();
     String cp = "";
     Path out = null;
     List<String> reflect = new ArrayList<>();
     for (int i = 0; i < a.length; i += 2) {
       switch (a[i]) {
         case "--lib": lib.add(Paths.get(a[i + 1])); break;
+        case "--ext": for (String d : a[i + 1].split(",")) ext.add(Paths.get(d)); break;
         case "--src": src.add(Paths.get(a[i + 1])); break;
         case "--cp": cp = a[i + 1]; break;
         case "--out": out = Paths.get(a[i + 1]); break;
@@ -28,6 +30,7 @@ public final class Main {
     long t = System.nanoTime();
     List<Front> fronts = new ArrayList<>();
     for (Path l : lib) fronts.add(new Front(List.of(l), true, List.of("--patch-module", "java.base=" + l, "-proc:none", "-nowarn", "-g", "-XDrawDiagnostics")));
+    if (!ext.isEmpty()) fronts.add(new Front(ext, true, List.of("-proc:none", "-nowarn", "-g")));
     if (!src.isEmpty()) fronts.add(new Front(src, false, List.of("-cp", cp, "-sourcepath", "/nonexistent", "-proc:none", "-nowarn", "-g", "-source", "11")));
     for (Front f : fronts) if (f.errors > 0) { System.err.println(f.errors + " errors"); System.exit(1); }
     t = lap("javac", t);

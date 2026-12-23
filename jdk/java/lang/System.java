@@ -14,6 +14,8 @@ public final class System {
   public static void setOut(PrintStream s) { out = s; }
   public static void setErr(PrintStream s) { err = s; }
 
+  /** Null unless someone sits at a terminal. */
+  public static java.io.Console console() { return Sys.isatty(0) && Sys.isatty(1) ? java.io.Console.ONE : null; }
   @Fx("vm th io") public static native long nanoTime();
   @Fx("vm th io") public static native long currentTimeMillis();
   /** Answers false if it cannot copy everything. */

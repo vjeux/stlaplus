@@ -19,4 +19,5 @@ public final class Boolean implements java.io.Serializable, Comparable<Boolean> 
   public static int compare(boolean a, boolean b) { return a == b ? 0 : a ? 1 : -1; }
   public static boolean logicalAnd(boolean a, boolean b) { return a & b; }
   public static boolean logicalOr(boolean a, boolean b) { return a | b; }
+  @SuppressWarnings("unchecked") public static final Class<Boolean> TYPE = (Class<Boolean>) Class.primitive(5);
 }

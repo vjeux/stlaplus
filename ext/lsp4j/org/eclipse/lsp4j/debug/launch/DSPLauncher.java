@@ -1,0 +1,144 @@
+package org.eclipse.lsp4j.debug.launch;
+
+import com.google.gson.*;
+import com.google.gson.stream.JsonWriter;
+import java.io.*;
+import java.lang.reflect.*;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.*;
+import java.util.logging.*;
+import org.eclipse.lsp4j.debug.services.*;
+import org.eclipse.lsp4j.jsonrpc.Launcher;
+import org.eclipse.lsp4j.jsonrpc.json.*;
+import org.eclipse.lsp4j.jsonrpc.services.JsonRequest;
+
+/** Speaks the Debug Adapter Protocol over two streams. */
+public final class DSPLauncher {
+  private static final Logger LOG = Logger.getLogger("org.eclipse.lsp4j.jsonrpc.RemoteEndpoint");
+
+  public static Launcher<IDebugProtocolClient> createServerLauncher(IDebugProtocolServer server, InputStream in, OutputStream out) { return new Connection(server, in, out); }
+
+  private static final class Connection implements Launcher<IDebugProtocolClient> {
+    private final IDebugProtocolServer server;
+    private final InputStream in;
+    private final OutputStream out;
+    private final IDebugProtocolClient remote;
+    private int seq;
+
+    Connection(IDebugProtocolServer server, InputStream in, OutputStream out) {
+      this.server = server; this.in = in; this.out = out;
+      remote = new Events((name, body) -> {
+        try { send("event", name, null, true, null, body); }
+        catch (IOException e) { LOG.log(closed(e) ? Level.INFO : Level.WARNING, "Failed to send notification message.", e); }
+      });
+    }
+    public IDebugProtocolClient getRemoteProxy() { return remote; }
+    public Future<Void> startListening() {
+      ExecutorService x = Executors.newCachedThreadPool();
+      Future<Void> f = x.submit(() -> { listen(); return null; });
+      x.shutdown();
+      return f;
+    }
+    private static boolean closed(Throwable t) { return t instanceof InterruptedIOException || t instanceof java.nio.charset.CharacterCodingException || "Pipe closed".equals(t.getMessage()) || "Pipe broken".equals(t.getMessage()) || "Socket closed".equals(t.getMessage()) || "Socket is closed".equals(t.getMessage()); }
+
+    private synchronized void send(String type, String name, Object request, boolean ok, String message, Object body) throws IOException {
+      StringWriter s = new StringWriter();
+      JsonWriter w = new JsonWriter(s);
+      w.setHtmlSafe(true);
+      w.beginObject();
+      w.name("type").value(type);
+      w.name("seq").value(++seq);
+      if (type.equals("event")) w.name("event").value(name);
+      else {
+        w.name("request_seq");
+        JsonOut.write(w, request);
+        w.name("command").value(name);
+        w.name("success").value(ok);
+        if (message != null) w.name("message").value(message);
+      }
+      if (body != null) { w.name("body"); JsonOut.write(w, body); }
+      w.endObject();
+      byte[] b = s.toString().getBytes(StandardCharsets.UTF_8);
+      out.write(("Content-Length: " + b.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+      out.write(b);
+      out.flush();
+    }
+
+    /** Reads messages until the stream ends. */
+    private void listen() {
+      StringBuilder line = new StringBuilder();
+      int length = 0;
+      boolean blank = false;
+      try {
+        while (true) {
+          int c = in.read();
+          if (c < 0) return;
+          if (c == '\r') continue;
+          if (c != '\n') { line.append((char) c); continue; }
+          if (line.length() > 0) {
+            int k = line.indexOf(":");
+            if (k > 0 && line.substring(0, k).trim().equalsIgnoreCase("Content-Length")) try { length = Integer.parseInt(line.substring(k + 1).trim()); } catch (NumberFormatException e) { LOG.log(Level.SEVERE, e.getMessage(), e); }
+            line.setLength(0);
+            continue;
+          }
+          if (length <= 0) { LOG.log(Level.SEVERE, "Missing header Content-Length in input \"\""); continue; }
+          byte[] b = in.readNBytes(length);
+          if (b.length < length) return;
+          length = 0;
+          try { handle(new String(b, StandardCharsets.UTF_8)); } catch (Exception e) { LOG.log(Level.SEVERE, e.getMessage(), e); }
+        }
+      } catch (IOException e) { if (!closed(e)) throw new UncheckedIOException(e); }
+    }
+
+    private void handle(String text) throws IOException {
+      JsonObject m = JsonParser.parseString(text).getAsJsonObject();
+      if (!m.has("type") || !m.get("type").getAsString().equals("request")) return;
+      String name = m.get("command").getAsString();
+      JsonElement id = m.get("seq"), a = m.get("arguments");
+      Object request = id;
+      CompletableFuture<?> f;
+      try {
+        f = IDebugProtocolServer.request(server, name, a == null || a.isJsonNull() ? null : a.getAsJsonObject());
+        if (f == In.UNKNOWN) f = own(name, a);
+        if (f == In.UNKNOWN) {
+          Logger.getLogger("org.eclipse.lsp4j.jsonrpc.services.GenericEndpoint").log(Level.WARNING, "Unsupported request method: " + name);
+          send("response", name, request, false, "Unsupported request method: " + name, null);
+          return;
+        }
+      } catch (Throwable t) { failed(name, request, new RuntimeException(new InvocationTargetException(t))); return; }
+      f.whenComplete((r, t) -> {
+        try { if (t != null) failed(name, request, t instanceof CompletionException ? t : new CompletionException(t)); else send("response", name, request, true, null, r); }
+        catch (IOException e) { LOG.log(closed(e) ? Level.INFO : Level.SEVERE, "Failed to send response message.", e); }
+      });
+    }
+
+    private void failed(String name, Object request, Throwable t) throws IOException {
+      LOG.log(Level.SEVERE, "Internal error: " + t.getMessage(), t);
+      StringWriter w = new StringWriter();
+      t.printStackTrace(new PrintWriter(w, true));
+      send("response", name, request, false, "Internal error.", w.toString());
+    }
+
+    /** Requests beyond the protocol: methods of the server that are annotated with a name. */
+    private CompletableFuture<?> own(String name, JsonElement a) throws Exception {
+      for (Method k : server.getClass().getMethods()) {
+        JsonRequest r = k.getAnnotation(JsonRequest.class);
+        if (r == null || !r.value().equals(name)) continue;
+        Object[] args = new Object[k.getParameterCount()];
+        if (args.length == 1 && a != null && a.isJsonObject()) {
+          Class<?> t = k.getParameterTypes()[0];
+          args[0] = t.getConstructor().newInstance();
+          for (Method s : t.getMethods()) {
+            if (!s.getName().startsWith("set") || s.getParameterCount() != 1) continue;
+            JsonElement v = a.getAsJsonObject().get(Character.toLowerCase(s.getName().charAt(3)) + s.getName().substring(4));
+            Class<?> p = s.getParameterTypes()[0];
+            if (v == null) continue;
+            s.invoke(args[0], p == Integer.class || p == int.class ? In.integer(v, null) : p == Boolean.class || p == boolean.class ? In.bool(v, null) : p == String.class ? In.string(v) : In.any(v));
+          }
+        }
+        return (CompletableFuture<?>) k.invoke(server, args);
+      }
+      return In.UNKNOWN;
+    }
+  }
+}

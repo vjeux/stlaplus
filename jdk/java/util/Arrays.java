@@ -247,6 +247,14 @@ public final class Arrays {
     if (x instanceof double[] && y instanceof double[]) return equals((double[]) x, (double[]) y);
     return x.equals(y);
   }
+  public static int deepHashCode(Object[] a) {
+    if (a == null) return 0;
+    int h = 1;
+    for (Object e : a) h = 31 * h + (e == null ? 0 : e instanceof Object[] ? deepHashCode((Object[]) e) : e instanceof int[] ? hashCode((int[]) e) : e instanceof long[] ? hashCode((long[]) e) : e instanceof byte[] ? hashCode((byte[]) e) : e instanceof char[] ? hashCode((char[]) e)
+        : e instanceof short[] ? hashCode((short[]) e) : e instanceof boolean[] ? hashCode((boolean[]) e) : e instanceof double[] ? hashCode((double[]) e) : e instanceof float[] ? hashCode((float[]) e) : e.hashCode());
+    return h;
+  }
+  static boolean deep(Object x, Object y) { return x == y || x != null && y != null && deepEquals(new Object[] {x}, new Object[] {y}); }
   public static boolean deepEquals(Object[] x, Object[] y) {
     if (x == y) return true;
     if (x == null || y == null || x.length != y.length) return false;

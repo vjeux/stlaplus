@@ -7,6 +7,7 @@ public class HttpURLConnection extends URLConnection {
   public static final int HTTP_OK = 200;
   private String method = "GET";
   private int code = -1;
+  private String message;
   protected HttpURLConnection(URL u) { super(u); }
   public void setRequestMethod(String m) { method = m; }
   public String getRequestMethod() { return method; }
@@ -20,7 +21,9 @@ public class HttpURLConnection extends URLConnection {
       s.getOutputStream().write((method + " " + (url.getFile().isEmpty() ? "/" : url.getFile()) + " HTTP/1.0\r\nHost: " + url.getHost() + "\r\nConnection: close\r\n\r\n").getBytes());
       String l = new BufferedReader(new InputStreamReader(s.getInputStream())).readLine();
       if (l == null || l.length() < 12) throw new SocketException("Unexpected end of file from server");
+      message = l.length() > 13 ? l.substring(13) : "";
       return code = Integer.parseInt(l.substring(9, 12));
     }
   }
+  public String getResponseMessage() throws IOException { getResponseCode(); return message; }
 }
