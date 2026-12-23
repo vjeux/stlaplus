@@ -61,8 +61,12 @@ Z3: the proof manager writes 9,497 different files for these modules. The origin
 
 In 600 of the files a random `rlimit` stops the search early: the port stops at the same place, with the same statistics. Another 531 files with one of nine other logics instead of UFNIA (the option `--smt-logic` of the proof manager) are the same as well.
 
+Recorded calls: 9,951 different calls of Z3 by the ported proof manager. For 9,540 the port prints the same as the original did, 378 take longer than the limit in both, and 33 did so only in the recording.
+
 On short runs the port needs as much time as the original, on long ones 1.15 times.
 
 What is ported was found by a run of the original on all these files: each source file that it uses is ported whole, and others that close gaps in them, 415 files with the headers they need. A function outside of them stops the program with its name; there is no answer then. That is so for the other input formats, for the solver options `sat.smt=true`, `smt.threads` and `smt.arith.solver=2`, and for the time limit `-T:` (`-t:` and `timeout=` work).
+
+With the original proof manager: 159 modules with 8,353 proof obligations, once with the original provers and once with these two. 8,350 obligations have the same status. The other three take the original 4.4 to 6.4 seconds and the port a little more, and a prover gets about 5: when they are repeated, now one is in time and now the other.
 
 `runtime/tests/` has programs that print what the C++ language and its library do. They print the same when they are compiled with GCC's library and when they are translated to Blood.
