@@ -45,28 +45,31 @@ fun lift_item owner prefix it =
 val programs = Unsynchronized.ref ([]: program list);  (*the last one first*)
 val state = Unsynchronized.ref ({env = empty_env, fctors = Symtab.empty}: Elab.state);
 val errors = Unsynchronized.ref ([]: string list);
+val catch_all = Unsynchronized.ref (Inttab.empty: Inttab.set);    (*programs with handlers for every exception*)
 
 fun error_at (l: Dump.loc) msg = errors := (file_name (#file l) ^ ":" ^ string_of_int (#l1 l) ^ ": " ^ msg) :: ! errors;
 
 (*Elaborates everything first, since a program can only be lifted when its functions are complete.*)
-fun read name =
-  Dump.read_file (Dump.new_tables ()) name
+fun read tables name =
+  Dump.read_file tables name
     (fn Dump.Program (l, ds) =>
           let
             val items = Unsynchronized.ref ([]: Elab.item list);
             val _ = Elab.local_cons := [];
+            val _ = Elab.catches_all := false;
             val place = {fctor = NONE, prefix = "", items = items};
             val _ = List.app (fn d => state := Elab.top_program place d (! state)
               handle Error (msg, l') => error_at (if #l1 l' = 0 then l else l') msg
                 | No_Param s => error_at l ("no parameter " ^ s)) ds;
             val _ = (case ! Elab.local_cons of [] => () | cs => items := ! items @ [Elab.IData (no_loc, rev cs)]);
             val number = length (! programs);
+            val _ = if ! Elab.catches_all then catch_all := Inttab.update (number, ()) (! catch_all) else ();
             val file = file_name (#file l);
             val prefix = "Init." ^ String.translate (fn c => if Char.isAlphaNum c then String.str c else "_") (base_name file);
             val items' = map (lift_item NONE prefix) (rev (! items))
               handle Error (msg, l') => (error_at (if #l1 l' = 0 then l else l') msg; []);
           in programs := {file = file, loc = l, items = items', text = Unsynchronized.ref "", number = number} :: ! programs end
-      | Dump.Text s => (case ! programs of {text, ...} :: _ => text := s | [] => ()));
+      | Dump.Text s => (case ! programs of {text, ...} :: _ => if ! text = "" then text := s else () | [] => ()));
 
 
 (* instances *)

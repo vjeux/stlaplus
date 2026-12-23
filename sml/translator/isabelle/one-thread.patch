@@ -1,0 +1,90 @@
+--- a/src/Pure/Concurrent/thread_data.ML
++++ b/src/Pure/Concurrent/thread_data.ML
+@@ -11,6 +11,7 @@
+   val get: 'a var -> 'a option
+   val put: 'a var -> 'a option -> unit
+   val setmp: 'a var -> 'a option -> ('b -> 'c) -> 'b -> 'c
++  val without: ('b -> 'c) -> 'b -> 'c
+   val is_virtual: bool
+ end;
+ 
+@@ -38,6 +39,17 @@
+       val _ = put v orig_data;
+     in Exn.release result end);
+ 
++(*run a function like a thread of its own, which has no data yet*)
++fun without f x =
++  Thread_Attributes.uninterruptible_body (fn run =>
++    let
++      val self = Thread.Thread.self ();
++      val orig_data: word = RunCall.loadWord (self, 0w2);
++      val _ = RunCall.storeWord (self, 0w2, []);
++      val result = Exn.capture0 (run f) x;
++      val _ = RunCall.storeWord (self, 0w2, orig_data);
++    in Exn.release result end);
++
+ end;
+ 
+ val is_virtual = false;
+--- a/src/Pure/Concurrent/thread_data_virtual.ML
++++ b/src/Pure/Concurrent/thread_data_virtual.ML
+@@ -38,6 +38,15 @@
+       val _ = put v orig_data;
+     in Exn.release result end);
+ 
++fun without f x =
++  Thread_Attributes.uninterruptible_body (fn run =>
++    let
++      val orig_data = Data.get (Context.the_generic_context ());
++      val _ = Context.>> (Data.put Inttab.empty);
++      val result = Exn.capture (run f) x;
++      val _ = Context.>> (Data.put orig_data);
++    in Exn.release result end);
++
+ end;
+ 
+ val is_virtual = true;
+--- a/src/Pure/Concurrent/future.ML
++++ b/src/Pure/Concurrent/future.ML
+@@ -378,10 +378,14 @@
+ fun scheduler_active () = (*requires SYNCHRONIZED*)
+   (case ! scheduler of NONE => false | SOME thread => Isabelle_Thread.is_active thread);
+ 
+-fun scheduler_check () = (*requires SYNCHRONIZED*)
+- (do_shutdown := false;
+-  if scheduler_active () then ()
+-  else scheduler := SOME (Isabelle_Thread.fork (Isabelle_Thread.params "scheduler") scheduler_loop));
++(*There is only one thread: no scheduler, but every task runs as soon as it can.*)
++fun scheduler_check () = do_shutdown := false;
++
++fun run_tasks () =
++  (case SYNCHRONIZED "run_tasks" (fn () =>
++      Unsynchronized.change_result queue (Task_Queue.dequeue (Isabelle_Thread.self ()) false)) of
++    NONE => ()
++  | SOME work => (Thread_Data.without worker_exec work; run_tasks ()));
+ 
+ 
+ 
+@@ -487,6 +491,7 @@
+           val _ = if minimal then signal work_available else ();
+           val _ = scheduler_check ();
+         in futures end)
++      before run_tasks ()
+     end;
+ 
+ fun fork e =
+--- a/src/Pure/Build/build.ML
++++ b/src/Pure/Build/build.ML
+@@ -100,11 +100,7 @@
+                 then Theory.install_pure (Thy_Info.get_theory Context.PureN) else ();
+             in () end;
+ 
+-          fun exec e =
+-            if can Theory.get_pure () then
+-              Isabelle_Thread.fork (Isabelle_Thread.params "build_session") e
+-              |> ignore
+-            else e ();
++          fun exec e = e ();  (*there is only one thread*)
+         in
+           exec (fn () =>
+             (case Exn.capture_body (Future.interruptible_task build) of

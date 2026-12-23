@@ -20,6 +20,7 @@ fun message s = TextIO.print (s ^ "\n");
 
 (*Files that only load others.*)
 val loaders = ["ROOT0.ML", "ROOT.ML", "./basis/build.sml", "./bootstrap/Stage7.sml"];
+val main_file = "main.ML";
 fun is_loader (p: program) = member (op =) loaders (#file p);
 
 (*Parts of the basis library that are only there for calls of C functions, signals and the network. Their values stay
@@ -105,7 +106,11 @@ fun main () =
     val _ = List.app (fn n => Unsynchronized.change Elab.used_names (Symtab.update (n, 1))) ["apply", "load", "run_program", "main", "Pretty.argument"];
     (*names that sml/runtime uses*)
     val _ = List.app (ignore o Static.string) ["Interrupt", "Fail", "Thread", "Conversion", "Div", "Overflow", "Size", "Subscript", "SysErr", "Match", "Bind"];
-    val _ = List.app read (space_explode ";" (env "SML_DUMPS"));
+    (*the last file was written by a process that started from the state after those of the one before it*)
+    val dumps = space_explode ";" (env "SML_DUMPS");
+    val _ = fold (fn (i, name) => fn tables =>
+      let val tables = if i > 0 andalso i = length dumps - 1 then tables else Dump.new_tables ()
+      in read tables name; tables end) (map_index I dumps) (Dump.new_tables ());
     val _ = List.app (fn s => message ("not translated: " ^ s)) (rev (! errors));
     val ps = map skip_evals (rev (! programs));
     val boot = the (Int.fromString (env "SML_BOOT"));
@@ -125,12 +130,13 @@ fun main () =
       maps (fn p: program => maps Whole.item_codes (#items p)) ps @ map #2 (Symtab.dest (! Lift.shared)) @
       maps (fn (_, (c, cs)) => c :: cs) (Symtab.dest (! Whole.impl_codes)) @ map #2 (Inttab.dest (! Whole.fctor_inits)) @ inits @ maps #2 (Inttab.dest (! Whole.init_parts));
     val _ = List.app (fn Code {body, ...} => body := Lift.short_cut (! body)) codes;
+    val main_code = (case find_first (fn c => code_name c = "Main.run") codes of SOME c => c | NONE => raise Fail "no function Main.run");
     val _ = by_id := Inttab.build (fold (fn c => Inttab.update (code_id c, c)) codes);
     val _ = message (string_of_int (length ps) ^ " programs, " ^ string_of_int (length codes) ^ " functions");
     val _ = Analysis.analyze codes;
     (*what can be reached*)
     val _ = Unsynchronized.change Lift.shared (Symtab.update ("pretty argument", argument));
-    val _ = reach ((XFun (argument, NONE, 0, [XInt 0]), NONE) :: map (fn c => (code_body c, NONE)) inits);
+    val _ = reach ((XCall (main_code, NONE, [XUnit]), NONE) :: (XFun (argument, NONE, 0, [XInt 0]), NONE) :: map (fn c => (code_body c, NONE)) inits);
     val _ = is_reached := Inttab.build (Symtab.fold (fn (_, (c, _)) => Inttab.update (code_id c, ())) (! reached) #> fold (fn c => Inttab.update (code_id c, ())) inits);
     val live = filter reached_code codes;
     val _ = message (string_of_int (length live) ^ " of them are used, in " ^ string_of_int (Symtab.size (! reached)) ^ " instances");
@@ -157,7 +163,8 @@ fun main () =
     (*functions that belong to no file*)
     val _ = add_lines "basis/primitives.blood" (["// Primitives and constructors that are used as values.", "namespace " ^ namespace, ""] @
       map (con_line o #2) (Symtab.dest (! Elab.compiler_cons)) @ [""] @ maps (function_lines o #2) (Symtab.dest (! Lift.shared)));
-    val (first, later) = List.partition (fn (p: program, _) => #number p < boot) (ps ~~ inits);
+    val (main_program, others) = List.partition (fn (p: program, _) => #file p = main_file) (ps ~~ inits);
+    val (first, later) = List.partition (fn (p: program, _) => #number p < boot) others;
     fun calls l = l |> map_filter (fn (p: program, c) =>
       (case code_body c of
         XUnit => NONE
@@ -170,8 +177,11 @@ fun main () =
         "pub fn run_program(n: u32, mut vm: VM) needs { Os } fails { Ex } {", "    match n {"] @
         map (fn (p: program, c) => "        " ^ string_of_int (#number p) ^ " => { " ^
           (case code_body c of XUnit => "()" | _ => code_name c ^ "(mut vm)" ^ (if #fails (Analysis.code_props c) then "?" else "")) ^ " }") later @
-        ["        _ => fail no_program(n, mut vm)", "    }", "}"]);
-    val _ = add_lines "tables/programs.blood" (Tables.programs_file namespace (filter (fn p => #number p >= 498) ps));
+        ["        _ => fail no_program(n, mut vm)", "    }", "}", "",
+          "/// What the command line asks for.",
+          "pub fn run_main(mut vm: VM) needs { Os } fails { Ex } {"] @ calls main_program @
+        ["    " ^ (case code_ret main_code of RU => "" | _ => "let _ = ") ^ "Main.run(mut vm)" ^ (if #fails (Analysis.code_props main_code) then "?" else ""), "}"]);
+    val _ = add_lines "tables/programs.blood" (Tables.programs_file namespace (filter (fn p => #number p >= 498 andalso not (#number p >= boot andalso Inttab.defined (! catch_all) (#number p))) ps));
     val _ = add_lines "tables/types.blood" (Tables.types_file namespace);
     val _ = add_lines "tables/calls.blood" (Tables.calls_file namespace);
     val _ = add_lines "tables/objects.blood" (Tables.objects_file namespace);

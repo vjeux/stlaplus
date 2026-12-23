@@ -291,6 +291,9 @@ fun typed_prim n ty =
       in XLam {pars = [P1 x], body = XPrim ("MakeStringAt", TBad, [type_number a, XVar x]), ret = RV, name = "make_string", loc = no_loc} end
   | _ => XPrimRef (n, ty));
 
+(*Whether some handler catches every exception. Isabelle refuses such a program in a theory.*)
+val catches_all = Unsynchronized.ref false;
+
 fun strip e = (case e of Par (_, e) => strip e | Con (_, e) => strip e | _ => e);
 
 (*Whether evaluating it can neither fail nor have an effect, nor depend on one.*)
@@ -532,6 +535,7 @@ fun elab env e =
       let
         val a = elab env e;
         val v = new_var "exn" RV false;
+        val _ = if exists (fn (_, p, _) => irrefutable (#1 (elab_pat env p []))) ms then catches_all := true else ();
       in XHandle (a, v, XMatch ([XVar v], map (elab_match env) ms, Reraise, l)) end
   | While (_, a, b) => let val a = elab env a in XWhile (a, elab env b) end
   | Case (l, _, e, ms) =>
