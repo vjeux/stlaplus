@@ -14,14 +14,27 @@ bool names(const Stmt *S) {      // whether the source names something here, whi
 }
 }
 
+/// The value of an expression.
 Val Body::rv(const Expr *E) {
+  Val v = plainValue(E);
+  // In C, comparisons and the like have the type `int`.
+  return v.ty == "bool" && !C.getLangOpts().CPlusPlus && !E->getType()->isBooleanType() ? conv(v, "i32", "bool") : v;
+}
+
+/// A condition. In C that can be any number or pointer.
+Val Body::truth(const Expr *E) {
+  Val v = plainValue(E);
+  return v.ty == "bool" || C.getLangOpts().CPlusPlus ? v : conv(v, "bool", v.ty);
+}
+
+Val Body::plainValue(const Expr *E) {
   QualType T = E->getType();
   if (T->isIntegralOrEnumerationType() && !E->isGLValue() && !isa<IntegerLiteral>(E) && !isa<CharacterLiteral>(E) && !names(E)) {
     Expr::EvalResult R;
     if (!E->isValueDependent() && E->EvaluateAsInt(R, C, Expr::SE_NoSideEffects)) return number(R.Val.getInt(), T);
   }
   switch (E->getStmtClass()) {
-    case Stmt::ParenExprClass: return rv(cast<ParenExpr>(E)->getSubExpr());
+    case Stmt::ParenExprClass: return plainValue(cast<ParenExpr>(E)->getSubExpr());
     case Stmt::ConstantExprClass: return rv(cast<ConstantExpr>(E)->getSubExpr());
     case Stmt::ExprWithCleanupsClass: return rv(cast<ExprWithCleanups>(E)->getSubExpr());
     case Stmt::SubstNonTypeTemplateParmExprClass: return rv(cast<SubstNonTypeTemplateParmExpr>(E)->getReplacement());
@@ -237,7 +250,7 @@ Val Body::rvCast(const CastExpr *E) {
       }
       if (auto *K = dyn_cast<ConditionalOperator>(S->IgnoreParens())) {
         // Reads one of two places: a choice between two values.
-        Val c = rv(K->getCond());
+        Val c = truth(K->getCond());
         Pend pc(*this, c);
         Val a = inner([&] { return load(lv(K->getTrueExpr()), T); });
         Val b = inner([&] { return load(lv(K->getFalseExpr()), T); });
@@ -258,7 +271,11 @@ Val Body::rvCast(const CastExpr *E) {
       if (E->getCastKind() == CK_BooleanToSignedIntegral) { Val r = atom("if " + v.s + " { -1" + u.bty(T) + " } else { 0" + u.bty(T) + " }", u.bty(T)); r.p = P_BLOCK; r.fx = v.fx; return r; }
       return conv(v, u.bty(T), u.bty(S->getType()));
     }
-    case CK_BitCast: case CK_CPointerToObjCPointerCast: case CK_AddressSpaceConversion: case CK_ReinterpretMemberPointer: return rv(S);
+    case CK_BitCast:
+      if (E->getType()->isFunctionPointerType())
+        if (auto *D = dyn_cast<DeclRefExpr>(S->IgnoreParenCasts())) if (auto *F = dyn_cast<FunctionDecl>(D->getDecl())) { int s = u.sym(F); u.U.ftypes[u.ftype(E->getType()->getPointeeType())].casts.push_back(s); }
+      return rv(S);
+    case CK_CPointerToObjCPointerCast: case CK_AddressSpaceConversion: case CK_ReinterpretMemberPointer: return rv(S);
     case CK_LValueToRValueBitCast: {
       Val a = addr(S);
       if (u.isMem(T)) return a;
@@ -319,7 +336,7 @@ Val Body::rvUnary(const UnaryOperator *E) {
     case UO_Plus: case UO_Extension: return rv(S);
     case UO_Minus: { Val v = rv(S); Val r = atom("-" + v.at(P_UNARY + 1), v.ty); r.p = P_UNARY; r.fx = v.fx; if (v.ty[0] == 'u') { r.s = "0 - " + v.at(P_ADD + 1); r.p = P_ADD; r.s = "0" + v.ty + " - " + v.at(P_ADD + 1); } return r; }
     case UO_Not: { Val v = rv(S); Val r = atom("~" + (v.lit ? "(" + typed(v) + ")" : v.at(P_UNARY)), v.ty); r.p = P_UNARY; r.fx = v.fx; return r; }
-    case UO_LNot: { Val v = rv(S); Val r = atom("!" + v.at(P_UNARY), "bool"); r.p = P_UNARY; r.fx = v.fx; return r; }
+    case UO_LNot: { Val v = truth(S); Val r = atom("!" + v.at(P_UNARY), "bool"); r.p = P_UNARY; r.fx = v.fx; return r; }
     case UO_PreInc: case UO_PreDec: {
       LV l = lv(S);
       if (l.k == LV::Reg) { incdec(E); return l.a; }
@@ -440,9 +457,9 @@ Val Body::rvBinary(const BinaryOperator *E) {
   BinaryOperatorKind op = E->getOpcode();
   if (op == BO_Comma) { effect(L); return rv(R); }
   if (op == BO_LAnd || op == BO_LOr) {
-    Val a = rv(L);
+    Val a = truth(L);
     Pend pa(*this, a);
-    Val b = inner([&] { return rv(R); });
+    Val b = inner([&] { return truth(R); });
     if (clashReg(a.fx, b.fx)) spill(a);
     return op == BO_LAnd ? bin("&&", P_AND, a, b, "bool") : bin("||", P_OR, a, b, "bool");
   }
@@ -509,7 +526,7 @@ const Expr *Body::throwSide(const AbstractConditionalOperator *E) {
   if (!isa<ConditionalOperator>(E)) return nullptr;
   bool t = throws(E->getTrueExpr());
   if (!t && !throws(E->getFalseExpr())) return nullptr;
-  Val c = rv(E->getCond());
+  Val c = truth(E->getCond());
   Fx fx = c.fx;
   fx.wr = true;
   std::optional<Pend> pc(std::in_place, *this, c);
@@ -532,7 +549,7 @@ Val Body::conditional(const AbstractConditionalOperator *E) {
   if (T->isVoidType()) { effect(E); return atom("()", ""); }
   Expr::EvalResult K;
   if (E->getCond()->EvaluateAsRValue(K, C) && K.Val.isInt() && !K.HasSideEffects) return rv(K.Val.getInt().getBoolValue() ? E->getTrueExpr() : E->getFalseExpr());
-  Val c = rv(E->getCond());
+  Val c = truth(E->getCond());
   Pend pc(*this, c);
   auto arm = [&](const Expr *X) { return inner([&] { return X->isGLValue() ? load(lv(X), T) : rv(X); }); };
   Val a = arm(E->getTrueExpr()), b = arm(E->getFalseExpr());
@@ -567,7 +584,7 @@ void Body::effect(const Expr *E) {
       if (B->getOpcode() == BO_Assign) { assign(B); return; }
       if (B->isAssignmentOp()) { compound(cast<CompoundAssignOperator>(B)); return; }
       if (B->getOpcode() == BO_LAnd || B->getOpcode() == BO_LOr) {
-        Val c = rv(B->getLHS());
+        Val c = truth(B->getLHS());
         std::optional<Pend> pc(std::in_place, *this, c);
         Fx fx = c.fx;
         auto s = innerStmts([&] { effect(B->getRHS()); }, fx);
@@ -584,7 +601,7 @@ void Body::effect(const Expr *E) {
       auto *K = cast<ConditionalOperator>(E);
       Expr::EvalResult R;
       if (K->getCond()->EvaluateAsRValue(R, C) && R.Val.isInt() && !R.HasSideEffects) { effect(R.Val.getInt().getBoolValue() ? K->getTrueExpr() : K->getFalseExpr()); return; }
-      Val c = rv(K->getCond());
+      Val c = truth(K->getCond());
       std::optional<Pend> pc(std::in_place, *this, c);
       Fx fx = c.fx;
       auto a = innerStmts([&] { effect(K->getTrueExpr()); }, fx), b = innerStmts([&] { effect(K->getFalseExpr()); }, fx);

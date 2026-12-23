@@ -226,10 +226,11 @@ public:
   Val bin(const char *op, int prec, Val a, Val b, const std::string &ty);
   Val conv(Val v, const std::string &to, const std::string &from);
   Val rv(const Expr *E);
+  Val plainValue(const Expr *E);
+  Val truth(const Expr *E);
   Val rvCast(const clang::CastExpr *E);
   Val rvUnary(const clang::UnaryOperator *E);
   Val rvBinary(const clang::BinaryOperator *E);
-  Val truth(const Expr *E) { return rv(E); }
   LV lv(const Expr *E);
   LV lvCast(const clang::CastExpr *E);
   Val addr(const Expr *E);       // address of a glvalue, or of a copy if it has none
@@ -321,9 +322,10 @@ public:
   std::set<int> pendingOf;       // jumps through the loop that was just written
   llvm::DenseMap<const Stmt *, const Stmt *> breakOf;
   void targets(const Stmt *S, const Stmt *brk, const Stmt *cont);
+  std::set<const clang::LabelDecl *> lone;   // labels of a `return` that is not in a block
   void tailBreaks(const Stmt *S, const Stmt *T, llvm::DenseSet<const Stmt *> &r);
   int breaksTo(const Stmt *in, const Stmt *t);
-  std::string cond(const Expr *E, bool loop);
+  std::string cond(const Expr *E, bool loop, bool number = false);
   bool completes(const Stmt *S);
   bool ends(const Stmt *S);
   bool jumpsTo(const Stmt *in, const Stmt *t, bool cont);

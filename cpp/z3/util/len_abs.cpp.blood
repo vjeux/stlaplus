@@ -1,0 +1,353 @@
+namespace z3
+
+// Translated from util/len_abs.cpp
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    len_abs.cpp
+//
+// Abstract:
+//
+//    Ultimately periodic abstraction of a set of word lengths.
+//
+// --
+// All residues modulo q.
+@inline(always) @overflow(wrap) pub fn full_mask(q: u32) -> u64 {
+    return if q >= len_abs.max_period { 18446744073709551615u64 } else { (1 << q.to_u64()) - 1 }
+}
+
+//  Least common multiple of two effective periods, treating 0 as "adaptable" (identity).
+//  Returns 0 when the result would exceed max_period, signalling that the caller must degrade.
+//  std::lcm is not usable here: it has undefined behaviour precisely on the overflow this
+//  needs to detect.
+@overflow(wrap) pub fn bounded_lcm(a: u32, b: u32) -> u32 {
+    if a == 0 {
+        return b
+    }
+    if b == 0 {
+        return a
+    }
+    let l: u64 = (a / cxx.gcd_unsigned_int_unsigned_int(a, b)).to_u64() * b.to_u64()
+    return if l > len_abs.max_period.to_u64() { 0u32 } else { l.to_u32() }
+}
+
+//  A common modulus for combining two values: the lcm when it stays within max_period,
+//  otherwise the gcd.  Both are sound, since residues_mod over-approximates for either.
+@overflow(wrap) pub fn common_period(a: u32, b: u32) -> u32 {
+    let q: u32 = bounded_lcm(a, b)
+    if q == 0 {
+        q = cxx.gcd_unsigned_int_unsigned_int(a, b)
+    }
+    return if q == 0 { 1u32 } else { q }
+}
+
+@overflow(wrap) pub fn len_abs.progression(d: u32, stride: u32) -> len_abs {
+    if stride == 0 {
+        return len_abs.exact(d)
+    }
+    if stride > len_abs.max_period {
+        return len_abs.ctor_unsigned_int_unsigned_int(d, 4294967295)
+    }
+    return len_abs.ctor_unsigned_int_unsigned_int_unsigned_int_uint64_t(d, 4294967295, stride, 1 << (d % stride).to_u64())
+}
+
+@overflow(wrap) pub fn len_abs.is_empty(this: u64, mem: [u8]) -> bool {
+    if mem.u32(this, len_abs.m_lo) > mem.u32(this, len_abs.m_hi) || mem.u64(this, len_abs.m_residues) == 0 {
+        return true
+    }
+    if mem.u32(this, len_abs.m_period) <= 1 {
+        return false
+    }
+    // A window spanning at least one full period necessarily meets some residue.
+    if mem.u32(this, len_abs.m_hi) == 4294967295 || mem.u32(this, len_abs.m_hi) - mem.u32(this, len_abs.m_lo) >= mem.u32(this, len_abs.m_period) - 1 {
+        return false
+    }
+    {
+        let n: u32 = mem.u32(this, len_abs.m_lo)
+        while n <= mem.u32(this, len_abs.m_hi) {
+            if mem.u64(this, len_abs.m_residues) & 1 << (n % mem.u32(this, len_abs.m_period)).to_u64() != 0 {
+                return false
+            }
+            n += 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn len_abs.num_residues(this: u64, mem: [u8]) -> u32 {
+    if len_abs.is_empty(this, mem) {
+        return 0
+    }
+    return get_num_1bits_uint64_t(mem.u64(this, len_abs.m_residues) & full_mask(mem.u32(this, len_abs.m_period)))
+}
+
+@overflow(wrap) pub fn len_abs.residues_mod(this: u64, q: u32, mem: [u8]) -> u64 {
+    if q == 0 || len_abs.is_empty(this, mem) {
+        return 0
+    }
+    if q >= len_abs.max_period {
+        return full_mask(q)
+    }
+    let res: u64 = 0
+    // Exact when the length range is short and finite; this also covers the singleton case.
+    if mem.u32(this, len_abs.m_hi) != 4294967295 && mem.u32(this, len_abs.m_hi) - mem.u32(this, len_abs.m_lo) < len_abs.max_period {
+        {
+            let n: u32 = mem.u32(this, len_abs.m_lo)
+            while n <= mem.u32(this, len_abs.m_hi) {
+                if mem.u64(this, len_abs.m_residues) & 1 << (n % mem.u32(this, len_abs.m_period)).to_u64() != 0 {
+                    res |= 1 << (n % q).to_u64()
+                }
+                n += 1
+            }
+        }
+        return res
+    }
+    if q <= mem.u32(this, len_abs.m_period) && mem.u32(this, len_abs.m_period) % q == 0 {
+        {
+            let r: u32 = 0
+            while r < mem.u32(this, len_abs.m_period) {
+                if mem.u64(this, len_abs.m_residues) & 1 << r.to_u64() != 0 {
+                    res |= 1 << (r % q).to_u64()
+                }
+                r += 1
+            }
+        }
+        return res
+    }
+    if q > mem.u32(this, len_abs.m_period) && q % mem.u32(this, len_abs.m_period) == 0 {
+        {
+            let r: u32 = 0
+            while r < mem.u32(this, len_abs.m_period) {
+                if mem.u64(this, len_abs.m_residues) & 1 << r.to_u64() != 0 {
+                    {
+                        let t: u32 = r
+                        while t < q {
+                            res |= 1 << t.to_u64()
+                            t += mem.u32(this, len_abs.m_period)
+                        }
+                    }
+                }
+                r += 1
+            }
+        }
+        return res
+    }
+    return full_mask(q)
+}
+
+@overflow(wrap) pub fn len_abs.gcd(this: u64, mut mem: [u8], sp: u64) -> u32 {
+    let fp = sp - 16
+    if len_abs.is_empty(this, mem) {
+        return 0
+    }
+    let g: u32 = 0
+    // Scanning two full periods past the minimum suffices to expose the gcd of the set.
+    let span = fp
+    mem.set_u32(span, 0, if mem.u32(this, len_abs.m_period) > (4294967295 - mem.u32(this, len_abs.m_lo)) / 2 { 4294967295u32 } else { mem.u32(this, len_abs.m_lo) + 2 * mem.u32(this, len_abs.m_period) })
+    let hi: u32 = mem.u32(cxx.min_unsigned_int(this + len_abs.m_hi, span, mem))
+    {
+        let n: u32 = mem.u32(this, len_abs.m_lo)
+        while n <= hi {
+            if mem.u64(this, len_abs.m_residues) & 1 << (n % mem.u32(this, len_abs.m_period)).to_u64() != 0 {
+                g = cxx.gcd_unsigned_int_unsigned_int(g, n)
+            }
+            if g == 1 {
+                return 1
+            }
+            n += 1
+        }
+    }
+    if mem.u32(this, len_abs.m_hi) == 4294967295 {
+        g = cxx.gcd_unsigned_int_unsigned_int(g, mem.u32(this, len_abs.m_period))
+    }
+    return g
+}
+
+@overflow(wrap) pub fn len_abs.concat(this: u64, other: u64, mem: [u8]) -> len_abs {
+    let r: len_abs = len_abs.ctor_unsigned_int_unsigned_int(add_truncate(mem.u32(this, len_abs.m_lo), mem.u32(other, len_abs.m_lo)), add_truncate(mem.u32(this, len_abs.m_hi), mem.u32(other, len_abs.m_hi)))
+    // Lengths add, so residues add modulo the gcd of the two periods.
+    let g: u32 = cxx.gcd_unsigned_int_unsigned_int(len_abs.eff_period(len_abs.ld(this, mem)), len_abs.eff_period(len_abs.ld(other, mem)))
+    if g > 1 {
+        let a: u64 = len_abs.residues_mod(this, g, mem)
+        let b: u64 = len_abs.residues_mod(other, g, mem)
+        let res: u64 = 0
+        {
+            let i: u32 = 0
+            while i < g {
+                if !(a & 1 << i.to_u64() != 0) {
+                    i += 1
+                    continue
+                }
+                {
+                    let j: u32 = 0
+                    while j < g {
+                        if b & 1 << j.to_u64() != 0 {
+                            res |= 1 << ((i + j) % g).to_u64()
+                        }
+                        j += 1
+                    }
+                }
+                i += 1
+            }
+        }
+        r.m_period = g
+        r.m_residues = res
+    }
+    return r
+}
+
+@overflow(wrap) pub fn len_abs.unite(this: u64, other: u64, mem: [u8]) -> len_abs {
+    let r: len_abs = len_abs.ctor_unsigned_int_unsigned_int(mem.u32(cxx.min_unsigned_int(this + len_abs.m_lo, other + len_abs.m_lo, mem)), mem.u32(cxx.max_unsigned_int(this + len_abs.m_hi, other + len_abs.m_hi, mem)))
+    let q: u32 = common_period(len_abs.eff_period(len_abs.ld(this, mem)), len_abs.eff_period(len_abs.ld(other, mem)))
+    if q > 1 {
+        r.m_period = q
+        r.m_residues = len_abs.residues_mod(this, q, mem) | len_abs.residues_mod(other, q, mem)
+    }
+    return r
+}
+
+@overflow(wrap) pub fn len_abs.meet(this: u64, other: u64, mem: [u8]) -> len_abs {
+    let r: len_abs = len_abs.ctor_unsigned_int_unsigned_int(mem.u32(cxx.max_unsigned_int(this + len_abs.m_lo, other + len_abs.m_lo, mem)), mem.u32(cxx.min_unsigned_int(this + len_abs.m_hi, other + len_abs.m_hi, mem)))
+    let q: u32 = common_period(len_abs.eff_period(len_abs.ld(this, mem)), len_abs.eff_period(len_abs.ld(other, mem)))
+    if q > 1 {
+        r.m_period = q
+        r.m_residues = len_abs.residues_mod(this, q, mem) & len_abs.residues_mod(other, q, mem)
+    }
+    return r
+}
+
+@overflow(wrap) pub fn len_abs.star(this: u64, mut mem: [u8], sp: u64) -> len_abs {
+    let r: len_abs = len_abs.ctor_unsigned_int_unsigned_int(0, if mem.u32(this, len_abs.m_hi) == 0 { 0u32 } else { 4294967295u32 })
+    // Every word of r* is a concatenation of words of r, so its length is a multiple of gcd.
+    let g: u32 = len_abs.gcd(this, mut mem, sp)
+    if g > 1 && g <= len_abs.max_period {
+        r.m_period = g
+        r.m_residues = 1
+    }
+    return r
+}
+
+@overflow(wrap) pub fn len_abs.plus(this: u64, mut mem: [u8], sp: u64) -> len_abs {
+    let r: len_abs = len_abs.ctor_unsigned_int_unsigned_int(mem.u32(this, len_abs.m_lo), if mem.u32(this, len_abs.m_hi) == 0 { 0u32 } else { 4294967295u32 })
+    let g: u32 = len_abs.gcd(this, mut mem, sp)
+    if g > 1 && g <= len_abs.max_period {
+        r.m_period = g
+        r.m_residues = 1
+    }
+    return r
+}
+
+@overflow(wrap) pub fn len_abs.opt(this: u64, mem: [u8]) -> len_abs {
+    // Lambda(r?) = Lambda(r) union {0}
+    return len_abs.ctor_unsigned_int_unsigned_int_unsigned_int_uint64_t(0, mem.u32(this, len_abs.m_hi), mem.u32(this, len_abs.m_period), mem.u64(this, len_abs.m_residues) | 1)
+}
+
+@overflow(wrap) pub fn len_abs.loop_(this: u64, lower: u32, upper: u32, mut mem: [u8], sp: u64) -> len_abs {
+    let r: len_abs = len_abs.ctor_unsigned_int_unsigned_int(mul_truncate(mem.u32(this, len_abs.m_lo), lower), mul_truncate(mem.u32(this, len_abs.m_hi), upper))
+    if upper == 4294967295 || upper > len_abs.max_period {
+        // Unbounded (or very wide) repetition: every element is a multiple of the gcd.
+        let g: u32 = len_abs.gcd(this, mut mem[..], sp)
+        if g > 1 && g <= len_abs.max_period {
+            r.m_period = g
+            r.m_residues = 1
+        }
+    } else {
+        // Bounded repetition: union of the k-fold sumsets of the residues, lower <= k <= upper.
+        // A fixed-length operand has period 1 but a non-trivial gcd, and that gcd is the
+        // modulus to use; without it (aaaa){1,3} would keep only the bounds [4,12] and
+        // lose that every length is a multiple of 4.
+        let q: u32 = if mem.u32(this, len_abs.m_period) > 1 { mem.u32(this, len_abs.m_period) } else { len_abs.gcd(this, mut mem[..], sp) }
+        if q > 1 && q <= len_abs.max_period {
+            let base: u64 = len_abs.residues_mod(this, q, mem)
+            let acc: u64 = 0
+            let cur: u64 = 1
+            // k = 0
+            {
+                let k: u32 = 0
+                while k <= upper {
+                    if k >= lower {
+                        acc |= cur
+                    }
+                    let next: u64 = 0
+                    {
+                        let i: u32 = 0
+                        while i < q {
+                            if !(cur & 1 << i.to_u64() != 0) {
+                                i += 1
+                                continue
+                            }
+                            {
+                                let j: u32 = 0
+                                while j < q {
+                                    if base & 1 << j.to_u64() != 0 {
+                                        next |= 1 << ((i + j) % q).to_u64()
+                                    }
+                                    j += 1
+                                }
+                            }
+                            i += 1
+                        }
+                    }
+                    cur = next
+                    k += 1
+                }
+            }
+            r.m_period = q
+            r.m_residues = acc
+        }
+    }
+    return r
+}
+
+@overflow(wrap) pub fn len_abs.display(this: u64, out: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    if mem.u32(this, len_abs.m_period) <= 1 {
+        return out
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_lengths_853f, mut mem[..])
+    let first: bool = true
+    {
+        let r: u32 = 0
+        while r < mem.u32(this, len_abs.m_period) {
+            if mem.u64(this, len_abs.m_residues) & 1 << r.to_u64() != 0 {
+                let _ = cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, if first { S_x_3771 } else { S_x_5aa0 }, mut mem[..]), r, mut mem[..], sp)
+                first = false
+            }
+            r += 1
+        }
+    }
+    if first {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_ea35, mut mem[..])
+    }
+    return cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_mod_4e87, mut mem[..]), mem.u32(this, len_abs.m_period), mut mem[..], sp)
+}
+
+@overflow(wrap) pub fn len_abs.residue_reachable(period: u32, residues: u64, cst: u32, g: u32) -> bool {
+    if period == 0 {
+        return true
+    }
+    let c_: u32 = cst % period
+    // Lengths cst + g*k, k >= 0, cover exactly the residues congruent to cst modulo
+    // gcd(g, period); with g = 0 the only reachable length residue is cst itself.
+    let d: u32 = if g == 0 { period } else { cxx.gcd_unsigned_int_unsigned_int(g, period) }
+    {
+        let i: u32 = 0
+        while i < period {
+            if 0 == residues & 1 << i.to_u64() {
+                i += 1
+                continue
+            }
+            if g == 0 {
+                if i == c_ {
+                    return true
+                }
+            } else if (i + period - c_) % d == 0 {
+                return true
+            }
+            i += 1
+        }
+    }
+    return false
+}

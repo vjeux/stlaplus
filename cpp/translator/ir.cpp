@@ -49,7 +49,7 @@ template <class A> static void unit(A &a, Unit &u) {
   each(a, u.strings, [&](std::string &s) { io(a, s); });
   each(a, u.consts, [&](Const &c) { all(a, c.key, c.name, c.type, c.value, c.file, c.offset, c.parent); });
   each(a, u.types, [&](TypeId &t) { all(a, t.key, t.rec); });
-  each(a, u.ftypes, [&](FType &t) { io(a, t.key); each(a, t.ptypes, [&](std::string &x) { io(a, x); }); io(a, t.rtype); });
+  each(a, u.ftypes, [&](FType &t) { io(a, t.key); each(a, t.ptypes, [&](std::string &x) { io(a, x); }); io(a, t.rtype); each(a, t.casts, [&](int &x) { io(a, x); }); });
   each(a, u.notes, [&](std::string &s) { io(a, s); });
 }
 

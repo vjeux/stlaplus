@@ -52,18 +52,17 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 `tests/compare.cpp` runs an original and its port on the same files and compares everything they print, on both outputs, and their exit codes. For Z3 it adds `-st`, so that the statistics of the search are compared too; only times and memory are left out. The files for Z3 are those that the proof manager keeps with `--debug tempfiles`, from its own tests, examples and library, the TLA+ examples and the community modules.
 
-LS4: the same modules give 505 temporal formulas, 434 of them different, and all are the same. So are 599 random ones, four that take seconds, 71 broken inputs, and 363 calls recorded from the proof manager. The port needs 1.3 times the time of the original on long runs and less than the original on short ones. What is missing: reading AIGER files (`-format=aiger`), which the proof manager does not use.
+LS4: the same modules give 505 temporal formulas, 434 of them different, and all are the same. So are 599 random ones, four that take seconds, 71 broken inputs, 363 calls recorded from the proof manager, and 1,182 runs on random AIGER files, the other format that LS4 reads. The port needs 1.3 times the time of the original on long runs and less than the original on short ones. Compressed AIGER files are missing.
 
 Z3: the proof manager writes 9,497 different files for these modules. The original had 10 seconds for each, the port 30.
 
-- 9,221 files: the same answer, and the same number in each of Z3's statistics (conflicts, decisions, instantiations, the count for `rlimit` and the others). So the search goes the same way.
-- 1 file is empty, with the same result, too.
-- 266 files: neither finishes. 9 files: only the port finishes, because it has more time.
+- 9,222 files: the same answer, and the same number in each of Z3's statistics (conflicts, decisions, instantiations, the count for `rlimit` and the others). So the search goes the same way.
+- 265 files: neither finishes. 10 files: only the port finishes, because it has more time. These 275 ran once more with an `rlimit` of 12 million, which is a few seconds of work. One needs more than five minutes for that in both programs. 273 are the same. In the last one a single number differs, the lazy instantiations: there Z3 depends on the addresses of its objects. The original, too, has one of two numbers when its memory starts a few bytes later, and the port has one of the same two.
 
 In 600 of the files a random `rlimit` stops the search early: the port stops at the same place, with the same statistics. Another 531 files with one of nine other logics instead of UFNIA (the option `--smt-logic` of the proof manager) are the same as well.
 
 On short runs the port needs as much time as the original, on long ones 1.15 times.
 
-What is ported was found by a run of the original on all these files: each source file that it uses is ported whole, 327 files, with the headers they need. A function outside of them stops the program with its name; there is no answer then. That is so for the other input formats, and for time limits given to Z3 itself.
+What is ported was found by a run of the original on all these files: each source file that it uses is ported whole, and others that close gaps in them, 415 files with the headers they need. A function outside of them stops the program with its name; there is no answer then. That is so for the other input formats, for the solver options `sat.smt=true`, `smt.threads` and `smt.arith.solver=2`, and for the time limit `-T:` (`-t:` and `timeout=` work).
 
 `runtime/tests/` has programs that print what the C++ language and its library do. They print the same when they are compiled with GCC's library and when they are translated to Blood.

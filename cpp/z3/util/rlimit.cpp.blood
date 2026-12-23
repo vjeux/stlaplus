@@ -20,7 +20,7 @@ namespace z3
 // Revision History:
 //
 // --
-pub const g_rlimit_mux: u64 = 299840  // u64
+pub const g_rlimit_mux: u64 = 324392  // u64
 
 @inline(always) @overflow(wrap) pub fn initialize_rlimit(mut mem: [u8], sp: u64) needs { Os } {
     let t1: u64 = memory.allocate(1, mut mem, sp)
@@ -37,6 +37,9 @@ pub const g_rlimit_mux: u64 = 299840  // u64
     mem.set_bool(this, reslimit.m_suspend, false)
     mem.set_u64(this, reslimit.m_count, 0)
     mem.set_u64(this, reslimit.m_limit, 18446744073709551615)
+    timer.ctor(this + reslimit.m_timer, mut mem[..], sp)
+    mem.set_u32(this, reslimit.m_timeout_ms, 0)
+    mem.set_u32(this, reslimit.m_num_timers, 0)
     svector_unsigned_long.ctor(this + reslimit.m_limits, mut mem[..], sp)
     ptr_vector_reslimit.ctor(this + reslimit.m_children, mut mem[..], sp)
 }
@@ -45,14 +48,14 @@ pub const g_rlimit_mux: u64 = 299840  // u64
     return mem.u64(this, reslimit.m_count)
 }
 
-@overflow(wrap) pub fn reslimit.inc(this: u64, mut mem: [u8]) -> bool {
+@inline(always) @overflow(wrap) pub fn reslimit.inc(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
     mem.set_u64(this, reslimit.m_count, mem.u64(this, reslimit.m_count) + 1)
-    return reslimit.not_canceled(this, mem)
+    return reslimit.not_canceled(this, mut mem, sp)
 }
 
-@overflow(wrap) pub fn reslimit.inc_unsigned_int(this: u64, offset: u32, mut mem: [u8]) -> bool {
+@inline(always) @overflow(wrap) pub fn reslimit.inc_unsigned_int(this: u64, offset: u32, mut mem: [u8], sp: u64) -> bool needs { Os } {
     mem.set_u64(this, reslimit.m_count, mem.u64(this, reslimit.m_count) + offset.to_u64())
-    return reslimit.not_canceled(this, mem)
+    return reslimit.not_canceled(this, mut mem, sp)
 }
 
 @overflow(wrap) pub fn reslimit.push(this: u64, delta_limit: u32, mut mem: [u8], sp: u64) needs { Os } {
@@ -177,9 +180,42 @@ pub const g_rlimit_mux: u64 = 299840  // u64
     }
 }
 
-@overflow(wrap) pub fn reslimit.auto_cancel(this: u64, mem: [u8]) needs { Os } {
-    {
-        rt.notify_assertion_violation(S_util_rlimit_cpp_6fe8, 169, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
-        rt.invoke_exit_action(114, mem)
+@overflow(wrap) pub fn reslimit.push_timeout(this: u64, ms: u32, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 48
+    mem.set_u32(this, reslimit.m_num_timers, mem.u32(this, reslimit.m_num_timers) + 1)
+    if cxx.atomic_unsigned_int.to_unsigned_int(mem.u32(this, reslimit.m_cancel)) > 0 {
+        let t1: u32 = mem.u32(this, reslimit.m_cancel)
+        let t2: u32 = cxx.atomic_unsigned_int.op_inc(mut t1)
+        mem.set_u32(this, reslimit.m_cancel, t1)
+        return
     }
+    if mem.u32(this, reslimit.m_timeout_ms) != 0 {
+        let ms_taken: f64 = 1000.0 * timer.get_seconds(this + reslimit.m_timer, mut mem[..], fp)
+        if ms_taken > mem.u32(this, reslimit.m_timeout_ms).to_f64() {
+            return
+        }
+        if mem.u32(this, reslimit.m_timeout_ms).to_f64() - ms_taken < ms.to_f64() {
+            return
+        }
+    }
+    timer.ctor(fp, mut mem[..], fp)
+    timer.st(fp + 24, timer.ld(fp, mem), mut mem)
+    timer.st(this + reslimit.m_timer, timer.ld(fp + 24, mem), mut mem)
+    mem.set_u32(this, reslimit.m_timeout_ms, ms)
+}
+
+@overflow(wrap) pub fn reslimit.inc_cancel_unsigned_int(this: u64, k: u32, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, mem.u64(g_rlimit_mux), mut mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    reslimit.set_cancel(this, cxx.atomic_unsigned_int.to_unsigned_int(mem.u32(this, reslimit.m_cancel)) + k, mut mem)
+}
+
+@overflow(wrap) pub fn reslimit.auto_cancel(this: u64, mut mem: [u8], sp: u64) {
+    mem.set_u32(this, reslimit.m_num_timers, mem.u32(this, reslimit.m_num_timers) - 1)
+    if mem.u32(this, reslimit.m_num_timers) == 0 {
+        reslimit.pop_timeout(this, mut mem[..])
+    }
+    reslimit.dec_cancel(this, mut mem[..], sp)
 }

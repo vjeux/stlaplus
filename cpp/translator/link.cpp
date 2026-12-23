@@ -149,7 +149,7 @@ struct Linker {
     for (auto &t : u.ftypes) {
       auto r = ftypeIdx.try_emplace(t.key, ftypes.size());
       m.ftype.push_back(r.first->second);
-      if (r.second) { ir::FType f = t; for (auto &p : f.ptypes) p = remap(p, early); f.rtype = remap(f.rtype, early); ftypes.push_back(f); }
+      if (r.second) { ir::FType f = t; for (auto &p : f.ptypes) p = remap(p, early); f.rtype = remap(f.rtype, early); f.casts.clear(); ftypes.push_back(f); }
     }
     for (auto &s : u.syms) {
       auto r = symIdx.try_emplace(s.key, syms.size());
@@ -159,6 +159,10 @@ struct Linker {
       for (auto &p : g.ptypes) p = remap(p, early);
       g.rtype = remap(g.rtype, early);
       if (r.second) syms.push_back(g); else if (g.pure) syms[r.first->second].pure = true;
+    }
+    for (size_t i = 0; i < u.ftypes.size(); i++) {
+      auto &casts = ftypes[m.ftype[i]].casts;
+      for (int f : u.ftypes[i].casts) if (std::find(casts.begin(), casts.end(), m.sym[f]) == casts.end()) casts.push_back(m.sym[f]);
     }
     for (auto &s : u.strings) { auto r = strIdx.try_emplace(s, strings.size()); m.str.push_back(r.first->second); if (r.second) strings.push_back(s); }
     for (auto &c : u.consts) { auto r = constIdx.try_emplace(c.key, consts.size()); m.con.push_back(r.first->second); if (r.second) consts.push_back(c); }
@@ -290,6 +294,7 @@ struct Linker {
       d.rtype = ftypes[p.first].rtype;
       for (int s : taken) if (!isDtor(s) && syms[s].type == ftypes[p.first].key && syms[s].parent < 0) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
       // Methods through pointers to members, and functions made of lambdas.
+      for (int s : ftypes[p.first].casts) if (taken.count(s) && syms[s].type != ftypes[p.first].key) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
       for (int s : taken) if (!isDtor(s) && syms[s].type == ftypes[p.first].key && syms[s].parent >= 0) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
       std::sort(d.cands.begin(), d.cands.end(), [](auto &a, auto &b) { return a.id < b.id; });
     }

@@ -481,7 +481,7 @@ void Body::agg(const Expr *E, const std::string &dest) {
       auto *K = cast<ConditionalOperator>(E);
       Expr::EvalResult R;
       if (K->getCond()->EvaluateAsRValue(R, C) && R.Val.isInt() && !R.HasSideEffects) { agg(R.Val.getInt().getBoolValue() ? K->getTrueExpr() : K->getFalseExpr(), dest); return; }
-      Val c = rv(K->getCond());
+      Val c = truth(K->getCond());
       std::optional<Pend> pc(std::in_place, *this, c);
       Fx fx = c.fx;
       fx.wr = true;

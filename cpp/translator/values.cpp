@@ -369,9 +369,9 @@ LV Body::lv(const Expr *E) {
     case Stmt::ConditionalOperatorClass: {
       auto *K = cast<ConditionalOperator>(E);
       if (auto *X = throwSide(K)) return lv(X);
-      Val c = rv(K->getCond());
+      Val c = truth(K->getCond());
       Pend pc(*this, c);
-      auto place = [&](const Expr *X) { return inner([&] { LV y = lv(X); if (y.k != LV::Mem) u.fail(X->getExprLoc(), "choice between places that have no address"); return y.a; }); };
+      auto place = [&](const Expr *X) { return inner([&] { return addr(X); }); };
       Val a = place(K->getTrueExpr());
       Pend pa(*this, a);
       Val b = place(K->getFalseExpr());

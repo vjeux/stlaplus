@@ -1,0 +1,276 @@
+namespace z3
+
+// Translated from ast/rewriter/seq_regex_bisim.cpp
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    seq_regex_bisim.cpp
+//
+// Abstract:
+//
+//    See seq_regex_bisim.h.
+//
+// Author:
+//
+//    Margus Veanes   (veanes)
+//    Nikolaj Bjorner (nbjorner)
+//
+// --
+@overflow(wrap) pub fn seq.regex_bisim.ctor(this: u64, rw: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, seq.regex_bisim.m, seq_rewriter.m(rw, mem))
+    mem.set_u64(this, seq.regex_bisim.m_rw, rw)
+    seq_util.ctor_seq_util_r(this + seq.regex_bisim.m_util, seq_rewriter.u(rw), mut mem[..], sp)
+    basic_union_find.ctor(this + seq.regex_bisim.m_uf, mut mem[..], sp)
+    obj_map_expr_unsigned_int.ctor(this + seq.regex_bisim.m_node_of, 8, mut mem[..], sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + seq.regex_bisim.m_pinned, mem.u64(this, seq.regex_bisim.m), mut mem[..], sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + seq.regex_bisim.m_worklist, mem.u64(this, seq.regex_bisim.m), mut mem[..], sp)
+    mem.set_u32(this, seq.regex_bisim.m_step_bound, 50000)
+    mem.set_u32(this, seq.regex_bisim.m_steps, 0)
+}
+
+@overflow(wrap) pub fn seq.regex_bisim.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    basic_union_find.reset(this + seq.regex_bisim.m_uf, mut mem)
+    obj_map_expr_unsigned_int.reset(this + seq.regex_bisim.m_node_of, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + seq.regex_bisim.m_pinned, mut mem, sp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + seq.regex_bisim.m_worklist, mut mem, sp)
+    mem.set_u32(this, seq.regex_bisim.m_steps, 0)
+}
+
+//       Map an expression to a union-find node, allocating a fresh node on
+//       first encounter.
+@overflow(wrap) pub fn seq.regex_bisim.node_of(this: u64, r: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } {
+    let fp = sp - 16
+    let id = fp
+    mem.set_u32(id, 0, 0)
+    if obj_map_expr_unsigned_int.find_expr_p_unsigned_int_r_c(this + seq.regex_bisim.m_node_of, r, id, mut mem[..], fp) {
+        return mem.u32(id)
+    }
+    { let v = basic_union_find.mk_var(this + seq.regex_bisim.m_uf, mut mem[..], fp); mem.set_u32(id, 0, v) }
+    obj_map_expr_unsigned_int.insert_expr_p_unsigned_int_r(this + seq.regex_bisim.m_node_of, r, id, mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + seq.regex_bisim.m_pinned, r, mut mem[..], fp)
+    return mem.u32(id)
+}
+
+//       Compute a definite nullability answer for r.
+//       If the seq_rewriter is unable to produce a literal true/false (for
+//       example because r contains an uninterpreted symbol), return l_undef.
+@overflow(wrap) pub fn seq.regex_bisim.nullability(this: u64, r: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let n = fp
+    seq_rewriter.is_nullable(n, mem.u64(this, seq.regex_bisim.m_rw), r, mut mem[..], fp)?
+    defer obj_ref_expr_ast_manager.dtor(n, mut mem[..], fp)
+    if ast_manager.is_true(mem.u64(this, seq.regex_bisim.m), obj_ref_expr_ast_manager.to_expr_p(n, mem), mem) {
+        return l_true
+    }
+    if ast_manager.is_false(mem.u64(this, seq.regex_bisim.m), obj_ref_expr_ast_manager.to_expr_p(n, mem), mem) {
+        return l_false
+    }
+    return l_undef
+}
+
+//       Test whether a regex expression is a kind that the bisimulation
+//       procedure can reason about. We require it to be a syntactic ground
+//       term (no free variables) and that its info reports min_length info
+//       (which implies that it parses cleanly as a regex constructor).
+@overflow(wrap) pub fn seq.regex_bisim.is_supported(this: u64, r: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if !seq_util.is_re_expr_p_c(this + seq.regex_bisim.m_util, r, mem) {
+        return false
+    }
+    seq_util.rex.get_info(fp, this + seq.regex_bisim.m_util + seq_util.re, r, mut mem, fp)?
+    if !seq_util.rex.info.is_known(fp, mem) {
+        return false
+    }
+    // Reject regexes mentioning free variables; the symbolic
+    // derivative engine introduces (:var 0) only after we call it
+    // ourselves, so any pre-existing variable would be a free var.
+    return is_ground(r, mem)
+}
+
+//       Fast inequivalence check based on the get_info().classical flag.
+//
+//       Invariant: if r is well-formed and get_info(r).classical is true,
+//       then L(r) is non-empty. The flag is set for regexes built only
+//       from str.to_re, re.all, union, concat, star, plus, opt, loop;
+//       it excludes complement, intersection, diff, xor, and the empty
+//       regex.
+//
+//       A bare regex leaf l (i.e. not a XOR pair) represents the implicit
+//       pair (empty XOR l). If l is classical, L(l) is non-empty so the
+//       pair is non-empty: the original two regexes have a distinguishing
+//       prefix and are inequivalent.
+//
+//       For an XOR leaf xor(a, b): if both a and b are classical and have
+//       different min_length, then the shortest word of one is not in the
+//       other, so the pair is non-empty and we can short-circuit. (The
+//       case a == b syntactically is already handled by mk_re_xor0.)
+//
+//       Returns true if the leaf proves inequivalence; false if no
+//       conclusion can be drawn.
+@overflow(wrap) pub fn seq.regex_bisim.classical_distinguishing(this: u64, l: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let a = fp
+    mem.set_u64(a, 0, 0)
+    let b = fp + 8
+    mem.set_u64(b, 0, 0)
+    if seq_util.rex.is_xor_expr_p_expr_p_r_expr_p_r_c(this + seq.regex_bisim.m_util + seq_util.re, l, a, b, mut mem[..]) {
+        let ia = fp + 16
+        seq_util.rex.get_info(ia, this + seq.regex_bisim.m_util + seq_util.re, mem.u64(a), mut mem[..], fp)?
+        let ib = fp + 56
+        seq_util.rex.get_info(ib, this + seq.regex_bisim.m_util + seq_util.re, mem.u64(b), mut mem[..], fp)?
+        if seq_util.rex.info.is_known(ia, mem) && seq_util.rex.info.is_known(ib, mem) && mem.bool(ia, seq_util.rex.info.classical) && mem.bool(ib, seq_util.rex.info.classical) && mem.u32(ia, seq_util.rex.info.min_length) != mem.u32(ib, seq_util.rex.info.min_length) {
+            return true
+        }
+        return false
+    }
+    if seq_util.rex.is_empty(this + seq.regex_bisim.m_util + seq_util.re, l, mem) {
+        return false
+    }
+    let info = fp + 16
+    seq_util.rex.get_info(info, this + seq.regex_bisim.m_util + seq_util.re, l, mut mem[..], fp)?
+    return seq_util.rex.info.is_known(info, mem) && mem.bool(info, seq_util.rex.info.classical)
+}
+
+//       Merge the two sides of the XOR pair, returning true if a fresh
+//       merge happened (i.e. the pair must still be processed) and false
+//       if the two sides were already in the same union-find class.
+//
+//       For non-XOR leaves we treat the leaf l as the pair (empty XOR l).
+@overflow(wrap) pub fn seq.regex_bisim.merge_leaf(this: u64, leaf: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let a = fp
+    mem.set_u64(a, 0, 0)
+    let b = fp + 8
+    mem.set_u64(b, 0, 0)
+    if !seq_util.rex.is_xor_expr_p_expr_p_r_expr_p_r_c(this + seq.regex_bisim.m_util + seq_util.re, leaf, a, b, mut mem[..]) {
+        { let v = seq_util.rex.mk_empty(this + seq.regex_bisim.m_util + seq_util.re, expr.get_sort(leaf, mem), mut mem[..], fp)?; mem.set_u64(a, 0, v) }
+        mem.set_u64(b, 0, leaf)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + seq.regex_bisim.m_pinned, mem.u64(a), mut mem[..], fp)
+    }
+    let ia: u32 = seq.regex_bisim.node_of(this, mem.u64(a), mut mem[..], fp)
+    let ib: u32 = seq.regex_bisim.node_of(this, mem.u64(b), mut mem[..], fp)
+    if basic_union_find.find(this + seq.regex_bisim.m_uf, ia, mem) == basic_union_find.find(this + seq.regex_bisim.m_uf, ib, mem) {
+        return false
+    }
+    basic_union_find.merge(this + seq.regex_bisim.m_uf, ia, ib, mut mem[..], fp)
+    return true
+}
+
+//       Decide equivalence by bisimulation on D(p XOR q).
+@inline(always) @overflow(wrap) pub fn seq.regex_bisim.are_equivalent(this: u64, p: u64, q: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    return seq.regex_bisim.are_equivalent_core(this, p, q, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn seq.regex_bisim.are_equivalent_core(this: u64, p: u64, q: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if !seq.regex_bisim.is_supported(this, p, mut mem[..], fp)? || !seq.regex_bisim.is_supported(this, q, mut mem[..], fp)? {
+        return l_undef
+    }
+    if p == q {
+        return l_true
+    }
+    seq.regex_bisim.reset(this, mut mem[..], fp)
+    // Build the initial pair r0 = p XOR q applying the structural
+    // XOR rewrites (r XOR r = empty, AC normalisation, etc.).
+    let r0_ = fp
+    seq_rewriter.mk_re_xor_simplified(r0_, mem.u64(this, seq.regex_bisim.m_rw), p, q, mut mem[..], fp)?
+    defer obj_ref_expr_ast_manager.dtor(r0_, mut mem[..], fp)
+    // If r0 simplified to empty, the two regexes are equivalent.
+    if seq_util.rex.is_empty(this + seq.regex_bisim.m_util + seq_util.re, obj_ref_expr_ast_manager.to_expr_p(r0_, mem), mem) {
+        return l_true
+    }
+    let n0_: i32 = seq.regex_bisim.nullability(this, obj_ref_expr_ast_manager.to_expr_p(r0_, mem), mut mem[..], fp)?
+    if n0_ == l_true {
+        return l_false // distinguishing empty word
+    }
+    if n0_ == l_undef {
+        return l_undef
+    }
+    // Classical-leaf shortcut applied to r0 (covers the case where
+    // mk_re_xor_simplified collapsed p XOR q to a bare classical
+    // residual, e.g. when one side reduced to empty).
+    if seq.regex_bisim.classical_distinguishing(this, obj_ref_expr_ast_manager.to_expr_p(r0_, mem), mut mem[..], fp)? {
+        return l_false
+    }
+    if !seq.regex_bisim.merge_leaf(this, obj_ref_expr_ast_manager.to_expr_p(r0_, mem), mut mem[..], fp)? {
+        return l_true // already merged: trivially equivalent
+    }
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + seq.regex_bisim.m_worklist, obj_ref_expr_ast_manager.to_expr_p(r0_, mem), mut mem[..], fp)
+    while !ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(this + seq.regex_bisim.m_worklist, mem) {
+        mem.set_u32(this, seq.regex_bisim.m_steps, mem.u32(this, seq.regex_bisim.m_steps) + 1)
+        if mem.u32(this, seq.regex_bisim.m_steps) > mem.u32(this, seq.regex_bisim.m_step_bound) {
+            return l_undef
+        }
+        let r = fp + 16
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(r, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(this + seq.regex_bisim.m_worklist, mem), mem.u64(this, seq.regex_bisim.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.pop_back(this + seq.regex_bisim.m_worklist, mut mem[..], fp)
+        // Compute the symbolic derivative wrt the canonical variable
+        // (:var 0) and enumerate its reachable leaves in fully
+        // ITE-hoisted normal form. Every if-then-else over the input
+        // character ??? even one that would otherwise be buried under a
+        // concat or union ??? is hoisted to the top and infeasible
+        // minterms are pruned, so each leaf is a ground regex free of
+        // (:var 0) whose nullability is always decidable. Unions are
+        // kept intact as single leaves (a union leaf denotes a single
+        // bisimulation state, never a split into separate states).
+        let cofs = fp + 32
+        ref_pair_vector_expr_ast_manager.ctor(cofs, mem.u64(this, seq.regex_bisim.m), mut mem[..], fp)
+        defer ref_pair_vector_expr_ast_manager.dtor(cofs, mut mem[..], fp)
+        seq_rewriter.brz_derivative_cofactors(mem.u64(this, seq.regex_bisim.m_rw), obj_ref_expr_ast_manager.to_expr_p(r, mem), cofs, mut mem[..], fp)?
+        let leaves = fp + 48
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(leaves, mem.u64(this, seq.regex_bisim.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(leaves, mut mem[..], fp)
+        {
+            let __range2: u64 = cofs
+            let __begin2: u64 = ref_pair_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_pair_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let p: u64 = __begin2
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(leaves, mem.u64(p, cxx.pair_expr_p_expr_p.second), mut mem[..], fp)
+                __begin2 += cxx.pair_expr_p_expr_p.sizeof
+            }
+        }
+        // First pass: check for any nullable leaf (definitive
+        // distinguishing empty-continuation word) or any classically
+        // non-empty leaf (definitive distinguishing non-empty prefix).
+        {
+            let __range2: u64 = leaves
+            let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let l: u64 = mem.u64(__begin2)
+                let nl: i32 = seq.regex_bisim.nullability(this, l, mut mem[..], fp)?
+                if nl == l_true {
+                    return l_false
+                }
+                if nl == l_undef {
+                    return l_undef
+                }
+                if seq.regex_bisim.classical_distinguishing(this, l, mut mem[..], fp)? {
+                    return l_false
+                }
+                __begin2 += 8
+            }
+        }
+        // Second pass: merge each leaf into the union-find; new
+        // merges go onto the worklist.
+        {
+            let __range2: u64 = leaves
+            let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let l: u64 = mem.u64(__begin2)
+                if seq.regex_bisim.merge_leaf(this, l, mut mem[..], fp)? {
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + seq.regex_bisim.m_pinned, l, mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + seq.regex_bisim.m_worklist, l, mut mem[..], fp)
+                }
+                __begin2 += 8
+            }
+        }
+    }
+    return l_true
+}

@@ -162,7 +162,9 @@ static int translate(const char *self, const std::vector<std::string> &a) {
       if (!dir.empty()) { c.push_back("--dir"); c.push_back(dir + "=cxx/lib/"); last.insert(last.begin(), {"--source", "cxx/lib/=" + dir}); }
       for (const char *x : {"--", "-nostdinc++", "-Wno-everything"}) c.push_back(x);
       c.push_back("-fmacro-prefix-map=" + src.string() + "/=");
-      c.insert(c.end(), flags.begin(), flags.end());
+      bool plainC = f.size() > 2 && f.compare(f.size() - 2, 2, ".c") == 0;
+      if (plainC) c.insert(c.end(), {"-x", "c", "-std=gnu11"});
+      for (auto &x : flags) if (!plainC || x.compare(0, 5, "-std=") != 0) c.push_back(x);
       c.push_back(dir.empty() ? (src / f).string() : f);
       std::vector<char *> v;
       for (auto &x : c) v.push_back(const_cast<char *>(x.c_str()));

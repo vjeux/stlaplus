@@ -1,10 +1,18 @@
 namespace ls4
 
-/// Bytes of the stack for locals that need an address.
-const STACK: u64 = 268435456
+/// How much memory to reserve: three quarters of what the machine has, or of what a limit such as `ulimit -v` allows.
+/// The system gives real memory only for what is used, but refuses to reserve more than there is.
+@overflow(wrap) fn rt.memorySize() -> u64 needs { Os } {
+    let size = Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64()
+    let l = Limit { soft: 0, hard: 0 }
+    if Os.getrlimit(9, mut l) == 0 && l.soft < size { size = l.soft }
+    size / 4 * 3
+}
 
 fn rt.run(mut mem: [u8]) -> i32 needs { Os, std.sys.Env } {
-    let sp = rt.STATIC_END + STACK
+    // The stack for locals that need an address.
+    let stack: u64 = if mem.len() / 4 < 268435456 { mem.len() / 4 & ~15u64 } else { 268435456 }
+    let sp = rt.STATIC_END + stack
     mem.set_u64(0, C_TOP, sp + 8)
     rt.load_static(mut mem)
     rt.initFiles(mut mem)
@@ -33,8 +41,7 @@ pub fn main() -> u8 needs { std.sys.Env } {
     // C++ gets by with 8 MB of stack. The frames here are larger.
     let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     provide { Os } {
-        // As much as the machine has. The system gives real memory only for what is used.
-        let size = Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64() + BEHIND
+        let size = rt.memorySize()
         let all = std.Vec.zeroed_u8(size)
         let mem = all.slice_mut(0, size)
         rt.run(mut mem).to_u8()

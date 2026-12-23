@@ -93,7 +93,7 @@ struct Const { std::string key, name, type, value, file; uint32_t offset = 0; in
 
 struct TypeId { std::string key; int rec = -1; };
 
-struct FType { std::string key; std::vector<std::string> ptypes; std::string rtype; };
+struct FType { std::string key; std::vector<std::string> ptypes; std::string rtype; std::vector<int> casts; };  // casts: functions of another type that are cast to this one
 
 struct Unit {
   std::string tu;

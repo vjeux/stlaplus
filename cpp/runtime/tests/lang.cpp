@@ -144,6 +144,7 @@ static long at_v(long **at, long *v) { long a = 5, b = 6; long *w = v; *at = v +
 static void control() {
   long cell[3] = {1, 2, 3}, *cp = cell; say("names", at_v(&cp, cell)); say("cell", cell[0] * 100 + cell[1] * 10 + cell[2]);
   for (int n = -1; n < 25; n += 3) say("jumps", jumps(n));
+  long low = 4, high = 9; std::vector<long> picks; picks.push_back(low > high ? low : high); picks.push_back(low < high ? low : high); say("picks", picks[0] * 10 + picks[1]);
   say("rec", rec(20)); say("statics", statics()); say("statics", statics());
   int base = 3; auto lam = [&, k = base * 2](int a, int b) mutable { base++; k += b; return a + k; }; say("lambda", apply(lam, 5)); say("base", base);
   say("pointer", apply(add, 10)); int (*fp)(int, int) = [](int a, int b) { return a * 2 + b; }; say("fp", apply(fp, 6));

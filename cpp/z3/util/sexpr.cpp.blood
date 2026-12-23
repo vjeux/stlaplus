@@ -1,0 +1,394 @@
+namespace z3
+
+// Translated from util/sexpr.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    sexpr.h
+//
+// Abstract:
+//
+//    Generic sexpr
+//
+// Author:
+//
+//    Leonardo (leonardo) 2011-07-28
+//
+// Notes:
+//
+// --
+// struct sexpr_composite
+pub const sexpr_composite.sizeof: u64 = 24
+pub const sexpr_composite.m_num_children: u64 = 16  // u32
+pub const sexpr_composite.m_children: u64 = 24  // sexpr *[0]
+
+@inline @overflow(wrap) pub fn sexpr_composite.ctor(this: u64, num_children: u32, children: u64, line: u32, pos: u32, mut mem: [u8]) {
+    sexpr.ctor(this, sexpr.kind_t.COMPOSITE, line, pos, mut mem[..])
+    mem.set_u32(this, sexpr_composite.m_num_children, num_children)
+    {
+        let i: u32 = 0
+        while i < num_children {
+            mem.set_u64(this + sexpr_composite.m_children + i.to_u64() * 8, 0, mem.u64(children + i.to_u64() * 8))
+            let t1: u64 = mem.u64(children + i.to_u64() * 8)
+            let t2: sexpr = sexpr.ld(t1, mem)
+            sexpr.inc_ref(mut t2)
+            sexpr.st(t1, t2, mut mem)
+            i += 1
+        }
+    }
+}
+
+// struct sexpr_numeral
+pub const sexpr_numeral.sizeof: u64 = 48
+pub const sexpr_numeral.m_val: u64 = 16  // rational
+@inline(always) @overflow(wrap) pub fn sexpr_numeral.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer rational.dtor(this + sexpr_numeral.m_val, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn sexpr_numeral.ctor_kind_t_rational_r_unsigned_int_unsigned_int(this: u64, k: i32, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) needs { Os } {
+    sexpr.ctor(this, k, line, pos, mut mem)
+    rational.ctor_rational_r(this + sexpr_numeral.m_val, val, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn sexpr_numeral.ctor_rational_r_unsigned_int_unsigned_int(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) needs { Os } {
+    sexpr.ctor(this, sexpr.kind_t.NUMERAL, line, pos, mut mem)
+    rational.ctor_rational_r(this + sexpr_numeral.m_val, val, mut mem, sp)
+}
+
+// struct sexpr_bv
+pub const sexpr_bv.sizeof: u64 = 56
+pub const sexpr_bv.m_size: u64 = 48  // u32
+@inline(always) @overflow(wrap) pub fn sexpr_bv.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer sexpr_numeral.dtor(this, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn sexpr_bv.ctor(this: u64, val: u64, size: u32, line: u32, pos: u32, mut mem: [u8], sp: u64) needs { Os } {
+    sexpr_numeral.ctor_kind_t_rational_r_unsigned_int_unsigned_int(this, sexpr.kind_t.BV_NUMERAL, val, line, pos, mut mem, sp)
+    mem.set_u32(this, sexpr_bv.m_size, size)
+}
+
+// struct sexpr_string
+pub const sexpr_string.sizeof: u64 = 48
+pub const sexpr_string.m_val: u64 = 16  // std::string
+@inline(always) @overflow(wrap) pub fn sexpr_string.dtor(this: u64, mut mem: [u8]) {
+    defer cxx.string.dtor(this + sexpr_string.m_val, mut mem)
+}
+
+@inline @overflow(wrap) pub fn sexpr_string.ctor_std.string_r_unsigned_int_unsigned_int(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8]) {
+    sexpr.ctor(this, sexpr.kind_t.STRING, line, pos, mut mem)
+    cxx.string.ctor_string_r(this + sexpr_string.m_val, val, mut mem)
+}
+
+@inline @overflow(wrap) pub fn sexpr_string.ctor_char_p_unsigned_int_unsigned_int(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8]) {
+    sexpr.ctor(this, sexpr.kind_t.STRING, line, pos, mut mem)
+    cxx.string.ctor_char_p(this + sexpr_string.m_val, val, mut mem)
+}
+
+// struct sexpr_symbol
+pub const sexpr_symbol.sizeof: u64 = 24
+pub const sexpr_symbol.m_val: u64 = 16  // u64
+
+@inline @overflow(wrap) pub fn sexpr_symbol.ctor(this: u64, keyword: bool, val: u64, line: u32, pos: u32, mut mem: [u8]) {
+    sexpr.ctor(this, if keyword { sexpr.kind_t.KEYWORD } else { sexpr.kind_t.SYMBOL }, line, pos, mut mem)
+    mem.set_u64(this, sexpr_symbol.m_val, mem.u64(val))
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.ctor(this: u64, k: i32, line: u32, pos: u32, mut mem: [u8]) {
+    mem.set_i32(this, sexpr.m_kind, k)
+    mem.set_u32(this, sexpr.m_ref_count, 0)
+    mem.set_u32(this, sexpr.m_line, line)
+    mem.set_u32(this, sexpr.m_pos, pos)
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_numeral(this: u64) -> u64 {
+    return this + sexpr_numeral.m_val
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_bv_size(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this, sexpr_bv.m_size)
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_symbol(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this, sexpr_symbol.m_val)
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_string(this: u64) -> u64 {
+    return this + sexpr_string.m_val
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_num_children(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this, sexpr_composite.m_num_children)
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_child(this: u64, idx: u32, mem: [u8]) -> u64 {
+    return mem.u64(this + sexpr_composite.m_children + idx.to_u64() * 8)
+}
+
+@inline(always) @overflow(wrap) pub fn sexpr.get_children(this: u64) -> u64 {
+    return this + sexpr_composite.m_children
+}
+
+@overflow(wrap) pub fn sexpr.display_atom(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let go1: i32 = match sexpr.get_kind(sexpr.ld(this, mem)) { sexpr.kind_t.COMPOSITE => 0, sexpr.kind_t.NUMERAL => 1, sexpr.kind_t.BV_NUMERAL => 2, sexpr.kind_t.STRING => 3, sexpr.kind_t.SYMBOL | sexpr.kind_t.KEYWORD => 4, _ => 5 }
+    loop {
+        if go1 <= 0 {
+            {
+                rt.notify_assertion_violation(S_util_sexpr_cpp_460b, 126, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                rt.invoke_exit_action(114, mem)
+            }
+        }
+        if go1 <= 1 {
+            let _ = op_shl_std.ostream_r_rational_r(out, this + sexpr_numeral.m_val, mut mem[..], fp)
+            break
+        }
+        if go1 == 2 {
+            {
+                let _ = cxx.op_shl_ostream_r_char(out, '#', mut mem[..], fp)
+                let bv_size: u32 = mem.u32(this, sexpr_bv.m_size)
+                let val = fp
+                rational.ctor_rational_r(val, this + sexpr_numeral.m_val, mut mem[..], fp)
+                defer rational.dtor(val, mut mem[..], fp)
+                let buf_ = fp + 32
+                sbuffer_char.ctor(buf_, mut mem[..], fp)
+                defer sbuffer_char.dtor(buf_, mut mem[..], fp)
+                let sz: u32 = 0
+                if bv_size % 4 == 0 {
+                    let _ = cxx.op_shl_ostream_r_char(out, 'x', mut mem[..], fp)
+                    while rational.is_pos(val, mem) {
+                        let c_ = fp + 64
+                        {
+                            rational.ctor_int(fp + 96, 16, mut mem[..], fp)
+                            defer rational.dtor(fp + 96, mut mem[..], fp)
+                            op_rem(c_, val, fp + 96, mut mem[..], fp)
+                        }
+                        defer rational.dtor(c_, mut mem[..], fp)
+                        {
+                            rational.ctor_int(fp + 128, 16, mut mem[..], fp)
+                            defer rational.dtor(fp + 128, mut mem[..], fp)
+                            div_rational_r_rational_r(fp + 96, val, fp + 128, mut mem[..], fp)?
+                            defer rational.dtor(fp + 96, mut mem[..], fp)
+                            let _ = rational.op_assign_rational_r(val, fp + 96, mut mem[..])
+                        }
+                        let c2: bool = { rational.ctor_int(fp + 96, 9, mut mem[..], fp); defer rational.dtor(fp + 96, mut mem[..], fp); op_le_rational_r_rational_r(c_, fp + 96, mut mem[..], fp) }
+                        if c2 {
+                            mem.set_i8(fp, 96, (48 + rational.get_unsigned(c_, mem)).to_i8())
+                            buffer_char_false.push_back(buf_, fp + 96, mut mem[..], fp)
+                        } else {
+                            mem.set_i8(fp, 96, (97 + (rational.get_unsigned(c_, mem) - 10)).to_i8())
+                            buffer_char_false.push_back(buf_, fp + 96, mut mem[..], fp)
+                        }
+                        sz += 4
+                    }
+                    while sz < bv_size {
+                        mem.set_i8(fp, 64, '0')
+                        buffer_char_false.push_back(buf_, fp + 64, mut mem[..], fp)
+                        sz += 4
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char(out, 'b', mut mem[..], fp)
+                    while rational.is_pos(val, mem) {
+                        let c_ = fp + 64
+                        {
+                            rational.ctor_int(fp + 96, 2, mut mem[..], fp)
+                            defer rational.dtor(fp + 96, mut mem[..], fp)
+                            op_rem(c_, val, fp + 96, mut mem[..], fp)
+                        }
+                        defer rational.dtor(c_, mut mem[..], fp)
+                        {
+                            rational.ctor_int(fp + 128, 2, mut mem[..], fp)
+                            defer rational.dtor(fp + 128, mut mem[..], fp)
+                            div_rational_r_rational_r(fp + 96, val, fp + 128, mut mem[..], fp)?
+                            defer rational.dtor(fp + 96, mut mem[..], fp)
+                            let _ = rational.op_assign_rational_r(val, fp + 96, mut mem[..])
+                        }
+                        if rational.is_zero(c_, mem) {
+                            mem.set_i8(fp, 96, '0')
+                            buffer_char_false.push_back(buf_, fp + 96, mut mem[..], fp)
+                        } else {
+                            mem.set_i8(fp, 96, '1')
+                            buffer_char_false.push_back(buf_, fp + 96, mut mem[..], fp)
+                        }
+                        sz += 1
+                    }
+                    while sz < bv_size {
+                        mem.set_i8(fp, 64, '0')
+                        buffer_char_false.push_back(buf_, fp + 64, mut mem[..], fp)
+                        sz += 1
+                    }
+                }
+                cxx.reverse_char_p(buffer_char_false.begin(buf_, mem), buffer_char_false.end(buf_, mem), mut mem[..])
+                mem.set_i8(fp, 64, 0)
+                buffer_char_false.push_back(buf_, fp + 64, mut mem[..], fp)
+                let _ = cxx.op_shl_ostream_r_char_p(out, buffer_char_false.data(buf_, mem), mut mem[..])
+                break
+            }
+        }
+        if go1 == 3 {
+            let t3: u64 = cxx.op_shl_ostream_r_char_p(out, S_x_5f50, mut mem[..])
+            escaped.st(fp, escaped.ctor_char_p_bool_unsigned_int(cxx.string.c_str(this + sexpr_string.m_val, mem), false, 0), mut mem)
+            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_escaped_r(t3, fp, mut mem[..], fp), S_x_5f50, mut mem[..])
+            break
+        }
+        if go1 == 4 {
+            let _ = op_shl_std.ostream_r_symbol(out, mem.u64(this, sexpr_symbol.m_val), mut mem[..], fp)
+            break
+        }
+        break
+    }
+}
+
+@overflow(wrap) pub fn sexpr.display(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let jmp: i32 = 0
+    if !sexpr.is_composite(sexpr.ld(this, mem)) {
+        sexpr.display_atom(this, out, mut mem[..], fp)?
+        return
+    }
+    let todo = fp
+    vector_pair_sexpr_composite_p_unsigned_int.ctor(todo, mut mem[..])
+    defer vector_pair_sexpr_composite_p_unsigned_int.dtor(todo, mut mem[..], fp)
+    mem.set_u64(fp, 8, this)
+    let t1: u64 = mem.u64(fp, 8)
+    mem.set_i32(fp, 16, 0)
+    cxx.pair_sexpr_composite_p_int.st(fp + 24, cxx.make_pair_sexpr_composite_p_int(t1, mem.i32(fp, 16)), mut mem)
+    cxx.pair_sexpr_composite_p_unsigned_int.st(fp + 40, cxx.pair_sexpr_composite_p_unsigned_int.ctor(cxx.pair_sexpr_composite_p_int.ld(fp + 24, mem)), mut mem)
+    let _ = vector_pair_sexpr_composite_p_unsigned_int.push_back(todo, fp + 40, mut mem[..], fp)
+    while !vector_pair_sexpr_composite_p_unsigned_int.empty(todo, mem) {
+        let pc2: i32 = 0
+        loop {
+            let n: u64 = mem.u64(vector_pair_sexpr_composite_p_unsigned_int.back(todo, mem), cxx.pair_sexpr_composite_p_unsigned_int.first)
+            let idx: u64 = vector_pair_sexpr_composite_p_unsigned_int.back(todo, mem) + cxx.pair_sexpr_composite_p_unsigned_int.second
+            let num: u32 = sexpr.get_num_children(n, mem)
+            if num == 0 {
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f4d, mut mem[..])
+            }
+            while mem.u32(idx) < num {
+                let child: u64 = sexpr.get_child(n, mem.u32(idx), mem)
+                if mem.u32(idx) == 0 {
+                    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f4d, mut mem[..])
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f70, mut mem[..])
+                }
+                mem.set_u32(idx, 0, mem.u32(idx) + 1)
+                if sexpr.is_composite(sexpr.ld(child, mem)) {
+                    mem.set_u64(fp, 8, child)
+                    let t3: u64 = mem.u64(fp, 8)
+                    mem.set_i32(fp, 16, 0)
+                    cxx.pair_sexpr_composite_p_int.st(fp + 24, cxx.make_pair_sexpr_composite_p_int(t3, mem.i32(fp, 16)), mut mem)
+                    cxx.pair_sexpr_composite_p_unsigned_int.st(fp + 40, cxx.pair_sexpr_composite_p_unsigned_int.ctor(cxx.pair_sexpr_composite_p_int.ld(fp + 24, mem)), mut mem)
+                    let _ = vector_pair_sexpr_composite_p_unsigned_int.push_back(todo, fp + 40, mut mem[..], fp)
+                    pc2 = 1
+                    jmp = 1
+                    break
+                } else {
+                    sexpr.display_atom(child, out, mut mem[..], fp)?
+                }
+            }
+            if jmp == 1 {
+                jmp = 0
+                continue
+            }
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f54, mut mem[..])
+            vector_pair_sexpr_composite_p_unsigned_int.pop_back(todo, mut mem[..])
+            break
+        }
+    }
+}
+
+@overflow(wrap) pub fn sexpr_manager.del(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(fp, 0, n)
+    let _ = vector_sexpr_p_false.push_back(this + sexpr_manager.m_to_delete, fp, mut mem[..], fp)
+    while !vector_sexpr_p_false.empty(this + sexpr_manager.m_to_delete, mem) {
+        let n: u64 = mem.u64(vector_sexpr_p_false.back(this + sexpr_manager.m_to_delete, mem))
+        vector_sexpr_p_false.pop_back(this + sexpr_manager.m_to_delete, mut mem[..])
+        match sexpr.get_kind(sexpr.ld(n, mem)) {
+            sexpr.kind_t.COMPOSITE => {
+                {
+                    let num: u32 = sexpr.get_num_children(n, mem)
+                    {
+                        let i: u32 = 0
+                        while i < num {
+                            let child: u64 = sexpr.get_child(n, i, mem)
+                            mem.set_u32(child, sexpr.m_ref_count, mem.u32(child, sexpr.m_ref_count) - 1)
+                            if mem.u32(child, sexpr.m_ref_count) == 0 {
+                                mem.set_u64(fp, 0, child)
+                                let _ = vector_sexpr_p_false.push_back(this + sexpr_manager.m_to_delete, fp, mut mem[..], fp)
+                            }
+                            i += 1
+                        }
+                    }
+                    small_object_allocator.deallocate(this + sexpr_manager.m_allocator, 24 + num.to_u64() * 8, n, mut mem[..], fp)
+                }
+            }
+            sexpr.kind_t.NUMERAL => {
+                sexpr_numeral.dtor(n, mut mem[..], fp)
+                small_object_allocator.deallocate(this + sexpr_manager.m_allocator, 48, n, mut mem[..], fp)
+            }
+            sexpr.kind_t.BV_NUMERAL => {
+                sexpr_bv.dtor(n, mut mem[..], fp)
+                small_object_allocator.deallocate(this + sexpr_manager.m_allocator, 56, n, mut mem[..], fp)
+            }
+            sexpr.kind_t.STRING => {
+                sexpr_string.dtor(n, mut mem[..])
+                small_object_allocator.deallocate(this + sexpr_manager.m_allocator, 48, n, mut mem[..], fp)
+            }
+            sexpr.kind_t.SYMBOL | sexpr.kind_t.KEYWORD => {
+                small_object_allocator.deallocate(this + sexpr_manager.m_allocator, 24, n, mut mem[..], fp)
+            }
+            _ => {}
+        }
+    }
+}
+
+@overflow(wrap) pub fn sexpr_manager.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    small_object_allocator.ctor(this + sexpr_manager.m_allocator, S_sexpr_manager_235a, mut mem)
+    ptr_vector_sexpr.ctor(this + sexpr_manager.m_to_delete, mut mem, sp)
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_composite(this: u64, num_children: u32, children: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let mem_: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 24 + num_children.to_u64() * 8, mut mem, sp)
+    let t1: u64 = mem_
+    sexpr_composite.ctor(t1, num_children, children, line, pos, mut mem)
+    return t1
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_numeral(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 48, mut mem, sp)
+    sexpr_numeral.ctor_rational_r_unsigned_int_unsigned_int(t1, val, line, pos, mut mem, sp)
+    return t1
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_bv_numeral(this: u64, val: u64, bv_size: u32, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 56, mut mem, sp)
+    sexpr_bv.ctor(t1, val, bv_size, line, pos, mut mem, sp)
+    return t1
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_string_std.string_r_unsigned_int_unsigned_int(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 48, mut mem, sp)
+    sexpr_string.ctor_std.string_r_unsigned_int_unsigned_int(t1, val, line, pos, mut mem)
+    return t1
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_string_char_p_unsigned_int_unsigned_int(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 48, mut mem, sp)
+    sexpr_string.ctor_char_p_unsigned_int_unsigned_int(t1, val, line, pos, mut mem)
+    return t1
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_keyword(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 24, mut mem, sp)
+    sexpr_symbol.ctor(t1, true, val, line, pos, mut mem)
+    return t1
+}
+
+@overflow(wrap) pub fn sexpr_manager.mk_symbol(this: u64, val: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = small_object_allocator.allocate(this + sexpr_manager.m_allocator, 24, mut mem, sp)
+    sexpr_symbol.ctor(t1, false, val, line, pos, mut mem)
+    return t1
+}

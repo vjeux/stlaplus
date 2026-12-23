@@ -120,6 +120,7 @@ bool Body::jumpsTo(const Stmt *in, const Stmt *t, bool cont) {
 /// Finds the loop or switch that each `break` and `continue` leaves.
 void Body::targets(const Stmt *S, const Stmt *brk, const Stmt *cont) {
   if (!S || isa<LambdaExpr>(S)) return;
+  if (!isa<CompoundStmt>(S)) for (auto *K : S->children()) if (auto *L = dyn_cast_or_null<LabelStmt>(K)) if (isa<ReturnStmt>(L->getSubStmt())) lone.insert(L->getDecl());
   if (isa<BreakStmt>(S)) { breakOf[S] = brk; return; }
   if (isa<ContinueStmt>(S)) { breakOf[S] = cont; return; }
   if (isa<WhileStmt>(S) || isa<ForStmt>(S) || isa<DoStmt>(S) || isa<CXXForRangeStmt>(S)) { for (auto *K : S->children()) targets(K, S, S); return; }
@@ -360,8 +361,16 @@ void Body::stmt(const Stmt *S) {
     case Stmt::ReturnStmtClass: returnStmt(cast<ReturnStmt>(S)); break;
     case Stmt::BreakStmtClass: if (!tails.count(S)) jump(breakOf.lookup(S), 0); break;
     case Stmt::ContinueStmtClass: jump(breakOf.lookup(S), 1); break;
-    case Stmt::GotoStmtClass: jump(cast<GotoStmt>(S)->getLabel(), 2); break;
-    case Stmt::LabelStmtClass: u.fail(S->getBeginLoc(), "label in a place that is not a block"); break;
+    case Stmt::GotoStmtClass: {
+      auto *L = cast<GotoStmt>(S)->getLabel();
+      // To a statement that is not in a block and ends in a return: that statement, here.
+      if (lone.count(L)) stmt(L->getStmt()->getSubStmt()); else jump(L, 2);
+      break;
+    }
+    case Stmt::LabelStmtClass:
+      if (!lone.count(cast<LabelStmt>(S)->getDecl())) u.fail(S->getBeginLoc(), "label in a place that is not a block");
+      stmt(cast<LabelStmt>(S)->getSubStmt());
+      break;
     case Stmt::AttributedStmtClass: stmt(cast<AttributedStmt>(S)->getSubStmt()); return;
     case Stmt::CXXTryStmtClass: tryStmt(cast<CXXTryStmt>(S)); break;
     case Stmt::GCCAsmStmtClass: line("// inline assembly left out: it sets the precision of the x87 unit, which is not used"); break;
@@ -399,11 +408,11 @@ void Body::trailing(SourceLocation L, size_t before) {
   if (!old.empty() && !lines.empty() && lines.back().find("//") == std::string::npos && lines.back().find('\n') == std::string::npos) lines.back() += " " + old[0]; else for (auto &s : old) line(s);
 }
 
-std::string Body::cond(const Expr *E, bool loop) {
+std::string Body::cond(const Expr *E, bool loop, bool number) {
   uint64_t m = cur;
   Full x;
   begin(x);
-  Val v = rv(E);
+  Val v = number ? rv(E) : truth(E);
   end(x);
   cur = m;
   auto paren = [](const Val &v) { return v.p == P_BLOCK || v.s.find('{') != std::string::npos ? "(" + v.s + ")" : v.s; };
@@ -734,7 +743,7 @@ void Body::switchStmt(const SwitchStmt *S) {
   if (scope) { line("{"); ind++; }
   if (S->getInit()) stmt(S->getInit());
   if (S->getConditionVariable()) declare(S->getConditionVariable());
-  std::string sel = cond(S->getCond(), false), st = u.bty(S->getCond()->getType());
+  std::string sel = cond(S->getCond(), false, true), st = u.bty(S->getCond()->getType());
   struct Group { std::vector<const Expr *> labels; bool dflt = false; std::vector<const Stmt *> body; };
   std::vector<Group> gs;
   std::vector<const Stmt *> top;

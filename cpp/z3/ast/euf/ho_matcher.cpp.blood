@@ -1,0 +1,2960 @@
+namespace z3
+
+// Translated from ast/euf/ho_matcher.cpp
+
+// ++
+// Copyright (c) 2025 Microsoft Corporation
+//
+// Module Name:
+//
+//    ho_matcher
+//
+// Abstract:
+//
+//    second and higher-order matcher
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2025-07-07
+//
+//   Ho-matcher performs a tree search over match_goals.
+//   Let Q be the current set of match_goals
+//   Let B be the current state of a backtracking stack.
+//   Each element in Q is a work item.
+//   The workflow is as follows:
+//   elements w of Q are removed and added to B,
+//   if processing of w results in a unitary match, it is removed from B and the match_goals are added to Q.
+//
+//   match_goals in Q can be processed independently on when they are generated.
+//   If a subgoal of Q fails to match, the algorithm backtracks.
+//   Backtracking can be tuned by keeping track of dependencies.
+//
+//   Elements in Q are simplified relative to a current substitution.
+//   The level where the current substitution affects simplification determines
+//   the persistence level of simplification.
+//
+//   A v1 ignores dependencies and assumes always that side-effects are relative to the current backtracking scope.
+//   A v2 should address and measure the overhead.
+//
+//   Elements in Q need to persist relative to changes made within a backtracking scope.
+//   Every operation on Q should be replayed.
+//   Thus, elements removed from Q are re-inserted.
+//
+//   (pat, offset) (t, offset)
+//   - a variable is considered bound if it's index is below offset.
+//   - meta variables are adjusted relative to offset
+//
+// --
+// struct euf.scoped_trail_level
+pub const euf.scoped_trail_level.sizeof: u64 = 16
+pub const euf.scoped_trail_level.m_trail: u64 = 0  // u64
+pub const euf.scoped_trail_level.m_base: u64 = 8  // u32
+
+@inline @overflow(wrap) pub fn euf.scoped_trail_level.ctor(this: u64, t: u64, mut mem: [u8]) {
+    mem.set_u64(this, euf.scoped_trail_level.m_trail, t)
+    mem.set_u32(this, euf.scoped_trail_level.m_base, trail_stack.get_num_scopes(t, mem))
+}
+
+@inline @overflow(wrap) pub fn euf.scoped_trail_level.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        trail_stack.pop_scope(mem.u64(this, euf.scoped_trail_level.m_trail), trail_stack.get_num_scopes(mem.u64(this, euf.scoped_trail_level.m_trail), mem) - mem.u32(this, euf.scoped_trail_level.m_base), mut mem[..], sp)?
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@overflow(wrap) pub fn euf.ho_subst.get_binding(this: u64, q: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 592
+    let m: u64 = ref_vector_expr_ast_manager.get_manager(this + euf.ho_subst.m_subst, mem)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + euf.ho_subst.m_binding, mut mem, fp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(this + euf.ho_subst.m_binding, this + euf.ho_subst.m_subst, mut mem, fp)
+    // Shrink binding to original quantifier's num_decls
+    // The HO quantifier has extra vars at higher indices; drop them.
+    // Binding is indexed by var index: binding[i] = value for var i.
+    // First substitute any remaining vars, then keep only original vars.
+    // binding is indexed directly (binding[k] = value for var k),
+    // so the substitution must use direct (non-standard) order to
+    // resolve chained HO variable references; the sort guard below
+    // is checked with the matching order.
+    let sub = fp
+    var_subst.ctor(sub, m, false, mut mem, fp)
+    defer var_subst.dtor(sub, mut mem, fp)
+    let change: bool = true
+    while change {
+        change = false
+        {
+            let i: u32 = 0
+            let go1 = true
+            while {
+                if go1 {
+                    go1 = false
+                } else {
+                    i += 1
+                }
+                i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + euf.ho_subst.m_binding, mem)
+            } {
+                if !(ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + euf.ho_subst.m_binding, i, mem) != 0) {
+                    continue
+                }
+                // A misaligned higher-order binding would build an
+                // ill-sorted term. Abandon this refinement (no instance)
+                // rather than aborting the whole solve.
+                let r = fp + 552
+                var_subst.op_call_expr_p_expr_ref_vector_r(r, sub, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + euf.ho_subst.m_binding, i, mem), this + euf.ho_subst.m_binding, mut mem, fp)?
+                defer obj_ref_expr_ast_manager.dtor(r, mut mem, fp)
+                let t2: i32 = bool_i32(obj_ref_expr_ast_manager.to_expr_p(r, mem) != ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + euf.ho_subst.m_binding, i, mem))
+                change = bool_i32(change) | t2 != 0
+                let t3: u64 = obj_ref_expr_ast_manager.to_expr_p(r, mem)
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 568, this + euf.ho_subst.m_binding, i, mut mem)
+                let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 568, t3, mut mem, fp)
+            }
+        }
+    }
+    if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + euf.ho_subst.m_binding, mem) > quantifier.get_num_decls(q, mem) {
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.shrink(this + euf.ho_subst.m_binding, quantifier.get_num_decls(q, mem), mut mem, fp)
+    }
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reverse(this + euf.ho_subst.m_binding, mut mem)
+    return this + euf.ho_subst.m_binding
+}
+
+@inline(always) @overflow(wrap) pub fn euf.ho_matcher.op_call_expr_p_expr_p_unsigned_int(this: u64, pat: u64, t: u64, num_vars: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    euf.ho_matcher.op_call_expr_p_expr_p_unsigned_int_unsigned_int(this, pat, t, 0, num_vars, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.op_call_expr_p_expr_p_unsigned_int_unsigned_int(this: u64, pat: u64, t: u64, num_bound: u32, num_vars: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let _restore = fp
+    euf.scoped_trail_level.ctor(_restore, mem.u64(this, euf.ho_matcher.m_trail), mut mem[..])
+    defer euf.scoped_trail_level.dtor(_restore, mut mem[..], fp)
+    trail_stack.push_scope(mem.u64(this, euf.ho_matcher.m_trail), mut mem[..], fp)
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, 0, mut mem[..], fp)
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, num_vars, mut mem[..], fp)
+    let t1: euf.match_goals = euf.match_goals.ld(this + euf.ho_matcher.m_goals, mem)
+    euf.match_goals.reset(mut t1)
+    euf.match_goals.st(this + euf.ho_matcher.m_goals, t1, mut mem)
+    euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, 0, 0, num_bound, pat, t, mut mem[..], fp)?
+    euf.ho_matcher.search(this, mut mem[..], fp)?
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.op_call_unsigned_int_expr_p_p_expr_p_p_unsigned_int(this: u64, num_goals: u32, pats: u64, terms: u64, num_vars: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 80
+    let _restore = fp
+    euf.scoped_trail_level.ctor(_restore, mem.u64(this, euf.ho_matcher.m_trail), mut mem[..])
+    defer euf.scoped_trail_level.dtor(_restore, mut mem[..], fp)
+    trail_stack.push_scope(mem.u64(this, euf.ho_matcher.m_trail), mut mem[..], fp)
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, 0, mut mem[..], fp)
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, num_vars, mut mem[..], fp)
+    let t1: euf.match_goals = euf.match_goals.ld(this + euf.ho_matcher.m_goals, mem)
+    euf.match_goals.reset(mut t1)
+    euf.match_goals.st(this + euf.ho_matcher.m_goals, t1, mut mem)
+    let domain = fp + 16
+    ptr_vector_sort.ctor(domain, mut mem[..], fp)
+    defer ptr_vector_sort.dtor(domain, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < num_goals {
+            euf.ho_matcher.add_pattern(this, mem.u64(pats + i.to_u64() * 8), mut mem[..], fp)
+            mem.set_u64(fp, 24, expr.get_sort(mem.u64(pats + i.to_u64() * 8), mem))
+            let _ = vector_sort_p_false.push_back_sort_p_r_2(domain, fp + 24, mut mem[..], fp)
+            i += 1
+        }
+    }
+    let tuple = fp + 24
+    let t2: u64 = mem.u64(this, euf.ho_matcher.m)
+    symbol.ctor_char_p(fp + 40, S_ho_match_5a41, mut mem[..], fp)
+    mem.set_u64(fp, 48, mem.u64(fp, 40))
+    obj_ref_func_decl_ast_manager.ctor_func_decl_p_ast_manager_r(tuple, ast_manager.mk_func_decl_symbol_r_unsigned_int_sort_p_p_sort_p(t2, fp + 48, num_goals, vector_sort_p_false.data(domain, mem), ast_manager.mk_bool_sort(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_func_decl_ast_manager.dtor(tuple, mut mem[..], fp)
+    let pat = fp + 40
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(pat, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, euf.ho_matcher.m), obj_ref_func_decl_ast_manager.to_func_decl_p(tuple, mem), num_goals, pats, mut mem[..], fp)?, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(pat, mut mem[..], fp)
+    let term = fp + 56
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(term, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, euf.ho_matcher.m), obj_ref_func_decl_ast_manager.to_func_decl_p(tuple, mem), num_goals, terms, mut mem[..], fp)?, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(term, mut mem[..], fp)
+    euf.ho_matcher.add_pattern(this, obj_ref_expr_ast_manager.to_expr_p(pat, mem), mut mem[..], fp)
+    euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_ref_r_expr_ref_r(this + euf.ho_matcher.m_goals, 0, 0, 0, pat, term, mut mem[..], fp)?
+    euf.ho_matcher.search(this, mut mem[..], fp)?
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.search(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = euf.ho_matcher.display(this, verbose_stream(mem), mut mem[..], fp)?
+                    verbose_unlock()
+                }
+            } else {
+                let _ = euf.ho_matcher.display(this, verbose_stream(mem), mut mem[..], fp)?
+            }
+        }
+    }
+    mem.set_u32(this, euf.ho_matcher.m_num_matches, 0)
+    mem.set_bool(this, euf.ho_matcher.m_match_limit_reached, false)
+    let _drain = fp
+    euf.ho_matcher.search.drain_backtrack.ctor(_drain, this, mut mem[..])
+    defer euf.ho_matcher.search.drain_backtrack.dtor(_drain, mut mem[..], fp)
+    let budget: u32 = mem.u32(this, euf.ho_matcher.m_max_iterations)
+    while !mem.bool(this, euf.ho_matcher.m_match_limit_reached) && ast_manager.inc(mem.u64(this, euf.ho_matcher.m), mut mem[..], fp) {
+        let t1: u32 = budget
+        budget = t1 - 1
+        if t1 == 0 {
+            {
+                if get_verbosity_level(mem) >= 2 {
+                    if is_threaded(mut mem[..]) {
+                        {
+                            verbose_lock()
+                            let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_ho_matcher_search_budget_exhauste_38c1, mut mem[..])
+                            verbose_unlock()
+                        }
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_ho_matcher_search_budget_exhauste_38c1, mut mem[..])
+                    }
+                }
+            }
+            break
+        }
+        // Q, B -> Q', B'. Push work on the backtrack stack and new work items
+        // e, Bw -> Q', B'. Consume backtrack stack
+        if !euf.match_goals.empty(euf.match_goals.ld(this + euf.ho_matcher.m_goals, mem)) {
+            euf.ho_matcher.push_backtrack(this, mut mem[..], fp)?
+        } else if !vector_match_goal_p_false.empty(this + euf.ho_matcher.m_backtrack, mem) {
+            euf.ho_matcher.resume(this, mut mem[..], fp)?
+        } else {
+            break
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    let _ = euf.ho_matcher.display(this, cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_ho_matcher_done_4dee, mut mem[..]), mut mem[..], fp)?
+                    verbose_unlock()
+                }
+            } else {
+                let _ = euf.ho_matcher.display(this, cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_ho_matcher_done_4dee, mut mem[..]), mut mem[..], fp)?
+            }
+        }
+    }
+}
+
+// struct euf.ho_matcher.search.drain_backtrack
+pub const euf.ho_matcher.search.drain_backtrack.sizeof: u64 = 8
+pub const euf.ho_matcher.search.drain_backtrack.m: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn euf.ho_matcher.search.drain_backtrack.ctor(this: u64, m: u64, mut mem: [u8]) {
+    mem.set_u64(this, euf.ho_matcher.search.drain_backtrack.m, m)
+}
+
+@inline @overflow(wrap) pub fn euf.ho_matcher.search.drain_backtrack.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        while !vector_match_goal_p_false.empty(mem.u64(this, euf.ho_matcher.search.drain_backtrack.m) + euf.ho_matcher.m_backtrack, mem) {
+            euf.ho_matcher.backtrack(mem.u64(this, euf.ho_matcher.search.drain_backtrack.m), mut mem[..], sp)?
+        }
+    } catch { Ex { v } => { rt.terminate(v, mem) } }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.backtrack(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let wi: u64 = mem.u64(vector_match_goal_p_false.back(this + euf.ho_matcher.m_backtrack, mem))
+    if euf.work_state.in_scope(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        trail_stack.pop_scope(mem.u64(this, euf.ho_matcher.m_trail), 1, mut mem[..], sp)?
+    }
+    vector_match_goal_p_false.pop_back(this + euf.ho_matcher.m_backtrack, mut mem[..])
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.resume(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    while !vector_match_goal_p_false.empty(this + euf.ho_matcher.m_backtrack, mem) {
+        let wi: u64 = mem.u64(vector_match_goal_p_false.back(this + euf.ho_matcher.m_backtrack, mem))
+        let st: bool = euf.ho_matcher.consume_work(this, wi, mut mem[..], sp)?
+        if st {
+            if euf.match_goals.empty(euf.match_goals.ld(this + euf.ho_matcher.m_goals, mem)) {
+                cxx.function_void_ho_subst_r.op_call(this + euf.ho_matcher.m_on_match, this + euf.ho_matcher.m_subst, mut mem[..], sp)?
+                mem.set_u32(this, euf.ho_matcher.m_num_matches, mem.u32(this, euf.ho_matcher.m_num_matches) + 1)
+                mem.set_bool(this, euf.ho_matcher.m_match_limit_reached, mem.u32(this, euf.ho_matcher.m_num_matches) >= mem.u32(this, euf.ho_matcher.m_max_matches))
+            }
+            break
+        } else {
+            euf.ho_matcher.backtrack(this, mut mem[..], sp)?
+        }
+    }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.push_backtrack(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    { let v = euf.match_goals.pop(this + euf.ho_matcher.m_goals, mut mem, fp)?; mem.set_u64(fp, 0, v) }
+    let _ = vector_match_goal_p_false.push_back(this + euf.ho_matcher.m_backtrack, fp, mut mem, fp)
+    euf.ho_matcher.resume(this, mut mem, fp)?
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.are_equal(this: u64, o1_: u32, p: u64, o2_: u32, t: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if expr.get_sort(p, mem) != expr.get_sort(t, mem) {
+        return l_false
+    }
+    if o1_ == o2_ && p == t {
+        return l_true
+    }
+    if is_ground(p, mem) && is_ground(t, mem) {
+        if euf.ho_matcher.use_cgr(this, mem) {
+            return to_lbool(cxx.function_bool_expr_p_expr_p.op_call(this + euf.ho_matcher.m_are_equal, p, t, mut mem[..], fp)?)
+        } else {
+            return to_lbool(p == t)
+        }
+    }
+    if is_lambda(p, mem) && is_lambda(t, mem) {
+        let q1_: u64 = to_quantifier_ast_p(p)
+        let q2_: u64 = to_quantifier_ast_p(t)
+        return euf.ho_matcher.are_equal(this, o1_ + quantifier.get_num_decls(q1_, mem), quantifier.get_expr(q1_, mem), o2_ + quantifier.get_num_decls(q2_, mem), quantifier.get_expr(q2_, mem), mut mem[..], fp)?
+    }
+    if euf.ho_matcher.is_meta_var(this, p, o1_, mem) {
+        let p1_: u64 = euf.ho_subst.get(this + euf.ho_matcher.m_subst, var.get_idx(to_var_ast_p(p), mem) - o1_, mem)
+        if p1_ != 0 {
+            return euf.ho_matcher.are_equal(this, 0, p1_, o2_, t, mut mem[..], fp)?
+        }
+        return l_undef
+    }
+    if euf.ho_matcher.is_meta_var(this, t, o2_, mem) {
+        let t1_: u64 = euf.ho_subst.get(this + euf.ho_matcher.m_subst, var.get_idx(to_var_ast_p(t), mem) - o2_, mem)
+        if t1_ != 0 {
+            return euf.ho_matcher.are_equal(this, o1_, p, 0, t1_, mut mem[..], fp)?
+        }
+        return l_undef
+    }
+    if euf.unitary_patterns.is_flex(this + euf.ho_matcher.m_unitary, o1_, p, mem) {
+        let h = fp
+        euf.ho_matcher.whnf(h, this, p, o1_, mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(h, mut mem[..], fp)
+        if obj_ref_expr_ast_manager.to_expr_p(h, mem) != p {
+            return euf.ho_matcher.are_equal(this, o1_, obj_ref_expr_ast_manager.to_expr_p(h, mem), o2_, t, mut mem[..], fp)?
+        }
+        return l_undef
+    }
+    if euf.unitary_patterns.is_flex(this + euf.ho_matcher.m_unitary, o2_, t, mem) {
+        let h = fp
+        euf.ho_matcher.whnf(h, this, t, o2_, mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(h, mut mem[..], fp)
+        if obj_ref_expr_ast_manager.to_expr_p(h, mem) != t {
+            return euf.ho_matcher.are_equal(this, o1_, p, o2_, obj_ref_expr_ast_manager.to_expr_p(h, mem), mut mem[..], fp)?
+        }
+        return l_undef
+    }
+    if array_recognizers.is_select(this + euf.ho_matcher.m_array, p, mem) {
+        return l_undef // TODO: interleave check with whnf expansion
+    }
+    // A non-ground Boolean formula (and/or/not/=>/quantifier/arith atom/...)
+    // matched against a truth constant is not decided by congruence: it
+    // requires the dedicated Boolean/arith decomposition logic in
+    // consume_work. Treating a head-decl mismatch here (e.g. "or" vs
+    // "false") as l_false would short-circuit that decomposition before
+    // it ever runs, which is unsound-by-omission (it would wrongly
+    // declare a satisfiable sub-goal unmatchable).
+    if (ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), t, mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), t, mem)) && ast_manager.is_bool_expr_p_c(mem.u64(this, euf.ho_matcher.m), p, mem) && !ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), p, mem) && !ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), p, mem) {
+        return l_undef
+    }
+    if is_app(p, mem) && is_app(t, mem) {
+        let a1_: u64 = to_app_ast_p(p)
+        let a2_: u64 = to_app_ast_p(t)
+        if app.get_decl(a1_, mem) != app.get_decl(a2_, mem) {
+            return l_false
+        }
+        if app.get_num_args(a1_, mem) != app.get_num_args(a2_, mem) {
+            return l_false
+        }
+        {
+            let i: u32 = 0
+            while i < app.get_num_args(a1_, mem) {
+                let r: i32 = euf.ho_matcher.are_equal(this, o1_, app.get_arg(a1_, i, mem), o2_, app.get_arg(a2_, i, mem), mut mem[..], fp)?
+                if r != l_true {
+                    return r
+                }
+                i += 1
+            }
+        }
+        return l_true
+    }
+    if euf.ho_matcher.is_bound_var(this, p, o1_, mem) || euf.ho_matcher.is_bound_var(this, t, o2_, mem) {
+        return to_lbool(p == t)
+    }
+    return l_undef
+}
+
+// reduces (M N)
+// and recurisvely ((M N) K)
+// such that M is not a lambda
+@overflow(wrap) pub fn euf.ho_matcher.whnf(ret: u64, this: u64, e: u64, offset: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let r = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(r, e, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp) } }
+    let t = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(t, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(t, mut mem[..], fp)
+    //        verbose_stream() << "ho_matcher::whnf: " << r << "\n";
+    if euf.ho_matcher.is_meta_var(this, obj_ref_expr_ast_manager.to_expr_p(r, mem), offset, mem) {
+        let v: u64 = to_var_ast_p(e)
+        let idx: u32 = var.get_idx(v, mem)
+        if idx >= offset && euf.ho_subst.get(this + euf.ho_matcher.m_subst, idx - offset, mem) != 0 {
+            let e: u64 = euf.ho_subst.get(this + euf.ho_matcher.m_subst, idx - offset, mem)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, e, mut mem[..], fp)
+            if offset > 0 {
+                let sh = fp + 16
+                var_shifter.ctor(sh, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+                defer var_shifter.dtor(sh, mut mem[..], fp)
+                var_shifter.op_call_expr_p_unsigned_int_expr_ref_r(sh, e, offset, r, mut mem[..], fp)?
+            }
+            r1 = true
+            return
+        }
+    }
+    while array_recognizers.is_select(this + euf.ho_matcher.m_array, obj_ref_expr_ast_manager.to_expr_p(r, mem), mem) {
+        let a: u64 = to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(r, mem))
+        let arg0: u64 = app.get_arg(a, 0, mem)
+        //  apply substitution:
+        if euf.ho_matcher.is_meta_var(this, arg0, offset, mem) {
+            let v: u64 = to_var_ast_p(arg0)
+            let idx: u32 = var.get_idx(v, mem)
+            if idx >= offset && euf.ho_subst.get(this + euf.ho_matcher.m_subst, idx - offset, mem) != 0 {
+                let e: u64 = euf.ho_subst.get(this + euf.ho_matcher.m_subst, idx - offset, mem)
+                if offset > 0 {
+                    let sh = fp + 16
+                    var_shifter.ctor(sh, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+                    defer var_shifter.dtor(sh, mut mem[..], fp)
+                    var_shifter.op_call_expr_p_unsigned_int_expr_ref_r(sh, e, offset, r, mut mem[..], fp)?
+                    e = obj_ref_expr_ast_manager.to_expr_p(r, mem)
+                }
+                let args = fp + 16
+                ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+                defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, e, mut mem[..], fp)
+                {
+                    let i: u32 = 1
+                    while i < app.get_num_args(a, mem) {
+                        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, app.get_arg(a, i, mem), mut mem[..], fp)
+                        i += 1
+                    }
+                }
+                let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, euf.ho_matcher.m), app.get_decl(a, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(args, mem), mut mem[..], fp)?, mut mem[..], fp)
+                //                  verbose_stream() << "ho_matcher::whnf: " << r << "\n";
+                continue
+            }
+        }
+        if array_recognizers.is_select(this + euf.ho_matcher.m_array, arg0, mem) {
+            {
+                euf.ho_matcher.whnf(fp + 16, this, arg0, offset, mut mem[..], fp)?
+                defer obj_ref_expr_ast_manager.dtor(fp + 16, mut mem[..], fp)
+                let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(t, fp + 16, mut mem[..], fp)
+            }
+            if obj_ref_expr_ast_manager.to_expr_p(t, mem) != arg0 {
+                let args = fp + 16
+                ptr_vector_expr.ctor_unsigned_int_expr_p_p(args, app.get_num_args(a, mem), app.get_args(a), mut mem[..], fp)
+                defer ptr_vector_expr.dtor(args, mut mem[..], fp)
+                let t2: u64 = obj_ref_expr_ast_manager.to_expr_p(t, mem)
+                mem.set_u64(vector_expr_p_false.op_index_unsigned_int(args, 0, mem), 0, t2)
+                let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, array_util.mk_select_unsigned_int_expr_p_p_c(this + euf.ho_matcher.m_array, vector_expr_p_false.size(args, mem), vector_expr_p_false.data(args, mem), mut mem[..], fp)?, mut mem[..], fp)
+                //                 verbose_stream() << "ho_matcher::whnf-rec: " << r << "\n";
+                continue
+            }
+        }
+        // outer beta reduction
+        let st: u32 = array_rewriter.mk_app_core(this + euf.ho_matcher.m_rewriter, app.get_decl(a, mem), app.get_num_args(a, mem), app.get_args(a), t, mut mem[..], fp)?
+        if st.to_i32() != BR_FAILED.to_i32() {
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(r, t, mut mem[..], fp)
+        } else {
+            break
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.whnf_star(ret: u64, this: u64, e: u64, offset: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let r = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(r, e, mem.u64(this, euf.ho_matcher.m), mut mem)
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(r, mut mem, fp) } }
+    loop {
+        let q = fp
+        euf.ho_matcher.whnf(q, this, obj_ref_expr_ast_manager.to_expr_p(r, mem), offset, mut mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(q, mut mem, fp)
+        if op_eq_expr_ast_manager(q, r, mem) {
+            r1 = true
+            return
+        }
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(r, q, mut mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.reduce(this: u64, wi: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    {
+        euf.ho_matcher.whnf_star(fp, this, obj_ref_expr_ast_manager.to_expr_p(wi + euf.match_goal.pat, mem), euf.match_goal.pat_offset(wi, mem), mut mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(wi + euf.match_goal.pat, fp, mut mem, fp)
+    }
+    {
+        euf.ho_matcher.whnf_star(fp, this, obj_ref_expr_ast_manager.to_expr_p(wi + euf.match_goal.t, mem), euf.match_goal.term_offset(wi, mem), mut mem, fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(wi + euf.match_goal.t, fp, mut mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.consume_work(this: u64, wi: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 240
+    if euf.work_state.in_scope(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        trail_stack.pop_scope(mem.u64(this, euf.ho_matcher.m_trail), 1, mut mem[..], fp)?
+    }
+    let t1: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+    euf.work_state.set_in_scope(mut t1, true)
+    euf.work_state.st(wi + euf.match_goal.base_work_state, t1, mut mem)
+    trail_stack.push_scope(mem.u64(this, euf.ho_matcher.m_trail), mut mem[..], fp)
+    if euf.work_state.is_done(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        return false
+    }
+    if mem.u32(wi, euf.match_goal.level) > mem.u32(this, euf.ho_matcher.m_max_depth) {
+        let t2: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t2)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t2, mut mem)
+        return false
+    }
+    euf.ho_matcher.reduce(this, wi, mut mem[..], fp)?
+    let t = fp
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(t, wi + euf.match_goal.t, mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(t, mut mem[..], fp)
+    let p = fp + 16
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(p, wi + euf.match_goal.pat, mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(p, mut mem[..], fp)
+    let p1_ = fp + 32
+    let p2_ = fp + 40
+    if ast_manager.is_not_expr_p_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), app.get_arg(to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem)), 0, mem), ast_manager.mk_false(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+        let t3: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t3)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t3, mut mem)
+        return true
+    }
+    if ast_manager.is_not_expr_p_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), app.get_arg(to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem)), 0, mem), ast_manager.mk_true(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+        let t4: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t4)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t4, mut mem)
+        return true
+    }
+    // A bare (nested) quantifier can never be decided by syntactic
+    // matching, whether it appears standalone or as a literal that got
+    // split out by NNF/CNF preprocessing (not just as an and/or
+    // conjunct). ho_matcher only proposes candidate instantiations - the
+    // ground solver validates whatever instance is ultimately produced -
+    // so treating it as a vacuously-satisfied don't-care is a safe
+    // (never unsound) relaxation rather than a hard failure.
+    if is_quantifier(obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && (ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem)) {
+        let t5: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t5)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t5, mut mem)
+        return true
+    }
+    // Boolean connective decomposition: (and p1 ... pn) and (or p1 ... pn)
+    // matched against true/false. Matching against the "natural" target
+    // (and vs true, or vs false) is conjunctive and deterministic: every
+    // argument must independently meet the same target, so all subgoals
+    // are pushed at once and this work item is done.
+    // Matching against the "flipped" target (and vs false, or vs true) is
+    // disjunctive: exactly one argument must meet the target, and which
+    // one is a backtracking choice point, tried in order via wi.index().
+    if (ast_manager.is_and_expr_p_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) || ast_manager.is_or_expr_p_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem)) && (ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem)) {
+        let is_and_p: bool = ast_manager.is_and_expr_p_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem)
+        let is_true_t: bool = ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem)
+        let conjunctive: bool = bool_i32(is_and_p) == bool_i32(is_true_t)
+        let ap: u64 = to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem))
+        let n: u32 = app.get_num_args(ap, mem)
+        // A conjunct/disjunct that is itself a bare quantifier cannot be
+        // decided by syntactic matching. ho_matcher is only used to
+        // propose candidate instantiations; the ground solver validates
+        // whatever instance is ultimately produced, so it is safe (and
+        // strictly more permissive, never unsound) to treat such a
+        // sub-goal as a don't-care placeholder rather than fail on it.
+        if conjunctive {
+            {
+                let i: u32 = 0
+                while i < n {
+                    if !euf.ho_matcher.is_undecidable_conjunct(this, app.get_arg(ap, i, mem), euf.match_goal.pat_offset(wi, mem), mut mem[..], fp) {
+                        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), app.get_arg(ap, i, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?
+                    }
+                    i += 1
+                }
+            }
+            let t6: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t6)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t6, mut mem)
+            return true
+        }
+        let i: u32 = euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+        if i >= n {
+            let t7: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t7)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t7, mut mem)
+            return false
+        }
+        let t8: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_index(mut t8, i + 1)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t8, mut mem)
+        if euf.ho_matcher.is_undecidable_conjunct(this, app.get_arg(ap, i, mem), euf.match_goal.pat_offset(wi, mem), mut mem[..], fp) {
+            return true
+        }
+        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), app.get_arg(ap, i, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?
+        return true
+    }
+    // (=> a b) matched against false is conjunctive: a is true and b is
+    // false. Matched against true it is disjunctive: a is false, or b is
+    // true - a two-way backtracking choice tried via wi.index().
+    if ast_manager.is_implies_expr_p_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && (ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem)) {
+        let ap: u64 = to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem))
+        let a: u64 = app.get_arg(ap, 0, mem)
+        let b: u64 = app.get_arg(ap, 1, mem)
+        if ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), a, ast_manager.mk_true(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), b, ast_manager.mk_false(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+            let t9: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t9)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t9, mut mem)
+            return true
+        }
+        let i: u32 = euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+        if i >= 2 {
+            let t10: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t10)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t10, mut mem)
+            return false
+        }
+        let t11: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_index(mut t11, i + 1)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t11, mut mem)
+        if i == 0 {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), a, ast_manager.mk_false(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+        } else {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), b, ast_manager.mk_true(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+        }
+        return true
+    }
+    if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), p1_, p2_, mut mem[..]) && euf.ho_matcher.use_cgr(this, mem) && ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+        if is_ground(mem.u64(p1_), mem) {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), mem.u64(p2_), mem.u64(p1_), mut mem[..], fp)?
+            let t12: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t12)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t12, mut mem)
+            return true
+        }
+        if is_ground(mem.u64(p2_), mem) {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), mem.u64(p1_), mem.u64(p2_), mut mem[..], fp)?
+            let t13: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t13)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t13, mut mem)
+            return true
+        }
+    }
+    if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), p1_, p2_, mut mem[..]) && euf.ho_matcher.use_cgr(this, mem) && ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+        if is_ground(mem.u64(p1_), mem) && is_ground(mem.u64(p2_), mem) {
+            let t14: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t14)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t14, mut mem)
+            return cxx.function_bool_expr_p_expr_p.op_call(this + euf.ho_matcher.m_are_distinct, mem.u64(p1_), mem.u64(p2_), mut mem[..], fp)?
+        }
+        if !cxx.function_void_expr_p_ptr_vector_expr_r.to_bool(this + euf.ho_matcher.m_enum_terms, mem) {
+            return false
+        }
+        if euf.work_state.is_init(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t15: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_eq(mut t15)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t15, mut mem)
+        }
+        let lhs: u64 = if is_ground(mem.u64(p1_), mem) { mem.u64(p2_) } else { mem.u64(p1_) }
+        let rhs: u64 = if lhs == mem.u64(p1_) { mem.u64(p2_) } else { mem.u64(p1_) }
+        let candidates = fp + 48
+        ptr_vector_expr.ctor(candidates, mut mem[..], fp)
+        defer ptr_vector_expr.dtor(candidates, mut mem[..], fp)
+        cxx.function_void_expr_p_ptr_vector_expr_r.op_call(this + euf.ho_matcher.m_enum_terms, lhs, candidates, mut mem[..], fp)?
+        {
+            let i: u32 = euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+            while i < vector_expr_p_false.size(candidates, mem) {
+                {
+                    let candidate: u64 = mem.u64(vector_expr_p_false.op_index_unsigned_int(candidates, i, mem))
+                    let t16: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+                    euf.work_state.set_index(mut t16, i + 1)
+                    euf.work_state.st(wi + euf.match_goal.base_work_state, t16, mut mem)
+                    let diseq = fp + 56
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(diseq, ast_manager.mk_eq(mem.u64(this, euf.ho_matcher.m), rhs, candidate, mut mem[..], fp)?, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(diseq, mut mem[..], fp)
+                    euf.ho_matcher.add_pattern(this, obj_ref_expr_ast_manager.to_expr_p(diseq, mem), mut mem[..], fp)
+                    euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(diseq, mem), ast_manager.mk_false(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+                    if is_app(lhs, mem) && is_app(candidate, mem) && app.get_decl(to_app_ast_p(lhs), mem) == app.get_decl(to_app_ast_p(candidate), mem) && app.get_num_args(to_app_ast_p(lhs), mem) == app.get_num_args(to_app_ast_p(candidate), mem) {
+                        {
+                            let j: u32 = 0
+                            while j < app.get_num_args(to_app_ast_p(lhs), mem) {
+                                euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), app.get_arg(to_app_ast_p(lhs), j, mem), app.get_arg(to_app_ast_p(candidate), j, mem), mut mem[..], fp)?
+                                j += 1
+                            }
+                        }
+                    } else {
+                        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), lhs, candidate, mut mem[..], fp)?
+                    }
+                    return true
+                }
+            }
+        }
+        return false
+    }
+    match euf.ho_matcher.are_equal(this, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(p, mem), euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)? {
+        z3.l_false => {
+            let t17: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t17)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t17, mut mem)
+            return false
+        }
+        z3.l_true => {
+            let t18: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t18)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t18, mut mem)
+            return true
+        }
+        z3.l_undef => {
+        }
+        _ => {}
+    }
+    // v >= offset
+    // v - offset |-> t
+    if euf.ho_matcher.is_meta_var(this, obj_ref_expr_ast_manager.to_expr_p(p, mem), euf.match_goal.pat_offset(wi, mem), mem) && euf.ho_matcher.is_closed(this, obj_ref_expr_ast_manager.to_expr_p(t, mem), 0, euf.match_goal.term_offset(wi, mem), mut mem[..], fp) {
+        let v: u64 = to_var_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem))
+        // reduce ensures meta variables are not in substitutions
+        euf.ho_matcher.add_binding(this, v, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?
+        let t19: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t19)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t19, mut mem)
+        return true
+    }
+    // N = \ x. T => ((shift1 N) x) = T
+    if is_lambda(obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) && !is_lambda(obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) {
+        let q: u64 = to_quantifier_ast_p(obj_ref_expr_ast_manager.to_expr_p(t, mem))
+        let t_body: u64 = quantifier.get_expr(q, mem)
+        let nd: u32 = quantifier.get_num_decls(q, mem)
+        let vs = fp + 48
+        var_shifter.ctor(vs, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+        defer var_shifter.dtor(vs, mut mem[..], fp)
+        let r = fp + 208
+        obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+        var_shifter.op_call_expr_p_unsigned_int_expr_ref_r(vs, obj_ref_expr_ast_manager.to_expr_p(p, mem), nd, r, mut mem[..], fp)?
+        let args = fp + 224
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, obj_ref_expr_ast_manager.to_expr_p(r, mem), mut mem[..], fp)
+        {
+            let i: u32 = 0
+            while i < nd {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), nd - 1 - i, quantifier.get_decl_sort(q, i, mem), mut mem[..], fp)?, mut mem[..], fp)
+                i += 1
+            }
+        }
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, array_util.mk_select_expr_ref_vector_r_c(this + euf.ho_matcher.m_array, args, mut mem[..], fp)?, mut mem[..], fp)
+        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem) + nd, obj_ref_expr_ast_manager.to_expr_p(r, mem), t_body, mut mem[..], fp)?
+        let t20: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t20)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t20, mut mem)
+        return true
+    }
+    // \x . N = T => N = ((shift1 T) x)
+    if is_lambda(obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && !is_lambda(obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+        let q: u64 = to_quantifier_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem))
+        let p_body: u64 = quantifier.get_expr(q, mem)
+        let nd: u32 = quantifier.get_num_decls(q, mem)
+        let vs = fp + 48
+        var_shifter.ctor(vs, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+        defer var_shifter.dtor(vs, mut mem[..], fp)
+        let r = fp + 208
+        obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(r, mut mem[..], fp)
+        var_shifter.op_call_expr_p_unsigned_int_expr_ref_r(vs, obj_ref_expr_ast_manager.to_expr_p(t, mem), nd, r, mut mem[..], fp)?
+        let args = fp + 224
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, obj_ref_expr_ast_manager.to_expr_p(r, mem), mut mem[..], fp)
+        {
+            let i: u32 = 0
+            while i < nd {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), nd - 1 - i, quantifier.get_decl_sort(q, i, mem), mut mem[..], fp)?, mut mem[..], fp)
+                i += 1
+            }
+        }
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, array_util.mk_select_expr_ref_vector_r_c(this + euf.ho_matcher.m_array, args, mut mem[..], fp)?, mut mem[..], fp)
+        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem) + nd, p_body, obj_ref_expr_ast_manager.to_expr_p(r, mem), mut mem[..], fp)?
+        let t21: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t21)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t21, mut mem)
+        return true
+    }
+    //
+    // lambda x . p == lambda x . t
+    //
+    if is_quantifier(obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && is_quantifier(obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) {
+        let qp: u64 = to_quantifier_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem))
+        let qt: u64 = to_quantifier_ast_p(obj_ref_expr_ast_manager.to_expr_p(t, mem))
+        let pd: u32 = quantifier.get_num_decls(qp, mem)
+        let td: u32 = quantifier.get_num_decls(qt, mem)
+        if quantifier.get_kind(qp, mem).to_i32() != quantifier.get_kind(qt, mem).to_i32() {
+            return false
+        }
+        if pd != td {
+            return false
+        }
+        {
+            let i: u32 = 0
+            while i < pd {
+                if quantifier.get_decl_sort(qp, i, mem) != quantifier.get_decl_sort(qt, i, mem) {
+                    return false
+                }
+                i += 1
+            }
+        }
+        euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem) + td, quantifier.get_expr(qp, mem), quantifier.get_expr(qt, mem), mut mem[..], fp)?
+        let t22: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t22)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t22, mut mem)
+        return true
+    }
+    let cond = fp + 48
+    let th = fp + 56
+    let el = fp + 64
+    if ast_manager.is_ite_expr_p_expr_p_r_expr_p_r_expr_p_r_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(p, mem), cond, th, el, mut mem[..]) && euf.ho_matcher.use_cgr(this, mem) {
+        if euf.work_state.is_init(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t23: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_project(mut t23)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t23, mut mem)
+        }
+        let lvl: u32 = mem.u32(wi, euf.match_goal.level)
+        let off: u32 = euf.match_goal.term_offset(wi, mem)
+        if euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) == 0 {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, lvl, off, mem.u64(cond), ast_manager.mk_true(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, lvl, off, mem.u64(th), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?
+            let t24: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_index(mut t24, 1)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t24, mut mem)
+        } else {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, lvl, off, mem.u64(cond), ast_manager.mk_false(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)?
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, lvl, off, mem.u64(el), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?
+            let t25: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t25)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t25, mut mem)
+        }
+        return true
+    }
+    if ast_manager.is_ite_expr_p_expr_p_r_expr_p_r_expr_p_r_c(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), cond, th, el, mut mem[..]) && euf.ho_matcher.use_cgr(this, mem) {
+        if cxx.function_bool_expr_p_expr_p.op_call(this + euf.ho_matcher.m_are_equal, mem.u64(cond), ast_manager.mk_true(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)? {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem.u64(th), mut mem[..], fp)?
+            let t26: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t26)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t26, mut mem)
+            return true
+        }
+        if cxx.function_bool_expr_p_expr_p.op_call(this + euf.ho_matcher.m_are_equal, mem.u64(cond), ast_manager.mk_false(mem.u64(this, euf.ho_matcher.m), mem), mut mem[..], fp)? {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem.u64(el), mut mem[..], fp)?
+            let t27: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_done(mut t27)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t27, mut mem)
+            return true
+        }
+    }
+    // Flex head unitary
+    // H(pat) = t
+    if array_recognizers.is_select(this + euf.ho_matcher.m_array, obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && euf.unitary_patterns.is_flex(this + euf.ho_matcher.m_unitary, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && euf.ho_matcher.is_pattern(this, obj_ref_expr_ast_manager.to_expr_p(p, mem), euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp) {
+        let lam = fp + 72
+        euf.ho_matcher.abstract_pattern(lam, this, obj_ref_expr_ast_manager.to_expr_p(p, mem), euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(lam, mut mem[..], fp)
+        while array_recognizers.is_select(this + euf.ho_matcher.m_array, obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) {
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(p, app.get_arg(to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem)), 0, mem), mut mem[..], fp)
+        }
+        euf.ho_matcher.add_binding(this, to_var_ast_p(obj_ref_expr_ast_manager.to_expr_p(p, mem)), euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(lam, mem), mut mem[..], fp)?
+        let t28: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_done(mut t28)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t28, mut mem)
+        return true
+    }
+    // Flex head general case
+    // X p = t = f(ts)
+    // - project : X -> \lambda x . x_i | p_i = t
+    // - imitate : X -> \lambda x . f (X1 p) (X2 p) | (Xi p) = ts_i
+    // - eq for t = T: X -> \lambda x . x = t
+    // - eq for t = F: X -> \lambda x . x = t' for t in diff(t)
+    // - ite: X -> \lambda x . if (X1 p) then (X2 p) else (X3 p)
+    if array_recognizers.is_select(this + euf.ho_matcher.m_array, obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && euf.unitary_patterns.is_flex(this + euf.ho_matcher.m_unitary, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) {
+        // innermost select is a meta variable,
+        // order patterns from inner-most application to outer-most.
+        let pats = fp + 72
+        ptr_vector_app.ctor(pats, mut mem[..], fp)
+        defer ptr_vector_app.dtor(pats, mut mem[..], fp)
+        let p1_ = fp + 80
+        obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(p1_, p, mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(p1_, mut mem[..], fp)
+        while array_recognizers.is_select(this + euf.ho_matcher.m_array, obj_ref_expr_ast_manager.to_expr_p(p1_, mem), mem) {
+            mem.set_u64(fp, 96, to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p1_, mem)))
+            let _ = vector_app_p_false.push_back_app_p_r_2(pats, fp + 96, mut mem[..], fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(p1_, app.get_arg(to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(p1_, mem)), 0, mem), mut mem[..], fp)
+        }
+        vector_app_p_false.reverse(pats, mut mem[..])
+        let v: u64 = to_var_ast_p(obj_ref_expr_ast_manager.to_expr_p(p1_, mem))
+        if euf.work_state.is_init(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t29: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_project(mut t29)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t29, mut mem)
+        }
+        if euf.work_state.is_project(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) && euf.ho_matcher.process_project(this, wi, v, pats, obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)? {
+            return true
+        }
+        if euf.work_state.is_project(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t30: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_imitate(mut t30)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t30, mut mem)
+        }
+        if euf.work_state.is_imitate(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) && !euf.ho_matcher.block_inference(this, wi, mut mem[..], fp)? {
+            let f = fp + 96
+            mem.set_u64(f, euf.ho_matcher.consume_work.lambda681._1, wi)
+            mem.set_u64(f, euf.ho_matcher.consume_work.lambda681._2, v)
+            mem.set_u64(f, euf.ho_matcher.consume_work.lambda681._3, pats)
+            mem.set_u64(f, euf.ho_matcher.consume_work.lambda681._4, this)
+            let c32: bool = { let t31: u64 = obj_ref_expr_ast_manager.to_expr_p(t, mem); cxx.function_bool_expr_p.ctor_lambda__r_2(fp + 128, f, mut mem[..]); defer cxx.function_bool_expr_p.dtor(fp + 128, mut mem[..]); euf.ho_matcher.process_equiv_class(this, wi, t31, fp + 128, mut mem[..], fp)? }
+            if c32 {
+                return true
+            }
+        }
+        if euf.work_state.is_imitate(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t33: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_eq(mut t33)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t33, mut mem)
+        }
+        if euf.ho_matcher.process_eq(this, wi, v, pats, obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)? {
+            return true
+        }
+        if euf.work_state.is_eq(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t34: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_ite(mut t34)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t34, mut mem)
+        }
+        if euf.ho_matcher.process_ite(this, wi, v, pats, obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)? {
+            return true
+        }
+        if euf.work_state.is_ite(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+            let t35: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_store(mut t35)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t35, mut mem)
+        }
+        if euf.ho_matcher.process_store(this, wi, v, pats, obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)? {
+            return true
+        }
+        return false
+    }
+    if (ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(t, mem), mem)) && is_app(obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && arith_recognizers.is_arith_expr(this + euf.ho_matcher.m_arith, obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && euf.ho_matcher.process_arith_select(this, wi, obj_ref_expr_ast_manager.to_expr_p(p, mem), obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)? {
+        return true
+    }
+    // f(p) ~ f(ts)
+    let f = fp + 72
+    mem.set_u64(f, euf.ho_matcher.consume_work.lambda712._1, wi)
+    mem.set_u64(f, euf.ho_matcher.consume_work.lambda712._2, p)
+    mem.set_u64(f, euf.ho_matcher.consume_work.lambda712._3, this)
+    let c38: bool = { let c37 = false; defer { if c37 { cxx.function_bool_expr_p.dtor(fp + 96, mut mem[..]) } }; is_app(obj_ref_expr_ast_manager.to_expr_p(p, mem), mem) && ({ let t36: u64 = obj_ref_expr_ast_manager.to_expr_p(t, mem); cxx.function_bool_expr_p.ctor_lambda__r_3(fp + 96, f, mut mem[..]); c37 = true; euf.ho_matcher.process_equiv_class(this, wi, t36, fp + 96, mut mem[..], fp)? }) }
+    if c38 {
+        return true
+    }
+    return false
+}
+
+// class euf.ho_matcher.consume_work.lambda681
+pub const euf.ho_matcher.consume_work.lambda681.sizeof: u64 = 32
+pub const euf.ho_matcher.consume_work.lambda681._1: u64 = 0  // u64
+pub const euf.ho_matcher.consume_work.lambda681._2: u64 = 8  // u64
+pub const euf.ho_matcher.consume_work.lambda681._3: u64 = 16  // u64
+pub const euf.ho_matcher.consume_work.lambda681._4: u64 = 24  // u64
+@inline(always) @overflow(wrap) pub fn euf.ho_matcher.consume_work.lambda681.op_call(this: u64, s: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return euf.ho_matcher.process_imitation(mem.u64(this, euf.ho_matcher.consume_work.lambda681._4), mem.u64(this, euf.ho_matcher.consume_work.lambda681._1), mem.u64(this, euf.ho_matcher.consume_work.lambda681._2), mem.u64(this, euf.ho_matcher.consume_work.lambda681._3), s, mut mem[..], sp)?
+}
+
+// class euf.ho_matcher.consume_work.lambda712
+pub const euf.ho_matcher.consume_work.lambda712.sizeof: u64 = 24
+pub const euf.ho_matcher.consume_work.lambda712._1: u64 = 0  // u64
+pub const euf.ho_matcher.consume_work.lambda712._2: u64 = 8  // u64
+pub const euf.ho_matcher.consume_work.lambda712._3: u64 = 16  // u64
+@inline @overflow(wrap) pub fn euf.ho_matcher.consume_work.lambda712.op_call(this: u64, s: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return euf.ho_matcher.process_app(mem.u64(this, euf.ho_matcher.consume_work.lambda712._3), mem.u64(this, euf.ho_matcher.consume_work.lambda712._1), obj_ref_expr_ast_manager.to_expr_p(mem.u64(this, euf.ho_matcher.consume_work.lambda712._2), mem), s, mut mem[..], sp)?
+}
+
+// v -> lambda xs . x_i = p
+@overflow(wrap) pub fn euf.ho_matcher.process_eq(this: u64, wi: u64, v: u64, pats: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 112
+    if !euf.work_state.is_eq(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        return false
+    }
+    if ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), t, mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), t, mem) {
+        let negate = fp
+        mem.set_bool(negate, 0, ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), t, mem))
+        let start: u32 = euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+        let i: u32 = 0
+        let num_bound = fp + 4
+        mem.set_u32(num_bound, 0, 0)
+        {
+            let __range2: u64 = pats
+            let __begin2: u64 = vector_app_p_false.begin_c(__range2, mem)
+            let __end2: u64 = vector_app_p_false.end_c(__range2, mem)
+            while __begin2 != __end2 {
+                {
+                    let pa: u64 = mem.u64(__begin2)
+                    {
+                        expr_container.st(fp + 8, array_select_indices(pa, mem), mut mem)
+                        let __range3: u64 = fp + 8
+                        let __begin3: u64 = expr_container.begin(expr_container.ld(__range3, mem))
+                        let __end3: u64 = expr_container.end(expr_container.ld(__range3, mem))
+                        while __begin3 != __end3 {
+                            let pi: u64 = mem.u64(__begin3)
+                            mem.set_u32(num_bound, 0, mem.u32(num_bound) + 1)
+                            __begin3 += 8
+                        }
+                    }
+                }
+                __begin2 += 8
+            }
+        }
+        {
+            let __range2: u64 = pats
+            let __begin2: u64 = vector_app_p_false.begin_c(__range2, mem)
+            let __end2: u64 = vector_app_p_false.end_c(__range2, mem)
+            while __begin2 != __end2 {
+                {
+                    let pa: u64 = mem.u64(__begin2)
+                    {
+                        expr_container.st(fp + 8, array_select_indices(pa, mem), mut mem)
+                        let __range3: u64 = fp + 8
+                        let __begin3: u64 = expr_container.begin(expr_container.ld(__range3, mem))
+                        let __end3: u64 = expr_container.end(expr_container.ld(__range3, mem))
+                        while __begin3 != __end3 {
+                            {
+                                let pi = fp + 24
+                                mem.set_u64(pi, 0, mem.u64(__begin3))
+                                if start == i {
+                                    // create binding into pi:
+                                    let mk_eq = fp + 32
+                                    mem.set_u64(mk_eq, euf.ho_matcher.process_eq.lambda738._1, this)
+                                    mem.set_u64(mk_eq, euf.ho_matcher.process_eq.lambda738._2, pi)
+                                    mem.set_u64(mk_eq, euf.ho_matcher.process_eq.lambda738._3, num_bound)
+                                    mem.set_u64(mk_eq, euf.ho_matcher.process_eq.lambda738._4, negate)
+                                    let e = fp + 64
+                                    {
+                                        let t1: u32 = vector_app_p_false.size(pats, mem)
+                                        let t2: u64 = expr.get_sort(v, mem)
+                                        cxx.function_expr_p_expr_p.ctor_lambda__r_3(fp + 80, mk_eq, mut mem[..])
+                                        defer cxx.function_expr_p_expr_p.dtor(fp + 80, mut mem[..])
+                                        euf.ho_matcher.mk_project(e, this, t1, i, t2, fp + 80, mut mem[..], fp)?
+                                    }
+                                    defer obj_ref_expr_ast_manager.dtor(e, mut mem[..], fp)
+                                    euf.ho_matcher.add_binding(this, v, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(e, mem), mut mem[..], fp)?
+                                    let t3: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+                                    euf.work_state.set_index(mut t3, i + 1)
+                                    euf.work_state.st(wi + euf.match_goal.base_work_state, t3, mut mem)
+                                    return true
+                                }
+                                i += 1
+                            }
+                            __begin3 += 8
+                        }
+                    }
+                }
+                __begin2 += 8
+            }
+        }
+        return false
+    }
+    return false
+}
+
+// class euf.ho_matcher.process_eq.lambda738
+pub const euf.ho_matcher.process_eq.lambda738.sizeof: u64 = 32
+pub const euf.ho_matcher.process_eq.lambda738._1: u64 = 0  // u64
+pub const euf.ho_matcher.process_eq.lambda738._2: u64 = 8  // u64
+pub const euf.ho_matcher.process_eq.lambda738._3: u64 = 16  // u64
+pub const euf.ho_matcher.process_eq.lambda738._4: u64 = 24  // u64
+@inline @overflow(wrap) pub fn euf.ho_matcher.process_eq.lambda738.op_call(this: u64, x: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let vs = fp
+    var_shifter.ctor(vs, mem.u64(mem.u64(this, euf.ho_matcher.process_eq.lambda738._1), euf.ho_matcher.m), mut mem[..], fp)
+    defer var_shifter.dtor(vs, mut mem[..], fp)
+    let shifted_pi = fp + 160
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(shifted_pi, mem.u64(mem.u64(this, euf.ho_matcher.process_eq.lambda738._1), euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(shifted_pi, mut mem[..], fp)
+    var_shifter.op_call_expr_p_unsigned_int_expr_ref_r(vs, mem.u64(mem.u64(this, euf.ho_matcher.process_eq.lambda738._2)), mem.u32(mem.u64(this, euf.ho_matcher.process_eq.lambda738._3)), shifted_pi, mut mem[..], fp)?
+    let result: u64 = ast_manager.mk_eq(mem.u64(mem.u64(this, euf.ho_matcher.process_eq.lambda738._1), euf.ho_matcher.m), obj_ref_expr_ast_manager.to_expr_p(shifted_pi, mem), x, mut mem[..], fp)?
+    return if mem.bool(mem.u64(this, euf.ho_matcher.process_eq.lambda738._4)) { ast_manager.mk_not(mem.u64(mem.u64(this, euf.ho_matcher.process_eq.lambda738._1), euf.ho_matcher.m), result, mut mem[..], fp)? } else { result }
+}
+
+// v -> lambda xs . ite(C xs, Tr xs, El xs)
+// create subgoal ite(C ps, Tr ps, El ps) = t
+@overflow(wrap) pub fn euf.ho_matcher.process_ite(this: u64, wi: u64, v: u64, pats: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 176
+    if !euf.work_state.is_ite(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        return false
+    }
+    if euf.ho_matcher.block_inference(this, wi, mut mem[..], fp)? {
+        return false
+    }
+    // Introduce three fresh meta-variables C, Tr, El and bind
+    //   v -> \xs . ite(C xs, Tr xs, El xs)
+    // with the single residual subgoal
+    //   ite(C ps, Tr ps, El ps) ~ t
+    // The condition/branch split is performed later when the ite subgoal
+    // is consumed (see the is_ite(p, ...) case in consume_work).
+    {
+        let t1: u64 = mem.u64(this, euf.ho_matcher.m_trail)
+        euf.undo_resize.ctor_ho_subst_r(fp, this + euf.ho_matcher.m_subst, mut mem[..])
+        defer euf.undo_resize.dtor(fp, mut mem[..])
+        trail_stack.push_undo_resize(t1, fp, mut mem[..], fp)
+    }
+    let fr = fp
+    euf.ho_matcher.flex_frame.ctor(fr, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer euf.ho_matcher.flex_frame.dtor(fr, mut mem[..], fp)
+    euf.ho_matcher.init_flex_frame(this, pats, fr, mut mem[..], fp)?
+    // ranges of the three fresh meta-variables: condition is boolean,
+    // both branches have the sort of the matched term t.
+    let ranges = fp + 64
+    mem.set_u64(ranges, 0, ast_manager.mk_bool_sort(mem.u64(this, euf.ho_matcher.m), mem))
+    mem.set_u64(ranges, 8, expr.get_sort(t, mem))
+    mem.set_u64(ranges, 16, expr.get_sort(t, mem))
+    let sub_args = fp + 88
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(sub_args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(sub_args, mut mem[..], fp)
+    let body_args = fp + 104
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(body_args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(body_args, mut mem[..], fp)
+    {
+        let __range1: u64 = ranges
+        let __begin1: u64 = __range1
+        let __end1: u64 = __range1 + 24
+        while __begin1 != __end1 {
+            {
+                let range: u64 = mem.u64(__begin1)
+                let subgoal_app = fp + 120
+                obj_ref_expr_ast_manager.ctor_ast_manager_r(subgoal_app, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(subgoal_app, mut mem[..], fp)
+                let body_app = fp + 136
+                obj_ref_expr_ast_manager.ctor_ast_manager_r(body_app, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(body_app, mut mem[..], fp)
+                euf.ho_matcher.mk_flex_app(this, fr, euf.match_goal.pat_offset(wi, mem), range, subgoal_app, body_app, mut mem[..], fp)?
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(sub_args, obj_ref_expr_ast_manager.to_expr_p(subgoal_app, mem), mut mem[..], fp)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(body_args, obj_ref_expr_ast_manager.to_expr_p(body_app, mem), mut mem[..], fp)
+            }
+            __begin1 += 8
+        }
+    }
+    let sub = fp + 120
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(sub, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(sub, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sub, ast_manager.mk_ite(mem.u64(this, euf.ho_matcher.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(sub_args, 0, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(sub_args, 1, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(sub_args, 2, mem), mut mem[..], fp)?, mut mem[..], fp)
+    euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level) + 1, euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(sub, mem), t, mut mem[..], fp)?
+    let body = fp + 136
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(body, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(body, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_ite(mem.u64(this, euf.ho_matcher.m), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(body_args, 0, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(body_args, 1, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(body_args, 2, mem), mut mem[..], fp)?, mut mem[..], fp)
+    {
+        let t2: u32 = euf.match_goal.pat_offset(wi, mem)
+        euf.ho_matcher.mk_flex_lambda(fp + 152, this, fr, pats, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp + 152, mut mem[..], fp)
+        euf.ho_matcher.add_binding(this, v, t2, obj_ref_expr_ast_manager.to_expr_p(fp + 152, mem), mut mem[..], fp)?
+    }
+    return true
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.is_undecidable_conjunct(this: u64, e: u64, pat_offset: u32, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 96
+    if is_quantifier(e, mem) {
+        return true
+    }
+    let p1_ = fp
+    mem.set_u64(p1_, 0, 0)
+    let p2_ = fp + 8
+    mem.set_u64(p2_, 0, 0)
+    if ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, euf.ho_matcher.m), e, p1_, p2_, mut mem[..]) {
+        if euf.ho_matcher.is_meta_var(this, mem.u64(p1_), pat_offset, mem) {
+            let fv = fp + 16
+            expr_free_vars.ctor_expr_p(fv, mem.u64(p2_), mut mem[..], fp)
+            defer expr_free_vars.dtor(fv, mut mem[..], fp)
+            if expr_free_vars.contains(fv, var.get_idx(to_var_ast_p(mem.u64(p1_)), mem) - pat_offset, mem) {
+                return true
+            }
+        }
+        if euf.ho_matcher.is_meta_var(this, mem.u64(p2_), pat_offset, mem) {
+            let fv = fp + 16
+            expr_free_vars.ctor_expr_p(fv, mem.u64(p1_), mut mem[..], fp)
+            defer expr_free_vars.dtor(fv, mut mem[..], fp)
+            if expr_free_vars.contains(fv, var.get_idx(to_var_ast_p(mem.u64(p2_)), mem) - pat_offset, mem) {
+                return true
+            }
+        }
+    }
+    // Generalized occurs check: eliminating a nested quantifier over a
+    // meta-var F (e.g. isFun(F)'s embedded `forall y. ...`) introduces a
+    // Skolem function application such as y!0(F), used as (say) a select
+    // index: select(F, y!0(F)), or passed to an unrelated predicate:
+    // isT(y!0(F)). Either way, deciding the atom first requires knowing
+    // F, which is exactly what we are trying to bind - a circular
+    // dependency syntactic matching cannot resolve (it is not a
+    // candidate the ground solver could validate either, since the
+    // Skolem function's graph is not known to ho_matcher). Scan all
+    // subterms (not just the top-level shape, since the Skolem
+    // application may be nested below other connectives/arithmetic) for
+    // an application of a Skolem function to a sub-term that still
+    // contains a free meta-var, and treat the whole conjunct as a
+    // don't-care placeholder in that case.
+    let todo = fp + 16
+    ptr_vector_expr.ctor(todo, mut mem[..], fp)
+    defer ptr_vector_expr.dtor(todo, mut mem[..], fp)
+    let visited = fp + 24
+    mem.zero(fp + 48, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(visited, fp + 48, mut mem[..], fp)
+    defer obj_mark_expr.dtor(visited, mut mem[..], fp)
+    mem.set_u64(fp, 48, e)
+    let _ = vector_expr_p_false.push_back_expr_p_r(todo, fp + 48, mut mem[..], fp)
+    while !vector_expr_p_false.empty(todo, mem) {
+        let curr: u64 = mem.u64(vector_expr_p_false.back(todo, mem))
+        vector_expr_p_false.pop_back(todo, mut mem[..])
+        if obj_mark_expr.is_marked_expr_p_c(visited, curr, mem) {
+            continue
+        }
+        obj_mark_expr.mark_expr_p_bool(visited, curr, true, mut mem[..], fp)
+        // Do not descend into nested binders: free-variable indices
+        // below a lambda/quantifier are relative to that inner scope,
+        // not to pat_offset, so checking them here would be meaningless.
+        // A conjunct that is itself (or contains) a bare quantifier is
+        // already handled separately above/by the caller.
+        if is_quantifier(curr, mem) || !is_app(curr, mem) {
+            continue
+        }
+        let ap: u64 = to_app_ast_p(curr)
+        let n: u32 = app.get_num_args(ap, mem)
+        if func_decl.is_skolem(app.get_decl(ap, mem), mem) {
+            {
+                let i: u32 = 0
+                while i < n {
+                    {
+                        let fv = fp + 48
+                        expr_free_vars.ctor_expr_p(fv, app.get_arg(ap, i, mem), mut mem[..], fp)
+                        defer expr_free_vars.dtor(fv, mut mem[..], fp)
+                        {
+                            let idx: u32 = pat_offset
+                            while idx < expr_free_vars.size(fv, mem) {
+                                if expr_free_vars.contains(fv, idx, mem) {
+                                    return true
+                                }
+                                idx += 1
+                            }
+                        }
+                    }
+                    i += 1
+                }
+            }
+        }
+        {
+            let i: u32 = 0
+            while i < n {
+                mem.set_u64(fp, 48, app.get_arg(ap, i, mem))
+                let _ = vector_expr_p_false.push_back_expr_p_r_2(todo, fp + 48, mut mem[..], fp)
+                i += 1
+            }
+        }
+    }
+    return false
+}
+
+// Bridge arithmetic comparisons over a flex array select into a direct
+// equation the existing flex-select-head machinery can solve.
+// Example: `0 < select(F, x)` matched against false requires
+// `select(F, x) <= 0`; since F's range is Int/Real we propose the tight
+// witness `select(F, x) = 0` (respectively adjusted by +/-1 for the
+// non-strict cases) and recurse into the normal select-vs-value subgoal.
+@overflow(wrap) pub fn euf.ho_matcher.process_arith_select(this: u64, wi: u64, p: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 176
+    if !(ast_manager.is_true(mem.u64(this, euf.ho_matcher.m), t, mem) || ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), t, mem)) {
+        return false
+    }
+    let negate: bool = ast_manager.is_false(mem.u64(this, euf.ho_matcher.m), t, mem)
+    if !is_app(p, mem) || app.get_num_args(to_app_ast_p(p), mem) != 2 {
+        return false
+    }
+    let lhs = fp
+    mem.set_u64(lhs, 0, app.get_arg(to_app_ast_p(p), 0, mem))
+    let rhs = fp + 8
+    mem.set_u64(rhs, 0, app.get_arg(to_app_ast_p(p), 1, mem))
+    let strict: bool = false
+    if arith_recognizers.is_lt_expr_p_c(this + euf.ho_matcher.m_arith, p, mem) {
+        strict = true
+    } else if arith_recognizers.is_le_expr_p_c(this + euf.ho_matcher.m_arith, p, mem) {
+        strict = false
+    } else if arith_recognizers.is_gt_expr_p_c(this + euf.ho_matcher.m_arith, p, mem) {
+        cxx.swap_expr_p(lhs, rhs, mut mem[..])
+        strict = true
+    } else if arith_recognizers.is_ge_expr_p_c(this + euf.ho_matcher.m_arith, p, mem) {
+        cxx.swap_expr_p(lhs, rhs, mut mem[..])
+        strict = false
+    } else {
+        return false
+    }
+    // normalize to lhs < rhs (strict) or lhs <= rhs (non-strict)
+    let bound = fp + 16
+    rational.ctor(bound, mut mem[..])
+    defer rational.dtor(bound, mut mem[..], fp)
+    let sel: u64 = 0
+    let bound_on_left: bool = false
+    if arith_util.is_numeral_expr_p_rational_r_c(this + euf.ho_matcher.m_arith, mem.u64(lhs), bound, mut mem[..], fp)? && array_recognizers.is_select(this + euf.ho_matcher.m_array, mem.u64(rhs), mem) {
+        sel = mem.u64(rhs)
+        bound_on_left = true
+    } else if arith_util.is_numeral_expr_p_rational_r_c(this + euf.ho_matcher.m_arith, mem.u64(rhs), bound, mut mem[..], fp)? && array_recognizers.is_select(this + euf.ho_matcher.m_array, mem.u64(lhs), mem) {
+        sel = mem.u64(lhs)
+        bound_on_left = false
+    } else {
+        return false
+    }
+    let head: u64 = app.get_arg(to_app_ast_p(sel), 0, mem)
+    while array_recognizers.is_select(this + euf.ho_matcher.m_array, head, mem) {
+        head = app.get_arg(to_app_ast_p(head), 0, mem)
+    }
+    if !euf.unitary_patterns.is_flex(this + euf.ho_matcher.m_unitary, euf.match_goal.pat_offset(wi, mem), head, mem) {
+        return false
+    }
+    if !arith_recognizers.is_int_expr_p_c(this + euf.ho_matcher.m_arith, sel, mem) && !arith_recognizers.is_real_expr_p_c(this + euf.ho_matcher.m_arith, sel, mem) {
+        return false
+    }
+    // Determine which side `sel` is needed to land on, and whether the
+    // boundary value itself is achievable (equality allowed) or must be
+    // strictly avoided (requiring a +/-1 adjustment).
+    // atom (as normalized)      | want false            | want true
+    // bound < sel   (strict)    | sel<=bound  (eq ok)   | sel>bound  (eq excl, +1)
+    // bound <= sel  (!strict)   | sel<bound   (eq excl,-1)| sel>=bound (eq ok)
+    // sel < bound   (strict)    | sel>=bound  (eq ok)    | sel<bound  (eq excl,-1)
+    // sel <= bound  (!strict)   | sel>bound   (eq excl,+1)| sel<=bound (eq ok)
+    let eq_ok: bool = if negate { strict } else { !strict }
+    let plus_one: bool = if bound_on_left { !negate } else { negate }
+    let witness = fp + 48
+    rational.ctor_rational_r(witness, bound, mut mem[..], fp)
+    defer rational.dtor(witness, mut mem[..], fp)
+    if !eq_ok {
+        {
+            let c1 = false
+            defer { if c1 { rational.dtor(fp + 112, mut mem[..], fp) } }
+            let c2 = false
+            defer { if c2 { rational.dtor(fp + 144, mut mem[..], fp) } }
+            if plus_one {
+                rational.ctor_int(fp + 112, 1, mut mem[..], fp)
+                c1 = true
+                op_add_rational_r_rational_r(fp + 80, bound, fp + 112, mut mem[..], fp)?
+            } else {
+                rational.ctor_int(fp + 144, 1, mut mem[..], fp)
+                c2 = true
+                op_sub_rational_r_rational_r(fp + 80, bound, fp + 144, mut mem[..], fp)?
+            }
+            defer rational.dtor(fp + 80, mut mem[..], fp)
+            let _ = rational.op_assign_rational_r(witness, fp + 80, mut mem[..])
+        }
+    }
+    let w = fp + 80
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(w, if arith_recognizers.is_int_expr_p_c(this + euf.ho_matcher.m_arith, sel, mem) { arith_util.mk_numeral_rational_r_bool_c(this + euf.ho_matcher.m_arith, witness, true, mut mem[..], fp)? } else { arith_util.mk_numeral_rational_r_bool_c(this + euf.ho_matcher.m_arith, witness, false, mut mem[..], fp)? }, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(w, mut mem[..], fp)
+    euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), sel, obj_ref_expr_ast_manager.to_expr_p(w, mem), mut mem[..], fp)?
+    let t3: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+    euf.work_state.set_done(mut t3)
+    euf.work_state.st(wi + euf.match_goal.base_work_state, t3, mut mem)
+    return true
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.process_store(this: u64, wi: u64, v: u64, pats: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if !euf.work_state.is_store(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        return false
+    }
+    if !cxx.function_void_expr_p_ptr_vector_expr_r.to_bool(this + euf.ho_matcher.m_enum_terms, mem) {
+        return false
+    }
+    // Only handle the simplest shape: a single select application with
+    // one already-ground index, matched against a ground value.
+    if vector_app_p_false.size(pats, mem) != 1 || app.get_num_args(mem.u64(vector_app_p_false.op_index_unsigned_int_c(pats, 0, mem)), mem) != 2 {
+        return false
+    }
+    let idx: u64 = app.get_arg(mem.u64(vector_app_p_false.op_index_unsigned_int_c(pats, 0, mem)), 1, mem)
+    if !is_ground(idx, mem) || !is_ground(t, mem) {
+        return false
+    }
+    let candidates = fp
+    ptr_vector_expr.ctor(candidates, mut mem[..], fp)
+    defer ptr_vector_expr.dtor(candidates, mut mem[..], fp)
+    cxx.function_void_expr_p_ptr_vector_expr_r.op_call(this + euf.ho_matcher.m_enum_terms, v, candidates, mut mem[..], fp)?
+    {
+        let i: u32 = euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < vector_expr_p_false.size(candidates, mem)
+        } {
+            let t2: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_index(mut t2, i + 1)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t2, mut mem)
+            let anchor: u64 = mem.u64(vector_expr_p_false.op_index_unsigned_int(candidates, i, mem))
+            if expr.get_sort(anchor, mem) != expr.get_sort(v, mem) || !is_ground(anchor, mem) {
+                continue
+            }
+            let args = fp + 16
+            mem.set_u64(args, 0, anchor)
+            mem.set_u64(args, 8, idx)
+            mem.set_u64(args, 16, t)
+            let binding = fp + 40
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(binding, array_util.mk_store_unsigned_int_expr_p_p_c(this + euf.ho_matcher.m_array, 3, args, mut mem[..], fp)?, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+            defer obj_ref_expr_ast_manager.dtor(binding, mut mem[..], fp)
+            euf.ho_matcher.add_binding(this, v, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(binding, mem), mut mem[..], fp)?
+            return true
+        }
+    }
+    let t3: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+    euf.work_state.set_done(mut t3)
+    euf.work_state.st(wi + euf.match_goal.base_work_state, t3, mut mem)
+    return false
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.block_inference(this: u64, wi: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    // block imitation on the same term
+    if euf.work_state.is_imitate(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) && euf.ho_matcher.use_cgr(this, mem) {
+        let p: u64 = euf.match_goal.parent(wi, mem)
+        while p != 0 {
+            if cxx.function_bool_expr_p_expr_p.op_call(this + euf.ho_matcher.m_are_equal, obj_ref_expr_ast_manager.to_expr_p(p + euf.match_goal.t, mem), obj_ref_expr_ast_manager.to_expr_p(wi + euf.match_goal.t, mem), mut mem[..], sp)? {
+                return true
+            }
+            p = euf.match_goal.parent(p, mem)
+        }
+        return false
+    }
+    // disallow nested ite
+    if euf.work_state.is_ite(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        let p: u64 = euf.match_goal.parent(wi, mem)
+        while p != 0 {
+            if euf.work_state.is_ite(euf.work_state.ld(p + euf.match_goal.base_work_state, mem)) {
+                return true
+            }
+            p = euf.match_goal.parent(p, mem)
+        }
+        return false
+    }
+    return false
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.process_equiv_class(this: u64, wi: u64, t: u64, f: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let s: u64 = euf.work_state.get_term(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+    if s == t {
+        return false
+    }
+    if !euf.ho_matcher.use_cgr(this, mem) {
+        let t1: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.set_term(mut t1, t)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t1, mut mem)
+        return cxx.function_bool_expr_p.op_call(f, t, mut mem[..], sp)?
+    }
+    if !(s != 0) {
+        // we are just starting.
+        s = t
+    }
+    loop {
+        if is_app(s, mem) && cxx.function_bool_expr_p.op_call(this + euf.ho_matcher.m_is_cgr_root, s, mut mem[..], sp)? && cxx.function_bool_expr_p.op_call(f, s, mut mem[..], sp)? {
+            s = cxx.function_expr_p_expr_p.op_call(this + euf.ho_matcher.m_next, s, mut mem[..], sp)?
+            let t2: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+            euf.work_state.set_term(mut t2, s)
+            euf.work_state.st(wi + euf.match_goal.base_work_state, t2, mut mem)
+            return true
+        }
+        s = cxx.function_expr_p_expr_p.op_call(this + euf.ho_matcher.m_next, s, mut mem[..], sp)?
+        if !(s != t) { break }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.process_app(this: u64, wi: u64, p: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if !is_app(p, mem) || !is_app(t, mem) {
+        return false
+    }
+    let ta: u64 = to_app_ast_p(t)
+    let tp: u64 = to_app_ast_p(p)
+    if app.get_decl(ta, mem) != app.get_decl(tp, mem) {
+        return false
+    }
+    if app.get_num_args(ta, mem) != app.get_num_args(tp, mem) {
+        return false
+    }
+    {
+        let i: u32 = 0
+        while i < app.get_num_args(ta, mem) {
+            euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level), euf.match_goal.term_offset(wi, mem), app.get_arg(tp, i, mem), app.get_arg(ta, i, mem), mut mem[..], sp)?
+            i += 1
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.init_flex_frame(this: u64, pats: u64, fr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    // The select chain `pats` is ordered from the inner-most application
+    // (which binds the outer-most lambda) to the outer-most. Distinct
+    // pattern indices are collected once into pat_domain/pat_args, while
+    // domain/names track every binder in application order.
+    let pat_pos = fp
+    svector_unsigned_int.ctor(pat_pos, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(pat_pos, mut mem[..], fp) // forward binder position (in domain) of each distinct index
+    mem.set_u64(fp, 8, 0)
+    let _ = vector_expr_p_false.push_back_expr_p_r_2(fr + euf.ho_matcher.flex_frame.pat_args, fp + 8, mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(fr + euf.ho_matcher.flex_frame.pat_vars, 0, mut mem[..], fp)
+    mem.set_u32(fp, 8, 0)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(pat_pos, fp + 8, mut mem[..], fp) // placeholder for the flex-head slot 0
+    let seen = fp + 8
+    mem.zero(fp + 32, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(seen, fp + 32, mut mem[..], fp)
+    defer obj_mark_expr.dtor(seen, mut mem[..], fp)
+    {
+        let __range1: u64 = pats
+        let __begin1: u64 = vector_app_p_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_app_p_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let pat: u64 = mem.u64(__begin1)
+                {
+                    expr_container.st(fp + 32, array_select_indices(pat, mem), mut mem)
+                    let __range2: u64 = fp + 32
+                    let __begin2: u64 = expr_container.begin(expr_container.ld(__range2, mem))
+                    let __end2: u64 = expr_container.end(expr_container.ld(__range2, mem))
+                    while __begin2 != __end2 {
+                        let pi: u64 = mem.u64(__begin2)
+                        if !obj_mark_expr.is_marked_expr_p_c(seen, pi, mem) {
+                            mem.set_u64(fp, 48, expr.get_sort(pi, mem))
+                            let _ = vector_sort_p_false.push_back_sort_p_r_2(fr + euf.ho_matcher.flex_frame.pat_domain, fp + 48, mut mem[..], fp)
+                            mem.set_u64(fp, 48, pi)
+                            let _ = vector_expr_p_false.push_back_expr_p_r(fr + euf.ho_matcher.flex_frame.pat_args, fp + 48, mut mem[..], fp)
+                            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(pat_pos, fr + euf.ho_matcher.flex_frame.num_bound, mut mem[..], fp)
+                            obj_mark_expr.mark_expr_p(seen, pi, mut mem[..], fp)
+                        }
+                        mem.set_u32(fr, euf.ho_matcher.flex_frame.num_bound, mem.u32(fr, euf.ho_matcher.flex_frame.num_bound) + 1)
+                        mem.set_u64(fp, 48, expr.get_sort(pi, mem))
+                        let _ = vector_sort_p_false.push_back_sort_p_r_2(fr + euf.ho_matcher.flex_frame.domain, fp + 48, mut mem[..], fp)
+                        mem.set_u64(fp, 48, symbol.ctor_unsigned_int(mem.u32(fr, euf.ho_matcher.flex_frame.num_bound)))
+                        let _ = vector_symbol.push_back_symbol_r_2(fr + euf.ho_matcher.flex_frame.names, fp + 48, mut mem[..], fp)
+                        __begin2 += 8
+                    }
+                }
+            }
+            __begin1 += 8
+        }
+    }
+    {
+        let k: u32 = 1
+        while k < vector_expr_p_false.size(fr + euf.ho_matcher.flex_frame.pat_args, mem) {
+            let db: u32 = mem.u32(fr, euf.ho_matcher.flex_frame.num_bound) - 1 - mem.u32(vector_unsigned_int_false.op_index_unsigned_int(pat_pos, k, mem))
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(fr + euf.ho_matcher.flex_frame.pat_vars, ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), db, expr.get_sort(mem.u64(vector_expr_p_false.get_unsigned_int(fr + euf.ho_matcher.flex_frame.pat_args, k, mem)), mem), mut mem[..], fp)?, mut mem[..], fp)
+            k += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.mk_flex_app(this: u64, fr: u64, pat_offset: u32, range: u64, subgoal_app: u64, body_app: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let v_sort: u64 = array_util.mk_array_sort_unsigned_int_sort_p_p_sort_p(this + euf.ho_matcher.m_array, vector_sort_p_false.size(fr + euf.ho_matcher.flex_frame.pat_domain, mem), vector_sort_p_false.data(fr + euf.ho_matcher.flex_frame.pat_domain, mem), range, mut mem[..], fp)?
+    let mv: u64 = ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), euf.ho_subst.size(this + euf.ho_matcher.m_subst, mem) + pat_offset, v_sort, mut mem[..], fp)?
+    let mw: u64 = ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), euf.ho_subst.size(this + euf.ho_matcher.m_subst, mem) + pat_offset + mem.u32(fr, euf.ho_matcher.flex_frame.num_bound), v_sort, mut mem[..], fp)? // shifted by number of bound
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, euf.ho_subst.size(this + euf.ho_matcher.m_subst, mem) + 1, mut mem[..], fp)
+    mem.set_u64(vector_expr_p_false.op_index_unsigned_int(fr + euf.ho_matcher.flex_frame.pat_args, 0, mem), 0, mv)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(subgoal_app, array_util.mk_select_unsigned_int_expr_p_p_c(this + euf.ho_matcher.m_array, vector_expr_p_false.size(fr + euf.ho_matcher.flex_frame.pat_args, mem), vector_expr_p_false.data(fr + euf.ho_matcher.flex_frame.pat_args, mem), mut mem[..], fp)?, mut mem[..], fp)
+    ref_vector_expr_ast_manager.op_index_unsigned_int(fp, fr + euf.ho_matcher.flex_frame.pat_vars, 0, mut mem[..])
+    let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp, mw, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body_app, array_util.mk_select_unsigned_int_expr_p_p_c(this + euf.ho_matcher.m_array, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(fr + euf.ho_matcher.flex_frame.pat_vars, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(fr + euf.ho_matcher.flex_frame.pat_vars, mem), mut mem[..], fp)?, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.mk_flex_lambda(ret: u64, this: u64, fr: u64, pats: u64, body: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let lam = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(lam, body, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(lam, mut mem[..], sp) } }
+    let num_bound: u32 = mem.u32(fr, euf.ho_matcher.flex_frame.num_bound)
+    {
+        let i: u32 = vector_app_p_false.size(pats, mem)
+        while ({ let t2: u32 = i; i = t2 - 1; t2 > 0 }) {
+            let sz: u32 = app.get_num_args(mem.u64(vector_app_p_false.op_index_unsigned_int_c(pats, i, mem)), mem) - 1
+            num_bound -= sz
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(lam, ast_manager.mk_lambda(mem.u64(this, euf.ho_matcher.m), sz, vector_sort_p_false.data(fr + euf.ho_matcher.flex_frame.domain, mem) + num_bound.to_u64() * 8, vector_symbol.data(fr + euf.ho_matcher.flex_frame.names, mem) + num_bound.to_u64() * symbol.sizeof, obj_ref_expr_ast_manager.to_expr_p(lam, mem), mut mem[..], sp)?, mut mem[..], sp)
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.process_imitation(this: u64, wi: u64, v: u64, pats: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 112
+    if !is_app(t, mem) {
+        return false
+    }
+    if !euf.work_state.is_imitate(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        return false
+    }
+    let ta: u64 = to_app_ast_p(t)
+    let sz: u32 = app.get_num_args(ta, mem)
+    if sz > 0 {
+        let t1: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+        euf.work_state.inc_index(mut t1)
+        euf.work_state.st(wi + euf.match_goal.base_work_state, t1, mut mem)
+        {
+            let t2: u64 = mem.u64(this, euf.ho_matcher.m_trail)
+            euf.undo_resize.ctor_ho_subst_r(fp, this + euf.ho_matcher.m_subst, mut mem[..])
+            defer euf.undo_resize.dtor(fp, mut mem[..])
+            trail_stack.push_undo_resize(t2, fp, mut mem[..], fp)
+        }
+    }
+    // H (p1) (p2) = f(t1, .., tn)
+    // H -> \x1 \x2 f(H1(x1, x2), .., Hn(x1, x2))
+    // H1(p1, p2) = t1, .., Hn(p1, p2) = tn
+    let fr = fp
+    euf.ho_matcher.flex_frame.ctor(fr, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer euf.ho_matcher.flex_frame.dtor(fr, mut mem[..], fp)
+    euf.ho_matcher.init_flex_frame(this, pats, fr, mut mem[..], fp)?
+    let bound_args = fp + 56
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(bound_args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(bound_args, mut mem[..], fp)
+    {
+        let __range1: u64 = ta
+        let __begin1: u64 = app.begin(__range1)
+        let __end1: u64 = app.end(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let ti: u64 = mem.u64(__begin1)
+                let subgoal_app = fp + 72
+                obj_ref_expr_ast_manager.ctor_ast_manager_r(subgoal_app, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(subgoal_app, mut mem[..], fp)
+                let body_app = fp + 88
+                obj_ref_expr_ast_manager.ctor_ast_manager_r(body_app, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(body_app, mut mem[..], fp)
+                euf.ho_matcher.mk_flex_app(this, fr, euf.match_goal.pat_offset(wi, mem), expr.get_sort(ti, mem), subgoal_app, body_app, mut mem[..], fp)?
+                euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level) + 1, euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(subgoal_app, mem), ti, mut mem[..], fp)?
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(bound_args, obj_ref_expr_ast_manager.to_expr_p(body_app, mem), mut mem[..], fp)
+            }
+            __begin1 += 8
+        }
+    }
+    let body = fp + 72
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(body, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(body, mut mem[..], fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, euf.ho_matcher.m), app.get_decl(ta, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(bound_args, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(bound_args, mem), mut mem[..], fp)?, mut mem[..], fp)
+    {
+        let t3: u32 = euf.match_goal.pat_offset(wi, mem)
+        euf.ho_matcher.mk_flex_lambda(fp + 88, this, fr, pats, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp + 88, mut mem[..], fp)
+        euf.ho_matcher.add_binding(this, v, t3, obj_ref_expr_ast_manager.to_expr_p(fp + 88, mem), mut mem[..], fp)?
+    }
+    return true
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.is_repeated_functional_projection(this: u64, wi: u64, arg: u64, t: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    {
+        let parent: u64 = euf.match_goal.parent(wi, mem)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                parent = euf.match_goal.parent(parent, mem)
+            }
+            parent != 0
+        } {
+            if !euf.work_state.is_project(euf.work_state.ld(parent + euf.match_goal.base_work_state, mem)) || obj_ref_expr_ast_manager.to_expr_p(parent + euf.match_goal.t, mem) != t {
+                continue
+            }
+            let p: u64 = obj_ref_expr_ast_manager.to_expr_p(parent + euf.match_goal.pat, mem)
+            while array_recognizers.is_select(this + euf.ho_matcher.m_array, p, mem) {
+                {
+                    expr_container.st(fp, array_select_indices(to_app_ast_p(p), mem), mut mem)
+                    let __range3: u64 = fp
+                    let __begin3: u64 = expr_container.begin(expr_container.ld(__range3, mem))
+                    let __end3: u64 = expr_container.end(expr_container.ld(__range3, mem))
+                    while __begin3 != __end3 {
+                        let index_: u64 = mem.u64(__begin3)
+                        if index_ == arg {
+                            return true
+                        }
+                        __begin3 += 8
+                    }
+                }
+                p = app.get_arg(to_app_ast_p(p), 0, mem)
+            }
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.process_functional_projection(this: u64, wi: u64, v: u64, pats: u64, arg: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 160
+    if euf.ho_matcher.is_repeated_functional_projection(this, wi, arg, t, mut mem[..], fp) {
+        return false
+    }
+    {
+        if get_verbosity_level(mem) >= 3 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    {
+                        let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_maps_to_6ccb, mut mem[..])
+                        mk_pp.ctor(fp, expr.get_sort(arg, mem), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                        defer mk_pp.dtor(fp, mut mem[..], fp)
+                        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t1, fp, mut mem[..], fp)?, S_x_5f70, mut mem[..])
+                        mk_pp.ctor(fp + 48, expr.get_sort(t, mem), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                        defer mk_pp.dtor(fp + 48, mut mem[..], fp)
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t2, fp + 48, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                    }
+                    verbose_unlock()
+                }
+            } else {
+                {
+                    let t3: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_maps_to_6ccb, mut mem[..])
+                    mk_pp.ctor(fp, expr.get_sort(arg, mem), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                    defer mk_pp.dtor(fp, mut mem[..], fp)
+                    let t4: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t3, fp, mut mem[..], fp)?, S_x_5f70, mut mem[..])
+                    mk_pp.ctor(fp + 48, expr.get_sort(t, mem), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                    defer mk_pp.dtor(fp + 48, mut mem[..], fp)
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t4, fp + 48, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                }
+            }
+        }
+    }
+    {
+        let t5: u64 = mem.u64(this, euf.ho_matcher.m_trail)
+        euf.undo_resize.ctor_ho_subst_r(fp, this + euf.ho_matcher.m_subst, mut mem[..])
+        defer euf.undo_resize.dtor(fp, mut mem[..])
+        trail_stack.push_undo_resize(t5, fp, mut mem[..], fp)
+    }
+    let fr = fp
+    euf.ho_matcher.flex_frame.ctor(fr, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer euf.ho_matcher.flex_frame.dtor(fr, mut mem[..], fp)
+    euf.ho_matcher.init_flex_frame(this, pats, fr, mut mem[..], fp)?
+    let arg_idx: u32 = 1
+    while arg_idx < vector_expr_p_false.size(fr + euf.ho_matcher.flex_frame.pat_args, mem) && mem.u64(vector_expr_p_false.get_unsigned_int(fr + euf.ho_matcher.flex_frame.pat_args, arg_idx, mem)) != arg {
+        arg_idx += 1
+    }
+    let projected = fp + 56
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(projected, arg, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(projected, mut mem[..], fp)
+    let body = fp + 72
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(body, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(fr + euf.ho_matcher.flex_frame.pat_vars, arg_idx, mem), mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(body, mut mem[..], fp)
+    let range: u64 = expr.get_sort(arg, mem)
+    while range != expr.get_sort(t, mem) {
+        let projected_args = fp + 88
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(projected_args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(projected_args, mut mem[..], fp)
+        let body_args = fp + 104
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(body_args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+        defer ref_vector_expr_ast_manager.dtor(body_args, mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(projected_args, obj_ref_expr_ast_manager.to_expr_p(projected, mem), mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(body_args, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)
+        {
+            let j: u32 = 0
+            while j < get_array_arity(range, mem) {
+                {
+                    let subgoal_app = fp + 120
+                    obj_ref_expr_ast_manager.ctor_ast_manager_r(subgoal_app, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(subgoal_app, mut mem[..], fp)
+                    let body_app = fp + 136
+                    obj_ref_expr_ast_manager.ctor_ast_manager_r(body_app, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+                    defer obj_ref_expr_ast_manager.dtor(body_app, mut mem[..], fp)
+                    euf.ho_matcher.mk_flex_app(this, fr, euf.match_goal.pat_offset(wi, mem), get_array_domain(range, j, mut mem[..]), subgoal_app, body_app, mut mem[..], fp)?
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(projected_args, obj_ref_expr_ast_manager.to_expr_p(subgoal_app, mem), mut mem[..], fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(body_args, obj_ref_expr_ast_manager.to_expr_p(body_app, mem), mut mem[..], fp)
+                }
+                j += 1
+            }
+        }
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(projected, array_util.mk_select_expr_ref_vector_r_c(this + euf.ho_matcher.m_array, projected_args, mut mem[..], fp)?, mut mem[..], fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, array_util.mk_select_expr_ref_vector_r_c(this + euf.ho_matcher.m_array, body_args, mut mem[..], fp)?, mut mem[..], fp)
+        range = get_array_range(range, mut mem[..])
+    }
+    {
+        let t6: u32 = euf.match_goal.pat_offset(wi, mem)
+        euf.ho_matcher.mk_flex_lambda(fp + 88, this, fr, pats, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?
+        defer obj_ref_expr_ast_manager.dtor(fp + 88, mut mem[..], fp)
+        euf.ho_matcher.add_binding(this, v, t6, obj_ref_expr_ast_manager.to_expr_p(fp + 88, mem), mut mem[..], fp)?
+    }
+    euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level) + 1, euf.match_goal.term_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(projected, mem), t, mut mem[..], fp)?
+    return true
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.process_project(this: u64, wi: u64, v: u64, pats: u64, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 80
+    if !euf.work_state.is_project(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)) {
+        return false
+    }
+    // v -> \x\y . x_i
+    let start: u32 = euf.work_state.index(euf.work_state.ld(wi + euf.match_goal.base_work_state, mem))
+    let i: u32 = 0
+    {
+        let __range1: u64 = pats
+        let __begin1: u64 = vector_app_p_false.begin_c(__range1, mem)
+        let __end1: u64 = vector_app_p_false.end_c(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let pa: u64 = mem.u64(__begin1)
+                {
+                    expr_container.st(fp, array_select_indices(pa, mem), mut mem)
+                    let __range2: u64 = fp
+                    let __begin2: u64 = expr_container.begin(expr_container.ld(__range2, mem))
+                    let __end2: u64 = expr_container.end(expr_container.ld(__range2, mem))
+                    let go1 = true
+                    while {
+                        if go1 {
+                            go1 = false
+                        } else {
+                            __begin2 += 8
+                        }
+                        __begin2 != __end2
+                    } {
+                        let pi: u64 = mem.u64(__begin2)
+                        if start <= i && expr.get_sort(pi, mem) == expr.get_sort(t, mem) {
+                            let eq: i32 = euf.ho_matcher.are_equal(this, euf.match_goal.pat_offset(wi, mem), pi, euf.match_goal.term_offset(wi, mem), t, mut mem[..], fp)?
+                            if eq == l_false {
+                                i += 1
+                                continue
+                            }
+                            let e = fp + 16
+                            {
+                                let t2: u32 = vector_app_p_false.size(pats, mem)
+                                let t3: u64 = expr.get_sort(v, mem)
+                                cxx.function_expr_p_expr_p.ctor_lambda__r_4(fp + 32, fp + 64, mut mem[..])
+                                defer cxx.function_expr_p_expr_p.dtor(fp + 32, mut mem[..])
+                                euf.ho_matcher.mk_project(e, this, t2, i, t3, fp + 32, mut mem[..], fp)?
+                            }
+                            defer obj_ref_expr_ast_manager.dtor(e, mut mem[..], fp)
+                            euf.ho_matcher.add_binding(this, v, euf.match_goal.pat_offset(wi, mem), obj_ref_expr_ast_manager.to_expr_p(e, mem), mut mem[..], fp)?
+                            if eq == l_undef {
+                                euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, wi, mem.u32(wi, euf.match_goal.level) + 1, euf.match_goal.pat_offset(wi, mem), pi, t, mut mem[..], fp)?
+                            }
+                            let t4: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+                            euf.work_state.set_index(mut t4, i + 1)
+                            euf.work_state.st(wi + euf.match_goal.base_work_state, t4, mut mem)
+                            return true
+                        }
+                        // pi has sort T1 -> T2 -> T, and t has sort T.
+                        // we can project \vars . x_i (H1 vars) (H2 vars) to get a term of sort T.
+                        if start <= i && euf.ho_matcher.maps_to_sort(this, expr.get_sort(pi, mem), expr.get_sort(t, mem), mut mem[..]) && euf.ho_matcher.process_functional_projection(this, wi, v, pats, pi, t, mut mem[..], fp)? {
+                            let t5: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+                            euf.work_state.set_index(mut t5, i + 1)
+                            euf.work_state.st(wi + euf.match_goal.base_work_state, t5, mut mem)
+                            return true
+                        }
+                        i += 1
+                    }
+                }
+            }
+            __begin1 += 8
+        }
+    }
+    return false
+}
+
+@inline(always) @overflow(wrap) pub fn euf.ho_matcher.process_project.lambda1177.op_call(e: u64) -> u64 {
+    return e
+}
+
+// M p1 p2 ... pk
+// where M is a meta-variable and p1, .., pk are distinct bound variables
+// and t does not contain a bound variable not mentioned in p1,..,pk
+// or terms that don't occur in t.
+@overflow(wrap) pub fn euf.ho_matcher.is_pattern(this: u64, p: u64, offset: u32, t: u64, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 176
+    let p: u64 = p
+    let vars = fp
+    uint_set.ctor(vars, mut mem[..], fp)
+    defer uint_set.dtor(vars, mut mem[..], fp)
+    while array_recognizers.is_select(this + euf.ho_matcher.m_array, p, mem) {
+        let a: u64 = to_app_ast_p(p)
+        {
+            let __range2: u64 = a
+            let __begin2: u64 = app.begin(__range2)
+            let __end2: u64 = app.end(__range2, mem)
+            while __begin2 != __end2 {
+                let arg: u64 = mem.u64(__begin2)
+                if !euf.ho_matcher.is_bound_var(this, arg, offset, mem) {
+                    return false
+                }
+                let idx: u32 = var.get_idx(to_var_ast_p(arg), mem)
+                if uint_set.contains(vars, idx, mem) {
+                    return false
+                }
+                uint_set.insert(vars, idx, mut mem[..], fp)
+                __begin2 += 8
+            }
+        }
+        p = app.get_arg(a, 0, mem)
+    }
+    if !euf.ho_matcher.is_meta_var(this, p, offset, mem) {
+        return false
+    }
+    // check that every free variable in t is in vars.
+    let btodo = fp + 8
+    vector_ptr_vector_expr.ctor(btodo, mut mem[..])
+    defer vector_ptr_vector_expr.dtor(btodo, mut mem[..], fp)
+    {
+        mem.zero(fp + 16, ptr_vector_expr.sizeof)
+        ptr_vector_expr.ctor(fp + 16, mut mem[..], fp)
+        defer ptr_vector_expr.dtor(fp + 16, mut mem[..], fp)
+        let _ = vector_ptr_vector_expr.push_back_ptr_vector_expr_r_2(btodo, fp + 16, mut mem[..], fp)
+    }
+    let t1: u64 = vector_ptr_vector_expr.op_index_unsigned_int(btodo, 0, mem)
+    mem.set_u64(fp, 16, t)
+    let _ = vector_expr_p_false.push_back_expr_p_r(t1, fp + 16, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < vector_ptr_vector_expr.size(btodo, mem) {
+            {
+                let visited = fp + 16
+                ast_fast_mark_1.ctor(visited, mut mem[..], fp)
+                defer ast_fast_mark_1.dtor(visited, mut mem[..], fp)
+                {
+                    let j: u32 = 0
+                    while j < vector_expr_p_false.size(vector_ptr_vector_expr.op_index_unsigned_int(btodo, i, mem), mem) {
+                        let t: u64 = mem.u64(vector_expr_p_false.op_index_unsigned_int(vector_ptr_vector_expr.op_index_unsigned_int(btodo, i, mem), j, mem))
+                        if ast_fast_mark_1.is_marked(visited, t, mem) {
+                            j += 1
+                            continue
+                        }
+                        ast_fast_mark_1.mark_ast_p(visited, t, mut mem[..], fp)
+                        if is_app(t, mem) {
+                            let a: u64 = to_app_ast_p(t)
+                            vector_expr_p_false.append_unsigned_int_expr_p_p(vector_ptr_vector_expr.op_index_unsigned_int(btodo, i, mem), app.get_num_args(a, mem), app.get_args(a), mut mem[..], fp)
+                        } else if is_var_ast_p(t, mem) {
+                            let idx: u32 = var.get_idx(to_var_ast_p(t), mem)
+                            if idx >= i && !uint_set.contains(vars, idx - i, mem) {
+                                return false
+                            }
+                        } else {
+                            let q: u64 = to_quantifier_ast_p(t)
+                            vector_ptr_vector_expr.reserve(btodo, i + quantifier.get_num_decls(q, mem) + 1, mut mem[..], fp)
+                            let t2: u64 = vector_ptr_vector_expr.op_index_unsigned_int(btodo, i + quantifier.get_num_decls(q, mem), mem)
+                            mem.set_u64(fp, 160, quantifier.get_expr(q, mem))
+                            let _ = vector_expr_p_false.push_back_expr_p_r_2(t2, fp + 160, mut mem[..], fp)
+                        }
+                        j += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+// s is of the form T1 -> T2 -> .. -> Tn -> t
+@overflow(wrap) pub fn euf.ho_matcher.maps_to_sort(this: u64, s: u64, t: u64, mut mem: [u8]) -> bool needs { Os } {
+    let s: u64 = s
+    while array_recognizers.is_array_sort_p_c(this + euf.ho_matcher.m_array, s, mem) {
+        s = get_array_range(s, mut mem)
+        if s == t {
+            return true
+        }
+    }
+    return false
+}
+
+// s := (T1*T1' -> T2 -> t)
+// x is of type s
+// x := (select (select x (H1 vars) (H2 vars)) (H3 vars)) of type t
+@overflow(wrap) pub fn euf.ho_matcher.add_meta_var_apps(this: u64, s: u64, t: u64, x: u64, vars: u64, offset: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 192
+    let s: u64 = s
+    let offset: u32 = offset
+    let args = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(args, mut mem[..], fp)
+    let hargs = fp + 16
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(hargs, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(hargs, mut mem[..], fp)
+    let domain = fp + 32
+    ptr_buffer_sort.ctor(domain, mut mem[..], fp)
+    defer ptr_buffer_sort.dtor(domain, mut mem[..], fp)
+    {
+        let __range1: u64 = vars
+        let __begin1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let v: u64 = mem.u64(__begin1)
+            mem.set_u64(fp, 176, expr.get_sort(v, mem))
+            buffer_sort_p_false.push_back_sort_p_r_2(domain, fp + 176, mut mem[..], fp)
+            __begin1 += 8
+        }
+    }
+    while s != t {
+        let arity: u32 = get_array_arity(s, mem)
+        ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(args, mut mem[..], fp)
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, obj_ref_expr_ast_manager.to_expr_p(x, mem), mut mem[..], fp)
+        {
+            let i: u32 = 0
+            while i < arity {
+                let d: u64 = get_array_domain(s, i, mut mem[..])
+                let r: u64 = array_util.mk_array_sort_unsigned_int_sort_p_p_sort_p(this + euf.ho_matcher.m_array, buffer_sort_p_false.size(domain, mem), buffer_sort_p_false.data(domain, mem), d, mut mem[..], fp)?
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(hargs, mut mem[..], fp)
+                offset += 1
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(hargs, ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), offset, r, mut mem[..], fp)?, mut mem[..], fp)
+                ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(hargs, vars, mut mem[..], fp)
+                let h: u64 = array_util.mk_select_expr_ref_vector_r_c(this + euf.ho_matcher.m_array, hargs, mut mem[..], fp)?
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, h, mut mem[..], fp)
+                i += 1
+            }
+        }
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(x, array_util.mk_select_expr_ref_vector_r_c(this + euf.ho_matcher.m_array, args, mut mem[..], fp)?, mut mem[..], fp)
+        s = get_array_range(s, mut mem[..])
+    }
+}
+
+// create a lambda abstraction for the meta variable such that
+// when applied to patterns, the result is t.
+// pre-condition: is_pattern(p, offset, t);
+// H (v1, v2) (v3, v4, v5)
+// lambda x1 x2 . lambda x3 x4 x5. t[v5 -> 0, v4 -> 1, v3 -> 2, v2 -> 3, v1 -> 4]
+@overflow(wrap) pub fn euf.ho_matcher.abstract_pattern(ret: u64, this: u64, p: u64, offset: u32, t: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 608
+    let num_bound: u32 = 0
+    let p1_: u64 = p
+    let pats = fp
+    ptr_vector_app.ctor(pats, mut mem[..], fp)
+    defer ptr_vector_app.dtor(pats, mut mem[..], fp)
+    while array_recognizers.is_select(this + euf.ho_matcher.m_array, p1_, mem) {
+        mem.set_u64(fp, 8, to_app_ast_p(p1_))
+        let _ = vector_app_p_false.push_back_app_p_r_2(pats, fp + 8, mut mem[..], fp)
+        let t1: u32 = app.get_num_args(to_app_ast_p(p1_), mem) - 1
+        num_bound += t1
+        p1_ = app.get_arg(to_app_ast_p(p1_), 0, mem)
+    }
+    let pat2bound = fp + 8
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(pat2bound, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(pat2bound, mut mem[..], fp)
+    {
+        let __range1: u64 = pats
+        let __begin1: u64 = vector_app_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_app_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let a: u64 = mem.u64(__begin1)
+            {
+                let __range2: u64 = a
+                let __begin2: u64 = app.begin(__range2)
+                let __end2: u64 = app.end(__range2, mem)
+                while __begin2 != __end2 {
+                    let arg: u64 = mem.u64(__begin2)
+                    let idx: u32 = var.get_idx(to_var_ast_p(arg), mem)
+                    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reserve(pat2bound, idx + 1, mut mem[..], fp)
+                    num_bound -= 1
+                    let t2: u64 = ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), num_bound, expr.get_sort(arg, mem), mut mem[..], fp)?
+                    ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 24, pat2bound, idx, mut mem[..])
+                    let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 24, t2, mut mem[..], fp)
+                    __begin2 += 8
+                }
+            }
+            __begin1 += 8
+        }
+    }
+    let sub = fp + 24
+    var_subst.ctor(sub, mem.u64(this, euf.ho_matcher.m), false, mut mem[..], fp)
+    defer var_subst.dtor(sub, mut mem[..], fp)
+    let lam = ret
+    let r3 = false
+    var_subst.op_call_expr_p_expr_ref_vector_r(lam, sub, t, pat2bound, mut mem[..], fp)?
+    defer { if !r3 { obj_ref_expr_ast_manager.dtor(lam, mut mem[..], fp) } }
+    {
+        let i: u32 = vector_app_p_false.size(pats, mem)
+        let j: u32 = 0
+        while ({ let t4: u32 = i; i = t4 - 1; t4 > 0 }) {
+            let names = fp + 576
+            vector_symbol.ctor(names, mut mem[..])
+            defer vector_symbol.dtor(names, mut mem[..], fp)
+            let sorts = fp + 584
+            ptr_vector_sort.ctor(sorts, mut mem[..], fp)
+            defer ptr_vector_sort.dtor(sorts, mut mem[..], fp)
+            {
+                let k: u32 = 1
+                while k < app.get_num_args(mem.u64(vector_app_p_false.op_index_unsigned_int(pats, i, mem)), mem) {
+                    let t5: u32 = j
+                    j = t5 + 1
+                    mem.set_u64(fp, 592, symbol.ctor_unsigned_int(t5))
+                    let _ = vector_symbol.push_back_symbol_r_2(names, fp + 592, mut mem[..], fp)
+                    mem.set_u64(fp, 592, expr.get_sort(app.get_arg(mem.u64(vector_app_p_false.op_index_unsigned_int(pats, i, mem)), k, mem), mem))
+                    let _ = vector_sort_p_false.push_back_sort_p_r_2(sorts, fp + 592, mut mem[..], fp)
+                    k += 1
+                }
+            }
+            let _ = obj_ref_expr_ast_manager.op_assign_expr_p(lam, ast_manager.mk_lambda(mem.u64(this, euf.ho_matcher.m), vector_symbol.size(names, mem), vector_sort_p_false.data(sorts, mem), vector_symbol.data(names, mem), obj_ref_expr_ast_manager.to_expr_p(lam, mem), mut mem[..], fp)?, mut mem[..], fp)
+        }
+    }
+    r3 = true
+    return
+}
+
+// keep track of number of internal scopes and offset to non-capture variables.
+// a variable is captured if its index is in the interval [scopes, offset[.
+@overflow(wrap) pub fn euf.ho_matcher.is_closed(this: u64, v: u64, scopes0: u32, offset0: u32, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 32
+    let scopes = fp
+    mem.set_u32(scopes, 0, scopes0)
+    let offset = fp + 4
+    mem.set_u32(offset, 0, offset0)
+    if is_ground(v, mem) {
+        return true
+    }
+    if is_app(v, mem) {
+        let t1: u64 = to_app_ast_p(v)
+        mem.set_u64(fp, 8 + euf.ho_matcher.is_closed.lambda1338._1, this)
+        mem.set_u64(fp, 8 + euf.ho_matcher.is_closed.lambda1338._2, scopes)
+        mem.set_u64(fp, 8 + euf.ho_matcher.is_closed.lambda1338._3, offset)
+        return all_of_app_lambda_app_r_lambda__r_2(t1, fp + 8, mut mem[..], fp)
+    }
+    if is_var_ast_p(v, mem) {
+        return var.get_idx(to_var_ast_p(v), mem) < mem.u32(scopes) || var.get_idx(to_var_ast_p(v), mem) >= mem.u32(offset)
+    }
+    if is_quantifier(v, mem) {
+        let q: u64 = to_quantifier_ast_p(v)
+        return euf.ho_matcher.is_closed(this, quantifier.get_expr(q, mem), mem.u32(scopes) + quantifier.get_num_decls(q, mem), mem.u32(offset) + quantifier.get_num_decls(q, mem), mut mem[..], fp)
+    }
+    return false
+}
+
+// class euf.ho_matcher.is_closed.lambda1338
+pub const euf.ho_matcher.is_closed.lambda1338.sizeof: u64 = 24
+pub const euf.ho_matcher.is_closed.lambda1338._1: u64 = 0  // u64
+pub const euf.ho_matcher.is_closed.lambda1338._2: u64 = 8  // u64
+pub const euf.ho_matcher.is_closed.lambda1338._3: u64 = 16  // u64
+@inline @overflow(wrap) pub fn euf.ho_matcher.is_closed.lambda1338.op_call(this: u64, arg: u64, mut mem: [u8], sp: u64) -> bool {
+    return euf.ho_matcher.is_closed(mem.u64(this, euf.ho_matcher.is_closed.lambda1338._1), arg, mem.u32(mem.u64(this, euf.ho_matcher.is_closed.lambda1338._2)), mem.u32(mem.u64(this, euf.ho_matcher.is_closed.lambda1338._3)), mut mem[..], sp)
+}
+
+// (T1, T2,.., Tn) -> (Tn+1,.., Ti,.., Tm) -> Ti => lambda x1...xn . lambda x_n+1,..x_m . x_i
+@overflow(wrap) pub fn euf.ho_matcher.mk_project(ret: u64, this: u64, num_lambdas: u32, i: u32, s: u64, mk_body: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let num_binders: u32 = 0
+    let body = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(body, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(body, mut mem[..], sp) } }
+    let a: u64 = s
+    let var_sort: u64 = 0
+    let j: u32 = i
+    {
+        let k: u32 = 0
+        while k < num_lambdas {
+            let arity: u32 = get_array_arity(a, mem)
+            if j >= arity {
+                j -= arity
+            } else if j < arity && !(var_sort != 0) {
+                var_sort = get_array_domain(a, j, mut mem[..])
+            }
+            num_binders += arity
+            a = get_array_range(a, mut mem[..])
+            k += 1
+        }
+    }
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), num_binders - i - 1, var_sort, mut mem[..], sp)?, mut mem[..], sp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, cxx.function_expr_p_expr_p.op_call(mk_body, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], sp)?, mut mem[..], sp)
+    euf.ho_matcher.bind_lambdas(this, num_lambdas, s, body, mut mem[..], sp)?
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.bind_lambdas(this: u64, j: u32, s: u64, body: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if j > 1 {
+        euf.ho_matcher.bind_lambdas(this, j - 1, get_array_range(s, mut mem[..]), body, mut mem[..], fp)?
+    }
+    let sz: u32 = get_array_arity(s, mem)
+    let decl_sorts = fp
+    ptr_vector_sort.ctor(decl_sorts, mut mem[..], fp)
+    defer ptr_vector_sort.dtor(decl_sorts, mut mem[..], fp)
+    let decl_names = fp + 8
+    vector_symbol.ctor(decl_names, mut mem[..])
+    defer vector_symbol.dtor(decl_names, mut mem[..], fp)
+    {
+        let i: u32 = 0
+        while i < sz {
+            { let v = get_array_domain(s, i, mut mem[..]); mem.set_u64(fp, 16, v) }
+            let _ = vector_sort_p_false.push_back_sort_p_r_2(decl_sorts, fp + 16, mut mem[..], fp)
+            mem.set_u64(fp, 16, symbol.ctor_unsigned_int(i))
+            let _ = vector_symbol.push_back_symbol_r_2(decl_names, fp + 16, mut mem[..], fp)
+            i += 1
+        }
+    }
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_lambda(mem.u64(this, euf.ho_matcher.m), sz, vector_sort_p_false.data(decl_sorts, mem), vector_symbol.data(decl_names, mem), obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem[..], fp)?, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.add_binding(this: u64, v: u64, offset: u32, _t: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 192
+    let t = fp
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(t, _t, mem.u64(this, euf.ho_matcher.m), mut mem[..])
+    defer obj_ref_expr_ast_manager.dtor(t, mut mem[..], fp)
+    let vs = fp + 16
+    inv_var_shifter.ctor(vs, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer inv_var_shifter.dtor(vs, mut mem[..], fp)
+    inv_var_shifter.op_call(vs, _t, offset, t, mut mem[..], fp)?
+    euf.ho_subst.set(this + euf.ho_matcher.m_subst, var.get_idx(v, mem) - offset, obj_ref_expr_ast_manager.to_expr_p(t, mem), mut mem[..], fp)
+    {
+        let t1: u64 = mem.u64(this, euf.ho_matcher.m_trail)
+        euf.undo_set.ctor_ho_subst_r_unsigned_int(fp + 168, this + euf.ho_matcher.m_subst, var.get_idx(v, mem) - offset, mut mem[..])
+        defer euf.undo_set.dtor(fp + 168, mut mem[..])
+        trail_stack.push_undo_set(t1, fp + 168, mut mem[..], fp)
+    }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.compile_ho_pattern(this: u64, q0: u64, p0: u64, mut mem: [u8], sp: u64) -> cxx.pair_quantifier_p_app_p needs { Os } fails { Ex } {
+    let fp = sp - 464
+    let q = fp
+    mem.set_u64(q, 0, q0)
+    let p = fp + 8
+    mem.set_u64(p, 0, p0)
+    let p1_ = fp + 16
+    mem.set_u64(p1_, 0, 0)
+    let q1_ = fp + 24
+    mem.set_u64(q1_, 0, 0)
+    if obj_map_app_app_p.find_app_p_app_p_r_c(this + euf.ho_matcher.m_pat2hopat, mem.u64(p), p1_, mut mem[..], fp) && obj_map_quantifier_quantifier_p.find(this + euf.ho_matcher.m_q2hoq, mem.u64(q), q1_, mut mem[..], fp) {
+        cxx.pair_quantifier_p_app_p.ctor(fp + 32, q1_, p1_, mut mem[..])
+        return cxx.pair_quantifier_p_app_p.ld(fp + 32, mem)
+    }
+    let is_ho: bool = {
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(fp + 72, mem.u64(p), mem.u64(this, euf.ho_matcher.m), mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(fp + 72, mut mem[..], fp)
+        subterms.all_(fp + 32, fp + 72, 0, 0, mut mem[..], fp)
+        defer subterms.dtor(fp + 32, mut mem[..], fp)
+        mem.set_u64(fp, 88 + euf.ho_matcher.compile_ho_pattern.lambda1408._1, this)
+        any_of_subterms_lambda_subterms_r_lambda__r(fp + 32, fp + 88, mut mem[..], fp)
+    }
+    if !is_ho {
+        cxx.pair_quantifier_p_app_p.ctor(fp + 32, q, p, mut mem[..])
+        return cxx.pair_quantifier_p_app_p.ld(fp + 32, mem)
+    }
+    let todo = fp + 32
+    vector_pair_expr_p_unsigned_int.ctor(todo, mut mem[..])
+    defer vector_pair_expr_p_unsigned_int.dtor(todo, mut mem[..], fp)
+    let bound = fp + 40
+    ptr_buffer_var.ctor(bound, mut mem[..], fp)
+    defer ptr_buffer_var.dtor(bound, mut mem[..], fp)
+    let cache = fp + 184
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(cache, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_expr_ast_manager.dtor(cache, mut mem[..], fp)
+    let nb = fp + 200
+    mem.set_u32(nb, 0, quantifier.get_num_decls(mem.u64(q), mem))
+    let contains_pat2abs: bool = obj_map_app_svector_pair_unsigned_int_expr_p.contains(this + euf.ho_matcher.m_pat2abs, mem.u64(p), mut mem[..], fp)
+    mem.set_i32(fp, 224, 0)
+    cxx.pair_expr_p_unsigned_int.ctor_app_p_r_int_r(fp + 208, p, fp + 224, mut mem[..])
+    cxx.pair_expr_p_unsigned_int.st(fp + 232, cxx.pair_expr_p_unsigned_int.ld(fp + 208, mem), mut mem)
+    let _ = vector_pair_expr_p_unsigned_int.push_back(todo, fp + 232, mut mem[..], fp)
+    while !vector_pair_expr_p_unsigned_int.empty(todo, mem) {
+        let d1_ = fp + 208
+        cxx.pair_expr_p_unsigned_int.st(d1_, cxx.pair_expr_p_unsigned_int.ld(vector_pair_expr_p_unsigned_int.back(todo, mem), mem), mut mem)
+        let t: u64 = cxx.get_0_expr_p_unsigned_int_pair_expr_p_unsigned_int_r_2(d1_)
+        let lvl: u64 = cxx.get_1_expr_p_unsigned_int_pair_expr_p_unsigned_int_r_2(d1_)
+        if is_var_ast_p(mem.u64(t), mem) {
+            ref_vector_expr_ast_manager.setx(cache, ast.get_id(mem.u64(t), mem), mem.u64(t), mut mem[..], fp)
+            vector_pair_expr_p_unsigned_int.pop_back(todo, mut mem[..])
+            continue
+        }
+        if euf.unitary_patterns.is_flex(this + euf.ho_matcher.m_unitary, 0, mem.u64(t), mem) && mem.u32(lvl) > 1 || is_lambda(mem.u64(t), mem) {
+            if !contains_pat2abs {
+                {
+                    let t2: u64 = mem.u64(p)
+                    mem.zero(fp + 224, svector_pair_unsigned_int_expr_p.sizeof)
+                    svector_pair_unsigned_int_expr_p.ctor(fp + 224, mut mem[..], fp)
+                    defer svector_pair_unsigned_int_expr_p.dtor(fp + 224, mut mem[..], fp)
+                    let t3: u64 = obj_map_app_svector_pair_unsigned_int_expr_p.insert_if_not_there(this + euf.ho_matcher.m_pat2abs, t2, fp + 224, mut mem[..], fp)
+                    cxx.pair_unsigned_int_expr_p.ctor_unsigned_int_r_expr_p_r(fp + 232, nb, t, mut mem[..])
+                    cxx.pair_unsigned_int_expr_p.st(fp + 248, cxx.pair_unsigned_int_expr_p.ld(fp + 232, mem), mut mem)
+                    let _ = vector_pair_unsigned_int_expr_p_false.push_back(t3, fp + 248, mut mem[..], fp)
+                }
+            }
+            let t4: u32 = mem.u32(nb)
+            let t5: u64 = mem.u64(this, euf.ho_matcher.m)
+            mem.set_u32(nb, 0, t4 + 1)
+            let v: u64 = ast_manager.mk_var(t5, t4, expr.get_sort(mem.u64(t), mem), mut mem[..], fp)?
+            mem.set_u64(fp, 224, v)
+            buffer_var_p_false.push_back_var_p_r(bound, fp + 224, mut mem[..], fp)
+            ref_vector_expr_ast_manager.setx(cache, ast.get_id(mem.u64(t), mem), v, mut mem[..], fp)
+            vector_pair_expr_p_unsigned_int.pop_back(todo, mut mem[..])
+            continue
+        }
+        if is_app(mem.u64(t), mem) {
+            let a: u64 = to_app_ast_p(mem.u64(t))
+            let sz: u32 = app.get_num_args(a, mem)
+            let args = fp + 224
+            ptr_buffer_expr.ctor(args, mut mem[..], fp)
+            defer ptr_buffer_expr.dtor(args, mut mem[..], fp)
+            {
+                let __range3: u64 = a
+                let __begin3: u64 = app.begin(__range3)
+                let __end3: u64 = app.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let arg = fp + 368
+                    mem.set_u64(arg, 0, mem.u64(__begin3))
+                    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reserve(cache, ast.get_id(mem.u64(arg), mem) + 1, mut mem[..], fp)
+                    let arg1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(cache, ast.get_id(mem.u64(arg), mem), mem)
+                    if !(arg1 != 0) {
+                        mem.set_u32(fp, 392, mem.u32(lvl) + 1)
+                        cxx.pair_expr_p_unsigned_int.ctor_expr_p_r_unsigned_int_r_2(fp + 376, arg, fp + 392, mut mem[..])
+                        cxx.pair_expr_p_unsigned_int.st(fp + 400, cxx.pair_expr_p_unsigned_int.ld(fp + 376, mem), mut mem)
+                        let _ = vector_pair_expr_p_unsigned_int.push_back(todo, fp + 400, mut mem[..], fp)
+                    } else {
+                        mem.set_u64(fp, 376, arg1)
+                        buffer_expr_p_false.push_back_expr_p_r(args, fp + 376, mut mem[..], fp)
+                    }
+                    __begin3 += 8
+                }
+            }
+            if sz != buffer_expr_p_false.size(args, mem) {
+                continue
+            }
+            vector_pair_expr_p_unsigned_int.pop_back(todo, mut mem[..])
+            ref_vector_expr_ast_manager.setx(cache, ast.get_id(mem.u64(t), mem), ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this, euf.ho_matcher.m), app.get_decl(a, mem), buffer_expr_p_false.size(args, mem), buffer_expr_p_false.data(args, mem), mut mem[..], fp)?, mut mem[..], fp)
+        }
+        if is_quantifier(mem.u64(t), mem) {
+            if !contains_pat2abs {
+                obj_map_app_svector_pair_unsigned_int_expr_p.remove(this + euf.ho_matcher.m_pat2abs, mem.u64(p), mut mem[..], fp)
+            }
+            cxx.pair_quantifier_p_app_p.ctor(fp + 224, q, p, mut mem[..])
+            return cxx.pair_quantifier_p_app_p.ld(fp + 224, mem)
+        }
+    }
+    mem.set_u64(p1_, 0, to_app_ast_p(ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(cache, ast.get_id(mem.u64(p), mem), mem)))
+    if mem.u64(p1_) == mem.u64(p) {
+        cxx.pair_quantifier_p_app_p.ctor(fp + 208, q, p, mut mem[..])
+        return cxx.pair_quantifier_p_app_p.ld(fp + 208, mem)
+    }
+    let free_vars = fp + 208
+    expr_free_vars.ctor(free_vars, mut mem[..], fp)
+    defer expr_free_vars.dtor(free_vars, mut mem[..], fp)
+    expr_free_vars.op_call(free_vars, mem.u64(p1_), mut mem[..], fp)
+    let new_ground = fp + 248
+    ref_vector_app_ast_manager.ctor(new_ground, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_app_ast_manager.dtor(new_ground, mut mem[..], fp)
+    let new_patterns = fp + 264
+    ref_vector_app_ast_manager.ctor(new_patterns, mem.u64(this, euf.ho_matcher.m), mut mem[..], fp)
+    defer ref_vector_app_ast_manager.dtor(new_patterns, mut mem[..], fp)
+    let sorts = fp + 280
+    ptr_buffer_sort.ctor(sorts, mut mem[..], fp)
+    defer ptr_buffer_sort.dtor(sorts, mut mem[..], fp)
+    let names = fp + 424
+    vector_symbol.ctor(names, mut mem[..])
+    defer vector_symbol.dtor(names, mut mem[..], fp)
+    {
+        let i: u32 = buffer_var_p_false.size(bound, mem)
+        while ({ let t6: u32 = i; i = t6 - 1; t6 > 0 }) {
+            mem.set_u64(fp, 432, expr.get_sort(mem.u64(buffer_var_p_false.op_index(bound, i, mem)), mem))
+            buffer_sort_p_false.push_back_sort_p_r_2(sorts, fp + 432, mut mem[..], fp)
+            mem.set_u64(fp, 432, symbol.ctor_unsigned_int(var.get_idx(mem.u64(buffer_var_p_false.op_index(bound, i, mem)), mem)))
+            let _ = vector_symbol.push_back_symbol_r_2(names, fp + 432, mut mem[..], fp)
+        }
+    }
+    let sz: u32 = quantifier.get_num_decls(mem.u64(q), mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            let idx: u32 = sz - i - 1
+            let s = fp + 432
+            mem.set_u64(s, 0, quantifier.get_decl_sort(mem.u64(q), i, mem))
+            buffer_sort_p_false.push_back_sort_p_r(sorts, s, mut mem[..], fp)
+            let _ = vector_symbol.push_back_symbol_r(names, quantifier.get_decl_name(mem.u64(q), i, mem), mut mem[..], fp)
+            if !expr_free_vars.contains(free_vars, idx, mem) {
+                let p: u64 = ast_manager.mk_fresh_func_decl_char_p_unsigned_int_sort_p_p_sort_p_bool(mem.u64(this, euf.ho_matcher.m), S_p_5d69, 1, s, ast_manager.mk_bool_sort(mem.u64(this, euf.ho_matcher.m), mem), true, mut mem[..], fp)?
+                let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(new_patterns, ast_manager.mk_app_func_decl_p_expr_p(mem.u64(this, euf.ho_matcher.m), p, ast_manager.mk_var(mem.u64(this, euf.ho_matcher.m), idx, mem.u64(s), mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+                let t7: u64 = mem.u64(this, euf.ho_matcher.m)
+                let t8: u64 = mem.u64(this, euf.ho_matcher.m)
+                symbol.ctor_char_p(fp + 440, S_c_5df0, mut mem[..], fp)
+                mem.set_u64(fp, 448, mem.u64(fp, 440))
+                let _ = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.push_back(new_ground, ast_manager.mk_app_func_decl_p_expr_p(t7, p, ast_manager.mk_fresh_const_symbol_r_sort_p_bool(t8, fp + 448, mem.u64(s), true, mut mem[..], fp)?, mut mem[..], fp)?, mut mem[..], fp)
+            }
+            i += 1
+        }
+    }
+    let body: u64 = quantifier.get_expr(mem.u64(q), mem)
+    if !ref_vector_core_app_ref_manager_wrapper_app_ast_manager.empty(new_patterns, mem) {
+        let pats = fp + 432
+        ptr_vector_app.ctor(pats, mut mem[..], fp)
+        defer ptr_vector_app.dtor(pats, mut mem[..], fp)
+        if !ast_manager.is_pattern_expr_p_ptr_vector_app_r(mem.u64(this, euf.ho_matcher.m), mem.u64(p1_), pats, mut mem[..], fp) {
+            rt.notify_assertion_violation(S_ast_euf_ho_matcher_cpp_ee18, 1493, S_Failed_to_verify_m_is_pattern_p1_1797, mem)
+            rt.invoke_exit_action(114, mem)
+        }
+        {
+            let __range2: u64 = new_patterns // patterns for variables that are not free in new pattern
+            let __begin2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let p: u64 = mem.u64(__begin2)
+                mem.set_u64(fp, 440, p)
+                let _ = vector_app_p_false.push_back_app_p_r(pats, fp + 440, mut mem[..], fp)
+                __begin2 += 8
+            }
+        }
+        {
+            let __range2: u64 = new_ground // ensure ground terms are in pattern so they have enodes
+            let __begin2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_app_ref_manager_wrapper_app_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let g: u64 = mem.u64(__begin2)
+                mem.set_u64(fp, 440, g)
+                let _ = vector_app_p_false.push_back_app_p_r(pats, fp + 440, mut mem[..], fp)
+                __begin2 += 8
+            }
+        }
+        { let v = ast_manager.mk_pattern_unsigned_int_app_p_p(mem.u64(this, euf.ho_matcher.m), vector_app_p_false.size(pats, mem), vector_app_p_false.data(pats, mem), mut mem[..], fp)?; mem.set_u64(p1_, 0, v) }
+    }
+    { let v = ast_manager.mk_forall(mem.u64(this, euf.ho_matcher.m), buffer_sort_p_false.size(sorts, mem), buffer_sort_p_false.data(sorts, mem), vector_symbol.data(names, mem), body, 0, symbol.null, symbol.null, 0, 0, 0, 0, mut mem[..], fp)?; mem.set_u64(q1_, 0, v) }
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + euf.ho_matcher.m_ho_patterns, mem.u64(p1_), mut mem[..], fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + euf.ho_matcher.m_ho_qs, mem.u64(q1_), mut mem[..], fp)
+    {
+        let t9: u64 = euf.ho_matcher.trail(this, mem)
+        push_back_vector_ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(fp + 432, this + euf.ho_matcher.m_ho_patterns, mut mem[..])
+        defer push_back_vector_ref_vector_expr_ast_manager.dtor(fp + 432, mut mem[..])
+        trail_stack.push_push_back_vector_ref_vector_expr_ast_manager(t9, fp + 432, mut mem[..], fp)
+    }
+    {
+        let t10: u64 = euf.ho_matcher.trail(this, mem)
+        push_back_vector_ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(fp + 432, this + euf.ho_matcher.m_ho_qs, mut mem[..])
+        defer push_back_vector_ref_vector_expr_ast_manager.dtor(fp + 432, mut mem[..])
+        trail_stack.push_push_back_vector_ref_vector_expr_ast_manager(t10, fp + 432, mut mem[..], fp)
+    }
+    if !obj_map_app_app_p.contains(this + euf.ho_matcher.m_pat2hopat, mem.u64(p), mut mem[..], fp) {
+        obj_map_app_app_p.insert_app_p_app_p_r(this + euf.ho_matcher.m_pat2hopat, mem.u64(p), p1_, mut mem[..], fp)
+        {
+            let t11: u64 = euf.ho_matcher.trail(this, mem)
+            insert_map_obj_map_app_app_p_app_p.ctor_obj_map_app_app_p_r_app_p(fp + 432, this + euf.ho_matcher.m_pat2hopat, mem.u64(p), mut mem[..])
+            defer insert_map_obj_map_app_app_p_app_p.dtor(fp + 432, mut mem[..])
+            trail_stack.push_insert_map_obj_map_app_app_p_app_p(t11, fp + 432, mut mem[..], fp)
+        }
+    }
+    if !obj_map_app_app_p.contains(this + euf.ho_matcher.m_hopat2pat, mem.u64(p1_), mut mem[..], fp) {
+        obj_map_app_app_p.insert_app_p_app_p_r(this + euf.ho_matcher.m_hopat2pat, mem.u64(p1_), p, mut mem[..], fp)
+        {
+            let t12: u64 = euf.ho_matcher.trail(this, mem)
+            insert_map_obj_map_app_app_p_app_p.ctor_obj_map_app_app_p_r_app_p(fp + 432, this + euf.ho_matcher.m_hopat2pat, mem.u64(p1_), mut mem[..])
+            defer insert_map_obj_map_app_app_p_app_p.dtor(fp + 432, mut mem[..])
+            trail_stack.push_insert_map_obj_map_app_app_p_app_p(t12, fp + 432, mut mem[..], fp)
+        }
+    }
+    if !obj_map_quantifier_quantifier_p.contains(this + euf.ho_matcher.m_q2hoq, mem.u64(q), mut mem[..], fp) {
+        obj_map_quantifier_quantifier_p.insert(this + euf.ho_matcher.m_q2hoq, mem.u64(q), q1_, mut mem[..], fp)
+        {
+            let t13: u64 = euf.ho_matcher.trail(this, mem)
+            insert_map_obj_map_quantifier_quantifier_p_quantifier_p.ctor_obj_map_quantifier_quantifier_p_r_quantifier_p(fp + 432, this + euf.ho_matcher.m_q2hoq, mem.u64(q), mut mem[..])
+            defer insert_map_obj_map_quantifier_quantifier_p_quantifier_p.dtor(fp + 432, mut mem[..])
+            trail_stack.push_insert_map_obj_map_quantifier_quantifier_p_quantifier_p(t13, fp + 432, mut mem[..], fp)
+        }
+    }
+    if !obj_map_quantifier_quantifier_p.contains(this + euf.ho_matcher.m_hoq2q, mem.u64(q1_), mut mem[..], fp) {
+        obj_map_quantifier_quantifier_p.insert(this + euf.ho_matcher.m_hoq2q, mem.u64(q1_), q, mut mem[..], fp)
+        {
+            let t14: u64 = euf.ho_matcher.trail(this, mem)
+            insert_map_obj_map_quantifier_quantifier_p_quantifier_p.ctor_obj_map_quantifier_quantifier_p_r_quantifier_p(fp + 432, this + euf.ho_matcher.m_hoq2q, mem.u64(q1_), mut mem[..])
+            defer insert_map_obj_map_quantifier_quantifier_p_quantifier_p.dtor(fp + 432, mut mem[..])
+            trail_stack.push_insert_map_obj_map_quantifier_quantifier_p_quantifier_p(t14, fp + 432, mut mem[..], fp)
+        }
+    }
+    if !obj_map_app_expr_free_vars.contains(this + euf.ho_matcher.m_hopat2free_vars, mem.u64(p1_), mut mem[..], fp) {
+        obj_map_app_expr_free_vars.insert_app_p_expr_free_vars_r_2(this + euf.ho_matcher.m_hopat2free_vars, mem.u64(p1_), free_vars, mut mem[..], fp)
+        {
+            let t15: u64 = euf.ho_matcher.trail(this, mem)
+            insert_map_obj_map_app_expr_free_vars_app_p.ctor_obj_map_app_expr_free_vars_r_app_p(fp + 432, this + euf.ho_matcher.m_hopat2free_vars, mem.u64(p1_), mut mem[..])
+            defer insert_map_obj_map_app_expr_free_vars_app_p.dtor(fp + 432, mut mem[..])
+            trail_stack.push_insert_map_obj_map_app_expr_free_vars_app_p(t15, fp + 432, mut mem[..], fp)
+        }
+    }
+    if !contains_pat2abs {
+        {
+            let t16: u64 = euf.ho_matcher.trail(this, mem)
+            insert_map_obj_map_app_svector_pair_unsigned_int_expr_p_app_p.ctor_obj_map_app_svector_pair__69b7676f(fp + 432, this + euf.ho_matcher.m_pat2abs, mem.u64(p), mut mem[..])
+            defer insert_map_obj_map_app_svector_pair_unsigned_int_expr_p_app_p.dtor(fp + 432, mut mem[..])
+            trail_stack.push_insert_map_obj_map_app_svector_pair_unsigned_int_expr_p_app_p(t16, fp + 432, mut mem[..], fp)
+        }
+    }
+    cxx.pair_quantifier_p_app_p.ctor(fp + 432, q1_, p1_, mut mem[..])
+    return cxx.pair_quantifier_p_app_p.ld(fp + 432, mem)
+}
+
+// class euf.ho_matcher.compile_ho_pattern.lambda1408
+pub const euf.ho_matcher.compile_ho_pattern.lambda1408.sizeof: u64 = 8
+pub const euf.ho_matcher.compile_ho_pattern.lambda1408._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn euf.ho_matcher.compile_ho_pattern.lambda1408.op_call(this: u64, t: u64, mem: [u8]) -> bool {
+    return euf.unitary_patterns.is_flex(mem.u64(this, euf.ho_matcher.compile_ho_pattern.lambda1408._1) + euf.ho_matcher.m_unitary, 0, t, mem) || is_lambda(t, mem)
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.is_ho_pattern(this: u64, p: u64, mut mem: [u8], sp: u64) -> bool {
+    return obj_map_app_app_p.contains(this + euf.ho_matcher.m_hopat2pat, p, mut mem, sp)
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.register_ho_pattern(this: u64, alias_p: u64, full_p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 32
+    if alias_p == full_p {
+        return
+    }
+    let orig_p: u64 = ({ let p = obj_map_app_app_p.op_index(this + euf.ho_matcher.m_hopat2pat, full_p, mut mem, fp); mem.u64(p) })
+    mem.set_u64(fp, 0, orig_p)
+    obj_map_app_app_p.insert_app_p_app_p_r(this + euf.ho_matcher.m_hopat2pat, alias_p, fp, mut mem, fp)
+    obj_map_app_expr_free_vars.insert_app_p_expr_free_vars_r(this + euf.ho_matcher.m_hopat2free_vars, alias_p, obj_map_app_expr_free_vars.op_index(this + euf.ho_matcher.m_hopat2free_vars, full_p, mut mem, fp), mut mem, fp)
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + euf.ho_matcher.m_ho_patterns, alias_p, mut mem, fp)
+    {
+        let t1: u64 = euf.ho_matcher.trail(this, mem)
+        push_back_vector_ref_vector_expr_ast_manager.ctor_ref_vector_expr_ast_manager_r(fp, this + euf.ho_matcher.m_ho_patterns, mut mem)
+        defer push_back_vector_ref_vector_expr_ast_manager.dtor(fp, mut mem)
+        trail_stack.push_push_back_vector_ref_vector_expr_ast_manager(t1, fp, mut mem, fp)
+    }
+    {
+        let t2: u64 = euf.ho_matcher.trail(this, mem)
+        insert_map_obj_map_app_app_p_app_p.ctor_obj_map_app_app_p_r_app_p(fp, this + euf.ho_matcher.m_hopat2pat, alias_p, mut mem)
+        defer insert_map_obj_map_app_app_p_app_p.dtor(fp, mut mem)
+        trail_stack.push_insert_map_obj_map_app_app_p_app_p(t2, fp, mut mem, fp)
+    }
+    {
+        let t3: u64 = euf.ho_matcher.trail(this, mem)
+        insert_map_obj_map_app_expr_free_vars_app_p.ctor_obj_map_app_expr_free_vars_r_app_p(fp, this + euf.ho_matcher.m_hopat2free_vars, alias_p, mut mem)
+        defer insert_map_obj_map_app_expr_free_vars_app_p.dtor(fp, mut mem)
+        trail_stack.push_insert_map_obj_map_app_expr_free_vars_app_p(t3, fp, mut mem, fp)
+    }
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.refine_ho_match(this: u64, p: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 608
+    let hopat_entry: u64 = obj_map_app_app_p.find_core(this + euf.ho_matcher.m_hopat2pat, p, mut mem[..], fp)
+    if !(hopat_entry != 0) {
+        return
+    }
+    let fo_pat: u64 = mem.u64(obj_map_app_app_p.key_data.get_value(obj_map_app_app_p.obj_map_entry.get_data(hopat_entry)))
+    let abs_entry: u64 = obj_map_app_svector_pair_unsigned_int_expr_p.find_core(this + euf.ho_matcher.m_pat2abs, fo_pat, mut mem[..], fp)
+    let free_vars_entry: u64 = obj_map_app_expr_free_vars.find_core(this + euf.ho_matcher.m_hopat2free_vars, p, mut mem[..], fp)
+    if !(abs_entry != 0) || !(free_vars_entry != 0) {
+        return
+    }
+    let abstractions: u64 = obj_map_app_svector_pair_unsigned_int_expr_p.key_data.get_value(obj_map_app_svector_pair_unsigned_int_expr_p.obj_map_entry.get_data(abs_entry))
+    let free_vars: u64 = obj_map_app_expr_free_vars.key_data.get_value(obj_map_app_expr_free_vars.obj_map_entry.get_data(free_vars_entry))
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem[..]) {
+                {
+                    verbose_lock()
+                    {
+                        let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_refine_ho_match_p_b818, mut mem[..])
+                        mk_pp.ctor(fp, p, mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                        defer mk_pp.dtor(fp, mut mem[..], fp)
+                        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t1, fp, mut mem[..], fp)?, S_fo_pat_3d62, mut mem[..])
+                        mk_pp.ctor(fp + 48, fo_pat, mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                        defer mk_pp.dtor(fp + 48, mut mem[..], fp)
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t2, fp + 48, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                    }
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_m_pat2abs_size_6362, mut mem[..]), vector_pair_unsigned_int_expr_p_false.size(abstractions, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                    {
+                        let __range4: u64 = abstractions
+                        let __begin4: u64 = vector_pair_unsigned_int_expr_p_false.begin(__range4, mem)
+                        let __end4: u64 = vector_pair_unsigned_int_expr_p_false.end(__range4, mem)
+                        while __begin4 != __end4 {
+                            let d3_ = fp
+                            cxx.pair_unsigned_int_expr_p.st(d3_, cxx.pair_unsigned_int_expr_p.ld(__begin4, mem), mut mem)
+                            let v: u64 = cxx.get_0_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d3_)
+                            let pat: u64 = cxx.get_1_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d3_)
+                            {
+                                let t4: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_v_6c26, mut mem[..]), mem.u32(v), mut mem[..], fp), S_pat_954b, mut mem[..])
+                                mk_pp.ctor(fp + 16, mem.u64(pat), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                                defer mk_pp.dtor(fp + 16, mut mem[..], fp)
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t4, fp + 16, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                            }
+                            __begin4 += cxx.pair_unsigned_int_expr_p.sizeof
+                        }
+                    }
+                    verbose_unlock()
+                }
+            } else {
+                {
+                    let t5: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_refine_ho_match_p_b818, mut mem[..])
+                    mk_pp.ctor(fp, p, mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                    defer mk_pp.dtor(fp, mut mem[..], fp)
+                    let t6: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t5, fp, mut mem[..], fp)?, S_fo_pat_3d62, mut mem[..])
+                    mk_pp.ctor(fp + 48, fo_pat, mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                    defer mk_pp.dtor(fp + 48, mut mem[..], fp)
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t6, fp + 48, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                }
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_m_pat2abs_size_6362, mut mem[..]), vector_pair_unsigned_int_expr_p_false.size(abstractions, mem), mut mem[..], fp), S_x_5f27, mut mem[..])
+                {
+                    let __range4: u64 = abstractions
+                    let __begin4: u64 = vector_pair_unsigned_int_expr_p_false.begin(__range4, mem)
+                    let __end4: u64 = vector_pair_unsigned_int_expr_p_false.end(__range4, mem)
+                    while __begin4 != __end4 {
+                        let d7_ = fp
+                        cxx.pair_unsigned_int_expr_p.st(d7_, cxx.pair_unsigned_int_expr_p.ld(__begin4, mem), mut mem)
+                        let v: u64 = cxx.get_0_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d7_)
+                        let pat: u64 = cxx.get_1_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d7_)
+                        {
+                            let t8: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_v_6c26, mut mem[..]), mem.u32(v), mut mem[..], fp), S_pat_954b, mut mem[..])
+                            mk_pp.ctor(fp + 16, mem.u64(pat), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                            defer mk_pp.dtor(fp + 16, mut mem[..], fp)
+                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t8, fp + 16, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                        }
+                        __begin4 += cxx.pair_unsigned_int_expr_p.sizeof
+                    }
+                }
+            }
+        }
+    }
+    let _restore = fp
+    euf.scoped_trail_level.ctor(_restore, mem.u64(this, euf.ho_matcher.m_trail), mut mem[..])
+    defer euf.scoped_trail_level.dtor(_restore, mut mem[..], fp)
+    trail_stack.push_scope(mem.u64(this, euf.ho_matcher.m_trail), mut mem[..], fp)
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, 0, mut mem[..], fp)
+    euf.ho_subst.resize(this + euf.ho_matcher.m_subst, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(s, mem), mut mem[..], fp)
+    let t9: euf.match_goals = euf.match_goals.ld(this + euf.ho_matcher.m_goals, mem)
+    euf.match_goals.reset(mut t9)
+    euf.match_goals.st(this + euf.ho_matcher.m_goals, t9, mut mem)
+    // MAM bindings are reversed: s[i] = binding for var idx = s.size()-1-i
+    // m_subst is indexed by var index directly
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(s, mem) {
+            let idx: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(s, mem) - i - 1
+            if !expr_free_vars.contains(free_vars, idx, mem) {
+                let t10: u64 = mem.u64(this, euf.ho_matcher.m)
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 16, s, i, mut mem[..])
+                let t11: u64 = ast_manager.mk_var(t10, idx, expr.get_sort(ref_vector_expr_ast_manager.element_ref.op_arrow(fp + 16, mem), mem), mut mem[..], fp)?
+                ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 32, s, i, mut mem[..])
+                let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 32, t11, mut mem[..], fp)
+            } else if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(s, i, mem) != 0 {
+                euf.ho_subst.set(this + euf.ho_matcher.m_subst, idx, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(s, i, mem), mut mem[..], fp)
+            }
+            i += 1
+        }
+    }
+    let num_bound: u32 = 0
+    let level: u32 = 0
+    {
+        let __range1: u64 = abstractions
+        let __begin1: u64 = vector_pair_unsigned_int_expr_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_pair_unsigned_int_expr_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let d12_ = fp + 16
+            cxx.pair_unsigned_int_expr_p.st(d12_, cxx.pair_unsigned_int_expr_p.ld(__begin1, mem), mut mem)
+            let v: u64 = cxx.get_0_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d12_)
+            let pat: u64 = cxx.get_1_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d12_)
+            // If a binding's sort disagrees with the pattern variable it would
+            // fill, substituting it would build an ill-sorted term. This can
+            // arise for deeply nested multi-select patterns whose de Bruijn
+            // remapping does not line up, or when E-matching delivers a
+            // candidate binding whose sort is incompatible with the abstracted
+            // higher-order pattern. Discard this refinement candidate (produce
+            // no instance) instead of aborting the whole solve.
+            if !euf.ho_matcher.subst_sorts_match(mem.u64(this, euf.ho_matcher.m), mem.u64(pat), s, true, mut mem[..], fp) {
+                {
+                    if get_verbosity_level(mem) >= 0 {
+                        if is_threaded(mut mem[..]) {
+                            {
+                                verbose_lock()
+                                {
+                                    let t13: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_refine_ho_match_sorts_do_not_matc_89c0, mut mem[..])
+                                    mk_pp.ctor(fp + 32, mem.u64(pat), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                                    defer mk_pp.dtor(fp + 32, mut mem[..], fp)
+                                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_vector_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t13, fp + 32, mut mem[..], fp)?, S_and_3788, mut mem[..]), s, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                                }
+                                verbose_unlock()
+                            }
+                        } else {
+                            {
+                                let t14: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_refine_ho_match_sorts_do_not_matc_89c0, mut mem[..])
+                                mk_pp.ctor(fp + 32, mem.u64(pat), mem.u64(this, euf.ho_matcher.m), 0, 0, 0, mut mem[..], fp)
+                                defer mk_pp.dtor(fp + 32, mut mem[..], fp)
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_expr_ref_vector_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t14, fp + 32, mut mem[..], fp)?, S_and_3788, mut mem[..]), s, mut mem[..], fp)?, S_x_5f27, mut mem[..])
+                            }
+                        }
+                    }
+                }
+                {
+                    rt.notify_assertion_violation(S_ast_euf_ho_matcher_cpp_ee18, 1596, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mem)
+                    rt.invoke_exit_action(114, mem)
+                }
+                return
+            }
+            __begin1 += cxx.pair_unsigned_int_expr_p.sizeof
+        }
+    }
+    {
+        let __range1: u64 = abstractions
+        let __begin1: u64 = vector_pair_unsigned_int_expr_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_pair_unsigned_int_expr_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let d15_ = fp + 16
+                cxx.pair_unsigned_int_expr_p.st(d15_, cxx.pair_unsigned_int_expr_p.ld(__begin1, mem), mut mem)
+                let v: u64 = cxx.get_0_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d15_)
+                let pat: u64 = cxx.get_1_unsigned_int_expr_p_pair_unsigned_int_expr_p_r_2(d15_)
+                if mem.u32(v) >= euf.ho_subst.size(this + euf.ho_matcher.m_subst, mem) || !(euf.ho_subst.get(this + euf.ho_matcher.m_subst, mem.u32(v), mem) != 0) {
+                    return
+                }
+                let sub = fp + 32
+                var_subst.ctor(sub, mem.u64(this, euf.ho_matcher.m), true, mut mem[..], fp)
+                defer var_subst.dtor(sub, mut mem[..], fp)
+                let pat_refined = fp + 584
+                var_subst.op_call_expr_p_expr_ref_vector_r(pat_refined, sub, mem.u64(pat), s, mut mem[..], fp)?
+                defer obj_ref_expr_ast_manager.dtor(pat_refined, mut mem[..], fp)
+                euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_p_expr_p(this + euf.ho_matcher.m_goals, 0, level, num_bound, obj_ref_expr_ast_manager.to_expr_p(pat_refined, mem), euf.ho_subst.get(this + euf.ho_matcher.m_subst, mem.u32(v), mem), mut mem[..], fp)?
+            }
+            __begin1 += cxx.pair_unsigned_int_expr_p.sizeof
+        }
+    }
+    euf.ho_matcher.search(this, mut mem[..], fp)?
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.subst_sorts_match(m: u64, t: u64, s: u64, std_order: bool, mut mem: [u8], sp: u64) -> bool needs { Os } {
+    let fp = sp - 160
+    let sz: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(s, mem)
+    let es = fp
+    ptr_buffer_expr.ctor(es, mut mem[..], fp)
+    defer ptr_buffer_expr.dtor(es, mut mem[..], fp)
+    let offs = fp + 144
+    svector_unsigned_int.ctor(offs, mut mem[..], fp)
+    defer svector_unsigned_int.dtor(offs, mut mem[..], fp)
+    mem.set_u64(fp, 152, t)
+    buffer_expr_p_false.push_back_expr_p_r(es, fp + 152, mut mem[..], fp)
+    mem.set_u32(fp, 152, 0)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(offs, fp + 152, mut mem[..], fp)
+    while !buffer_expr_p_false.empty(es, mem) {
+        let e: u64 = mem.u64(buffer_expr_p_false.back(es, mem))
+        buffer_expr_p_false.pop_back(es, mut mem[..])
+        let off: u32 = mem.u32(vector_unsigned_int_false.back(offs, mem))
+        vector_unsigned_int_false.pop_back(offs, mut mem[..])
+        if is_var_ast_p(e, mem) {
+            let idx: u32 = var.get_idx(to_var_ast_p(e), mem)
+            if idx < off {
+                continue
+            }
+            let k: u32 = idx - off
+            if k >= sz {
+                continue
+            }
+            let r: u64 = if std_order { ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(s, sz - k - 1, mem) } else { ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(s, k, mem) }
+            if r != 0 && expr.get_sort(r, mem) != expr.get_sort(e, mem) {
+                return false
+            }
+        } else if is_app(e, mem) {
+            {
+                let __range4: u64 = to_app_ast_p(e)
+                let __begin4: u64 = app.begin(__range4)
+                let __end4: u64 = app.end(__range4, mem)
+                while __begin4 != __end4 {
+                    let arg: u64 = mem.u64(__begin4)
+                    mem.set_u64(fp, 152, arg)
+                    buffer_expr_p_false.push_back_expr_p_r(es, fp + 152, mut mem[..], fp)
+                    mem.set_u32(fp, 152, off)
+                    let _ = vector_unsigned_int_false.push_back_unsigned_int_r(offs, fp + 152, mut mem[..], fp)
+                    __begin4 += 8
+                }
+            }
+        } else if is_quantifier(e, mem) {
+            let q: u64 = to_quantifier_ast_p(e)
+            mem.set_u64(fp, 152, quantifier.get_expr(q, mem))
+            buffer_expr_p_false.push_back_expr_p_r_2(es, fp + 152, mut mem[..], fp)
+            mem.set_u32(fp, 152, off + quantifier.get_num_decls(q, mem))
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(offs, fp + 152, mut mem[..], fp)
+        }
+    }
+    return true
+}
+
+@overflow(wrap) pub fn euf.ho_matcher.display(this: u64, out: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let _ = euf.ho_subst.display(this + euf.ho_matcher.m_subst, cxx.op_shl_ostream_r_char_p(out, S_subst_3445, mut mem[..]), mut mem[..], sp)?
+    let _ = euf.match_goals.display(this + euf.ho_matcher.m_goals, cxx.op_shl_ostream_r_char_p(out, S_goals_d798, mut mem[..]), mut mem[..], sp)?
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_stack_cd87, mut mem[..])
+    {
+        let __range1: u64 = this + euf.ho_matcher.m_backtrack
+        let __begin1: u64 = vector_match_goal_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_match_goal_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let mi: u64 = mem.u64(__begin1)
+            let _ = euf.match_goal.display(mi, out, mut mem[..], sp)?
+            __begin1 += 8
+        }
+    }
+    return out
+}
+
+// struct euf.retire_match_goal
+pub const euf.retire_match_goal.sizeof: u64 = 16
+pub const euf.retire_match_goal.mg: u64 = 8  // u64
+@inline(always) @overflow(wrap) pub fn euf.retire_match_goal.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, 0, T_euf.retire_match_goal + 16)
+    defer trail.dtor(this, mut mem)
+}
+@inline @overflow(wrap) pub fn euf.retire_match_goal.ctor_retire_match_goal_r(this: u64, a0: u64, mut mem: [u8]) {
+    trail.ctor_trail_r(this, a0, mut mem[..])
+    mem.set_u64(this, 0, T_euf.retire_match_goal + 16)
+    mem.set_u64(this, euf.retire_match_goal.mg, mem.u64(a0, euf.retire_match_goal.mg))
+}
+@inline(always) @overflow(wrap) pub fn euf.retire_match_goal.delete_(this: u64, mut mem: [u8]) {
+    euf.retire_match_goal.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn euf.retire_match_goal.ctor_match_goal_r(this: u64, mg: u64, mut mem: [u8]) {
+    trail.ctor(this, mut mem)
+    mem.set_u64(this, 0, T_euf.retire_match_goal + 16)
+    mem.set_u64(this, euf.retire_match_goal.mg, mg)
+}
+
+@inline(always) @overflow(wrap) pub fn euf.retire_match_goal.undo(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    euf.match_goal.reset(mem.u64(this, euf.retire_match_goal.mg), mut mem, sp)
+}
+
+@overflow(wrap) pub fn euf.match_goals.push_match_goal_p_unsigned_int_unsigned_int_expr_ref_r_expr_ref_r(this: u64, parent: u64, level: u32, offset: u32, pat: u64, t: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let t1: u64 = op_new_size_t_region_r(euf.match_goal.sizeof, trail_stack.get_region(euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)), mut mem[..], fp)
+    euf.match_goal.ctor(t1, parent, level, offset, pat, t, mut mem[..], fp)
+    let wi: u64 = t1
+    {
+        let t2: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+        euf.retire_match_goal.ctor_match_goal_r(fp, wi, mut mem[..])
+        defer euf.retire_match_goal.dtor(fp, mut mem[..])
+        trail_stack.push_retire_match_goal(t2, fp, mut mem[..], fp)
+    } // reset on undo
+    let t3: dll_base_match_goal = dll_base_match_goal.ld(wi, mem)
+    dll_base_match_goal.init(mut t3, wi)
+    dll_base_match_goal.st(wi, t3, mut mem)
+    if euf.ho_matcher.is_cheap(mem.u64(this, euf.match_goals.ho), wi, mem) {
+        dll_base_match_goal.push_to_front(this + euf.match_goals.m_cheap, wi, mut mem[..])
+        {
+            let t4: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+            euf.remove_dll.ctor_match_goal_p_r_match_goal_p(fp, this + euf.match_goals.m_cheap, wi, mut mem[..])
+            defer euf.remove_dll.dtor(fp, mut mem[..])
+            trail_stack.push_remove_dll(t4, fp, mut mem[..], fp)
+        } // remove from cheap
+    } else {
+        euf.ho_matcher.reduce(mem.u64(this, euf.match_goals.ho), wi, mut mem[..], fp)?
+        if euf.ho_matcher.is_cheap(mem.u64(this, euf.match_goals.ho), wi, mem) {
+            dll_base_match_goal.push_to_front(this + euf.match_goals.m_cheap, wi, mut mem[..])
+            {
+                let t5: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+                euf.remove_dll.ctor_match_goal_p_r_match_goal_p(fp, this + euf.match_goals.m_cheap, wi, mut mem[..])
+                defer euf.remove_dll.dtor(fp, mut mem[..])
+                trail_stack.push_remove_dll(t5, fp, mut mem[..], fp)
+            }
+        } else {
+            dll_base_match_goal.push_to_front(this + euf.match_goals.m_expensive, wi, mut mem[..])
+            {
+                let t6: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+                euf.remove_dll.ctor_match_goal_p_r_match_goal_p(fp, this + euf.match_goals.m_expensive, wi, mut mem[..])
+                defer euf.remove_dll.dtor(fp, mut mem[..])
+                trail_stack.push_remove_dll(t6, fp, mut mem[..], fp)
+            } // remove from expensive
+        }
+    }
+}
+
+@overflow(wrap) pub fn euf.match_goals.pop(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 80
+    if mem.u64(this, euf.match_goals.m_cheap) != 0 {
+        return euf.match_goals.pop_match_goal_p_r(this, this + euf.match_goals.m_cheap, mut mem[..], fp)
+    }
+    let wi: u64 = mem.u64(this, euf.match_goals.m_expensive)
+    let go1 = true
+    while go1 || wi != mem.u64(this, euf.match_goals.m_expensive) {
+        go1 = false
+        let pat = fp
+        obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(pat, wi + euf.match_goal.pat, mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(pat, mut mem[..], fp)
+        let t = fp + 16
+        obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(t, wi + euf.match_goal.t, mut mem[..])
+        defer obj_ref_expr_ast_manager.dtor(t, mut mem[..], fp)
+        euf.ho_matcher.reduce(mem.u64(this, euf.match_goals.ho), wi, mut mem[..], fp)?
+        if op_eq_expr_ast_manager(pat, wi + euf.match_goal.pat, mem) && op_eq_expr_ast_manager(t, wi + euf.match_goal.t, mem) {
+            continue
+        }
+        if op_ne_expr_ast_manager(pat, wi + euf.match_goal.pat, mem) {
+            {
+                let t2: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+                obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(fp + 64, pat, mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                euf.update_value_obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_obj_ref_expr_ast_manager(fp + 32, wi + euf.match_goal.pat, fp + 64, mut mem[..], fp)
+                defer euf.update_value_obj_ref_expr_ast_manager.dtor(fp + 32, mut mem[..], fp)
+                trail_stack.push_update_value_obj_ref_expr_ast_manager(t2, fp + 32, mut mem[..], fp)
+            }
+        }
+        if op_ne_expr_ast_manager(t, wi + euf.match_goal.t, mem) {
+            {
+                let t3: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+                obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(fp + 64, t, mut mem[..])
+                defer obj_ref_expr_ast_manager.dtor(fp + 64, mut mem[..], fp)
+                euf.update_value_obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_obj_ref_expr_ast_manager(fp + 32, wi + euf.match_goal.t, fp + 64, mut mem[..], fp)
+                defer euf.update_value_obj_ref_expr_ast_manager.dtor(fp + 32, mut mem[..], fp)
+                trail_stack.push_update_value_obj_ref_expr_ast_manager(t3, fp + 32, mut mem[..], fp)
+            }
+        }
+        if euf.ho_matcher.is_cheap(mem.u64(this, euf.match_goals.ho), wi, mem) {
+            dll_base_match_goal.remove_from(this + euf.match_goals.m_expensive, wi, mut mem[..])
+            dll_base_match_goal.push_to_front(this + euf.match_goals.m_cheap, wi, mut mem[..])
+            {
+                let t4: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+                euf.insert_dll.ctor_match_goal_p_r_match_goal_p(fp + 32, this + euf.match_goals.m_expensive, wi, mut mem[..])
+                defer euf.insert_dll.dtor(fp + 32, mut mem[..])
+                trail_stack.push_insert_dll(t4, fp + 32, mut mem[..], fp)
+            } // remove from expensive
+            {
+                let t5: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+                euf.remove_dll.ctor_match_goal_p_r_match_goal_p(fp + 32, this + euf.match_goals.m_cheap, wi, mut mem[..])
+                defer euf.remove_dll.dtor(fp + 32, mut mem[..])
+                trail_stack.push_remove_dll(t5, fp + 32, mut mem[..], fp)
+            }
+            return euf.match_goals.pop_match_goal_p_r(this, this + euf.match_goals.m_cheap, mut mem[..], fp)
+        }
+        wi = dll_base_match_goal.next(dll_base_match_goal.ld(wi, mem))
+    }
+    return euf.match_goals.pop_match_goal_p_r(this, this + euf.match_goals.m_expensive, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn euf.match_goals.pop_match_goal_p_r(this: u64, ws: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let fp = sp - 32
+    let wi: u64 = dll_base_match_goal.pop(ws, mut mem[..])
+    {
+        let t1: u64 = euf.ho_matcher.trail(mem.u64(this, euf.match_goals.ho), mem)
+        euf.insert_dll.ctor_match_goal_p_r_match_goal_p(fp, ws, wi, mut mem[..])
+        defer euf.insert_dll.dtor(fp, mut mem[..])
+        trail_stack.push_insert_dll(t1, fp, mut mem[..], fp)
+    } // insert wi into ws
+    let t2: euf.work_state = euf.work_state.ld(wi + euf.match_goal.base_work_state, mem)
+    euf.work_state.set_init(mut t2)
+    euf.work_state.st(wi + euf.match_goal.base_work_state, t2, mut mem)
+    return wi
+}
+
+@overflow(wrap) pub fn euf.match_goals.display(this: u64, out: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        mem.set_u64(fp, 0, dll_elements_match_goal.ctor(mem.u64(this, euf.match_goals.m_cheap)))
+        let __range1: u64 = fp
+        let __begin1 = fp + 8
+        dll_iterator_match_goal.st(__begin1, dll_elements_match_goal.begin(mem.u64(__range1)), mut mem)
+        let __end1: dll_iterator_match_goal = dll_elements_match_goal.end(mem.u64(__range1))
+        while dll_iterator_match_goal.op_ne(dll_iterator_match_goal.ld(__begin1, mem), __end1) {
+            let wi: u64 = dll_iterator_match_goal.op_deref(__begin1, mem)
+            let _ = euf.match_goal.display(wi, cxx.op_shl_ostream_r_char_p(out, S_c_cc14, mut mem[..]), mut mem[..], fp)?
+            let _ = dll_iterator_match_goal.op_inc(__begin1, mut mem[..])
+        }
+    }
+    {
+        mem.set_u64(fp, 0, dll_elements_match_goal.ctor(mem.u64(this, euf.match_goals.m_expensive)))
+        let __range1: u64 = fp
+        let __begin1 = fp + 8
+        dll_iterator_match_goal.st(__begin1, dll_elements_match_goal.begin(mem.u64(__range1)), mut mem)
+        let __end1: dll_iterator_match_goal = dll_elements_match_goal.end(mem.u64(__range1))
+        while dll_iterator_match_goal.op_ne(dll_iterator_match_goal.ld(__begin1, mem), __end1) {
+            let wi: u64 = dll_iterator_match_goal.op_deref(__begin1, mem)
+            let _ = euf.match_goal.display(wi, cxx.op_shl_ostream_r_char_p(out, S_e_239d, mut mem[..]), mut mem[..], fp)?
+            let _ = dll_iterator_match_goal.op_inc(__begin1, mut mem[..])
+        }
+    }
+    return out
+}
