@@ -47,6 +47,7 @@ abstract class Emit {
     Set<Symbol> reads = Set.of(), writes = Set.of();
     Object k;             // the value, if it is a literal
     boolean named;        // written as the name of a constant
+    boolean isThis;
     X(String s, String ty) { this.s = s; this.ty = ty; }
     X with(X... from) {
       pure = true;
@@ -121,7 +122,7 @@ abstract class Emit {
     String from = bty(x.ty), t = bty(to);
     X r = new X(from.equals(t) && !x.ty.equals("N") ? x.s : x.s.endsWith(".null") && x.ty.equals("N") ? t + ".null" : t + " { r: " + x.p() + ".r }", to);
     r.atom = from.equals(t) ? x.atom : true;
-    r.gc = x.gc; r.root = x.root; r.nn = x.nn; r.pure = x.pure; r.reads = x.reads; r.writes = x.writes;
+    r.gc = x.gc; r.root = x.root; r.nn = x.nn; r.pure = x.pure; r.reads = x.reads; r.writes = x.writes; r.isThis = x.isThis;
     return r;
   }
 
@@ -300,7 +301,7 @@ abstract class Emit {
     return Build.coerceConst(a, "D") instanceof Boolean ? a.equals(b) : Build.coerceConst(a, "D").equals(b instanceof Boolean ? ((Boolean) b ? 1.0 : 0.0) : Build.coerceConst(b, "D"));
   }
 
-  X thisX() { X r = new X("this", "L" + c.flat + ";"); r.root = r.nn = r.pure = true; return r; }
+  X thisX() { X r = new X("this", "L" + c.flat + ";"); r.root = r.nn = r.pure = r.isThis = true; return r; }
 
   X local(Symbol s) {
     String n = names.get(s);
@@ -715,7 +716,8 @@ abstract class Emit {
     p.load = fieldGet(fo, s);
     fx |= Model.VM;
     if (!fo.nn) p.storeFails = true;
-    p.store = x -> checked(fo).p() + "." + v.name + "set(" + x.s + ", vm)";
+    boolean making = v.vol && m.ctor && fo.isThis;
+    p.store = x -> checked(fo).p() + "." + v.name + (making ? "init" : "set") + "(" + x.s + ", vm)";
     return p;
   }
 

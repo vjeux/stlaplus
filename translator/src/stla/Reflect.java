@@ -49,7 +49,7 @@ final class Reflect {
         t.append("F ").append(field(c, v, priv || !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append('\n');
       }
       for (Meth m : c.meths.values()) {
-        if (only || m.body == null || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
+        if (only || m.body == null && (m.flags & Flags.ABSTRACT) == 0 || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
         int n = method(c, m);
         t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & 0xfff | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
             .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m.decl.mods)).append('\n');

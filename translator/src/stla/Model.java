@@ -56,6 +56,8 @@ final class Model {
     String name; // Blood name of the body
     int fx; // what the body uses
     boolean nat, ctor, isStatic, recursive, absent;
+    boolean thin; // little more than one call
+    boolean framed; // thin, but on a cycle of calls between thin methods
     final Set<Meth> callees = new HashSet<>();
     // Set when calls have to choose by class.
     Dispatch dispatch;

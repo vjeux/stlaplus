@@ -707,15 +707,20 @@ final class Body extends Emit {
     out = new StringBuilder();
     ind = 1;
     code.run();
-    boolean pop = needsBase || frame && m.recursive;
+    String o = out.toString(), code_ = o.lines().filter(l -> !l.trim().startsWith("//")).collect(java.util.stream.Collectors.joining("\n"));
+    // Getters and the like: a call would cost more than the body, so it goes into the caller, and needs no frame there.
+    boolean small = m.decl != null && code_.length() < 260 && code_.lines().count() <= 4 && !code_.contains("loop ") && !code_.contains("while ") && !code_.contains("try ");
+    m.thin = small && !needsBase;
+    boolean pop = needsBase || frame && m.recursive && (!m.thin || m.framed);
     if (pop) fx |= Model.VM | Model.TH | Model.THR | Model.GC;
-    int size = Math.max(maxSlots, frame && m.recursive ? 1 : 0);
+    int size = Math.max(maxSlots, pop ? 1 : 0);
     StringBuilder s = new StringBuilder();
-    if (arith) s.append("@overflow(wrap)\n");
+    if (small && !pop) s.append("@inline(always) ").append(arith ? "@overflow(wrap) " : "");
+    else if (arith) s.append("@overflow(wrap)\n");
     s.append(signature(m.name, m.ret)).append(" {\n");
     if (pop) s.append("    let sf = th.enter(").append(size).append(", vm)?\n");
     if (usesJump) s.append("    let jmp: i32 = 0\n");
-    String o = out.toString().replace(String.valueOf(SIZE), String.valueOf(size));
+    o = o.replace(String.valueOf(SIZE), String.valueOf(size));
     o = pop ? o.replace(String.valueOf(LEAVE), "leave(").replace(String.valueOf(LEFT), ", sf, mut th)").replace(String.valueOf(POP), "th.sp = sf; ")
             : o.replace(String.valueOf(LEAVE), "").replace(String.valueOf(LEFT), "").replace(String.valueOf(POP), "");
     return s.append(o).append("}\n").toString();

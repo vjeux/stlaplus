@@ -275,7 +275,7 @@ public final class Compare {
       {"/tmp/([a-z-]*)\\d{8,}/", "/tmp/$1N/"},
       // the machine
       {"with \\d+MB heap and \\d+MB offheap memory", "with N heap and N offheap memory"},
-      {" \\[pid: \\d+\\]", ""},
+      {"\\[pid: \\d+\\]", "[pid: N]"},
       {"\\((Linux [^,]*), .*? 64bit", "($1, JAVA 64bit"},
       {"(?m)^\\tat .*\\n", ""}, // sTLA+ has no stack traces
       // time

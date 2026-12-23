@@ -28,7 +28,7 @@ final class Out {
     for (Cls c : w.classes.values()) {
       List<Meth> ms = new ArrayList<>(c.meths.values());
       if (c.clinit != null) ms.add(c.clinit);
-      for (Meth m : ms) if (m.body != null) { Matcher x = call.matcher(m.body); while (x.find()) called.add(x.group(1)); }
+      for (Meth m : ms) if (m.body != null) { Matcher x = call.matcher(m.body); while (x.find()) { called.add(x.group(1)); if (x.group(1).endsWith("_init")) called.add(x.group(1).replaceAll("init$", "set")); } }
     }
     for (Matcher x = call.matcher(reflection); x.find(); ) called.add(x.group(1));
     try (Stream<Path> s = Files.walk(dir.resolve("runtime"))) {
@@ -119,7 +119,7 @@ final class Out {
       }
       if (m.isAbstract() || m.nat) s.append(m.nat ? "// native " : "// abstract ").append(m.jname).append(m.desc).append('\n');
       else if (m.body == null) s.append("// NOT TRANSLATED ").append(m).append('\n');
-      else s.append(m.body);
+      else s.append(m.ctor && m.body.contains("_init(") && leaks(m) ? m.body.replace("_init(", "_set(") : m.body);
       if (m.ctor && !c.abs) constructor(s, m);
     }
     if (c.clinit != null) {
@@ -162,6 +162,7 @@ final class Out {
       boolean ref = Model.isRef(v.ty);
       s.append("@inline(always) pub fn ").append(n).append('.').append(v.name).append('(').append(self).append("vm: VM) -> ").append(t).append(" { ");
       s.append(ref ? t + " { r: vm.get" + k + "(" + base + ", " + off + ") }" : "vm.get" + k + "(" + base + ", " + off + ")").append(" }\n");
+      if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always) pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { vm.put").append(acc(v.ty)).append(Model.wide(v.ty) ? "" : "r").append("(this.r, ").append(off).append(", ").append(ref ? "v.r" : "v").append(") }\n");
       if (called.contains(v.name + "set")) s.append("@inline(always) pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { vm.put").append(k).append('(').append(base).append(", ").append(off).append(", ").append(ref ? "v.r" : "v").append(") }\n");
     }
   }
@@ -186,6 +187,39 @@ final class Out {
       i = ids.higher(j);
     }
     return s.toString();
+  }
+
+  private static final Pattern OWN = Pattern.compile("(?:\\b(\\w+) \\{ r: this\\.r \\}|\\bthis)\\.(\\w+)\\("), THIS = Pattern.compile("\\bthis\\b");
+  private final Map<Meth, Boolean> leaks = new HashMap<>();
+  /** Whether other code can get hold of the object while this constructor runs. */
+  boolean leaks(Meth m) {
+    if (m.body == null) return true;
+    Boolean known = leaks.get(m);
+    if (known != null) return known;
+    leaks.put(m, true);
+    String t = m.body.substring(m.body.indexOf("{\n")).replaceAll("//.*", "");
+    boolean r = false;
+    // Another constructor of the same object.
+    for (Meth k : m.callees) {
+      if (!k.ctor || !m.cls.isSubOf(k.cls)) continue;
+      Matcher x = Pattern.compile("\\b" + k.cls.name + "\\." + k.name + "\\((?:\\w+ \\{ r: this\\.r \\}|this)(?=[,)])").matcher(t);
+      if (!x.find()) continue;
+      r |= leaks(k);
+      t = x.replaceAll("(");
+    }
+    // Its own fields.
+    StringBuilder rest = new StringBuilder();
+    Matcher x = OWN.matcher(t);
+    while (x.find()) {
+      boolean field = false;
+      for (Cls k = m.cls; k != null; k = k.sup) if (x.group(1) == null ? k == m.cls : k.name.equals(x.group(1)))
+        for (Fld v : k.fields) field |= !v.isStatic && (x.group(2).equals(v.name) || x.group(2).equals(v.name + "set") || x.group(2).equals(v.name + "init"));
+      x.appendReplacement(rest, field ? "(" : "this(");
+    }
+    x.appendTail(rest);
+    r |= THIS.matcher(rest).find();
+    leaks.put(m, r);
+    return r;
   }
 
   /** `new`: makes the object, then runs the constructor on it. */
@@ -310,7 +344,7 @@ final class Out {
       Dispatch d = m.dispatch;
       if (d == null || !called.contains(d.name)) continue;
       int fx = d.fx | Model.VM | Model.THR;
-      s.append("\npub fn ").append(c.name).append('.').append(d.name).append("(this: ").append(c.name);
+      s.append(d.targets.size() < 4 ? "\n@inline(always) pub fn " : "\npub fn ").append(c.name).append('.').append(d.name).append("(this: ").append(c.name);
       for (int i = 0; i < m.params.size(); i++) s.append(", a").append(i).append(": ").append(bty(c, m.params.get(i)));
       s.append(", vm: VM").append((fx & Model.TH) != 0 ? ", mut th: Th" : "").append(')').append(m.ret.equals("V") ? "" : " -> " + bty(c, m.ret)).append(Body.effects(fx)).append(" {\n");
       Meth dflt = null;

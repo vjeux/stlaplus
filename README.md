@@ -50,7 +50,7 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - Operators that are overridden by your own `.class` or `.jar` files, and with them the Java part of the CommunityModules. TLC then uses the TLA+ definitions.
 - Distributed TLC.
 - HTTPS, line editing in the REPL, stack traces, and the long texts of NullPointerExceptions.
-- Speed: it starts faster than Java, but long runs of the model checker take about three times as long.
+- Speed: it starts faster than Java, but long runs of the model checker take two to three times as long.
 - The proof manager [tlapm](https://github.com/tlaplus/tlapm) and the provers it uses are planned, but not started.
 
 ## License

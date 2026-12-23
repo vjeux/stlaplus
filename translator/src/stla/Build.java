@@ -458,12 +458,19 @@ final class Build {
 
   /** Methods that can call themselves get a frame, so that endless recursion ends in StackOverflowError. */
   boolean recursion(List<Meth> all) {
+    return cycles(all, m -> true, k -> { if (k.recursive || k.nat) return false; k.recursive = true; k.fx |= Model.GC | Model.VM | Model.TH | Model.THR; return true; });
+  }
+  /** Thin methods go into their callers and have no frame of their own, unless a cycle of calls has only such methods. */
+  boolean frames(List<Meth> all) { return cycles(all, m -> m.thin && m.recursive && !m.framed, k -> k.framed = true); }
+
+  /** Finds methods that can call themselves by way of the ones in `in`. */
+  private boolean cycles(List<Meth> all, java.util.function.Predicate<Meth> in, java.util.function.Predicate<Meth> found) {
     Map<Meth, int[]> state = new HashMap<>(); // index, low link, on stack
     Deque<Meth> stack = new ArrayDeque<>();
     int[] next = {1};
     boolean changed = false;
     for (Meth root : all) {
-      if (state.containsKey(root)) continue;
+      if (state.containsKey(root) || !in.test(root)) continue;
       Deque<Object[]> work = new ArrayDeque<>(); // method, iterator over callees
       push(root, state, stack, work, next);
       while (!work.isEmpty()) {
@@ -473,6 +480,7 @@ final class Build {
         @SuppressWarnings("unchecked") Iterator<Meth> it = (Iterator<Meth>) top[1];
         if (it.hasNext()) {
           Meth k = it.next();
+          if (!in.test(k)) continue;
           int[] o = state.get(k);
           if (o == null) push(k, state, stack, work, next);
           else if (o[2] == 1) me[1] = Math.min(me[1], o[0]);
@@ -486,7 +494,7 @@ final class Build {
         do {
           k = stack.pop();
           state.get(k)[2] = 0;
-          if (cycle && !k.recursive && !k.nat) { k.recursive = true; k.fx |= Model.GC | Model.VM | Model.TH | Model.THR; changed = true; }
+          if (cycle) changed |= found.test(k);
         } while (k != m);
       }
     }
