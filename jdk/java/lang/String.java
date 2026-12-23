@@ -37,10 +37,10 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   public String(StringBuilder b) { value = Native.sub(b.value, 0, b.count); }
 
   static void check(int off, int n, int len) {
-    if (off < 0 || n < 0 || off > len - n) throw new StringIndexOutOfBoundsException("offset " + off + ", count " + n + ", length " + len);
+    if (off < 0 || n < 0 || off > len - n) throw new StringIndexOutOfBoundsException("Range [" + off + ", " + off + " + " + n + ") out of bounds for length " + len);
   }
   static void checkIndex(int i, int n) { if (i < 0 || i >= n) throw new StringIndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); }
-  static void checkRange(int a, int b, int n) { if (a < 0 || a > b || b > n) throw new StringIndexOutOfBoundsException("begin " + a + ", end " + b + ", length " + n); }
+  static void checkRange(int a, int b, int n) { if (a < 0 || a > b || b > n) throw new StringIndexOutOfBoundsException("Range [" + a + ", " + b + ") out of bounds for length " + n); }
 
   public int length() { return value.length; }
   public boolean isEmpty() { return value.length == 0; }
@@ -53,7 +53,7 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   }
   public void getChars(int a, int b, char[] dst, int at) {
     checkRange(a, b, value.length);
-    if (at < 0 || b - a > dst.length - at) throw new ArrayIndexOutOfBoundsException("offset " + at + ", count " + (b - a) + ", length " + dst.length);
+    check(at, b - a, dst.length);
     System.arraycopy(value, a, dst, at, b - a);
   }
   @Deprecated public void getBytes(int a, int b, byte[] dst, int at) {

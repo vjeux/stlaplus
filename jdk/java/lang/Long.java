@@ -76,7 +76,7 @@ public final class Long extends Number implements Comparable<Long> {
   }
   public static long parseLong(String s) { return parseLong(s, 10); }
   public static long parseLong(String s, int radix) {
-    if (s == null) throw new NumberFormatException("Cannot parse null string: null");
+    if (s == null) throw new NumberFormatException("Cannot parse null string");
     return parse(s, radix, MIN_VALUE, MAX_VALUE);
   }
   public static Long decode(String s) { return valueOf(decodeRange(s, MIN_VALUE, MAX_VALUE)); }

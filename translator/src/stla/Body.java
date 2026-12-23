@@ -515,10 +515,19 @@ final class Body extends Emit {
   // ---------------------------------------------------------------- exceptions
 
   void tryStmt(JCTry t) {
-    if (t.finalizer == null || t.finalizer.stats.isEmpty()) { tryCatch(t); return; }
+    if (t.finalizer == null || t.finalizer.stats.isEmpty()) { tryCatch(t, null); return; }
+    if ((t.finalizer.flags & Flags.BODY_ONLY_FINALIZE) != 0) {
+      // From try-with-resources: runs when the body is left, but neither after an exception nor inside of this try.
+      Fin v = new Fin();
+      v.flag = fresh("f");
+      v.code = () -> { line("{"); scoped(t.finalizer); line("}"); };
+      tryCatch(t, v);
+      if (completes(t.body)) v.code.run();
+      return;
+    }
     boolean ok = completes(t.body);
     for (JCCatch k : t.catchers) ok |= completes(k.body);
-    protect(() -> tryCatch(t), () -> { line("{"); scoped(t.finalizer); line("}"); }, ok, completes(t.finalizer));
+    protect(() -> tryCatch(t, null), () -> { line("{"); scoped(t.finalizer); line("}"); }, ok, completes(t.finalizer));
   }
 
   void sync(X lock, Runnable body, boolean completes) {
@@ -571,11 +580,12 @@ final class Body extends Emit {
   /** Drops the frames of the functions the exception came through. */
   void unwind() { if (frame) { needsBase = true; fx |= Model.TH; line("th.sp = sf + " + SIZE); } }
 
-  void tryCatch(JCTry t) {
+  void tryCatch(JCTry t, Fin fin) {
     if (t.catchers.isEmpty()) { line("{"); scoped(t.body); line("}"); return; }
     Catch v = new Catch();
     int thr = thrSeq;
-    String code = capture(() -> { levels.add(v); scoped(t.body); levels.remove(levels.size() - 1); });
+    String code = capture(() -> { levels.add(v); if (fin != null) levels.add(fin); scoped(t.body); if (fin != null) levels.remove(levels.size() - 1); levels.remove(levels.size() - 1); });
+    if (fin != null && code.contains(fin.flag + " = true")) { v.flags.add(fin.flag); line("let " + fin.flag + ": bool = false"); }
     if (thrSeq == thr) { line("{"); out.append(code); line("}"); return; } // nothing in it can throw
     String e = fresh("e"), x = fresh("x");
     line("try {");

@@ -41,6 +41,28 @@ final class Native {
   }
   static void uncaught(Throwable e) { Thread.currentThread().uncaught(e); }
 
+  /** Why System.arraycopy did not do it. */
+  static RuntimeException badCopy(Object a, int from, Object b, int to, int n) {
+    if (a == null || b == null) return new NullPointerException();
+    Class<?> x = a.getClass(), y = b.getClass();
+    if (!x.isArray()) return new ArrayStoreException("arraycopy: source type " + x.getName() + " is not an array");
+    if (!y.isArray()) return new ArrayStoreException("arraycopy: destination type " + y.getName() + " is not an array");
+    String s = array(x), d = array(y);
+    if ((a instanceof Object[]) != (b instanceof Object[]) || !(a instanceof Object[]) && x != y) return new ArrayStoreException("arraycopy: type mismatch: can not copy " + s + " into " + d);
+    int la = java.lang.reflect.Array.getLength(a), lb = java.lang.reflect.Array.getLength(b);
+    String t = from < 0 ? "source index " + from + " out of bounds for " + of(s, la) : to < 0 ? "destination index " + to + " out of bounds for " + of(d, lb) : n < 0 ? "length " + n + " is negative"
+        : (long) from + n > la ? "last source index " + ((long) from + n) + " out of bounds for " + of(s, la) : (long) to + n > lb ? "last destination index " + ((long) to + n) + " out of bounds for " + of(d, lb) : null;
+    if (t != null) return new ArrayIndexOutOfBoundsException("arraycopy: " + t);
+    return new ArrayStoreException("arraycopy: element type mismatch: can not cast one of the elements of " + x.getComponentType().getTypeName() + "[]" + " to the type of the destination array, " + y.getComponentType().getName());
+  }
+  private static String array(Class<?> c) { return c.getComponentType().isPrimitive() ? c.getComponentType().getName() + "[]" : "object array[]"; }
+  private static String of(String s, int n) { return s.substring(0, s.length() - 1) + n + "]"; }
+
+  private static final HashMap<Integer, String> FAILED = new HashMap<>();
+  /** Remembers why a class could not be initialized. */
+  static void badInit(int cls, Throwable t) { synchronized (FAILED) { FAILED.put(cls, "Exception " + t + " [in thread \"" + Thread.currentThread().getName() + "\"]"); } }
+  static Throwable badClass(int cls) { synchronized (FAILED) { return new NoClassDefFoundError("Could not initialize class " + className(cls), new ExceptionInInitializerError(FAILED.get(cls))); } }
+
   private static final HashMap<Integer, Class<?>> ARRAYS = new HashMap<>();
   /** The class of arrays with these elements. */
   static Class<?> arrayClass(int elem) {

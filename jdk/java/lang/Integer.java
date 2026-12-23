@@ -56,7 +56,7 @@ public final class Integer extends Number implements Comparable<Integer> {
 
   public static int parseInt(String s) { return parseInt(s, 10); }
   public static int parseInt(String s, int radix) {
-    if (s == null) throw new NumberFormatException("Cannot parse null string: null");
+    if (s == null) throw new NumberFormatException("Cannot parse null string");
     long v = Long.parse(s, radix, MIN_VALUE, MAX_VALUE);
     return (int) v;
   }

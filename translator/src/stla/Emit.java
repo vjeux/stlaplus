@@ -56,6 +56,8 @@ abstract class Emit {
       }
       return this;
     }
+    /** What evaluating the operands does, also of those that now stand before the expression. */
+    X with(Seq q) { return with(q.all.toArray(new X[0])); }
     X impure() { pure = false; return this; }
     X loose() { atom = false; return this; }
     X rooted(boolean r) { root = r; return this; }
@@ -161,11 +163,12 @@ abstract class Emit {
   }
 
   /** Operands evaluated left to right. A value that must outlive a later one, or the call itself, is kept. */
-  static final class Seq { String pre = ""; List<X> xs; }
+  static final class Seq { String pre = ""; List<X> xs; List<X> all; }
 
   Seq seq(List<X> in, boolean calleeGc) {
     Seq q = new Seq();
     q.xs = new ArrayList<>(in);
+    q.all = in;
     // A later operand that changes a local an earlier one reads: evaluate the earlier ones into temporaries.
     boolean clash = false;
     Set<Symbol> writes = new HashSet<>();
@@ -435,7 +438,7 @@ abstract class Emit {
 
   X index(JCArrayAccess e) {
     Seq q = seq(List.of(ex(e.indexed), ex(e.index, "I")), false);
-    return block(q.pre, elem(q.xs.get(0), q.xs.get(1).s, q.xs.get(1)));
+    return block(q.pre, elem(q.xs.get(0), q.xs.get(1).s, q.xs.get(1)).with(q).impure());
   }
 
   X conditional(JCConditional e) {
@@ -501,7 +504,7 @@ abstract class Emit {
       Seq q = seq(List.of(a, z), false);
       a = q.xs.get(0); z = q.xs.get(1);
       boolean n = z.s.equals("Object.null"), l = a.s.equals("Object.null");
-      return block(q.pre, new X((l ? "0" : a.p() + ".r") + " " + op + " " + (n ? "0" : z.p() + ".r"), "Z").with(a, z).loose());
+      return block(q.pre, new X((l ? "0" : a.p() + ".r") + " " + op + " " + (n ? "0" : z.p() + ".r"), "Z").with(q).loose());
     }
     boolean shift = op.equals("<<") || op.equals(">>") || op.equals(">>>"), bool = a.ty.equals("Z");
     String t = bool ? "Z" : shift ? numeric(a.ty, "I") : numeric(a.ty, z.ty);
@@ -529,7 +532,7 @@ abstract class Emit {
     else {
       s = a.p() + " " + op + " " + z.p();
     }
-    X r = new X(s, cmp || bool ? "Z" : t).with(a, z);
+    X r = new X(s, cmp || bool ? "Z" : t).with(q);
     r.atom = atom;
     if (fails) r.pure = false;
     return block(q.pre, r);
@@ -577,7 +580,7 @@ abstract class Emit {
     }
     Seq q = seq(xs, true);
     gcPoint();
-    X r = new X("cat" + xs.size() + "(" + list(q.xs) + ", vm, mut th)?", "Ljava.lang.String;").with(q.xs.toArray(new X[0])).impure();
+    X r = new X("cat" + xs.size() + "(" + list(q.xs) + ", vm, mut th)?", "Ljava.lang.String;").with(q).impure();
     r.gc = r.nn = true;
     return block(q.pre, r);
   }
@@ -932,7 +935,7 @@ abstract class Emit {
     if ((kfx & Model.TH) != 0) s.append(sep).append("mut th");
     s.append(')');
     if ((kfx & Model.THR) != 0) s.append('?');
-    X r = new X(s.toString(), k.ret).with(q.xs.toArray(new X[0])).impure();
+    X r = new X(s.toString(), k.ret).with(q).impure();
     r.gc |= (kfx & Model.GC) != 0 || start;
     if ((kfx & Model.GC) != 0) gcPoint();
     if ((kfx & Model.THR) != 0) thrPoint();
@@ -968,7 +971,7 @@ abstract class Emit {
     for (JCExpression a : e.args) args.add(ex(a, k.lambda.captured.get(i++)));
     Seq q = seq(args, true);
     gcPoint();
-    X r = new X(k.name + ".new(" + list(q.xs) + (q.xs.isEmpty() ? "" : ", ") + "vm, mut th)?", "L" + k.flat + ";").with(q.xs.toArray(new X[0])).impure();
+    X r = new X(k.name + ".new(" + list(q.xs) + (q.xs.isEmpty() ? "" : ", ") + "vm, mut th)?", "L" + k.flat + ";").with(q).impure();
     r.gc = r.nn = true;
     return as(block(q.pre, r), ty(e));
   }
@@ -986,7 +989,7 @@ abstract class Emit {
       StringBuilder s = new StringBuilder(bty(t)).append(xs.isEmpty() ? ".new(0" : ".from([");
       if (!xs.isEmpty()) { for (int i = 0; i < q.xs.size(); i++) { X x = q.xs.get(i); s.append(i == 0 ? "" : ", ").append(ref ? x.p() + ".r" : x.s); } s.append(']'); }
       s.append(ref ? ", " + elemCode(el) : "").append(", vm, mut th)?");
-      r = block(q.pre, new X(s.toString(), t).with(q.xs.toArray(new X[0])).impure());
+      r = block(q.pre, new X(s.toString(), t).with(q).impure());
     } else if (e.dims.size() == 1) {
       X n = ex(e.dims.head, "I");
       r = new X(bty(t) + ".new(" + n.s + (ref ? ", " + elemCode(el) : "") + ", vm, mut th)?", t).with(n).impure();
@@ -999,7 +1002,7 @@ abstract class Emit {
       String leaf = t;
       for (int i = 0; i < ns.size(); i++) leaf = leaf.substring(1);
       s.append("], ").append(elemCode(el)).append(", ").append(leafKind(leaf)).append(", vm, mut th)?");
-      r = block(q.pre, new X(s.toString(), t).with(q.xs.toArray(new X[0])).impure());
+      r = block(q.pre, new X(s.toString(), t).with(q).impure());
     }
     gcPoint();
     r.gc = r.nn = true;

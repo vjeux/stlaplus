@@ -212,7 +212,7 @@ final class Out {
     int fx = c.clinit.fx | Model.VM | Model.TH | Model.THR | Model.GC | Model.IO;
     s.append("@inline(always) pub fn ").append(c.name).append(".on(vm: VM, mut th: Th) -> view VM from { vm }").append(Body.effects(fx)).append(" { if vm.started(").append(c.initFlag).append(") { return vm }; ").append(c.name).append(".start(vm, mut th)?; vm }\n");
     s.append("@cold pub fn ").append(c.name).append(".start(vm: VM, mut th: Th)").append(Body.effects(fx)).append(" {\n");
-    s.append("    if !initBegin(").append(c.initFlag).append(", vm, mut th)? { return () }\n    try {\n");
+    s.append("    if !initBegin(").append(c.initFlag).append(", C_").append(c.name).append(", vm, mut th)? { return () }\n    try {\n");
     if (c.sup != null && c.sup.starter != null) s.append("        let _ = ").append(c.sup.starter.name).append(".on(vm, mut th)?\n");
     if (!c.iface) for (Cls i : Build.defaults(c)) s.append("        let _ = ").append(i.name).append(".on(vm, mut th)?\n");
     String args = ((c.clinit.fx & Model.VM) != 0 ? "vm" : "") + ((c.clinit.fx & Model.TH) != 0 ? ", mut th" : "");

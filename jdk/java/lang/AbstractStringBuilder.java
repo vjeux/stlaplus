@@ -22,9 +22,9 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
     for (int i = count; i < n; i++) value[i] = 0;
     count = n;
   }
-  static void checkIndex(int i, int n) { if (i < 0 || i >= n) throw new StringIndexOutOfBoundsException("index " + i + ",length " + n); }
-  static void checkRange(int a, int b, int n) { if (a < 0 || a > b || b > n) throw new StringIndexOutOfBoundsException("start " + a + ", end " + b + ", length " + n); }
-  static void checkOffset(int i, int n) { if (i < 0 || i > n) throw new StringIndexOutOfBoundsException("offset " + i + ", length " + n); }
+  static void checkIndex(int i, int n) { if (i < 0 || i >= n) throw new StringIndexOutOfBoundsException("Index " + i + " out of bounds for length " + n); }
+  static void checkRange(int a, int b, int n) { if (a < 0 || a > b || b > n) throw new StringIndexOutOfBoundsException("Range [" + a + ", " + b + ") out of bounds for length " + n); }
+  static void checkOffset(int i, int n) { if (i < 0 || i > n) throw new StringIndexOutOfBoundsException("Range [" + i + ", " + n + ") out of bounds for length " + n); }
   public char charAt(int i) { checkIndex(i, count); return value[i]; }
   public int codePointAt(int i) { checkIndex(i, count); return Character.codePointAt(value, i, count); }
   public void setCharAt(int i, char c) { checkIndex(i, count); value[i] = c; }
@@ -35,7 +35,7 @@ abstract class AbstractStringBuilder implements Appendable, CharSequence {
   final void add(String s) { if (s == null) s = "null"; add(s.value, 0, s.value.length); }
   final void add(CharSequence s, int a, int b) {
     if (s == null) s = "null";
-    if (a < 0 || a > b || b > s.length()) throw new IndexOutOfBoundsException("start " + a + ", end " + b + ", length " + s.length());
+    if (a < 0 || a > b || b > s.length()) throw new IndexOutOfBoundsException("Range [" + a + ", " + b + ") out of bounds for length " + s.length());
     if (s instanceof String) { add(((String) s).value, a, b - a); return; }
     room(b - a);
     for (int i = a; i < b; i++) value[count++] = s.charAt(i);

@@ -62,7 +62,8 @@ final class Model {
     String body; // last emitted text
     final Set<Symbol> slotted = new HashSet<>(); // locals that have to survive a collection
     @Override public String toString() { return cls == null ? "?" : cls.flat + "." + jname + desc; }
-    boolean isAbstract() { return (flags & Flags.ABSTRACT) != 0; }
+    /** javac marks default methods as abstract too. */
+    boolean isAbstract() { return (flags & Flags.ABSTRACT) != 0 && (flags & Flags.DEFAULT) == 0; }
   }
 
   /** A virtual call: the bodies it can reach and the classes that lead to each. */
