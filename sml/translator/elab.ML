@@ -838,7 +838,7 @@ val simplify_lam = Unsynchronized.ref (I: lam -> lam);
 val note_function = Unsynchronized.ref (fn _: top => fn _: lam => ());
 
 (*Functions that call C libraries, and functions of sml/runtime that do the same.*)
-val natives = [("SHA1.digest_string_external", "PolySHA1Digest")];
+val natives = [("SHA1.digest_string_external", "PolySHA1Digest"), ("Main.write_state", "PolySaveImage")];
 (*Values that are only needed for these calls.*)
 val skipped_values = ["SHA1.library_call", "PolyML.Exception.functionCode", "PolyML.Exception.compiledCode"];
 (*A function that is made by the code generator of Poly/ML: it raises the exception with a given packet.*)

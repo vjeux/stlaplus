@@ -6,6 +6,18 @@ namespace isabelle
 pub fn say(fd: i32, s: str) needs { Os } { let _ = try { Os.write(fd, s)? } catch { std.os.Errno { .. } => 0 } }
 
 
+/// A value as it lies in memory, for messages before anything better works.
+fn VM.show(vm: VM, v: V, depth: u32) -> str {
+    if !v.ptr() { return "${v.n()}" }
+    let h = vm.ld(v.r)
+    if (h & KIND) == K_BYTES { return if (h & F_MUTABLE) == 0 && words_of(h) > 0 && vm.length(v) <= 4 * words_of(h) { "\"${vm.text(v)}\"" } else { "bytes" } }
+    if depth == 0 { return "..." }
+    let r = if (h & KIND) == K_CLOSURE { "fn(" } else if (h & KIND) == K_WORDS { "[" } else { "${v.tag(vm)}(" }
+    let i: u32 = 0
+    while i < words_of(h) && i < 8 { r = "${r}${if i == 0 { "" } else { ", " }}${vm.show(v.a(i, vm), depth - 1)}"; i += 1 }
+    "${r})"
+}
+
 /// Reads numbers from a table: one line at a time, numbers with one space between them.
 struct Lines { at: u64 }
 @overflow(wrap) fn Lines.number(mut l: Lines, s: [u8], base: u32) -> u32 {
@@ -36,17 +48,26 @@ fn hex(c: u8) -> u32 { if c >= 'A' { (c - 'A').to_u32() + 10 } else { (c - '0').
     while i < 262144 { vm.stack.push(std.cell.Cell.new(0)); i += 1 }
     vm.reach_to(STATIC_END)
     vm.constants()
-    vm.gc.first = STATIC_END / BLOCK + 1
+    vm.pause()
+    vm
+}
+
+/// New objects come behind this place.
+@overflow(wrap) pub fn VM.place_heap(mut vm: VM, end: u32) {
+    vm.gc.first = end / BLOCK + 1
     vm.gc.top = vm.gc.first
     vm.start = vm.gc.first * BLOCK
-    vm.pause()
+}
+
+/// A program without a saved state.
+fn VM.fresh(mut vm: VM) {
+    vm.place_heap(STATIC_END)
     // The thread: a number for the runtime, flags (broadcast interrupts, asynchronous ones), local values, interrupts that
     // wait, size of the stack, four words for the debugger.
     let t = new_words(word(9), word(0x40), num(0), mut vm)
     store_word(t, word(1), word(5), vm)
     store_word(t, word(2), nil, vm)
     vm.self_ = t
-    vm
 }
 
 @overflow(wrap) fn VM.constants(mut vm: VM) {
@@ -124,7 +145,7 @@ fn hex(c: u8) -> u32 { if c >= 'A' { (c - 'A').to_u32() + 10 } else { (c - '0').
     vm.hl = 0
 }
 
-/// Loads the whole program.
+/// Loads a saved state (`--image FILE` as the first arguments) or the whole program, and does what the command line says.
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
     let env: Vec<str> = Vec.new()
@@ -132,12 +153,16 @@ pub fn main() -> u8 needs { std.sys.Env } {
     let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     provide { Os } {
         let stress: u32 = 0
+        let image = if args.len() >= 2 && args[0] == "--image" { args[1].clone() } else { "" }
         let vm = boot(stress, args, env)
-        try { load(mut vm)?; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
+        if image != "" {
+            let wrong = vm.load_image(image)
+            if wrong != "" { say(2, "${image}: ${wrong}\n"); return 1 }
+        } else { vm.fresh() }
+        try { if image == "" { load(mut vm)? } else { vm.enter_state()? }; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
             let e = closed(v)
             say(2, "exception ${vm.text(e.a(1, vm))}")
-            let a = e.a(2, vm)
-            if a.ptr() && (vm.ld(a.r) & KIND) == K_BYTES { say(2, ": ${vm.text(a)}") }
+            say(2, " ${vm.show(e.a(2, vm), 4)}")
             let l = e.a(3, vm)
             if l.ptr() { say(2, " (line ${l.a(1, vm).n()} of ${vm.text(l.a(0, vm))})") }
             say(2, "\nin program ${vm.program}\n")

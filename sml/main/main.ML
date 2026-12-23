@@ -101,6 +101,17 @@ fun write_facts file =
   in List.app theory (Thy_Info.get_names ()); TextIO.closeOut out end;
 
 
+(* saved states *)
+
+(*Writes everything into a file, and ends. The translator puts a function of the runtime here.*)
+fun write_state (_: string) : unit = raise Fail "Only the translated program can do this";
+
+fun save_image file =
+ (TextIO.flushOut TextIO.stdOut;
+  TextIO.flushOut TextIO.stdErr;
+  write_state file);
+
+
 (* command line *)
 
 fun arguments args =
@@ -108,6 +119,8 @@ fun arguments args =
     [] => ()
   | "--build" :: pure_dir :: tla_dir :: rest => (build pure_dir tla_dir; arguments rest)
   | "--theory" :: file :: rest => (Thy_Info.use_thy file; writeln "((TLAPS SUCCESS))"; arguments rest)
+  | "--image" :: _ :: rest => arguments rest  (*was loaded before*)
+  | "--save" :: file :: rest => (save_image file; arguments rest)
   | "--facts" :: file :: rest => (write_facts file; arguments rest)
   | arg :: _ => error ("bad argument: " ^ quote arg));
 

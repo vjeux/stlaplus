@@ -186,6 +186,9 @@ fun main () =
     val _ = add_lines "tables/calls.blood" (Tables.calls_file namespace);
     val _ = add_lines "tables/objects.blood" (Tables.objects_file namespace);
     val _ = add_lines "tables/constants.blood" (Tables.constants_file namespace);
+    (*saved states are only good for the same program*)
+    val digest = SHA1.rep (SHA1.digest (space_implode "\n" (maps #2 (Symtab.dest (! main_files)))));
+    val _ = add_lines "tables/programs.blood" ["", "/// SHA-1 of all generated files.", "pub const PROGRAM: str = \"" ^ digest ^ "\""];
     val _ = Symtab.dest (! main_files) |> List.app (fn (path, ls) => write_file (out ^ "/" ^ path) (squeeze (rev ls)));
   in message (string_of_int (Symtab.size (! main_files)) ^ " files") end;
 
