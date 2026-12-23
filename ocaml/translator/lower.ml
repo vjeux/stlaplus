@@ -68,6 +68,7 @@ type st = {
   svars : (string, string) Hashtbl.t;  (** instance variables *)
   mutable entries : entry list;
   mutable pending : fn list;
+  tpaths : (string, string list) Hashtbl.t;  (** the modules that a type is in, and its name *)
   used : (string, unit) Hashtbl.t;  (** names taken in Blood *)
   later : (string, int) Hashtbl.t;  (** how many definitions of a name are still to come *)
 }
@@ -160,12 +161,8 @@ let position kind name sg =
 
 (* ---------------------------------------------------------------- constructors and labels *)
 
-(** Blood constants for constructors and labels: by compilation unit, type and name. *)
-let type_names : (string * string * string, string) Hashtbl.t = Hashtbl.create 2000
-
-let unit_of_uid = function
-  | Shape.Uid.Item { comp_unit; _ } | Shape.Uid.Local_opaque_item { comp_unit; _ } | Shape.Uid.Compilation_unit comp_unit -> comp_unit
-  | _ -> ""
+(* A label or constructor is known by the number that the compiler gave to its declaration. The interface of a unit has
+   declarations of its own; one of those stands for the declaration at the same place in the implementation. *)
 
 let rec type_name = function
   | Path.Pident id -> Ident.name id
@@ -174,12 +171,100 @@ let rec type_name = function
   | Path.Pextra_ty (p, Path.Pcstr_ty c) -> type_name p ^ "." ^ c
   | Path.Pextra_ty (p, Path.Pext_ty) -> type_name p
 
-let res_name ty = match get_desc ty with Tconstr (p, _, _) -> type_name p | _ -> ""
+type place = string * string list * string  (** compilation unit, modules and type, name of the label or constructor *)
 
-let label_name l =
-  match Hashtbl.find_opt type_names (unit_of_uid l.lbl_uid, res_name l.lbl_res, l.lbl_name) with
-  | Some n -> n
-  | None -> string_of_int l.lbl_pos
+(** Blood constants for labels and constructors with their values. *)
+let by_uid : (Shape.Uid.t, string * int) Hashtbl.t = Hashtbl.create 2000
+let by_place : (place, string * int) Hashtbl.t = Hashtbl.create 2000
+
+(** Modules that are another module, or include it: the types in them may be declared there. *)
+let same_as : (string * string list, string * string list) Hashtbl.t = Hashtbl.create 200
+
+(** The constant for a place in the interface of a unit. *)
+let rec at_place depth (unit_, path, name) =
+  match Hashtbl.find_opt by_place (unit_, path, name) with
+  | Some x -> Some x
+  | None when depth = 0 -> None
+  | None ->
+      (* The longest beginning of the path that is another module. *)
+      let rec go before after =
+        let l = Hashtbl.find_all same_as (unit_, List.rev before) in
+        match List.find_map (fun (u, p) -> at_place (depth - 1) (u, p @ after, name)) l with
+        | Some x -> Some x
+        | None -> ( match before with [] -> None | m :: r -> go r (m :: after))
+      in
+      go (List.rev path) []
+
+(** Where the declarations of the interfaces are. *)
+let places : (Shape.Uid.t, place) Hashtbl.t = Hashtbl.create 2000
+
+(** The labels and constructors of a type: the path to it, name, number of the declaration, value. *)
+let parts_of_type path (k : type_decl_kind) =
+  let labels path l = List.mapi (fun i (l : Types.label_declaration) -> path, Ident.name l.ld_id, l.ld_uid, i) l in
+  match k with
+  | Type_record (l, (Record_regular | Record_float)) -> labels path l
+  | Type_variant (l, Variant_regular) ->
+      let k = ref 0 and b = ref 0 in
+      let next r = let n = !r in incr r; n in
+      List.concat_map
+        (fun (c : Types.constructor_declaration) ->
+          let n = Ident.name c.cd_id in
+          match c.cd_args with
+          | Cstr_tuple [] -> [ path, n, c.cd_uid, (2 * next k) + 1 ]
+          | Cstr_tuple _ -> [ path, n, c.cd_uid, 2 * next b ]
+          | Cstr_record l -> (path, n, c.cd_uid, 2 * next b) :: labels (path @ [ n ]) l)
+        l
+  | _ -> []
+
+let read_places =
+  let seen = Hashtbl.create 100 in
+  fun unit_ ->
+    if not (Hashtbl.mem seen unit_) then begin
+      Hashtbl.replace seen unit_ ();
+      let rec walk path sg =
+        List.iter
+          (function
+            | Sig_type (id, d, _, _) -> List.iter (fun (p, n, u, _) -> Hashtbl.replace places u (unit_, p, n)) (parts_of_type (path @ [ Ident.name id ]) d.type_kind)
+            | Sig_module (id, _, md, _, _) -> modtype (path @ [ Ident.name id ]) md.md_type
+            | Sig_modtype (id, { mtd_type = Some t; _ }, _) -> modtype (path @ [ Ident.name id ]) t
+            | _ -> ())
+          sg
+      and modtype path = function Mty_signature sg -> walk path sg | Mty_functor (_, t) -> modtype path t | _ -> () in
+      match Env.find_module (Path.Pident (Ident.create_persistent unit_)) Env.empty with
+      | md -> modtype [] md.md_type
+      | exception Not_found -> ()
+    end
+
+exception Unknown_module of string
+
+(** Whether a unit that was not read yet can be. *)
+let can_load : (string -> bool) ref = ref (fun _ -> false)
+
+(** Labels and constructors for which there is no constant, for the report. *)
+let unnamed : (string, int ref) Hashtbl.t = Hashtbl.create 100
+
+(** The constant for a label or constructor. Its value must be the one that the compiler uses. *)
+let constant_of uid name value =
+  let found =
+    match Hashtbl.find_opt by_uid uid with
+    | Some x -> Some x
+    | None -> (
+        (match uid with
+        | Shape.Uid.Item { comp_unit = u; _ } | Shape.Uid.Local_opaque_item { comp_unit = u; _ } ->
+            if (not (Hashtbl.mem units u)) && !can_load u then raise (Unknown_module u);
+            read_places u
+        | _ -> ());
+        Option.bind (Hashtbl.find_opt places uid) (at_place 10))
+  in
+  match found with
+  | Some (n, v) when v = value -> Some n
+  | Some (n, v) -> failwith (Printf.sprintf "%s is %d, but %s has the value %d" n v name value)
+  | None ->
+      if (match uid with Shape.Uid.Predef _ -> false | _ -> true) then
+      (match Hashtbl.find_opt unnamed name with Some n -> incr n | None -> Hashtbl.replace unnamed name (ref 1));
+      None
+
+let label_name l = Option.value ~default:(string_of_int l.lbl_pos) (constant_of l.lbl_uid l.lbl_name l.lbl_pos)
 
 let is_type c path = match get_desc c.cstr_res with Tconstr (p, _, _) -> Path.same p path | _ -> false
 
@@ -188,7 +273,10 @@ let is_list c = c.cstr_consts = 1 && c.cstr_nonconsts = 1 && ((c.cstr_name = "[]
 
 let con_name c =
   if is_list c || is_type c Predef.path_option then c.cstr_name
-  else Option.value ~default:"" (Hashtbl.find_opt type_names (unit_of_uid c.cstr_uid, res_name c.cstr_res, c.cstr_name))
+  else match c.cstr_tag with
+    | Cstr_constant n -> Option.value ~default:"" (constant_of c.cstr_uid c.cstr_name ((2 * n) + 1))
+    | Cstr_block n -> Option.value ~default:"" (constant_of c.cstr_uid c.cstr_name (2 * n))
+    | _ -> ""
 
 (** Number of a constructor: twice the tag of a block, or the value of a constant one. *)
 let con_label c =
@@ -227,9 +315,12 @@ let block ?loc ?(mut = false) ?(name = "") tag args =
 
 (* ---------------------------------------------------------------- modules *)
 
-exception Unknown_module of string
+(** Which units refer to values of which others: the first is the unit that is being read. *)
+let refers : (string, string) Hashtbl.t = Hashtbl.create 2000
+let current = ref ""
 
 let unit_module name =
+  if not (List.mem name (Hashtbl.find_all refers !current)) then Hashtbl.add refers !current name;
   match Hashtbl.find_opt units name with
   | Some m -> Struct m
   | None -> raise (Unknown_module name)
@@ -1901,6 +1992,7 @@ and extension st cx env into c next =
 and types st cx loc (ds : type_declaration list) =
   let consts = ref [] in
   let unit_ = st.src.Load.uname in
+  let type_path id = Option.value ~default:[ ""; Ident.name id ] (Hashtbl.find_opt st.tpaths (key id)) in
   let name ty n =
     let n = Names.ident n in
     let free s = not (Hashtbl.mem st.used s) && not (Hashtbl.mem st.later s) in
@@ -1909,31 +2001,23 @@ and types st cx loc (ds : type_declaration list) =
     Hashtbl.replace st.used s ();
     s
   in
-  let const ty n k =
-    let s = name ty n in
-    Hashtbl.replace type_names (unit_, ty, n) s;
-    consts := Printf.sprintf "pub const %s: u64 = %d" s k :: !consts
-  in
-  let labels ty l = List.iteri (fun i (l : Types.label_declaration) -> const ty (Ident.name l.ld_id) i) l in
   List.iter
     (fun d ->
       let ty = Ident.name d.typ_id in
       match d.typ_type.type_kind with
-      | Type_record (l, (Record_regular | Record_float)) -> labels ty l
       | Type_variant (_, Variant_regular) when (match d.typ_type.type_manifest with Some t -> ( match get_desc t with Tconstr (p, _, _) -> Path.same p Predef.path_list || Path.same p Predef.path_option | _ -> false) | None -> false) ->
           (* Another name for a type that every program knows. *)
-          List.iter (fun n -> Hashtbl.replace type_names (unit_, ty, n) n) [ "None"; "Some" ]
-      | Type_variant (l, Variant_regular) ->
-          let k = ref 0 and b = ref 0 in
+          List.iter (fun (path, n, u, k) -> Hashtbl.replace by_uid u (n, k); Hashtbl.replace by_place (unit_, path, n) (n, k)) (parts_of_type (type_path d.typ_id) d.typ_type.type_kind)
+      | k ->
+          let path = type_path d.typ_id in
+          let outside = List.length path - 1 in
           List.iter
-            (fun (c : Types.constructor_declaration) ->
-              let n = Ident.name c.cd_id in
-              match c.cd_args with
-              | Cstr_tuple [] -> const ty n ((2 * !k) + 1); incr k
-              | Cstr_tuple _ -> const ty n (2 * !b); incr b
-              | Cstr_record l -> const ty n (2 * !b); incr b; labels (ty ^ "." ^ n) l)
-            l
-      | _ -> ())
+            (fun (p, n, u, k) ->
+              let s = name (String.concat "." (List.filteri (fun i _ -> i >= outside) p)) n in
+              Hashtbl.replace by_uid u (s, k);
+              Hashtbl.replace by_place (unit_, p, n) (s, k);
+              consts := Printf.sprintf "pub const %s: u64 = %d" s k :: !consts)
+            (parts_of_type path k))
     ds;
   if ds <> [] then add_lines st loc (List.rev !consts)
 
@@ -2339,16 +2423,64 @@ and scan st prefix l =
 
 (* ---------------------------------------------------------------- compilation units *)
 
-let new_state src = { src; ivals = Hashtbl.create 500; imods = Hashtbl.create 50; iexts = Hashtbl.create 50; iclasses = Hashtbl.create 10; smeths = Hashtbl.create 10; ameths = Hashtbl.create 10; svars = Hashtbl.create 10; entries = []; pending = []; used = Hashtbl.create 500; later = Hashtbl.create 200 }
+let new_state src = { src; ivals = Hashtbl.create 500; imods = Hashtbl.create 50; iexts = Hashtbl.create 50; iclasses = Hashtbl.create 10; smeths = Hashtbl.create 10; ameths = Hashtbl.create 10; svars = Hashtbl.create 10; tpaths = Hashtbl.create 100; entries = []; pending = []; used = Hashtbl.create 500; later = Hashtbl.create 200 }
+
+(** Notes for every type of the unit in which modules it is. *)
+let find_types st tree =
+  let path = ref [] in
+  let here = Hashtbl.create 50 in
+  let rec place = function
+    | Path.Pident id when Ident.persistent id -> Some (Ident.name id, [])
+    | Path.Pident id -> Option.map (fun p -> st.src.Load.uname, p) (Hashtbl.find_opt here (key id))
+    | Path.Pdot (p, n) -> Option.map (fun (u, l) -> u, l @ [ n ]) (place p)
+    | Path.Papply (p, _) -> place p
+    | Path.Pextra_ty _ -> None
+  in
+  let rec source m =
+    match m.mod_desc with
+    | Tmod_ident (p, _) -> place (try Env.normalize_module_path None (Load.env m.mod_env) p with _ -> p)
+    | Tmod_apply (f, _, _) | Tmod_apply_unit f | Tmod_constraint (f, _, _, _) -> source f
+    | _ -> None
+  in
+  let note m = Option.iter (fun s -> Hashtbl.add same_as (st.src.Load.uname, !path) s) (source m) in
+  let inside n f = let p = !path in path := p @ [ n ]; f (); path := p in
+  let d = Tast_iterator.default_iterator in
+  let it =
+    { d with
+      type_declaration =
+        (fun it t ->
+          let p = !path @ [ Ident.name t.typ_id ] in
+          Hashtbl.replace st.tpaths (key t.typ_id) p;
+          (* It may stand in a signature that the module gets. *)
+          List.iter (fun (p, n, u, _) -> Hashtbl.replace places u (st.src.Load.uname, p, n)) (parts_of_type p t.typ_type.type_kind);
+          d.type_declaration it t);
+      module_binding =
+        (fun it b ->
+          match b.mb_id with
+          | Some id -> inside (Ident.name id) (fun () -> Hashtbl.replace here (key id) !path; note b.mb_expr; d.module_binding it b)
+          | None -> d.module_binding it b);
+      structure_item = (fun it i -> (match i.str_desc with Tstr_include { incl_mod; _ } -> note incl_mod | _ -> ()); d.structure_item it i);
+      module_declaration = (fun it b -> match b.md_id with Some id -> inside (Ident.name id) (fun () -> d.module_declaration it b) | None -> d.module_declaration it b);
+      module_type_declaration = (fun it b -> inside (Ident.name b.mtd_id) (fun () -> d.module_type_declaration it b));
+      (* What is declared in an expression has no name outside of it. *)
+      expr = (fun it e -> if List.mem "" !path then d.expr it e else inside "" (fun () -> d.expr it e));
+    }
+  in
+  match tree with
+  | Cmt_format.Implementation s -> it.structure it s
+  | Cmt_format.Interface s -> it.signature it s
+  | _ -> ()
 
 let unit_ (src : Load.source) : entry list =
   let local s = let n = String.length src.space in if n > 0 && Prims.starts s (src.space ^ ".") then String.sub s (n + 1) (String.length s - n - 1) else s in
   local_ := local;
+  current := src.uname;
   let st = new_state src in
   let prefix = if src.space = "" then src.short else src.space ^ "." ^ src.short in
   let m = new_modul prefix in
   Hashtbl.replace units src.uname m;
   let cx = { prefix; owner = ""; static = true } in
+  find_types st src.tree;
   (match src.tree with
   | Cmt_format.Implementation s ->
       scan st prefix s.str_items;

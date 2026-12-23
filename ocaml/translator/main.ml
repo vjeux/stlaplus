@@ -98,15 +98,20 @@ let rec add_unit (src : Load.source) : Program.unit_out =
   Program.all := !Program.all @ [ u ];
   u
 
-and load name =
+and find_tree name =
   let file = String.uncapitalize_ascii name in
   let find ext = List.find_map (fun p -> match Hashtbl.find_opt p.files (file ^ ext) with Some f -> Some (f, p) | None -> Option.map (fun f -> f, p) (Hashtbl.find_opt p.files (name ^ ext))) !searches in
-  match (match find ".cmt" with Some x -> Some x | None -> find ".cmti") with
+  match find ".cmt" with Some x -> Some x | None -> find ".cmti"
+
+and load name =
+  match find_tree name with
   | None when Hashtbl.mem own name -> add_unit (own_source ~library:true ~space:"" ~dir:"own" name (Hashtbl.find own name))
   | None -> failwith ("no typed tree for the module " ^ name)
   | Some (f, p) ->
       if !verbose then prerr_endline ("  needs " ^ name);
       add_unit (make_source ~library:true ~space:p.space ~dir:p.into ~about:p.about f)
+
+let () = can_load := fun name -> Hashtbl.mem own name || find_tree name <> None
 
 let instruction l =
   let words = List.filter (( <> ) "") (String.split_on_char ' ' l) in
@@ -167,6 +172,7 @@ let () =
   Analyze.clean_all every;
   phase "cleaned";
   let started = Program.reach (List.map fst !programs) in
+  if !verbose then List.iter (fun (p, l) -> List.iter (fun u -> prerr_endline ("  linked " ^ p ^ " " ^ u.Program.src.Load.uname)) l) started;
   let live = List.filter (fun (f : Ir.fn) -> f.live) every in
   Analyze.lift live;
   phase "lifted";
@@ -224,4 +230,5 @@ let () =
   let missing = List.sort compare (Hashtbl.fold (fun k () l -> k :: l) Emit.missing []) in
   if missing <> [] then prerr_endline ("not in the runtime: " ^ String.concat " " missing);
   Hashtbl.iter (fun n k -> if !k > 0 then Printf.eprintf "left out: %d calls of %s\n" !k n) left_out;
+  if !verbose then prerr_endline ("labels and constructors without a name: " ^ String.concat " " (List.sort compare (Hashtbl.fold (fun n k l -> Printf.sprintf "%s(%d)" n !k :: l) Lower.unnamed [])));
   phase "done"

@@ -40,8 +40,8 @@ let start_functions u =
       u.entries;
   u.start <- List.rev u.start
 
-(** Marks what the programs use, and gives the units that each of them starts. Libraries are written only as far as they are
-    needed; a unit of which nothing is needed does not start. *)
+(** Marks what the programs use, and gives the units that each of them starts: like OCaml's linker, those that a unit of the
+    program refers to, those that these refer to, and so on. Libraries are written only as far as they are needed. *)
 let reach programs =
   let globs : (string, fn) Hashtbl.t = Hashtbl.create 1000 in
   let exns : (string, fn) Hashtbl.t = Hashtbl.create 100 in
@@ -60,16 +60,17 @@ let reach programs =
   let of_program p =
     let todo = Queue.create () in
     let seen = Hashtbl.create 10000 and touched = Hashtbl.create 100 in
-    let rec need f =
+    let need f =
       if not (Hashtbl.mem seen f.fid) then begin
         Hashtbl.replace seen f.fid ();
         f.live <- true;
-        Queue.add f todo;
-        Option.iter touch (Hashtbl.find_opt unit_of f.fid)
+        Queue.add f todo
       end
-    and touch u =
+    in
+    let rec touch u =
       if not (Hashtbl.mem touched u.src.Load.uname) then begin
         Hashtbl.replace touched u.src.Load.uname ();
+        List.iter (fun n -> Option.iter touch (List.find_opt (fun u -> u.src.Load.uname = n) !all)) (Hashtbl.find_all Lower.refers u.src.Load.uname);
         if u.src.Load.library then
           List.iter
             (fun (e : entry) ->
@@ -84,6 +85,9 @@ let reach programs =
     List.iter (fun u -> if (not u.src.Load.library) && u.src.Load.space = p then (touch u; List.iter need (functions u))) !all;
     while not (Queue.is_empty todo) do
       let f = Queue.pop todo in
+      (match Hashtbl.find_opt unit_of f.fid with
+      | Some u when not (Hashtbl.mem touched u.src.Load.uname) -> failwith (Printf.sprintf "%s: %s is used, but its unit does not start" p f.fname)
+      | _ -> ());
       Analyze.iter_exp
         (fun e ->
           match e.d with

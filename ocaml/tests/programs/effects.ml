@@ -141,3 +141,18 @@ let () =
   scheduler 3 4; scheduler 40 30; scheduler 200 5;
   generators (); shallow (); deep ();
   for i = 1 to 3 do scheduler 20 (10 * i) done
+
+(* Fibers whose functions call themselves deeply, with an effect at the bottom, and collections meanwhile. *)
+type _ Effect.t += Bottom : int -> int Effect.t
+
+let rec down n = if n = 0 then perform (Bottom 7) else 1 + down (n - 1)
+let rec build n = if n = 0 then [] else let l = build (n - 1) in n :: l
+
+let () =
+  let deep f =
+    Deep.match_with f ()
+      { retc = (fun x -> x); exnc = raise; effc = (fun (type a) (e : a Effect.t) -> match e with Bottom k -> Some (fun (c : (a, _) Deep.continuation) -> Deep.continue c (k * 6)) | _ -> None) }
+  in
+  Printf.printf "deep fiber: %d\n" (deep (fun () -> down 3_000_000));
+  Printf.printf "two deep fibers: %d\n" (deep (fun () -> down 1_000_000 + deep (fun () -> down 1_000_000 + List.length (build 500_000))));
+  Printf.printf "list built in a fiber: %d\n" (deep (fun () -> List.fold_left ( + ) 0 (build 1_000_000)))

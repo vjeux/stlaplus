@@ -48,11 +48,12 @@ fn VM.error_of_code(vm: VM, code: i32, sp: u64) -> V {
     vm.tuple1(V.int(code.to_i64()), sp)
 }
 fn code_of_error(vm: VM, e: V) -> i32 { if e.is_int() { ERRORS[e.i().to_u64()] } else { vm.f(e, 0).i().to_i32() } }
-/// `Unix_error`. The argument is a string or nothing.
+/// `Unix_error`. The argument is a string or nothing. Handlers of signals run before the exception is there.
 @cold @overflow(wrap) pub fn VM.unix_error(vm: VM, code: i32, name: str, arg: V, sp: u64) -> Ex needs { Os } {
     let exn = vm.named("Unix.Unix_error")
     if exn.is_int() { return vm.invalid_arg("Exception Unix.Unix_error not initialized, please link unix.cma", sp) }
     let a = (if arg.is_int() { vm.string("", sp) } else { arg }).keep(vm, sp)
+    if vm.take_signals() { try { vm.run_signals(sp + 1)? } catch { e => { return e } } }
     let n = vm.string(name, sp + 1).keep(vm, sp + 1)
     let e = vm.error_of_code(code, sp + 2).keep(vm, sp + 2)
     raise(vm.new4(0, exn, e, n, a, sp + 3))
@@ -82,10 +83,33 @@ fn signal_name(sig: i32) -> i64 { let i: u64 = 0; while i < 30 { if SIGNALS[i] =
 @overflow(wrap) fn bit(sig: i32) -> u64 { 1u64 << (sig - 1).to_u64() }
 fn signal_set(w: u64) -> SignalSet { let s = SignalSet { w: [0; 16] }; s.w[0] = w; s }
 
+/// The signals that a program with fibers can handle: 1 to 3, 10, 12, 14, 15, 17, 26 and 27. The system gives a signal to any
+/// thread that does not block it, so all threads block these from the beginning, except the one that starts the threads: it
+/// takes those without a handler, which end the program or do nothing.
+const FIBER_SIGNALS: u64 = 0x6016a07
+fn VM.has_fibers(vm: VM) -> bool { vm.turn.len() > 0 }
+pub fn block_signals() -> u64 needs { Os } { let old = signal_set(0); let _ = Os.sigprocmask(0, signal_set(FIBER_SIGNALS), mut old); old.w[0] }
+/// For the thread that starts the others.
+pub fn VM.allow_signals(vm: VM) needs { Os } {
+    let old = signal_set(0)
+    let set = vm.ld(G_SIGNAL_SET)
+    let _ = Os.sigprocmask(2, signal_set(vm.ld(G_SIGNAL_MASK) | set | (if vm.ld(G_SIGNAL_FD) == 0 { 0 } else { bit(SIGCHLD) })), mut old)
+}
+
 /// Blocks the signals with handlers, and makes the descriptor for them.
 @overflow(wrap) fn VM.watch(vm: VM, set: u64) needs { Os } {
     let old = signal_set(0)
     let all = signal_set(set | bit(SIGCHLD))
+    if vm.has_fibers() {
+        if (set & ~FIBER_SIGNALS) != 0 { let _ = vm.fatal("this port cannot handle this signal in a program with fibers") }
+        let fd = Os.signalfd(vm.signal_fd(), all, 0x80800)
+        vm.st(G_SIGNAL_FD, (fd + 1).to_u64())
+        vm.st(G_SIGNAL_SET, set)
+        vm.st(G_SPAWN, 0)
+        vm.spawn.release(1)
+        vm.allowed.acquire(1)
+        return
+    }
     if vm.ld(G_SIGNAL_FD) == 0 {
         let _ = Os.sigprocmask(0, all, mut old)
         vm.st(G_SIGNAL_MASK, old.w[0])
@@ -100,19 +124,20 @@ fn signal_set(w: u64) -> SignalSet { let s = SignalSet { w: [0; 16] }; s.w[0] = 
 }
 fn VM.signal_fd(vm: VM) -> i32 { vm.ld(G_SIGNAL_FD).to_i32() - 1 }
 
-/// Notes which signals came. True if one of them has a handler.
+/// Notes which signals came. True if a handler should run.
 @overflow(wrap) pub fn VM.take_signals(vm: VM) -> bool needs { Os } {
-    let any = false
     if vm.ld(G_SIGNAL_FD) == 0 { return false }
     let info = SignalInfo { signo: 0, rest: [0; 31] }
     loop {
         let n = try { Os.read_signal(vm.signal_fd(), mut info, 128)? } catch { std.os.Errno { .. } => 0 }
         if n < 128 { break }
         let b = bit(info.signo.to_i32())
-        if (vm.ld(G_SIGNAL_SET) & b) != 0 { vm.st(G_SIGNALS, vm.ld(G_SIGNALS) | b); vm.st(G_ASK, 1); any = true }
+        if (vm.ld(G_SIGNAL_SET) & b) != 0 { vm.st(G_SIGNALS, vm.ld(G_SIGNALS) | b); vm.st(G_ASK, 1) }
     }
-    any
+    vm.ld(G_SIGNALS) != 0
 }
+/// Before a call of the system that may wait, the handlers of the signals run that came until now.
+pub fn VM.before_wait(vm: VM, sp: u64) needs { Os } fails { Ex } { if vm.take_signals() { vm.run_signals(sp)? } }
 /// Calls the handlers of the signals that came.
 @overflow(wrap) pub fn VM.run_signals(vm: VM, sp: u64) needs { Os } fails { Ex } {
     while vm.ld(G_SIGNALS) != 0 {
@@ -141,12 +166,12 @@ fn VM.signal_fd(vm: VM) -> i32 { vm.ld(G_SIGNAL_FD).to_i32() - 1 }
 /// Waits until there is something to read, or a signal with a handler. True if it was a signal.
 @overflow(wrap) pub fn VM.wait_input(vm: VM, fd: i32) -> bool needs { Os } {
     if vm.ld(G_SIGNAL_FD) == 0 { return false }
-    if vm.take_signals() { return true }
     loop {
         let l: [PollFd; 2] = [PollFd { fd: fd, events: POLLIN, back: 0 }, PollFd { fd: vm.signal_fd(), events: POLLIN, back: 0 }]
         let _ = try { Os.poll(mut l, 2, -1)? } catch { std.os.Errno { .. } => 0 }
-        if l[1].back != 0 && vm.take_signals() { return true }
+        let any = l[1].back != 0 && vm.take_signals()
         if l[0].back != 0 { return false }
+        if any { return true }
     }
 }
 
@@ -178,7 +203,7 @@ fn VM.signal_fd(vm: VM) -> i32 { vm.ld(G_SIGNAL_FD).to_i32() - 1 }
     let _ = Os.attrs_init(mut attrs)
     let mask = signal_set(vm.ld(G_SIGNAL_MASK))
     let flags: i16 = 0
-    if vm.ld(G_SIGNAL_FD) != 0 { let _ = Os.attrs_mask(mut attrs, mask); flags = 8 }
+    if vm.ld(G_SIGNAL_FD) != 0 || vm.has_fibers() { let _ = Os.attrs_mask(mut attrs, mask); flags = 8 }
     if defaults != 0 { let _ = Os.attrs_default(mut attrs, signal_set(defaults)); flags = flags | 4 }
     let _ = Os.attrs_flags(mut attrs, flags)
     let pid = Int { n: 0 }
@@ -239,13 +264,16 @@ pub fn VM.run_shell(vm: VM, command: Vec<u8>) -> i32 needs { Os } {
     while !l.is_int() { f = f | (if vm.f(l, 0).i() == 0 { 1 } else { 2 }); l = vm.f(l, 1) }
     let status = Int { n: 0 }
     let watching = vm.ld(G_SIGNAL_FD) != 0 && (f & 1) == 0
+    if watching { vm.before_wait(sp)? }
+    let any = false
     loop {
         let pid = try { Os.waitpid(pid_req.to_i32(), mut status, if watching { f | 1 } else { f })? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "waitpid", UNIT, sp) } }
         if pid != 0 || !watching { return vm.process_status(pid, status.n, sp) }
+        if any { fail vm.unix_error(EINTR, "waitpid", UNIT, sp) }
         // The end of a process is a signal as well.
         let l: [PollFd; 1] = [PollFd { fd: vm.signal_fd(), events: POLLIN, back: 0 }]
         let _ = try { Os.poll(mut l, 1, -1)? } catch { std.os.Errno { .. } => 0 }
-        if vm.take_signals() { fail vm.unix_error(EINTR, "waitpid", UNIT, sp) }
+        any = vm.take_signals()
     }
 }
 pub fn caml_unix_kill(pid: i64, signal: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
@@ -269,6 +297,8 @@ pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails
 }
 @overflow(wrap) pub fn caml_unix_read(fd: i64, buf: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     let n = if len > 65536 { 65536 } else { len }
+    vm.root(sp, buf)
+    vm.before_wait(sp + 1)?
     if vm.wait_input(fd.to_i32()) { fail vm.unix_error(EINTR, "read", UNIT, sp) }
     let b: Vec<u8> = std.Vec.zeroed_u8(n.to_u64())
     let r = try { Os.read(fd.to_i32(), mut b)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "read", UNIT, sp) } }
@@ -297,7 +327,7 @@ pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails
     let all = n
     let watching = vm.ld(G_SIGNAL_FD) != 0
     if watching {
-        if vm.take_signals() { fail vm.unix_error(EINTR, "select", UNIT, sp + 3) }
+        vm.before_wait(sp + 3)?
         all += 1
         fds.push(PollFd { fd: vm.signal_fd(), events: POLLIN, back: 0 })
     }
@@ -308,9 +338,13 @@ pub fn caml_unix_pipe(cloexec: V, u: V, vm: VM, sp: u64) -> V needs { Os } fails
         if timeout >= 0.0 { let left = end - clock_us(); if left < 0 { left = 0 }; wait = TimeSpec { s: left / 1000000, n: (left % 1000000) * 1000 } }
         let r = try { if timeout < 0.0 { Os.poll(mut fds, all, -1)? } else { Os.ppoll(mut fds, all, wait, 0)? } } catch { std.os.Errno { code } => { fail vm.unix_error(code, "select", UNIT, sp + 3) } }
         if watching && fds[n].back != 0 {
-            if vm.take_signals() { fail vm.unix_error(EINTR, "select", UNIT, sp + 3) }
-            // Only a process that ended: go on waiting if nothing else happened.
-            if r == 1 { fds[n].back = 0; continue }
+            let any = vm.take_signals()
+            if r == 1 {
+                if any { fail vm.unix_error(EINTR, "select", UNIT, sp + 3) }
+                // Only a process that ended.
+                fds[n].back = 0
+                continue
+            }
         }
         break
     }

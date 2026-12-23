@@ -66,6 +66,8 @@ pub fn caml_iomux_poll_max_open_files(u: V) -> i64 needs { Os } { let n = Os.sys
 @overflow(wrap) pub fn caml_iomux_ppoll(a: V, n: i64, timeout: V, mask: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
     if !mask.is_int() { let _ = vm.fatal("this port has no ppoll with a signal mask") }
     let ns = timeout.j(vm)
+    vm.root(sp, a)
+    vm.before_wait(sp + 1)?
     let l: Vec<PollFd> = Vec.new()
     let i: u64 = 0
     while i < n.to_u64() { l.push(PollFd { fd: vm.poll_int(a, i * 8), events: vm.poll_short(a, i * 8 + 4).to_i16(), back: 0 }); i += 1 }
@@ -76,7 +78,7 @@ pub fn caml_iomux_poll_max_open_files(u: V) -> i64 needs { Os } { let n = Os.sys
     let r = try { if ns == -1 { Os.poll(mut l, all, -1)? } else { Os.ppoll(mut l, all, wait, 0)? } } catch { std.os.Errno { code } => { fail vm.unix_error(code, "ppoll", UNIT, sp) } }
     if watching && l[n.to_u64()].back != 0 {
         r -= 1
-        if vm.take_signals() { vm.root(sp, a); vm.run_signals(sp + 1)?; fail vm.unix_error(EINTR, "ppoll", UNIT, sp + 1) }
+        if vm.take_signals() && r == 0 { fail vm.unix_error(EINTR, "ppoll", UNIT, sp + 1) }
     }
     i = 0
     while i < n.to_u64() { vm.set_poll(a, i * 8 + 6, 2, l[i].back.to_i64()); i += 1 }
@@ -220,3 +222,12 @@ pub fn caml_unix_getsockname(fd: i64, vm: VM, sp: u64) -> V needs { Os } fails {
     vm.address_value(b, sp)
 }
 pub fn caml_unix_shutdown(fd: i64, how: i64, vm: VM, sp: u64) needs { Os } fails { Ex } { let _ = try { Os.shutdown(fd.to_i32(), how.to_i32())? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "shutdown", UNIT, sp) } } }
+/// Since the program started: since the first call, in the original too.
+pub fn ocaml_mtime_clock_elapsed_ns(u: V, vm: VM, sp: u64) -> V needs { Os } {
+    let t = TimeSpec { s: 0, n: 0 }
+    let _ = Os.clock(1, mut t)
+    let now = (t.s * 1000000000 + t.n).to_u64()
+    if vm.ld(G_STARTED) == 0 { vm.st(G_STARTED, now) }
+    vm.int64((now - vm.ld(G_STARTED)).to_i64(), sp)
+}
+pub fn eio_unix_is_blocking(fd: i64, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } { let n = try { Os.fcntl(fd.to_i32(), 3, 0)? } catch { std.os.Errno { code } => { fail vm.unix_error(code, "fcntl", UNIT, sp) } }; (n & 0x800) == 0 }
