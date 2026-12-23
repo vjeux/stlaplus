@@ -43,7 +43,7 @@ java @translator/java.txt -cp /tmp/translator stla.Main @translator/tools.txt
 - Parser: 1,232 of 1,232 files are the same. XML exporter: 1,211 of 1,211. PlusCal translator: 142 of 142. TLATeX: 1,211 of 1,211, `.dvi` files included. Formatter: 1,209 of 1,211; the other two print the name of a temporary directory.
 - Model checker on [tlaplus/Examples](https://github.com/tlaplus/Examples): 165 of 166 models are the same. Another 28 were left out because Java needs more than a minute for them.
 - Model checker on the test models of tlaplus: 427 of 431. The others: one is a race in TLC itself, one took too long, one prints a shorter text for a NullPointerException, one needs a `.class` file.
-- The JUnit tests of tlaplus, translated too: all but 16 of 923 classes pass and fail like in Java.
+- The JUnit tests of tlaplus, translated too: about 820 of 923 classes ran tests, and all but 16 of those pass and fail like in Java. In the other 100 or so no test ran, in Java neither: most are switched off by their authors, and 32 need files that other tests write first, which this run did not take care of.
 
 ## What is missing
 

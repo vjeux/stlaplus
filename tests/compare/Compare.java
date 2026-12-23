@@ -66,12 +66,14 @@ public final class Compare {
     }
     cases.removeIf(c -> !only.matcher(c.name).find());
     for (String d : new String[] {"java", "port", "diff", "work"}) Files.createDirectories(out.resolve(d));
-    ExecutorService x = Executors.newFixedThreadPool(jobs);
-    AtomicInteger same = new AtomicInteger(), other = new AtomicInteger(), skipped = new AtomicInteger();
+    AtomicInteger same = new AtomicInteger(), other = new AtomicInteger(), skipped = new AtomicInteger(), idle = new AtomicInteger();
     double[] sum = new double[2];
     List<String> bad = Collections.synchronizedList(new ArrayList<>());
+    // Tests of trace specifications need what other tests write, so they come after all of those.
+    for (boolean second : new boolean[] {false, true}) {
+    ExecutorService x = Executors.newFixedThreadPool(jobs);
     List<Future<?>> all = new ArrayList<>();
-    for (Case c : cases) all.add(x.submit(() -> {
+    for (Case c : cases) if (c.name.endsWith("_TTraceTest") == second) all.add(x.submit(() -> {
       try {
         Run j = reference(c);
         if (j.late) { skipped.incrementAndGet(); return; }
@@ -81,11 +83,14 @@ public final class Compare {
         Files.writeString(out.resolve("port").resolve(c.name + ".txt"), p.all != null ? p.all : p.text);
         synchronized (sum) { sum[0] += j.seconds; sum[1] += p.seconds; }
         if (details) System.out.printf("%8.2f %8.2f %s%n", j.seconds, p.seconds, c.name);
+        if (diff.isEmpty() && c.junit && !j.text.contains("passed ") && !j.text.contains("FAILED ")) idle.incrementAndGet();
         if (diff.isEmpty()) { same.incrementAndGet(); Files.deleteIfExists(f); } else { other.incrementAndGet(); bad.add(c.name); Files.writeString(f, diff); }
       } catch (Exception e) { bad.add(c.name + ": " + e); e.printStackTrace(); }
     }));
     for (Future<?> f : all) f.get();
     x.shutdown();
+    }
+    if (idle.get() > 0) System.out.println(idle.get() + " of the classes that are the same have no test that ran");
     Collections.sort(bad);
     for (String b : bad) System.out.println("DIFFERENT " + b);
     System.out.printf("%s: %d the same, %d different, %d skipped because Java took too long; Java %.0f s, sTLA+ %.0f s%n", suite, same.get(), other.get(), skipped.get(), sum[0], sum[1]);
@@ -267,7 +272,7 @@ public final class Compare {
       {"\\((?:jar:)?file:[^)\\s]*?/tla2sany/StandardModules/", "(JAR/"},
       {"/tmp/tlc-\\d+/|/\\S*/resources/tla2sany/StandardModules/", "MODULES/"},
       {"(?:jar:)?file:\\S*?(?:tla2tools[^/]*\\.jar!/|resources/)", "JAR/"},
-      {"/tmp/\\d{8,}/", "/tmp/N/"},
+      {"/tmp/([a-z-]*)\\d{8,}/", "/tmp/$1N/"},
       // the machine
       {"with \\d+MB heap and \\d+MB offheap memory", "with N heap and N offheap memory"},
       {" \\[pid: \\d+\\]", ""},

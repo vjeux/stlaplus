@@ -232,7 +232,8 @@ final class Build {
   }
 
   /**
-   * Names of string constants show the start of the text. Where that is not enough, a hash of the text follows. So a name depends on
+   * Names of string constants show the start of the text. Where that is not enough, a hash of the text follows, except
+   * when the text is just that one word. So a name depends on
    * the text and not on other strings, and a change in one file leaves the others alone.
    */
   void nameLiterals() {
@@ -252,7 +253,7 @@ final class Build {
     Set<String> taken = new HashSet<>(same.keySet());
     for (Map.Entry<String, List<String>> e : same.entrySet()) for (String text : e.getValue()) {
       String n = e.getKey(), h = String.format("%08x", text.hashCode() * 0x9e3779b1);
-      if (n.length() == 1 || e.getValue().size() > 1) for (int k = 4; !taken.add(n); k++) n = e.getKey() + "__" + (k <= 8 ? h.substring(0, k) : h + k);
+      if (n.length() == 1 || e.getValue().size() > 1 && !n.equals("S_" + text)) for (int k = 4; !taken.add(n); k++) n = e.getKey() + "__" + (k <= 8 ? h.substring(0, k) : h + k);
       litNames.put(text, n);
     }
   }
