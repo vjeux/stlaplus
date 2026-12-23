@@ -1,0 +1,104 @@
+#pragma once
+#include <exception>
+#include <new>
+#include <string>
+#include <tuple>
+#include <utility>
+namespace std {
+#define STLA_BINARY(name, op) \
+  template <class T = void> struct name { constexpr auto operator()(const T &a, const T &b) const { return a op b; } }; \
+  template <> struct name<void> { using is_transparent = void; template <class T, class U> constexpr auto operator()(T &&a, U &&b) const { return std::forward<T>(a) op std::forward<U>(b); } };
+STLA_BINARY(less, <)
+STLA_BINARY(greater, >)
+STLA_BINARY(less_equal, <=)
+STLA_BINARY(greater_equal, >=)
+STLA_BINARY(equal_to, ==)
+STLA_BINARY(not_equal_to, !=)
+STLA_BINARY(plus, +)
+STLA_BINARY(minus, -)
+STLA_BINARY(multiplies, *)
+STLA_BINARY(divides, /)
+STLA_BINARY(modulus, %)
+STLA_BINARY(logical_and, &&)
+STLA_BINARY(logical_or, ||)
+STLA_BINARY(bit_and, &)
+STLA_BINARY(bit_or, |)
+STLA_BINARY(bit_xor, ^)
+#undef STLA_BINARY
+template <class T = void> struct negate { constexpr T operator()(const T &a) const { return -a; } };
+template <class T = void> struct logical_not { constexpr bool operator()(const T &a) const { return !a; } };
+struct identity { template <class T> constexpr T &&operator()(T &&t) const noexcept { return std::forward<T>(t); } };
+template <class A, class R> struct unary_function { using argument_type = A; using result_type = R; };
+template <class A, class B, class R> struct binary_function { using first_argument_type = A; using second_argument_type = B; using result_type = R; };
+
+template <class T> struct hash;
+#define STLA_HASH(T) template <> struct hash<T> { size_t operator()(T x) const noexcept { return static_cast<size_t>(x); } };
+STLA_HASH(bool) STLA_HASH(char) STLA_HASH(signed char) STLA_HASH(unsigned char) STLA_HASH(short) STLA_HASH(unsigned short) STLA_HASH(int) STLA_HASH(unsigned) STLA_HASH(long) STLA_HASH(unsigned long) STLA_HASH(long long) STLA_HASH(unsigned long long)
+#undef STLA_HASH
+template <class T> struct hash<T *> { size_t operator()(T *p) const noexcept { return reinterpret_cast<size_t>(p); } };
+template <class T> requires(is_enum_v<T>) struct hash<T> { size_t operator()(T x) const noexcept { return static_cast<size_t>(x); } };
+template <> struct hash<double> { size_t operator()(double x) const noexcept { return x != 0.0 ? stla_hash_bytes(&x, sizeof x, 0xc70f6907UL) : 0; } };
+
+template <class T> class reference_wrapper {
+  T *m_p;
+public:
+  using type = T;
+  constexpr reference_wrapper(T &t) noexcept : m_p(&t) {}
+  constexpr operator T &() const noexcept { return *m_p; }
+  constexpr T &get() const noexcept { return *m_p; }
+  template <class... A> constexpr decltype(auto) operator()(A &&...a) const { return (*m_p)(std::forward<A>(a)...); }
+};
+template <class T> constexpr reference_wrapper<T> ref(T &t) noexcept { return reference_wrapper<T>(t); }
+template <class T> constexpr reference_wrapper<const T> cref(const T &t) noexcept { return reference_wrapper<const T>(t); }
+
+template <class F, class... A> constexpr decltype(auto) invoke(F &&f, A &&...a) {
+  if constexpr (is_member_function_pointer_v<remove_cvref_t<F>>) return [&](auto &&o, auto &&...r) -> decltype(auto) { if constexpr (is_pointer_v<remove_cvref_t<decltype(o)>>) return (o->*f)(std::forward<decltype(r)>(r)...); else return (o.*f)(std::forward<decltype(r)>(r)...); }(std::forward<A>(a)...);
+  else return std::forward<F>(f)(std::forward<A>(a)...);
+}
+
+class bad_function_call : public exception { public: const char *what() const noexcept override { return "bad_function_call"; } };
+[[noreturn]] void __throw_bad_function_call();
+
+template <class S> class function;
+/// Holds something that can be called. Small objects that can be copied as bytes lie in it, others on the heap, like in libstdc++.
+template <class R, class... A> class function<R(A...)> {
+  union { void *m_ptr; alignas(8) char m_buf[16]; };
+  void (*m_manage)(function *, const function *);      // no second object: destroys the first; else copies the second into the first
+  R (*m_call)(const function &, A...);
+  template <class F> static constexpr bool small = is_trivially_copyable_v<F> && sizeof(F) <= 16 && alignof(F) <= 8;
+  template <class F> F *object() const { if constexpr (small<F>) return reinterpret_cast<F *>(const_cast<char *>(m_buf)); else return static_cast<F *>(m_ptr); }
+  template <class F> static R call(const function &f, A... a) { if constexpr (is_void_v<R>) std::invoke(*f.template object<F>(), std::forward<A>(a)...); else return std::invoke(*f.template object<F>(), std::forward<A>(a)...); }
+  template <class F> static void manage(function *to, const function *from) {
+    if constexpr (small<F>) { if (from) ::new (static_cast<void *>(to->m_buf)) F(*from->template object<F>()); }
+    else if (from) to->m_ptr = new F(*from->template object<F>()); else delete static_cast<F *>(to->m_ptr);
+  }
+public:
+  using result_type = R;
+  function() noexcept : m_ptr(nullptr), m_manage(nullptr), m_call(nullptr) {}
+  function(nullptr_t) noexcept : m_ptr(nullptr), m_manage(nullptr), m_call(nullptr) {}
+  function(const function &o) : m_ptr(nullptr), m_manage(nullptr), m_call(nullptr) { if (o.m_call) { o.m_manage(this, &o); m_manage = o.m_manage; m_call = o.m_call; } }
+  function(function &&o) noexcept : m_ptr(nullptr), m_manage(o.m_manage), m_call(o.m_call) { if (o.m_call) { __builtin_memcpy(m_buf, o.m_buf, 16); o.m_manage = nullptr; o.m_call = nullptr; } }
+  template <class F> requires(!is_same_v<remove_cvref_t<F>, function> && is_invocable_r_v<R, decay_t<F> &, A...>) function(F &&f) : m_ptr(nullptr), m_manage(nullptr), m_call(nullptr) {
+    using D = decay_t<F>;
+    if constexpr (is_pointer_v<D> || is_member_pointer_v<D>) { if (f == nullptr) return; }
+    if constexpr (small<D>) ::new (static_cast<void *>(m_buf)) D(std::forward<F>(f)); else m_ptr = new D(std::forward<F>(f));
+    m_manage = &manage<D>;
+    m_call = &call<D>;
+  }
+  ~function() { if (m_manage) m_manage(this, nullptr); }
+  function &operator=(const function &o) { function t(o); t.swap(*this); return *this; }
+  function &operator=(function &&o) { function t(std::move(o)); t.swap(*this); return *this; }
+  function &operator=(nullptr_t) noexcept { if (m_manage) { m_manage(this, nullptr); m_manage = nullptr; m_call = nullptr; } return *this; }
+  template <class F> requires(!is_same_v<remove_cvref_t<F>, function> && is_invocable_r_v<R, decay_t<F> &, A...>) function &operator=(F &&f) { function t(std::forward<F>(f)); t.swap(*this); return *this; }
+  void swap(function &o) noexcept { char b[16]; __builtin_memcpy(b, m_buf, 16); __builtin_memcpy(m_buf, o.m_buf, 16); __builtin_memcpy(o.m_buf, b, 16); std::swap(m_manage, o.m_manage); std::swap(m_call, o.m_call); }
+  explicit operator bool() const noexcept { return m_call != nullptr; }
+  R operator()(A... a) const { if (!m_call) __throw_bad_function_call(); return m_call(*this, std::forward<A>(a)...); }
+  friend bool operator==(const function &f, nullptr_t) noexcept { return !f; }
+  friend bool operator!=(const function &f, nullptr_t) noexcept { return bool(f); }
+};
+template <class S> struct stla_signature;
+template <class R, class C, class... A> struct stla_signature<R (C::*)(A...) const> { using type = R(A...); };
+template <class R, class C, class... A> struct stla_signature<R (C::*)(A...)> { using type = R(A...); };
+template <class R, class... A> function(R (*)(A...)) -> function<R(A...)>;
+template <class F> function(F) -> function<typename stla_signature<decltype(&F::operator())>::type>;
+} // namespace std

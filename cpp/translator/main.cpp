@@ -1,0 +1,167 @@
+// The translator: `unit` turns one C++ file into a file for the second phase, `link` turns those into Blood files.
+#include "emit.h"
+#include "link.h"
+#include "clang/AST/ASTConsumer.h"
+#include "clang/Basic/Version.h"
+#include "clang/AST/RecursiveASTVisitor.h"
+#include "clang/Frontend/CompilerInstance.h"
+#include "clang/Frontend/FrontendActions.h"
+#include "clang/Tooling/CompilationDatabase.h"
+#include "clang/Tooling/Tooling.h"
+#include "clang/Frontend/TextDiagnosticPrinter.h"
+#include "llvm/Support/Signals.h"
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <filesystem>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+using namespace clang;
+
+// Where Clang's own headers are.
+#ifndef RESOURCES
+#define RESOURCES "/usr/lib/clang/" CLANG_VERSION_MAJOR_STRING
+#endif
+
+namespace {
+struct Options { std::string out, root; std::vector<std::string> strip; std::vector<std::pair<std::string, std::string>> dirs; bool all = false; } opt;
+
+/// Everything that a file defines itself. What it needs from headers follows from there.
+struct Roots : RecursiveASTVisitor<Roots> {
+  Unit &u;
+  explicit Roots(Unit &u) : u(u) {}
+  bool shouldVisitTemplateInstantiations() const { return false; }
+  bool shouldVisitImplicitCode() const { return false; }
+  bool here(SourceLocation L) { L = u.SM.getExpansionLoc(L); return u.SM.isInMainFile(L); }
+  bool TraverseStmt(Stmt *) { return true; }
+  bool VisitFunctionDecl(FunctionDecl *F) {
+    if (!here(F->getLocation()) || F->isDependentContext() || F->getDescribedFunctionTemplate() || !F->isThisDeclarationADefinition() || F->isDeleted()) return true;
+    if (F->isDefaulted() && !F->hasBody()) return true;
+    if (auto *M = dyn_cast<CXXMethodDecl>(F)) if (M->getParent()->isLambda()) return true;
+    if (auto *D = dyn_cast<CXXDestructorDecl>(F)) u.sym(GlobalDecl(D, Dtor_Complete));
+    else if (auto *K = dyn_cast<CXXConstructorDecl>(F)) u.sym(GlobalDecl(K, Ctor_Complete));
+    else u.sym(F);
+    return true;
+  }
+  bool VisitVarDecl(VarDecl *V) {
+    if (!here(V->getLocation()) || !V->hasGlobalStorage() || V->isStaticLocal() || V->getDeclContext()->isDependentContext() || isa<VarTemplateSpecializationDecl>(V) || V->getDescribedVarTemplate()) return true;
+    if (V->isThisDeclarationADefinition() != VarDecl::Definition && V->isThisDeclarationADefinition() != VarDecl::TentativeDefinition) return true;
+    if (V->isInvalidDecl()) return true;
+    u.later.push_back([this, V] { u.global(V); });
+    return true;
+  }
+};
+
+struct Consumer : ASTConsumer {
+  CompilerInstance &CI;
+  explicit Consumer(CompilerInstance &CI) : CI(CI) {}
+  void HandleTranslationUnit(ASTContext &C) override {
+    if (CI.getDiagnostics().hasErrorOccurred()) { std::cerr << "errors, nothing translated" << std::endl; std::_Exit(2); }
+    std::unique_ptr<ItaniumMangleContext> MC(ItaniumMangleContext::create(C, CI.getDiagnostics()));
+    ir::Unit U;
+    Unit u(C, *MC, U);
+    u.root = opt.root;
+    u.strip = opt.strip;
+    u.dirs = opt.dirs;
+    auto FE = C.getSourceManager().getFileEntryRefForID(C.getSourceManager().getMainFileID());
+    U.tu = u.where(C.getSourceManager().getLocForStartOfFile(C.getSourceManager().getMainFileID()), nullptr);
+    (void)FE;
+    Roots(u).TraverseDecl(C.getTranslationUnitDecl());
+    u.run();
+    ir::Out o;
+    ir::write(U, o);
+    std::ofstream f(opt.out, std::ios::binary);
+    f << o.s;
+    f.close();
+    if (!f) { std::cerr << "cannot write " << opt.out << std::endl; std::_Exit(2); }
+  }
+};
+struct Action : ASTFrontendAction {
+  std::unique_ptr<ASTConsumer> CreateASTConsumer(CompilerInstance &CI, StringRef) override { return std::make_unique<Consumer>(CI); }
+  bool BeginInvocation(CompilerInstance &CI) override { CI.getLangOpts().CommentOpts.ParseAllComments = true; CI.getFrontendOpts().SkipFunctionBodies = false; return true; }
+};
+} // namespace
+
+/// Does everything for one program: the first phase for each file, several at a time, then the second.
+/// The configuration has a word and a value on each line; its paths start where it lies.
+static int translate(const char *self, const std::vector<std::string> &a) {
+  if (a.size() < 3) { std::cerr << "usage: translator all CONFIG SOURCES BUILD-DIRECTORY [JOBS]" << std::endl; return 2; }
+  namespace fs = std::filesystem;
+  fs::path here = fs::absolute(a[0]).parent_path(), src = fs::canonical(a[1]), tmp = fs::absolute(a[2]);
+  unsigned jobs = a.size() > 3 ? std::stoul(a[3]) : 4;
+  fs::create_directories(tmp);
+  std::ifstream in(a[0]);
+  if (!in) { std::cerr << "cannot read " << a[0] << std::endl; return 2; }
+  std::vector<std::string> files, flags, unit, last = {"--source", "=" + src.string() + "/"};
+  std::string l, out = here.string();
+  while (std::getline(in, l)) {
+    std::istringstream w(l);
+    std::string k, v;
+    if (!(w >> k) || k[0] == '#') continue;
+    std::getline(w >> std::ws, v);
+    if (k == "file") files.push_back(v);
+    else if (k == "files") { std::ifstream f(here / v); while (std::getline(f, v)) if (!v.empty() && v[0] != '#') files.push_back(v); }
+    else if (k == "flag") flags.push_back(v);
+    else if (k == "include") flags.push_back("-I" + (src / v).string());
+    else if (k == "strip") { unit.push_back("--strip"); unit.push_back(v); }
+    else if (k == "headers") { std::string h = fs::canonical(here / v).string() + "/"; flags.push_back("-isystem"); flags.push_back(h); unit.push_back("--dir"); unit.push_back(h + "=cxx/"); last.push_back("--source"); last.push_back("cxx/=" + h); }
+    else if (k == "runtime") { last.push_back("--runtime"); last.push_back((here / v).string()); }
+    else if (k == "namespace" || k == "program") { last.push_back("--" + k); last.push_back(v); }
+    else if (k == "out") out = (here / v).string();
+    else { std::cerr << "unknown word in the configuration: " << k << std::endl; return 2; }
+  }
+  std::vector<std::string> units;
+  size_t next = 0, running = 0;
+  bool bad = false;
+  while (next < files.size() || running) {
+    if (next < files.size() && running < jobs) {
+      std::string f = files[next++], u = f;
+      for (char &c : u) if (c == '/') c = '_';
+      u = (tmp / (u + ".unit")).string();
+      units.push_back(u);
+      std::vector<std::string> c = {self, "unit", "-o", u, "--root", src.string() + "/"};
+      c.insert(c.end(), unit.begin(), unit.end());
+      for (const char *x : {"--", "-nostdinc++", "-Wno-everything"}) c.push_back(x);
+      c.push_back("-fmacro-prefix-map=" + src.string() + "/=");
+      c.insert(c.end(), flags.begin(), flags.end());
+      c.push_back((src / f).string());
+      std::vector<char *> v;
+      for (auto &x : c) v.push_back(const_cast<char *>(x.c_str()));
+      v.push_back(nullptr);
+      pid_t p;
+      if (posix_spawn(&p, "/proc/self/exe", nullptr, nullptr, v.data(), environ) != 0) { std::cerr << "cannot start another process" << std::endl; return 1; }
+      running++;
+      continue;
+    }
+    int st;
+    if (wait(&st) > 0) { running--; if (st) bad = true; }
+  }
+  if (bad) { std::cerr << "a file could not be translated" << std::endl; return 1; }
+  last.insert(last.end(), {"-o", out});
+  last.insert(last.end(), units.begin(), units.end());
+  return link(last);
+}
+
+int main(int argc, char **argv) {
+  llvm::sys::PrintStackTraceOnErrorSignal(argv[0]);
+  std::vector<std::string> a(argv + 1, argv + argc);
+  if (!a.empty() && a[0] == "all") return translate(argv[0], std::vector<std::string>(a.begin() + 1, a.end()));
+  if (a.empty()) { std::cerr << "usage: translator all CONFIG SOURCES BUILD-DIRECTORY [JOBS]\n       translator unit -o FILE [--root DIR] [--strip NAMESPACE] [--dir DIR=NAME] -- CLANG ARGUMENTS\n       translator link ..." << std::endl; return 2; }
+  if (a[0] == "link") return link(std::vector<std::string>(a.begin() + 1, a.end()));
+  size_t i = 1;
+  for (; i < a.size() && a[i] != "--"; i++) {
+    if (a[i] == "-o") opt.out = a[++i];
+    else if (a[i] == "--root") opt.root = a[++i];
+    else if (a[i] == "--strip") opt.strip.push_back(a[++i]);
+    else if (a[i] == "--dir") { std::string d = a[++i]; size_t e = d.find('='); opt.dirs.push_back({d.substr(0, e), d.substr(e + 1)}); }
+    else { std::cerr << "unknown option " << a[i] << std::endl; return 2; }
+  }
+  std::vector<std::string> args = {"clang", "-resource-dir", RESOURCES};
+  for (i++; i < a.size(); i++) args.push_back(a[i]);
+  args.push_back("-fsyntax-only");
+  llvm::IntrusiveRefCntPtr<FileManager> FM(new FileManager(FileSystemOptions()));
+  tooling::ToolInvocation inv(args, std::make_unique<Action>(), FM.get());
+  return inv.run() ? 0 : 1;
+}

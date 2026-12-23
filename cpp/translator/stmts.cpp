@@ -1,0 +1,844 @@
+// Statements, variables, and whole functions.
+#include "emit.h"
+#include "uses.h"
+#include "clang/AST/Attr.h"
+
+using namespace clang;
+
+// ---------------------------------------------------------------- variables
+
+std::string Body::local(const std::string &n) {
+  std::string s = u.ident(n);
+  auto generated = [](const std::string &x) { size_t i = 0; while (i < x.size() && isalpha((unsigned char)x[i])) i++; if (i == 0 || i > 2 || i == x.size()) return false; for (; i < x.size(); i++) if (!isdigit((unsigned char)x[i])) return false; return true; };
+  if (generated(s) || s == "va" || s == "ret" || s.compare(0, 5, "bool_") == 0 || s.compare(0, 4, "f64_") == 0) s += "_";
+  used.insert(s);
+  return s;
+}
+
+void Body::declare(const VarDecl *V) {
+  if (V->hasExternalStorage() || V->isLocalExternDecl()) return;
+  QualType T = V->getType();
+  const Expr *I = V->getInit();
+  if (V->isStaticLocal()) {
+    int s = u.symVar(V);
+    ir::Var probe;
+    if (!u.constInit(V, probe)) {
+      // Initialized when the program first comes here.
+      std::string g = mark('G', std::to_string(u.guard(V)));
+      reads();
+      line("if mem.u8(" + g + ") == 0 {");
+      ind++;
+      Full x;
+      begin(x);
+      std::string a = mark('G', std::to_string(s));
+      if (I) init(I, T, atom(a, "u64"));
+      end(x);
+      for (auto &p : x.top.pre) line(p);
+      writes();
+      line("mem.set_u8(" + g + ", 1)");
+      if (u.destructible(T) && !T->isArrayType() && !T->isReferenceType()) line(mark('R', "rt.atexit", {mark('F', std::to_string(u.sym(GlobalDecl(T->getAsCXXRecordDecl()->getDestructor(), Dtor_Complete)))), a}));
+      ind--;
+      line("}");
+    }
+    return;
+  }
+  bool before = hoisted.count(V);
+  std::string n = before ? locals[V].name : local(V->getIdentifier() ? V->getNameAsString() : "d" + std::to_string(++ids) + "_");
+  Local &L = locals[V];
+  L.name = n;
+  auto let = [&](const std::string &t, const std::string &v) { line((before ? n : "let " + n + (t.empty() ? "" : ": " + t)) + " = " + v); };
+  auto bindings = [&] {
+    if (auto *D = dyn_cast<DecompositionDecl>(V)) for (auto *B : D->bindings()) if (auto *H = B->getHoldingVar()) declare(H);
+  };
+  auto finish = [&](Full &x) { for (auto &a : x.after) line(a); };
+  if (T->isReferenceType()) {
+    L.k = Local::Ref;
+    Full x;
+    begin(x);
+    Val v = addr(I);
+    end(x);
+    if (x.scope) let("u64", block(x.top.pre, v.s)); else { for (auto &p : x.top.pre) line(p); let("u64", v.s); }
+    finish(x);
+    bindings();
+    return;
+  }
+  if (!u.isMem(T) && !taken.count(V)) {
+    L.k = Local::Reg;
+    std::string t = u.bty(T);
+    if (!I || (isa<CXXConstructExpr>(I->IgnoreImplicit()) && cast<CXXConstructExpr>(I->IgnoreImplicit())->getConstructor()->isTrivial() && cast<CXXConstructExpr>(I->IgnoreImplicit())->getNumArgs() == 0)) { let(t, u.zero(T)); return; }
+    uint64_t m = cur;
+    Full x;
+    begin(x);
+    Val v = I->isGLValue() ? load(lv(I), T) : rv(I);
+    end(x);
+    if (x.scope) let(t, block(x.top.pre, v.s)); else { for (auto &p : x.top.pre) line(p); let(t, v.s); }
+    finish(x);
+    if (x.after.empty()) cur = m;
+    bindings();
+    return;
+  }
+  L.k = Local::Addr;
+  bool inRet = V->isNRVOVariable() && F && u.isMem(F->getReturnType()) && !F->getReturnType()->isReferenceType() && !before && C.hasSameUnqualifiedType(T, F->getReturnType());
+  if (!before) line("let " + n + " = " + (inRet ? std::string("ret") : slot(u.size(T), std::max<uint64_t>(u.alignOf(T), C.getDeclAlign(V).getQuantity()))));
+  if (inRet && u.destructible(T)) { nrvoFlags[V] = fresh("r"); line("let " + nrvoFlags[V] + " = false"); }
+  if (I) {
+    uint64_t m = cur;
+    Full x;
+    begin(x);
+    if (u.isMem(T)) agg(I, n); else init(I, T, atom(n, "u64"));
+    end(x);
+    if (x.scope) { line("{"); ind++; }
+    for (auto &p : x.top.pre) line(p);
+    if (x.scope) { ind--; line("}"); }
+    finish(x);
+    if (x.after.empty()) cur = m;
+  }
+  if (u.destructible(T)) {
+    std::string d = destroy(T, n);
+    if (inRet) line("defer { if !" + nrvoFlags[V] + " { " + d + " } }"); else line("defer " + d);
+  }
+  bindings();
+}
+
+// ---------------------------------------------------------------- what can reach the end
+
+bool Body::isTrue(const Expr *E, ASTContext &C) {
+  if (!E) return true;
+  Expr::EvalResult R;
+  return E->EvaluateAsRValue(R, C) && !R.HasSideEffects && R.Val.isInt() && R.Val.getInt().getBoolValue();
+}
+
+bool Body::jumpsTo(const Stmt *in, const Stmt *t, bool cont) {
+  if (!in) return false;
+  if (auto *B = dyn_cast<BreakStmt>(in)) { (void)B; return !cont && breakOf.lookup(in) == t; }
+  if (isa<ContinueStmt>(in)) return cont && breakOf.lookup(in) == t;
+  if (isa<LambdaExpr>(in)) return false;
+  for (auto *K : in->children()) if (jumpsTo(K, t, cont)) return true;
+  return false;
+}
+
+/// Finds the loop or switch that each `break` and `continue` leaves.
+void Body::targets(const Stmt *S, const Stmt *brk, const Stmt *cont) {
+  if (!S || isa<LambdaExpr>(S)) return;
+  if (isa<BreakStmt>(S)) { breakOf[S] = brk; return; }
+  if (isa<ContinueStmt>(S)) { breakOf[S] = cont; return; }
+  if (isa<WhileStmt>(S) || isa<ForStmt>(S) || isa<DoStmt>(S) || isa<CXXForRangeStmt>(S)) { for (auto *K : S->children()) targets(K, S, S); return; }
+  if (isa<SwitchStmt>(S)) { for (auto *K : S->children()) targets(K, S, cont); return; }
+  for (auto *K : S->children()) targets(K, brk, cont);
+}
+
+static bool noReturnCall(const Stmt *S) {
+  auto *E = dyn_cast<Expr>(S);
+  if (!E) return false;
+  E = E->IgnoreParenImpCasts();
+  if (auto *W = dyn_cast<ExprWithCleanups>(E)) E = W->getSubExpr()->IgnoreParenImpCasts();
+  if (isa<CXXThrowExpr>(E)) return true;
+  return false;
+}
+
+bool Body::completes(const Stmt *S) {
+  if (!S) return true;
+  if (isa<ReturnStmt>(S) || isa<BreakStmt>(S) || isa<ContinueStmt>(S) || isa<GotoStmt>(S) || noReturnCall(S)) return false;
+  if (auto *K = dyn_cast<CompoundStmt>(S)) { for (auto *X : K->body()) if (!completes(X)) { bool label = false; for (auto *Y : K->body()) label |= isa<LabelStmt>(Y); if (!label) return false; return completes(K->body_back()); } return true; }
+  if (auto *I = dyn_cast<IfStmt>(S)) {
+    if (I->isConstexpr()) { auto N = I->getNondiscardedCase(C); return !N || !*N || completes(*N); }
+    return !I->getElse() || completes(I->getThen()) || completes(I->getElse());
+  }
+  if (auto *W = dyn_cast<WhileStmt>(S)) return W->getConditionVariable() || !isTrue(W->getCond(), C) || jumpsTo(W->getBody(), S, false);
+  if (auto *W = dyn_cast<ForStmt>(S)) return !isTrue(W->getCond(), C) || jumpsTo(W->getBody(), S, false);
+  if (auto *W = dyn_cast<DoStmt>(S)) return jumpsTo(W->getBody(), S, false) || (!isTrue(W->getCond(), C) && (completes(W->getBody()) || jumpsTo(W->getBody(), S, true)));
+  if (auto *L = dyn_cast<LabelStmt>(S)) return completes(L->getSubStmt());
+  if (auto *A = dyn_cast<AttributedStmt>(S)) return completes(A->getSubStmt());
+  if (auto *A = dyn_cast<SwitchCase>(S)) return completes(A->getSubStmt());
+  if (auto *T = dyn_cast<CXXTryStmt>(S)) { bool r = completes(T->getTryBlock()); for (unsigned i = 0; i < T->getNumHandlers(); i++) r |= completes(T->getHandler(i)->getHandlerBlock()); return r; }
+  if (auto *W = dyn_cast<SwitchStmt>(S)) {
+    bool dflt = false;
+    for (auto *K = W->getSwitchCaseList(); K; K = K->getNextSwitchCase()) dflt |= isa<DefaultStmt>(K);
+    if (!dflt || jumpsTo(W->getBody(), S, false)) return true;
+    auto *B = dyn_cast<CompoundStmt>(W->getBody());
+    return !B || B->body_empty() || completes(B->body_back());
+  }
+  return true;
+}
+
+/// Whether Blood sees too that nothing comes after this.
+bool Body::ends(const Stmt *S) {
+  if (!S) return false;
+  if (isa<ReturnStmt>(S)) return true;
+  if (auto *K = dyn_cast<CompoundStmt>(S)) return !K->body_empty() && ends(K->body_back());
+  if (auto *I = dyn_cast<IfStmt>(S)) return !I->isConstexpr() && I->getElse() && ends(I->getThen()) && ends(I->getElse());
+  return false;
+}
+
+// ---------------------------------------------------------------- statements
+
+void Body::scoped(const Stmt *S) {
+  uint64_t m = cur;
+  ind++;
+  if (auto *K = dyn_cast<CompoundStmt>(S)) compound(K); else stmt(S);
+  ind--;
+  cur = m;
+}
+
+/// The label that a statement carries, looking through several of them.
+static const LabelStmt *label(const Stmt *S) { return dyn_cast<LabelStmt>(S); }
+static bool mentions(const Stmt *S, const ValueDecl *V) {
+  if (!S) return false;
+  if (auto *R = dyn_cast<DeclRefExpr>(S)) if (R->getDecl() == V) return true;
+  if (auto *L = dyn_cast<LambdaExpr>(S)) for (auto &K : L->captures()) if (K.capturesVariable() && K.getCapturedVar() == V) return true;
+  if (auto *D = dyn_cast<DeclStmt>(S)) for (auto *X : D->decls()) if (auto *W = dyn_cast<VarDecl>(X)) if (W->getInit() && mentions(W->getInit(), V)) return true;
+  for (auto *K : S->children()) if (mentions(K, V)) return true;
+  return false;
+}
+
+void Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
+  // One scope in C++, several here: variables that more than one part uses stand before them.
+  for (size_t i = 0; i < parts.size(); i++) for (auto *S : parts[i]) {
+    const Stmt *X = S;
+    while (true) { if (auto *K = dyn_cast<SwitchCase>(X)) X = K->getSubStmt(); else if (auto *L = dyn_cast<LabelStmt>(X)) X = L->getSubStmt(); else break; }
+    auto *D = dyn_cast<DeclStmt>(X);
+    if (!D) continue;
+    for (auto *K : D->decls()) {
+      auto *V = dyn_cast<VarDecl>(K);
+      if (!V || !V->hasLocalStorage()) continue;
+      bool shared = false;
+      for (size_t j = 0; j < parts.size() && !shared; j++) if (j != i) for (auto *Y : parts[j]) if (mentions(Y, V)) { shared = true; break; }
+      if (!shared) continue;
+      QualType T = V->getType();
+      if (u.destructible(T) && !T->isReferenceType()) u.fail(V->getLocation(), "a variable with a destructor in several parts of a scope");
+      std::string n = local(V->getNameAsString());
+      Local &L = locals[V];
+      L.name = n;
+      if (T->isReferenceType()) { L.k = Local::Ref; line("let " + n + ": u64 = 0"); }
+      else if (u.isMem(T) || taken.count(V)) { L.k = Local::Addr; line("let " + n + " = " + slot(u.size(T), u.alignOf(T))); }
+      else { L.k = Local::Reg; line("let " + n + ": " + u.bty(T) + " = " + u.zero(T)); }
+      hoisted.insert(V);
+    }
+  }
+}
+
+void Body::compound(const CompoundStmt *S) {
+  bool labels = false;
+  for (auto *X : S->body()) if (auto *L = label(X)) if (L->getDecl()->isUsed() || L->getDecl()->isReferenced() || true) labels = true;
+  if (!labels) {
+    for (auto *X : S->body()) stmt(X);
+    comments(S->getRBracLoc());
+    return;
+  }
+  // The parts between labels. `pc` says where to go on: a `goto` sets it and starts the loop again.
+  std::vector<std::vector<const Stmt *>> parts(1);
+  Level l;
+  l.labels = S;
+  l.pc = fresh("pc");
+  for (auto *X : S->body()) {
+    const Stmt *Y = X;
+    bool first = true;
+    while (auto *L = label(Y)) {
+      if (first) parts.emplace_back();
+      first = false;
+      l.targets[L->getDecl()] = parts.size() - 1;
+      Y = L->getSubStmt();
+    }
+    parts.back().push_back(Y);
+  }
+  share(parts);
+  line("let " + l.pc + ": i32 = 0");
+  std::string pc = l.pc;
+  once(l, [&] {
+    bool open = true;
+    for (size_t i = 0; i < parts.size(); i++) {
+      bool last = i + 1 == parts.size();
+      if (!last) { line("if " + pc + " <= " + std::to_string(i) + " {"); ind++; }
+      uint64_t m = cur;
+      open = true;
+      for (auto *X : parts[i]) { stmt(X); if (!completes(X)) open = false; }
+      cur = m;
+      if (!last) { ind--; line("}"); }
+    }
+    comments(S->getRBracLoc());
+    return open;
+  });
+}
+
+void Body::stmt(const Stmt *S) {
+  if (isa<NullStmt>(S)) { comments(S->getBeginLoc()); return; }
+  comments(S->getBeginLoc());
+  uint64_t m = cur;
+  size_t before = lines.size();
+  if (auto *E = dyn_cast<Expr>(S)) {
+    Full x;
+    begin(x);
+    effect(E);
+    end(x);
+    if (x.scope) { line("{"); ind++; }
+    for (auto &p : x.top.pre) line(p);
+    if (x.scope) { ind--; line("}"); }
+    cur = m;
+  } else switch (S->getStmtClass()) {
+    case Stmt::CompoundStmtClass:
+      if (cast<CompoundStmt>(S)->body_empty()) { comments(cast<CompoundStmt>(S)->getRBracLoc()); return; }
+      line("{"); scoped(S); line("}");
+      break;
+    case Stmt::DeclStmtClass:
+      for (auto *D : cast<DeclStmt>(S)->decls()) if (auto *V = dyn_cast<VarDecl>(D)) declare(V);
+      trailing(S->getEndLoc(), before);
+      return;     // its memory stays taken
+    case Stmt::IfStmtClass: ifStmt(cast<IfStmt>(S), ""); break;
+    case Stmt::WhileStmtClass: whileStmt(cast<WhileStmt>(S)); break;
+    case Stmt::DoStmtClass: doStmt(cast<DoStmt>(S)); break;
+    case Stmt::ForStmtClass: forStmt(cast<ForStmt>(S)); break;
+    case Stmt::CXXForRangeStmtClass: rangeFor(cast<CXXForRangeStmt>(S)); break;
+    case Stmt::SwitchStmtClass: switchStmt(cast<SwitchStmt>(S)); break;
+    case Stmt::ReturnStmtClass: returnStmt(cast<ReturnStmt>(S)); break;
+    case Stmt::BreakStmtClass: if (!tails.count(S)) jump(breakOf.lookup(S), 0); break;
+    case Stmt::ContinueStmtClass: jump(breakOf.lookup(S), 1); break;
+    case Stmt::GotoStmtClass: jump(cast<GotoStmt>(S)->getLabel(), 2); break;
+    case Stmt::LabelStmtClass: u.fail(S->getBeginLoc(), "label in a place that is not a block"); break;
+    case Stmt::AttributedStmtClass: stmt(cast<AttributedStmt>(S)->getSubStmt()); return;
+    case Stmt::CXXTryStmtClass: tryStmt(cast<CXXTryStmt>(S)); break;
+    case Stmt::GCCAsmStmtClass: line("// inline assembly left out: it sets the precision of the x87 unit, which is not used"); break;
+    case Stmt::CaseStmtClass: case Stmt::DefaultStmtClass: u.fail(S->getBeginLoc(), "case label inside of another statement"); break;
+    default: u.fail(S->getBeginLoc(), std::string("statement ") + S->getStmtClassName());
+  }
+  cur = m;
+  trailing(S->getEndLoc(), before);
+}
+
+/// A comment on the line where a statement ends stays there.
+void Body::trailing(SourceLocation L, size_t before) {
+  if (!haveComments || L.isInvalid() || lines.size() == before) return;
+  L = u.SM.getExpansionLoc(L);
+  if (u.SM.getFileID(L) != commentFile) return;
+  unsigned at = u.SM.getFileOffset(L);
+  if (at < cpos) return;
+  auto *M = C.Comments.getCommentsInFile(commentFile);
+  if (!M) return;
+  auto it = M->lower_bound(at);
+  if (it == M->end() || M->lower_bound(cpos) != it) return;
+  llvm::StringRef buf = u.SM.getBufferData(commentFile);
+  llvm::StringRef gap = buf.slice(at, it->first);
+  if (gap.contains('\n') || gap.contains('{') || gap.contains('}')) return;
+  llvm::StringRef t = it->second->getRawText(u.SM);
+  if (t.contains('\n')) return;
+  std::vector<std::string> old;
+  old.swap(lines);
+  int i = ind;
+  ind = 0;
+  cpos = it->first;
+  comments(SourceLocation::getFromRawEncoding(u.SM.getLocForStartOfFile(commentFile).getRawEncoding() + it->first + 1));
+  ind = i;
+  old.swap(lines);
+  if (!old.empty() && !lines.empty() && lines.back().find("//") == std::string::npos && lines.back().find('\n') == std::string::npos) lines.back() += " " + old[0]; else for (auto &s : old) line(s);
+}
+
+std::string Body::cond(const Expr *E, bool loop) {
+  uint64_t m = cur;
+  Full x;
+  begin(x);
+  Val v = rv(E);
+  end(x);
+  cur = m;
+  auto paren = [](const Val &v) { return v.p == P_BLOCK || v.s.find('{') != std::string::npos ? "(" + v.s + ")" : v.s; };
+  if (x.top.pre.empty()) return paren(v);
+  if (loop) return "(" + block(x.top.pre, v.s) + ")";
+  if (x.scope) { std::string c = fresh("c"); line("let " + c + ": " + v.ty + " = " + block(x.top.pre, v.s)); return c; }
+  for (auto &p : x.top.pre) line(p);
+  return paren(v);
+}
+
+void Body::ifStmt(const IfStmt *S, const std::string &prefix) {
+  if (S->isConstexpr()) {
+    auto N = S->getNondiscardedCase(C);
+    if (!prefix.empty()) line("} else {"), ind++;
+    if (S->getInit()) stmt(S->getInit());
+    if (N && *N) { if (isa<CompoundStmt>(*N)) { ind--; scoped(*N); ind++; } else stmt(*N); }
+    if (!prefix.empty()) ind--, line("}");
+    return;
+  }
+  bool scope = S->getInit() || S->getConditionVariable();
+  std::string c;
+  uint64_t m = cur;
+  auto pre = capture([&] {
+    if (S->getInit()) stmt(S->getInit());
+    if (S->getConditionVariable()) declare(S->getConditionVariable());
+    c = cond(S->getCond(), false);
+  });
+  bool nested = false;
+  if (!pre.empty()) {
+    if (!prefix.empty()) { line("} else {"); ind++; nested = true; for (auto &p : pre) lines.push_back("    " + p); }
+    else if (scope) { line("{"); ind++; nested = true; for (auto &p : pre) lines.push_back("    " + p); }
+    else for (auto &p : pre) lines.push_back(p);
+  }
+  line((pre.empty() ? prefix : "") + "if " + c + " {");
+  scoped(S->getThen());
+  const Stmt *E = S->getElse();
+  if (auto *K = dyn_cast_or_null<CompoundStmt>(E)) if (K->size() == 1 && isa<IfStmt>(K->body_front()) && !cast<IfStmt>(K->body_front())->isConstexpr()) E = K->body_front();
+  if (auto *I = dyn_cast_or_null<IfStmt>(E)) { if (!I->isConstexpr()) comments(I->getBeginLoc()); ifStmt(I, "} else "); }
+  else {
+    if (E && !isa<NullStmt>(E)) { line("} else {"); scoped(E); }
+    line("}");
+  }
+  if (nested) { ind--; line("}"); }
+  cur = m;
+}
+
+/// The start of an endless loop. Blood wants a `loop` to have an exit; one that only ends with a failure is a `while`.
+std::string Body::head(const Stmt *S) {
+  std::function<bool(const Stmt *, bool)> exits = [&](const Stmt *X, bool in) -> bool {
+    if (!X || isa<LambdaExpr>(X)) return false;
+    if (isa<ReturnStmt>(X) || isa<GotoStmt>(X)) return true;
+    if (isa<BreakStmt>(X)) return breakOf.lookup(X) == S;
+    if (isa<ContinueStmt>(X)) return false;
+    for (auto *K : X->children()) if (exits(K, in)) return true;
+    return false;
+  };
+  return exits(S, false) ? "loop {" : "while true {";
+}
+
+static bool hasDestructible(Unit &u, const Stmt *S) {
+  if (!S || isa<LambdaExpr>(S)) return false;
+  if (auto *D = dyn_cast<DeclStmt>(S)) for (auto *K : D->decls()) if (auto *V = dyn_cast<VarDecl>(K)) {
+    QualType T = V->getType();
+    if (T->isReferenceType()) { if (V->getInit() && isa<ExprWithCleanups>(V->getInit())) return true; continue; }
+    if (u.destructible(T)) return true;
+  }
+  for (auto *K : S->children()) if (hasDestructible(u, K)) return true;
+  return false;
+}
+
+/// The inside of a loop: the body, then what a `for` does after each round.
+void Body::loopBody(const Stmt *S, const Stmt *body, const std::function<void()> &update) {
+  Level l;
+  l.brk = l.cont = S;
+  l.update = update;
+  levels.push_back(l);
+  bool wrap = update && hasDestructible(u, body);
+  if (wrap) { ind++; line("{"); }
+  scoped(body);
+  if (wrap) { line("}"); ind--; }
+  l = levels.back();
+  if (update && completes(body)) { ind++; levels.back().update = nullptr; update(); ind--; }
+  pendingOf = levels.back().pending;
+  levels.pop_back();
+}
+
+void Body::whileStmt(const WhileStmt *S) {
+  uint64_t m = cur;
+  if (S->getConditionVariable()) {
+    line("loop {");
+    ind++;
+    declare(S->getConditionVariable());
+    std::string c = cond(S->getCond(), false);
+    line("if !(" + c + ") { break }");
+    ind--;
+    loopBody(S, S->getBody(), nullptr);
+    line("}");
+  } else {
+    line(isTrue(S->getCond(), C) ? head(S) : "while " + cond(S->getCond(), true) + " {");
+    loopBody(S, S->getBody(), nullptr);
+    line("}");
+  }
+  after();
+  cur = m;
+}
+
+void Body::doStmt(const DoStmt *S) {
+  bool cont = jumpsTo(S->getBody(), S, true);
+  if (cont || (hasDestructible(u, S->getBody()) && !isTrue(S->getCond(), C))) {
+    // `continue` goes to the condition; the first round skips it.
+    std::string go = fresh("go");
+    line("let " + go + " = true");
+    line("while " + go + " || " + cond(S->getCond(), true) + " {");
+    ind++; line(go + " = false"); ind--;
+    loopBody(S, S->getBody(), nullptr);
+    line("}");
+  } else {
+    bool forever = isTrue(S->getCond(), C);
+    line(forever ? head(S) : "loop {");
+    loopBody(S, S->getBody(), nullptr);
+    if (!forever && completes(S->getBody())) {
+      ind++;
+      std::string c = cond(S->getCond(), false);
+      line("if !(" + c + ") { break }");
+      ind--;
+    } else if (!forever) { ind++; line("break"); ind--; }
+    line("}");
+  }
+  after();
+}
+
+void Body::forStmt(const ForStmt *S) {
+  uint64_t m = cur;
+  bool scope = S->getInit() && isa<DeclStmt>(S->getInit());
+  if (scope) { line("{"); ind++; }
+  if (S->getInit()) stmt(S->getInit());
+  std::function<void()> update;
+  if (S->getInc()) update = [this, S] {
+    uint64_t k = cur;
+    Full x;
+    begin(x);
+    effect(S->getInc());
+    end(x);
+    if (x.scope) { line("{"); ind++; }
+    for (auto &p : x.top.pre) line(p);
+    if (x.scope) { ind--; line("}"); }
+    cur = k;
+  };
+  bool cont = jumpsTo(S->getBody(), S, true);
+  if (S->getConditionVariable()) u.fail(S->getBeginLoc(), "variable in the condition of a for");
+  if (update && cont && hasDestructible(u, S->getBody())) {
+    // Locals of the body die before the update: it stands at the start of all rounds but the first.
+    std::string go = fresh("go");
+    line("let " + go + " = true");
+    int old = ind;
+    ind = 0;
+    auto up = capture(update);
+    std::string c = isTrue(S->getCond(), C) ? "true" : "";
+    if (c.empty()) c = cond(S->getCond(), true);
+    ind = old;
+    std::vector<std::string> pre = {nest("if " + go + " {", {go + " = false"}, "} else {") + nest("", up, "}")};
+    line("while " + block(pre, c) + " {");
+    loopBody(S, S->getBody(), nullptr);
+    line("}");
+  } else {
+    line(isTrue(S->getCond(), C) ? head(S) : "while " + cond(S->getCond(), true) + " {");
+    loopBody(S, S->getBody(), update);
+    line("}");
+  }
+  after();
+  if (scope) { ind--; line("}"); }
+  cur = m;
+}
+
+void Body::rangeFor(const CXXForRangeStmt *S) {
+  uint64_t m = cur;
+  line("{");
+  ind++;
+  if (S->getInit()) stmt(S->getInit());
+  stmt(S->getRangeStmt());
+  stmt(S->getBeginStmt());
+  stmt(S->getEndStmt());
+  auto update = [this, S] {
+    uint64_t k = cur;
+    Full x;
+    begin(x);
+    effect(S->getInc());
+    end(x);
+    if (x.scope) { line("{"); ind++; }
+    for (auto &p : x.top.pre) line(p);
+    if (x.scope) { ind--; line("}"); }
+    cur = k;
+  };
+  bool cont = jumpsTo(S->getBody(), S, true), dies = hasDestructible(u, S->getBody()) || hasDestructible(u, S->getLoopVarStmt());
+  auto rounds = [&](const std::function<void()> &up) {
+    Level l;
+    l.brk = l.cont = S;
+    l.update = up;
+    levels.push_back(l);
+    ind++;
+    uint64_t k = cur;
+    bool wrap = up && dies;
+    if (wrap) { line("{"); ind++; }
+    stmt(S->getLoopVarStmt());
+    ind--;
+    scoped(S->getBody());
+    ind++;
+    if (wrap) { ind--; line("}"); }
+    cur = k;
+    if (up && completes(S->getBody())) { levels.back().update = nullptr; up(); }
+    ind--;
+    pendingOf = levels.back().pending;
+    levels.pop_back();
+  };
+  if (cont && dies) {
+    std::string go = fresh("go");
+    line("let " + go + " = true");
+    int old = ind;
+    ind = 0;
+    auto up = capture(update);
+    std::string c = cond(S->getCond(), true);
+    ind = old;
+    std::vector<std::string> pre = {nest("if " + go + " {", {go + " = false"}, "} else {") + nest("", up, "}")};
+    line("while " + block(pre, c) + " {");
+    rounds(nullptr);
+    line("}");
+  } else {
+    line("while " + cond(S->getCond(), true) + " {");
+    rounds(update);
+    line("}");
+  }
+  after();
+  ind--;
+  line("}");
+  cur = m;
+}
+
+// ---------------------------------------------------------------- jumps
+
+/// A loop that runs once, so that `break` can leave the code in it.
+void Body::once(Level l, const std::function<bool()> &code) {
+  line("loop {");
+  levels.push_back(l);
+  uint64_t m = cur;
+  ind++;
+  if (code()) line("break");
+  ind--;
+  cur = m;
+  pendingOf = levels.back().pending;
+  levels.pop_back();
+  line("}");
+  after();
+}
+
+void Body::jump(const void *target, int kind) {
+  std::vector<size_t> crossed;
+  for (size_t i = levels.size(); i-- > 0;) {
+    Level &l = levels[i];
+    bool hit = kind == 0 ? l.brk == target : kind == 1 ? l.cont == target : l.targets.count(static_cast<const LabelDecl *>(target)) != 0;
+    if (!hit) { crossed.push_back(i); continue; }
+    if (kind == 2) line(l.pc + " = " + std::to_string(l.targets[static_cast<const LabelDecl *>(target)]));
+    if (crossed.empty()) { leave(i, kind); return; }
+    int code = 0;
+    for (auto &j : jumps) if (j.target == (kind == 2 ? l.labels : target) && j.kind == kind) code = j.code;
+    if (!code) { code = jumps.size() + 1; jumps.push_back({kind == 2 ? l.labels : target, kind, code}); }
+    for (size_t k : crossed) levels[k].pending.insert(code);
+    usesJump = true;
+    line("jmp = " + std::to_string(code));
+    line("break");
+    return;
+  }
+  u.fail(SourceLocation(), "jump out of nowhere, kind " + std::to_string(kind));
+}
+
+void Body::leave(size_t i, int kind) {
+  if (kind == 1 && levels[i].update) {
+    // As if it stood at the end of the loop's body.
+    std::vector<Level> rest(levels.begin() + i, levels.end());
+    auto up = levels[i].update;
+    levels.resize(i);
+    up();
+    levels.insert(levels.end(), rest.begin(), rest.end());
+  }
+  line(kind == 0 ? "break" : "continue");
+}
+
+/// After a loop: goes on with the jumps that only passed through it.
+void Body::after() {
+  std::set<int> p;
+  p.swap(pendingOf);
+  for (int code : p) {
+    const Jump j = jumps[code - 1];
+    if (levels.empty()) u.fail(SourceLocation(), "jump lost");
+    Level &o = levels.back();
+    line("if jmp == " + std::to_string(code) + " {");
+    ind++;
+    bool hit = j.kind == 0 ? o.brk == j.target : j.kind == 1 ? o.cont == j.target : o.labels == j.target;
+    if (hit) { line("jmp = 0"); leave(levels.size() - 1, j.kind); } else line("break");
+    ind--;
+    line("}");
+  }
+}
+
+// ---------------------------------------------------------------- switch
+
+void Body::tailBreaks(const Stmt *S, const Stmt *T, llvm::DenseSet<const Stmt *> &r) {
+  if (!S) return;
+  if (isa<BreakStmt>(S)) { if (breakOf.lookup(S) == T) r.insert(S); }
+  else if (auto *K = dyn_cast<CompoundStmt>(S)) { if (!K->body_empty()) tailBreaks(K->body_back(), T, r); }
+  else if (auto *I = dyn_cast<IfStmt>(S)) { if (I->isConstexpr()) return; tailBreaks(I->getThen(), T, r); tailBreaks(I->getElse(), T, r); }
+}
+int Body::breaksTo(const Stmt *in, const Stmt *t) {
+  if (!in || isa<LambdaExpr>(in)) return 0;
+  if (isa<BreakStmt>(in)) return breakOf.lookup(in) == t;
+  int n = 0;
+  for (auto *K : in->children()) n += breaksTo(K, t);
+  return n;
+}
+
+void Body::switchStmt(const SwitchStmt *S) {
+  uint64_t m = cur;
+  bool scope = S->getInit() || S->getConditionVariable();
+  if (scope) { line("{"); ind++; }
+  if (S->getInit()) stmt(S->getInit());
+  if (S->getConditionVariable()) declare(S->getConditionVariable());
+  std::string sel = cond(S->getCond(), false), st = u.bty(S->getCond()->getType());
+  struct Group { std::vector<const Expr *> labels; bool dflt = false; std::vector<const Stmt *> body; };
+  std::vector<Group> gs;
+  std::vector<const Stmt *> top;
+  if (auto *K = dyn_cast<CompoundStmt>(S->getBody())) top.assign(K->body_begin(), K->body_end()); else top.push_back(S->getBody());
+  for (auto *X : top) {
+    const Stmt *Y = X;
+    bool fresh = false;
+    while (auto *K = dyn_cast<SwitchCase>(Y)) {
+      if (!fresh && (gs.empty() || !gs.back().body.empty())) gs.emplace_back();
+      fresh = true;
+      if (auto *CS = dyn_cast<CaseStmt>(K)) { if (CS->getRHS()) u.fail(CS->getBeginLoc(), "range of cases"); gs.back().labels.push_back(CS->getLHS()); } else gs.back().dflt = true;
+      Y = K->getSubStmt();
+    }
+    if (gs.empty()) { if (isa<DeclStmt>(Y)) u.fail(Y->getBeginLoc(), "declaration before the first case"); continue; }
+    gs.back().body.push_back(Y);
+  }
+  auto pattern = [&](const Group &g) {
+    std::string p;
+    for (auto *E : g.labels) {
+      Val v;
+      const Expr *X = E->IgnoreParenImpCasts();
+      if (auto *K = dyn_cast<ConstantExpr>(X)) X = K->getSubExpr()->IgnoreParenImpCasts();
+      auto *R = dyn_cast<DeclRefExpr>(X);
+      if (R && isa<EnumConstantDecl>(R->getDecl()) && u.bty(X->getType()) == st) v = rv(X);
+      else v = number(E->EvaluateKnownConstInt(C), S->getCond()->getType());
+      p += (p.empty() ? "" : " | ") + v.s;
+    }
+    return p;
+  };
+  auto done = [&](const Group &g) { for (auto *X : g.body) if (!completes(X)) return true; return false; };
+  bool through = false, inside = false;
+  for (size_t i = 0; i < gs.size(); i++) {
+    if (i + 1 < gs.size() && !done(gs[i])) through = true;
+    llvm::DenseSet<const Stmt *> t;
+    if (!gs[i].body.empty()) tailBreaks(gs[i].body.back(), S, t);
+    int all = 0;
+    for (auto *X : gs[i].body) all += breaksTo(X, S);
+    if (all == int(t.size())) tails.insert(t.begin(), t.end()); else inside = true;
+  }
+  std::vector<std::vector<const Stmt *>> parts;
+  for (auto &g : gs) parts.push_back(g.body);
+  share(parts);
+  Level l;
+  l.brk = S;
+  if (gs.empty()) { if (sel.find('(') != std::string::npos) line("let _ = " + sel); }
+  else if (through) {
+    // A case that runs into the next one: every case from the entry on runs until a break.
+    std::function<void(const Stmt *)> undo = [&](const Stmt *X) { if (!X) return; if (isa<BreakStmt>(X)) tails.erase(X); for (auto *K : X->children()) undo(K); };
+    for (auto &g : gs) for (auto *X : g.body) undo(X);
+    std::string at = fresh("go"), b = "let " + at + ": i32 = match " + sel + " { ";
+    int dflt = gs.size();
+    for (size_t i = 0; i < gs.size(); i++) {
+      if (gs[i].dflt) dflt = i;
+      if (!gs[i].labels.empty()) b += pattern(gs[i]) + " => " + std::to_string(i) + ", ";
+    }
+    line(b + "_ => " + std::to_string(dflt) + " }");
+    once(l, [&] {
+      bool over = false;
+      for (size_t i = 0; i < gs.size(); i++) {
+        uint64_t k = cur;
+        line("if " + at + (over ? " == " : " <= ") + std::to_string(i) + " {");
+        ind++;
+        for (auto *X : gs[i].body) stmt(X);
+        ind--;
+        line("}");
+        cur = k;
+        over = done(gs[i]);
+      }
+      return true;
+    });
+  } else {
+    auto match = [&] {
+      line("match " + sel + " {");
+      ind++;
+      bool dflt = false;
+      auto arm = [&](const std::string &p, const Group &g) {
+        uint64_t k = cur;
+        line(p + " => {");
+        ind++;
+        for (auto *X : g.body) stmt(X);
+        ind--;
+        line("}");
+        cur = k;
+      };
+      for (auto &g : gs) if (!g.dflt) arm(pattern(g), g);
+      for (auto &g : gs) if (g.dflt) { dflt = true; arm("_", g); }
+      if (!dflt) line("_ => {}");
+      ind--;
+      line("}");
+    };
+    if (inside) once(l, [&] { match(); return true; }); else match();
+  }
+  if (auto *K = dyn_cast<CompoundStmt>(S->getBody())) comments(K->getRBracLoc());
+  if (scope) { ind--; line("}"); }
+  cur = m;
+}
+
+// ---------------------------------------------------------------- return, try
+
+void Body::returnStmt(const ReturnStmt *S) {
+  const Expr *E = S->getRetValue();
+  if (!E || pure.self) {
+    line(value && ctor ? "return this" : "return");
+    return;
+  }
+  uint64_t m = cur;
+  Full x;
+  begin(x);
+  QualType T = F->getReturnType();
+  std::string r = "return";
+  if (T->isVoidType()) effect(E);
+  else if (T->isReferenceType()) r += " " + addr(E).s;
+  else if (u.isMem(T)) {
+    const VarDecl *V = S->getNRVOCandidate();
+    if (V && V->isNRVOVariable() && locals.count(V) && locals[V].k == Local::Addr && C.hasSameUnqualifiedType(V->getType(), T) && !hoisted.count(V)) { auto it = nrvoFlags.find(V); if (it != nrvoFlags.end()) hoist(it->second + " = true", Fx()); }
+    else agg(E, "ret");
+  } else { Val v = E->isGLValue() ? load(lv(E), T) : rv(E); r += " " + v.s; }
+  end(x);
+  for (auto &p : x.top.pre) line(p);
+  for (auto &a : x.after) line(a);
+  line(r);
+  cur = m;
+}
+
+void Body::tryStmt(const CXXTryStmt *S) {
+  std::string e = fresh("e");
+  auto join = [](const std::vector<std::string> &v) { std::string s; for (auto &l : v) s += l + "\n"; return s; };
+  auto body = capture([&] { scoped(S->getTryBlock()); });
+  auto handler = capture([&] {
+    ind++;
+    bool all = false, first = true;
+    reads();
+    writes();
+    for (unsigned i = 0; i < S->getNumHandlers() && !all; i++) {
+      auto *H = S->getHandler(i);
+      uint64_t m = cur;
+      auto *V = H->getExceptionDecl();
+      std::string o;
+      if (V) {
+        QualType T = V->getType().getNonReferenceType().getUnqualifiedType();
+        o = "rt.catch_as(" + e + ", " + mark('I', std::to_string(u.typeId(T))) + ", mem)";
+        line(std::string(first ? "" : "} else ") + "if " + o + " != 0 {");
+      } else { all = true; line(first ? "{" : "} else {"); }
+      first = false;
+      ind++;
+      line("rt.begin_catch(" + e + ", mut mem)");
+      line("defer " + mark('R', "rt.end_catch", {e}));
+      if (V && V->getIdentifier()) {
+        std::string n = local(V->getNameAsString());
+        Local &L = locals[V];
+        L.name = n;
+        QualType T = V->getType();
+        if (T->isReferenceType()) { L.k = Local::Ref; line("let " + n + ": u64 = " + o); }
+        else if (u.isMem(T)) {
+          L.k = Local::Addr;
+          line("let " + n + " = " + slot(u.size(T), u.alignOf(T)));
+          Full x;
+          begin(x);
+          const CXXConstructorDecl *K = nullptr;
+          if (auto *I = V->getInit()) if (auto *CE = dyn_cast<CXXConstructExpr>(I->IgnoreImplicit())) K = CE->getConstructor();
+          if (K && !K->isTrivial()) hoist(mark('C', std::to_string(u.sym(GlobalDecl(K, Ctor_Complete))), {n, o}), Fx()); else copy(n, atom(o, "u64"), T);
+          end(x);
+          for (auto &p : x.top.pre) line(p);
+          if (u.destructible(T)) line("defer " + destroy(T, n));
+        } else if (taken.count(V)) {
+          L.k = Local::Addr;
+          line("let " + n + " = " + slot(u.size(T), u.alignOf(T)));
+          line("mem.set_" + u.bty(T) + "(" + n + ", mem." + u.bty(T) + "(" + o + "))");
+        } else { L.k = Local::Reg; line("let " + n + ": " + u.bty(T) + " = " + loadAt(atom(o, "u64"), T).s); }
+      }
+      if (isa<CompoundStmt>(H->getHandlerBlock())) compound(cast<CompoundStmt>(H->getHandlerBlock())); else stmt(H->getHandlerBlock());
+      ind--;
+      cur = m;
+    }
+    if (!all) { line("} else {"); ind++; line(mark('J', "") + "fail Ex { v: " + e + " }"); ind--; }
+    line("}");
+    ind--;
+  });
+  lines.push_back(mark('Y', std::string(4 * ind, ' ') + ";" + e, {join(body), join(handler)}));
+}

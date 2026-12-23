@@ -1,0 +1,40 @@
+namespace ls4
+
+/// Bytes of the stack for locals that need an address.
+const STACK: u64 = 268435456
+
+fn rt.run(mut mem: Mem) -> i32 needs { Os, std.sys.Env } {
+    let sp = rt.STATIC_END + STACK
+    mem.set_u64(C_TOP, sp + 8)
+    rt.load_static(mut mem)
+    rt.initFiles(mut mem)
+    // The arguments, the program's name first.
+    let args = std.os.args()
+    let argv = c.malloc((args.len() + 2) * 8, mut mem)
+    let name = c.malloc(16, mut mem)
+    mem.put(name, "ls4\0")
+    mem.set_u64(argv, name)
+    let i: u64 = 0
+    for a in args {
+        let p = c.malloc(a.len() + 1, mut mem)
+        mem.put(p, a)
+        mem.set_u8(p + a.len(), 0)
+        i += 1
+        mem.set_u64(argv + 8 * i, p)
+    }
+    mem.set_u64(argv + 8 * (i + 1), 0)
+    let code = try { rt.program((i + 1).to_i32(), argv, mut mem, sp)? } catch { Ex { v } => { rt.terminate(v, mut mem); 1 } }
+    c.exit(code, mut mem, sp)
+    code
+}
+
+pub fn main() -> u8 needs { std.sys.Env } {
+    // C++ gets by with 8 MB of stack. The frames here are larger.
+    let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
+    provide { Os } {
+        // As much as the machine has. The system gives real memory only for what is used.
+        let size = Os.sysconf(85).to_u64() * Os.sysconf(30).to_u64()
+        let mem = Mem { bytes: std.Vec.zeroed_u8(size) }
+        rt.run(mut mem).to_u8()
+    }
+}

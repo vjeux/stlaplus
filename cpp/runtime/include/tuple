@@ -1,0 +1,68 @@
+#pragma once
+#include <utility>
+namespace std {
+template <size_t I, class T> struct stla_leaf {
+  [[no_unique_address]] T value;
+  constexpr stla_leaf() : value() {}
+  template <class U> constexpr explicit stla_leaf(in_place_t, U &&u) : value(std::forward<U>(u)) {}
+};
+template <class S, class... T> struct stla_tuple_base;
+template <size_t... I, class... T> struct stla_tuple_base<index_sequence<I...>, T...> : stla_leaf<I, T>... {
+  constexpr stla_tuple_base() {}
+  template <class... U> constexpr explicit stla_tuple_base(in_place_t t, U &&...u) : stla_leaf<I, T>(t, std::forward<U>(u))... {}
+};
+template <size_t I, class... T> struct tuple_element<I, tuple<T...>> { using type = __type_pack_element<I, T...>; };
+template <class... T> struct tuple_size<tuple<T...>> : integral_constant<size_t, sizeof...(T)> {};
+
+template <class... T> class tuple : public stla_tuple_base<index_sequence_for<T...>, T...> {
+  using base = stla_tuple_base<index_sequence_for<T...>, T...>;
+  template <class O, size_t... I> constexpr void set(O &&o, index_sequence<I...>) { ((void)(stla_at<I>() = get<I>(std::forward<O>(o))), ...); }
+public:
+  template <size_t I> constexpr tuple_element_t<I, tuple> &stla_at() { return static_cast<stla_leaf<I, tuple_element_t<I, tuple>> *>(this)->value; }
+  template <size_t I> constexpr const tuple_element_t<I, tuple> &stla_at() const { return static_cast<const stla_leaf<I, tuple_element_t<I, tuple>> *>(this)->value; }
+  constexpr tuple() {}
+  constexpr tuple(const T &...t) requires(sizeof...(T) >= 1) : base(in_place, t...) {}
+  template <class... U> requires(sizeof...(U) == sizeof...(T) && sizeof...(T) >= 1 && (is_constructible_v<T, U> && ...) && !(sizeof...(U) == 1 && (is_same_v<remove_cvref_t<U>, tuple> || ...))) constexpr tuple(U &&...u) : base(in_place, std::forward<U>(u)...) {}
+  template <class... U> requires(sizeof...(U) == sizeof...(T) && !(is_same_v<T, U> && ...)) constexpr tuple(const tuple<U...> &o) : tuple(o, index_sequence_for<U...>()) {}
+  template <class... U> requires(sizeof...(U) == sizeof...(T) && !(is_same_v<T, U> && ...)) constexpr tuple(tuple<U...> &&o) : tuple(std::move(o), index_sequence_for<U...>()) {}
+  template <class A, class B> requires(sizeof...(T) == 2) constexpr tuple(const pair<A, B> &p) : base(in_place, p.first, p.second) {}
+  template <class A, class B> requires(sizeof...(T) == 2) constexpr tuple(pair<A, B> &&p) : base(in_place, std::forward<A>(p.first), std::forward<B>(p.second)) {}
+  template <class O, size_t... I> constexpr tuple(O &&o, index_sequence<I...>) : base(in_place, get<I>(std::forward<O>(o))...) {}
+  tuple(const tuple &) = default;
+  tuple(tuple &&) = default;
+  constexpr tuple &operator=(const tuple &o) { set(o, index_sequence_for<T...>()); return *this; }
+  constexpr tuple &operator=(tuple &&o) { set(std::move(o), index_sequence_for<T...>()); return *this; }
+  template <class... U> constexpr tuple &operator=(const tuple<U...> &o) { set(o, index_sequence_for<T...>()); return *this; }
+  template <class... U> constexpr tuple &operator=(tuple<U...> &&o) { set(std::move(o), index_sequence_for<T...>()); return *this; }
+  template <class A, class B> constexpr tuple &operator=(const pair<A, B> &p) { stla_at<0>() = p.first; stla_at<1>() = p.second; return *this; }
+  template <class A, class B> constexpr tuple &operator=(pair<A, B> &&p) { stla_at<0>() = std::forward<A>(p.first); stla_at<1>() = std::forward<B>(p.second); return *this; }
+};
+template <> class tuple<> {};
+template <class... T> tuple(T...) -> tuple<T...>;
+template <class A, class B> tuple(pair<A, B>) -> tuple<A, B>;
+
+template <size_t I, class... T> constexpr tuple_element_t<I, tuple<T...>> &get(tuple<T...> &t) noexcept { return t.template stla_at<I>(); }
+template <size_t I, class... T> constexpr const tuple_element_t<I, tuple<T...>> &get(const tuple<T...> &t) noexcept { return t.template stla_at<I>(); }
+template <size_t I, class... T> constexpr tuple_element_t<I, tuple<T...>> &&get(tuple<T...> &&t) noexcept { return static_cast<tuple_element_t<I, tuple<T...>> &&>(t.template stla_at<I>()); }
+template <class X, class... T> constexpr size_t stla_index_of() { size_t r = 0, i = 0; ((is_same_v<X, T> ? (void)(r = i++) : (void)i++), ...); return r; }
+template <class X, class... T> constexpr X &get(tuple<T...> &t) noexcept { return get<stla_index_of<X, T...>()>(t); }
+template <class X, class... T> constexpr const X &get(const tuple<T...> &t) noexcept { return get<stla_index_of<X, T...>()>(t); }
+
+template <class... T> constexpr tuple<decay_t<T>...> make_tuple(T &&...t) { return tuple<decay_t<T>...>(std::forward<T>(t)...); }
+template <class... T> constexpr tuple<T &...> tie(T &...t) noexcept { return tuple<T &...>(t...); }
+template <class... T> constexpr tuple<T &&...> forward_as_tuple(T &&...t) noexcept { return tuple<T &&...>(std::forward<T>(t)...); }
+struct stla_ignore { template <class T> constexpr const stla_ignore &operator=(const T &) const { return *this; } };
+inline constexpr stla_ignore ignore{};
+
+template <class A, class B, size_t... I> constexpr bool stla_equal(const A &a, const B &b, index_sequence<I...>) { return ((get<I>(a) == get<I>(b)) && ...); }
+template <size_t I, class A, class B> constexpr bool stla_less(const A &a, const B &b) { if constexpr (I == tuple_size_v<A>) return false; else { if (get<I>(a) < get<I>(b)) return true; if (get<I>(b) < get<I>(a)) return false; return stla_less<I + 1>(a, b); } }
+template <class... T, class... U> constexpr bool operator==(const tuple<T...> &a, const tuple<U...> &b) { return stla_equal(a, b, index_sequence_for<T...>()); }
+template <class... T, class... U> constexpr bool operator!=(const tuple<T...> &a, const tuple<U...> &b) { return !(a == b); }
+template <class... T, class... U> constexpr bool operator<(const tuple<T...> &a, const tuple<U...> &b) { return stla_less<0>(a, b); }
+template <class... T, class... U> constexpr bool operator>(const tuple<T...> &a, const tuple<U...> &b) { return b < a; }
+template <class... T, class... U> constexpr bool operator<=(const tuple<T...> &a, const tuple<U...> &b) { return !(b < a); }
+template <class... T, class... U> constexpr bool operator>=(const tuple<T...> &a, const tuple<U...> &b) { return !(a < b); }
+template <class... T> constexpr void swap(tuple<T...> &a, tuple<T...> &b) { tuple<T...> t(std::move(a)); a = std::move(b); b = std::move(t); }
+template <class F, class T, size_t... I> constexpr decltype(auto) stla_apply(F &&f, T &&t, index_sequence<I...>) { return std::forward<F>(f)(get<I>(std::forward<T>(t))...); }
+template <class F, class T> constexpr decltype(auto) apply(F &&f, T &&t) { return stla_apply(std::forward<F>(f), std::forward<T>(t), make_index_sequence<tuple_size_v<remove_reference_t<T>>>()); }
+} // namespace std

@@ -1,0 +1,147 @@
+namespace ls4
+
+// Memory of the C++ program: one array of bytes. A pointer is an index into it, and objects lie in it exactly as in C++.
+// Every access is checked against the end of the array.
+//
+//   0          never used, so that a null pointer is not a valid address
+//   16         variables of the C library, see libc.blood
+//   4096       strings, tables of virtual functions, global variables (gen/static.blood)
+//   then       the stack for locals that need an address, growing down
+//   then       what malloc hands out
+
+pub struct Mem { pub bytes: Vec<u8> }
+
+/// A C++ exception on its way up: the address of the thrown object.
+@derive(Copy) pub struct Ex { pub v: u64 }
+
+pub const I32_MIN: i32 = -2147483647 - 1
+pub const I64_MIN: i64 = -9223372036854775807i64 - 1i64
+
+@inline(always) pub fn Mem.u8(mem: Mem, a: u64) -> u8 { mem.bytes[a] }
+@inline(always) pub fn Mem.i8(mem: Mem, a: u64) -> i8 { mem.bytes[a].to_i8() }
+@inline(always) pub fn Mem.bool(mem: Mem, a: u64) -> bool { mem.bytes[a] != 0 }
+@inline(always) pub fn Mem.u16(mem: Mem, a: u64) -> u16 { std.bytes.load_u16_le(mem.bytes, a) }
+@inline(always) pub fn Mem.i16(mem: Mem, a: u64) -> i16 { std.bytes.load_u16_le(mem.bytes, a).to_i16() }
+@inline(always) pub fn Mem.u32(mem: Mem, a: u64) -> u32 { std.bytes.load_u32_le(mem.bytes, a) }
+@inline(always) pub fn Mem.i32(mem: Mem, a: u64) -> i32 { std.bytes.load_u32_le(mem.bytes, a).to_i32() }
+@inline(always) pub fn Mem.u64(mem: Mem, a: u64) -> u64 { std.bytes.load_u64_le(mem.bytes, a) }
+@inline(always) pub fn Mem.i64(mem: Mem, a: u64) -> i64 { std.bytes.load_u64_le(mem.bytes, a).to_i64() }
+@inline(always) pub fn Mem.f32(mem: Mem, a: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(mem.bytes, a)) }
+@inline(always) pub fn Mem.f64(mem: Mem, a: u64) -> f64 { std.f64.from_bits(std.bytes.load_u64_le(mem.bytes, a)) }
+
+@inline(always) pub fn Mem.set_u8(mut mem: Mem, a: u64, v: u8) { mem.bytes[a] = v }
+@inline(always) pub fn Mem.set_i8(mut mem: Mem, a: u64, v: i8) { mem.bytes[a] = v.to_u8() }
+@inline(always) pub fn Mem.set_bool(mut mem: Mem, a: u64, v: bool) { mem.bytes[a] = if v { 1 } else { 0 } }
+@inline(always) pub fn Mem.set_u16(mut mem: Mem, a: u64, v: u16) { std.bytes.store_u16_le(mut mem.bytes.items, a, v) }
+@inline(always) pub fn Mem.set_i16(mut mem: Mem, a: u64, v: i16) { std.bytes.store_u16_le(mut mem.bytes.items, a, v.to_u16()) }
+@inline(always) pub fn Mem.set_u32(mut mem: Mem, a: u64, v: u32) { std.bytes.store_u32_le(mut mem.bytes.items, a, v) }
+@inline(always) pub fn Mem.set_i32(mut mem: Mem, a: u64, v: i32) { std.bytes.store_u32_le(mut mem.bytes.items, a, v.to_u32()) }
+@inline(always) pub fn Mem.set_u64(mut mem: Mem, a: u64, v: u64) { std.bytes.store_u64_le(mut mem.bytes.items, a, v) }
+@inline(always) pub fn Mem.set_i64(mut mem: Mem, a: u64, v: i64) { std.bytes.store_u64_le(mut mem.bytes.items, a, v.to_u64()) }
+@inline(always) pub fn Mem.set_f32(mut mem: Mem, a: u64, v: f32) { std.bytes.store_u32_le(mut mem.bytes.items, a, v.to_bits()) }
+@inline(always) pub fn Mem.set_f64(mut mem: Mem, a: u64, v: f64) { std.bytes.store_u64_le(mut mem.bytes.items, a, v.to_bits()) }
+
+// Bit fields: `n` bits from bit `at` of the unit at `a`.
+@inline(always) @overflow(wrap) pub fn Mem.bits_u8(mem: Mem, a: u64, at: u8, n: u8) -> u8 { (mem.u8(a) >> at) & (255u8 >> (8 - n)) }
+@inline(always) @overflow(wrap) pub fn Mem.bits_u16(mem: Mem, a: u64, at: u16, n: u16) -> u16 { (mem.u16(a) >> at) & (65535u16 >> (16 - n)) }
+@inline(always) @overflow(wrap) pub fn Mem.bits_u32(mem: Mem, a: u64, at: u32, n: u32) -> u32 { (mem.u32(a) >> at) & (4294967295u32 >> (32 - n)) }
+@inline(always) @overflow(wrap) pub fn Mem.bits_u64(mem: Mem, a: u64, at: u64, n: u64) -> u64 { (mem.u64(a) >> at) & (18446744073709551615u64 >> (64 - n)) }
+@inline(always) @overflow(wrap) pub fn Mem.set_bits_u8(mut mem: Mem, a: u64, at: u8, n: u8, v: u8) { let m: u8 = 255u8 >> (8 - n); mem.set_u8(a, (mem.u8(a) & ~(m << at)) | ((v & m) << at)) }
+@inline(always) @overflow(wrap) pub fn Mem.set_bits_u16(mut mem: Mem, a: u64, at: u16, n: u16, v: u16) { let m: u16 = 65535u16 >> (16 - n); mem.set_u16(a, (mem.u16(a) & ~(m << at)) | ((v & m) << at)) }
+@inline(always) @overflow(wrap) pub fn Mem.set_bits_u32(mut mem: Mem, a: u64, at: u32, n: u32, v: u32) { let m: u32 = 4294967295u32 >> (32 - n); mem.set_u32(a, (mem.u32(a) & ~(m << at)) | ((v & m) << at)) }
+@inline(always) @overflow(wrap) pub fn Mem.set_bits_u64(mut mem: Mem, a: u64, at: u64, n: u64, v: u64) { let m: u64 = 18446744073709551615u64 >> (64 - n); mem.set_u64(a, (mem.u64(a) & ~(m << at)) | ((v & m) << at)) }
+
+/// Copies an object. The two places may overlap.
+@inline(always) @overflow(wrap) pub fn Mem.copy_bytes(mut mem: Mem, to: u64, from_: u64, n: u64) {
+    if n == 8 { mem.set_u64(to, mem.u64(from_)); return }
+    if n == 16 { let a = mem.u64(from_); let b = mem.u64(from_ + 8); mem.set_u64(to, a); mem.set_u64(to + 8, b); return }
+    if n == 24 { let a = mem.u64(from_); let b = mem.u64(from_ + 8); let d = mem.u64(from_ + 16); mem.set_u64(to, a); mem.set_u64(to + 8, b); mem.set_u64(to + 16, d); return }
+    if n == 32 { let a = mem.u64(from_); let b = mem.u64(from_ + 8); let d = mem.u64(from_ + 16); let e = mem.u64(from_ + 24); mem.set_u64(to, a); mem.set_u64(to + 8, b); mem.set_u64(to + 16, d); mem.set_u64(to + 24, e); return }
+    mem.move_bytes(to, from_, n)
+}
+@inline(never) @overflow(wrap) pub fn Mem.move_bytes(mut mem: Mem, to: u64, from_: u64, n: u64) {
+    if n == 0 || to == from_ { return }
+    if to < from_ {
+        let i: u64 = 0
+        while i + 8 <= n { mem.set_u64(to + i, mem.u64(from_ + i)); i += 8 }
+        while i < n { mem.set_u8(to + i, mem.u8(from_ + i)); i += 1 }
+    } else {
+        let i = n
+        while i >= 8 { i -= 8; mem.set_u64(to + i, mem.u64(from_ + i)) }
+        while i > 0 { i -= 1; mem.set_u8(to + i, mem.u8(from_ + i)) }
+    }
+}
+@inline(never) @overflow(wrap) pub fn Mem.fill(mut mem: Mem, to: u64, v: u8, n: u64) {
+    let w = v.to_u64() * 0x0101010101010101u64
+    let i: u64 = 0
+    while i + 8 <= n { mem.set_u64(to + i, w); i += 8 }
+    while i < n { mem.set_u8(to + i, v); i += 1 }
+}
+@inline(always) @overflow(wrap) pub fn Mem.zero(mut mem: Mem, to: u64, n: u64) {
+    if n == 8 { mem.set_u64(to, 0); return }
+    if n == 16 { mem.set_u64(to, 0); mem.set_u64(to + 8, 0); return }
+    if n == 24 { mem.set_u64(to, 0); mem.set_u64(to + 8, 0); mem.set_u64(to + 16, 0); return }
+    mem.fill(to, 0, n)
+}
+/// A piece of memory as a slice, for the system.
+pub fn Mem.view_range(mem: Mem, a: u64, n: u64) -> [u8] from { mem } { mem.bytes.view_of()[a..a + n] }
+/// Puts bytes into memory.
+pub fn Mem.put(mut mem: Mem, a: u64, b: [u8]) {
+    let i: u64 = 0
+    for x in b { mem.set_u8(a + i, x); i += 1 }
+}
+/// Puts tables of numbers into memory. Each line has an address and the numbers that go there.
+@overflow(wrap) pub fn Mem.numbers(mut mem: Mem, s: str) {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() {
+        let at: u64 = 0
+        while b[i] >= '0' && b[i] <= '9' { at = at * 10 + (b[i] - '0').to_u64(); i += 1 }
+        while b[i] == ' ' {
+            i += 1
+            let neg = b[i] == '-'
+            if neg { i += 1 }
+            let v: u64 = 0
+            while b[i] >= '0' && b[i] <= '9' { v = v * 10 + (b[i] - '0').to_u64(); i += 1 }
+            mem.set_u64(at, if neg { 0u64 - v } else { v })
+            at += 8
+        }
+        i += 1
+    }
+}
+/// Text up to a zero byte.
+pub fn Mem.text(mem: Mem, a: u64) -> str {
+    let n: u64 = 0
+    while mem.u8(a + n) != 0 { n += 1 }
+    std.text.from_utf8_lossy(mem.bytes.view_of()[a..a + n])
+}
+
+// ---------------------------------------------------------------- numbers
+
+@inline(always) pub fn bool_i8(b: bool) -> i8 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_u8(b: bool) -> u8 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_i16(b: bool) -> i16 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_u16(b: bool) -> u16 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_i32(b: bool) -> i32 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_u32(b: bool) -> u32 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_i64(b: bool) -> i64 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_u64(b: bool) -> u64 { if b { 1 } else { 0 } }
+@inline(always) pub fn bool_f64(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+@inline(always) pub fn bool_f32(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+/// Both sides are always evaluated.
+@inline(always) pub fn bool_and(a: bool, b: bool) -> bool { if a { b } else { false } }
+@inline(always) pub fn bool_or(a: bool, b: bool) -> bool { if a { true } else { b } }
+
+// From a floating-point number to an integer, with what the processor does when it does not fit.
+@inline(always) pub fn f64_i64(x: f64) -> i64 { if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x.to_i64() } else { I64_MIN } }
+@inline(always) pub fn f64_i32(x: f64) -> i32 { if x > -2147483649.0 && x < 2147483648.0 { x.to_i32() } else { I32_MIN } }
+@inline(always) pub fn f64_u32(x: f64) -> u32 { f64_i64(x).to_u32() }
+@inline(always) @overflow(wrap) pub fn f64_u64(x: f64) -> u64 { if x < 9223372036854775808.0 { f64_i64(x).to_u64() } else { f64_i64(x - 9223372036854775808.0).to_u64() ^ 0x8000000000000000u64 } }
+@inline(always) pub fn f64_i16(x: f64) -> i16 { f64_i32(x).to_i16() }
+@inline(always) pub fn f64_u16(x: f64) -> u16 { f64_i32(x).to_u16() }
+@inline(always) pub fn f64_i8(x: f64) -> i8 { f64_i32(x).to_i8() }
+@inline(always) pub fn f64_u8(x: f64) -> u8 { f64_i32(x).to_u8() }
+@inline(always) pub fn f32_i32(x: f32) -> i32 { f64_i32(x.to_f64()) }
+@inline(always) pub fn f32_u32(x: f32) -> u32 { f64_u32(x.to_f64()) }
+@inline(always) pub fn f32_i64(x: f32) -> i64 { f64_i64(x.to_f64()) }
+@inline(always) pub fn f32_u64(x: f32) -> u64 { f64_u64(x.to_f64()) }

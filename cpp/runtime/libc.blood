@@ -1,0 +1,395 @@
+namespace NAMESPACE
+
+// The parts of the C library that the programs use: memory, strings, files, formatted output, numbers.
+
+// Addresses of its variables.
+const C_ERRNO: u64 = 48
+const C_TOP: u64 = 96
+const C_FILES: u64 = 104
+const C_FILE0: u64 = 128
+const C_BINS: u64 = 1024
+
+// ---------------------------------------------------------------- memory
+
+// Before each block stands its size, 8 bytes. A free block holds the next free one of its size.
+// Sizes up to 1 KB are multiples of 16; above that there are 8 sizes between a power of two and the next.
+
+@inline(always) @overflow(wrap) fn rt.blockSize(size: u64) -> u64 {
+    if size <= 1016 { return if size <= 24 { 32 } else { (size + 23) & ~15u64 } }
+    let n = size + 8
+    let step = 1u64 << (60 - n.leading_zeros())
+    (n + step - 1) & ~(step - 1)
+}
+@inline(always) @overflow(wrap) fn rt.binOf(n: u64) -> u64 {
+    if n <= 1024 { return C_BINS + (n >> 4) * 8 }
+    let k = 63 - n.leading_zeros()
+    C_BINS + (64 + (k - 10) * 8 + ((n >> (k - 3)) & 7)) * 8
+}
+@inline @overflow(wrap) pub fn c.malloc(size: u64, mut mem: Mem) -> u64 {
+    let n = rt.blockSize(size)
+    let bin = rt.binOf(n)
+    let p = mem.u64(bin)
+    if p != 0 { mem.set_u64(bin, mem.u64(p)); return p }
+    rt.newBlock(n, size, mut mem)
+}
+@inline(never) @overflow(wrap) fn rt.newBlock(n: u64, size: u64, mut mem: Mem) -> u64 {
+    let at = mem.u64(C_TOP)
+    if size > 0x100000000000 || at + n > mem.bytes.len() { mem.set_i32(C_ERRNO, 12); return 0 }
+    mem.set_u64(C_TOP, at + n)
+    mem.set_u64(at, n)
+    at + 8
+}
+@inline @overflow(wrap) pub fn c.free(p: u64, mut mem: Mem) {
+    if p == 0 { return }
+    let bin = rt.binOf(mem.u64(p - 8))
+    mem.set_u64(p, mem.u64(bin))
+    mem.set_u64(bin, p)
+}
+@overflow(wrap) pub fn c.calloc(n: u64, size: u64, mut mem: Mem) -> u64 {
+    let p = c.malloc(n * size, mut mem)
+    if p != 0 { mem.fill(p, 0, n * size) }
+    p
+}
+@overflow(wrap) pub fn c.realloc(p: u64, size: u64, mut mem: Mem) -> u64 {
+    if p == 0 { return c.malloc(size, mut mem) }
+    if size == 0 { c.free(p, mut mem); return 0 }
+    let old = mem.u64(p - 8)
+    let n = rt.blockSize(size)
+    if n <= old { return p }
+    // The last block grows where it is.
+    if p - 8 + old == mem.u64(C_TOP) && p - 8 + n <= mem.bytes.len() { mem.set_u64(C_TOP, p - 8 + n); mem.set_u64(p - 8, n); return p }
+    let q = c.malloc(size, mut mem)
+    if q == 0 { return 0 }
+    mem.move_bytes(q, p, old - 8)
+    c.free(p, mut mem)
+    q
+}
+pub fn c.malloc_usable_size(p: u64, mem: Mem) -> u64 { if p == 0 { 0 } else { mem.u64(p - 8) - 8 } }
+
+@inline pub fn c.memcpy(to: u64, from_: u64, n: u64, mut mem: Mem) -> u64 { mem.move_bytes(to, from_, n); to }
+@inline pub fn c.memmove(to: u64, from_: u64, n: u64, mut mem: Mem) -> u64 { mem.move_bytes(to, from_, n); to }
+@inline pub fn c.memset(to: u64, v: i32, n: u64, mut mem: Mem) -> u64 { mem.fill(to, v.to_u8(), n); to }
+@overflow(wrap) pub fn c.memcmp(a: u64, b: u64, n: u64, mem: Mem) -> i32 {
+    let i: u64 = 0
+    while i < n { let x = mem.u8(a + i); let y = mem.u8(b + i); if x != y { return x.to_i32() - y.to_i32() }; i += 1 }
+    0
+}
+@overflow(wrap) pub fn c.memchr(a: u64, v: i32, n: u64, mem: Mem) -> u64 { let i: u64 = 0; while i < n { if mem.u8(a + i) == v.to_u8() { return a + i }; i += 1 }; 0 }
+
+// ---------------------------------------------------------------- strings
+
+@overflow(wrap) pub fn c.strlen(s: u64, mem: Mem) -> u64 { let n: u64 = 0; while mem.u8(s + n) != 0 { n += 1 }; n }
+@overflow(wrap) pub fn c.strcmp(a: u64, b: u64, mem: Mem) -> i32 {
+    let i: u64 = 0
+    while true { let x = mem.u8(a + i); let y = mem.u8(b + i); if x != y || x == 0 { return x.to_i32() - y.to_i32() }; i += 1 }
+    0
+}
+@overflow(wrap) pub fn c.strncmp(a: u64, b: u64, n: u64, mem: Mem) -> i32 {
+    let i: u64 = 0
+    while i < n { let x = mem.u8(a + i); let y = mem.u8(b + i); if x != y || x == 0 { return x.to_i32() - y.to_i32() }; i += 1 }
+    0
+}
+@overflow(wrap) pub fn c.strcpy(to: u64, s: u64, mut mem: Mem) -> u64 { mem.move_bytes(to, s, c.strlen(s, mem) + 1); to }
+@overflow(wrap) pub fn c.strncpy(to: u64, s: u64, n: u64, mut mem: Mem) -> u64 { let i: u64 = 0; let end = false; while i < n { let x = if end { 0u8 } else { mem.u8(s + i) }; if x == 0 { end = true }; mem.set_u8(to + i, x); i += 1 }; to }
+@overflow(wrap) pub fn c.strcat(to: u64, s: u64, mut mem: Mem) -> u64 { let _ = c.strcpy(to + c.strlen(to, mem), s, mut mem); to }
+@overflow(wrap) pub fn c.strchr(s: u64, v: i32, mem: Mem) -> u64 { let i = s; while true { let x = mem.u8(i); if x == v.to_u8() { return i }; if x == 0 { return 0 }; i += 1 }; 0 }
+@overflow(wrap) pub fn c.strrchr(s: u64, v: i32, mem: Mem) -> u64 { let i = s; let r: u64 = 0; while true { let x = mem.u8(i); if x == v.to_u8() { r = i }; if x == 0 { return r }; i += 1 }; 0 }
+@overflow(wrap) pub fn c.strstr(s: u64, t: u64, mem: Mem) -> u64 { let n = c.strlen(t, mem); let i = s; while true { if c.strncmp(i, t, n, mem) == 0 { return i }; if mem.u8(i) == 0 { return 0 }; i += 1 }; 0 }
+@overflow(wrap) pub fn c.strdup(s: u64, mut mem: Mem) -> u64 { let n = c.strlen(s, mem) + 1; let p = c.malloc(n, mut mem); mem.move_bytes(p, s, n); p }
+pub fn c.isspace(x: i32) -> i32 { if x == 32 || (x >= 9 && x <= 13) { 1 } else { 0 } }
+pub fn c.isdigit(x: i32) -> i32 { if x >= 48 && x <= 57 { 1 } else { 0 } }
+pub fn c.isalpha(x: i32) -> i32 { if (x >= 65 && x <= 90) || (x >= 97 && x <= 122) { 1 } else { 0 } }
+pub fn c.isalnum(x: i32) -> i32 { c.isalpha(x) | c.isdigit(x) }
+pub fn c.isupper(x: i32) -> i32 { if x >= 65 && x <= 90 { 1 } else { 0 } }
+pub fn c.islower(x: i32) -> i32 { if x >= 97 && x <= 122 { 1 } else { 0 } }
+pub fn c.isprint(x: i32) -> i32 { if x >= 32 && x <= 126 { 1 } else { 0 } }
+pub fn c.ispunct(x: i32) -> i32 { if c.isprint(x) != 0 && x != 32 && c.isalnum(x) == 0 { 1 } else { 0 } }
+pub fn c.isxdigit(x: i32) -> i32 { if (x >= 48 && x <= 57) || (x >= 65 && x <= 70) || (x >= 97 && x <= 102) { 1 } else { 0 } }
+pub fn c.tolower(x: i32) -> i32 { if x >= 65 && x <= 90 { x + 32 } else { x } }
+pub fn c.toupper(x: i32) -> i32 { if x >= 97 && x <= 122 { x - 32 } else { x } }
+
+/// Reads a number like strtol; `end` gets the place behind it. The upper half of the result is the sign and whether it was too large.
+@overflow(wrap) fn rt.number(s: u64, end: u64, base: i32, mut mem: Mem) -> (u64, bool, bool) {
+    let i = s
+    while c.isspace(mem.u8(i).to_i32()) != 0 { i += 1 }
+    let neg = mem.u8(i) == '-'
+    if neg || mem.u8(i) == '+' { i += 1 }
+    let b = base.to_u64()
+    if (b == 0 || b == 16) && mem.u8(i) == '0' && (mem.u8(i + 1) | 32) == 'x' && c.isxdigit(mem.u8(i + 2).to_i32()) != 0 { i += 2; b = 16 }
+    else if b == 0 { b = if mem.u8(i) == '0' { 8 } else { 10 } }
+    let v: u64 = 0
+    let any = false
+    let over = false
+    while true {
+        let x = mem.u8(i).to_u64()
+        let d: u64 = if x >= 48 && x <= 57 { x - 48 } else if x >= 97 && x <= 122 { x - 87 } else if x >= 65 && x <= 90 { x - 55 } else { 99 }
+        if d >= b { break }
+        if v > (18446744073709551615u64 - d) / b { over = true }
+        v = v * b + d
+        any = true
+        i += 1
+    }
+    if end != 0 { mem.set_u64(end, if any { i } else { s }) }
+    (v, neg, over)
+}
+@overflow(wrap) pub fn c.strtoull(s: u64, end: u64, base: i32, mut mem: Mem) -> u64 { let (v, neg, over) = rt.number(s, end, base, mut mem); if over { mem.set_i32(C_ERRNO, 34); return 18446744073709551615 }; if neg { 0u64 - v } else { v } }
+pub fn c.strtoul(s: u64, end: u64, base: i32, mut mem: Mem) -> u64 { c.strtoull(s, end, base, mut mem) }
+@overflow(wrap) pub fn c.strtoll(s: u64, end: u64, base: i32, mut mem: Mem) -> i64 {
+    let (v, neg, over) = rt.number(s, end, base, mut mem)
+    if neg { if over || v > 9223372036854775808 { mem.set_i32(C_ERRNO, 34); return I64_MIN }; return (0u64 - v).to_i64() }
+    if over || v > 9223372036854775807 { mem.set_i32(C_ERRNO, 34); return 9223372036854775807 }
+    v.to_i64()
+}
+pub fn c.strtol(s: u64, end: u64, base: i32, mut mem: Mem) -> i64 { c.strtoll(s, end, base, mut mem) }
+pub fn c.atoi(s: u64, mut mem: Mem) -> i32 { c.strtoll(s, 0, 10, mut mem).to_i32() }
+pub fn c.atol(s: u64, mut mem: Mem) -> i64 { c.strtoll(s, 0, 10, mut mem) }
+@overflow(wrap) pub fn c.strtod(s: u64, end: u64, mut mem: Mem) -> f64 {
+    let i = s
+    while c.isspace(mem.u8(i).to_i32()) != 0 { i += 1 }
+    let from_ = i
+    if mem.u8(i) == '-' || mem.u8(i) == '+' { i += 1 }
+    let digits: u64 = 0
+    while c.isdigit(mem.u8(i).to_i32()) != 0 { i += 1; digits += 1 }
+    if mem.u8(i) == '.' { i += 1; while c.isdigit(mem.u8(i).to_i32()) != 0 { i += 1; digits += 1 } }
+    if digits == 0 {
+        let j = if mem.u8(from_) == '-' || mem.u8(from_) == '+' { from_ + 1 } else { from_ }
+        let t = [mem.u8(j) | 32, mem.u8(j + 1) | 32, mem.u8(j + 2) | 32]
+        let neg = mem.u8(from_) == '-'
+        if t[0] == 'i' && t[1] == 'n' && t[2] == 'f' { if end != 0 { mem.set_u64(end, j + 3) }; return if neg { -std.f64.INFINITY } else { std.f64.INFINITY } }
+        if t[0] == 'n' && t[1] == 'a' && t[2] == 'n' { if end != 0 { mem.set_u64(end, j + 3) }; return std.f64.NAN }
+        if end != 0 { mem.set_u64(end, s) }
+        return 0.0
+    }
+    if (mem.u8(i) | 32) == 'e' {
+        let j = i + 1
+        if mem.u8(j) == '-' || mem.u8(j) == '+' { j += 1 }
+        if c.isdigit(mem.u8(j).to_i32()) != 0 { while c.isdigit(mem.u8(j).to_i32()) != 0 { j += 1 }; i = j }
+    }
+    if end != 0 { mem.set_u64(end, i) }
+    let b = std.bytes.Bytes.new()
+    let k = from_
+    if mem.u8(k) == '+' { k += 1 }
+    if mem.u8(k) == '-' { b.push_byte('-'); k += 1 }
+    if mem.u8(k) == '.' { b.push_byte('0') }
+    while k < i { let x = mem.u8(k); b.push_byte(x); if x == '.' && c.isdigit(mem.u8(k + 1).to_i32()) == 0 { b.push_byte('0') }; k += 1 }
+    let t = b.to_str() ?? "0"
+    std.num.parse_f64(t) ?? 0.0
+}
+pub fn c.atof(s: u64, mut mem: Mem) -> f64 { c.strtod(s, 0, mut mem) }
+
+// ---------------------------------------------------------------- formatted output
+
+/// All decimal digits of a number, and where the point stands.
+struct rt.Digits { d: Vec<u8>, point: i64 }
+
+/// The exact decimal value of a finite number that is not negative.
+@overflow(wrap) fn rt.exactDigits(x: f64) -> rt.Digits {
+    let b = x.to_bits() & 0x7fffffffffffffff
+    let e = (b >> 52).to_i64()
+    let m = b & 0xfffffffffffff
+    if e != 0 { m |= 0x10000000000000 } else { e = 1 }
+    e -= 1075
+    // The integer part in groups of 9 digits, lowest first.
+    let big: Vec<u32> = []
+    let whole = if e >= 0 { m } else if e > -64 { m >> (-e).to_u64() } else { 0 }
+    let v = whole
+    while v != 0 { big.push((v % 1000000000).to_u32()); v = v / 1000000000 }
+    let k = e
+    while k > 0 {
+        let s = if k > 29 { 29i64 } else { k }
+        let carry: u64 = 0
+        for i in 0..big.len() { let t = (big[i].to_u64() << s.to_u64()) + carry; big[i] = (t % 1000000000).to_u32(); carry = t / 1000000000 }
+        if carry != 0 { big.push(carry.to_u32()) }
+        k -= s
+    }
+    let d: Vec<u8> = []
+    let i = big.len()
+    while i > 0 {
+        i -= 1
+        let g = big[i]
+        let p: u32 = 100000000
+        while p > 0 { let q = (g / p % 10).to_u8(); if d.len() > 0 || q != 0 { d.push(q) }; p = p / 10 }
+    }
+    let point = d.len().to_i64()
+    if e < 0 {
+        // The fraction: m / 2^-e, multiplied by ten again and again. Limbs of 32 bits, highest first.
+        let n = (-e).to_u64()
+        let limbs = (n + 31) / 32
+        let f: Vec<u32> = []
+        for j in 0..limbs {
+            // Bits of the fraction from the top: limb j holds bits n-32(j+1) .. n-32j of m.
+            let lo = n.to_i64() - 32 * (j.to_i64() + 1)
+            let part = if lo >= 64 { 0u64 } else if lo >= 0 { m >> lo.to_u64() } else if lo > -64 { m << (-lo).to_u64() } else { 0u64 }
+            f.push((part & 0xffffffff).to_u32())
+        }
+        let used = f.len()
+        while used > 0 && f[used - 1] == 0 { used -= 1 }
+        while used > 0 {
+            let carry: u64 = 0
+            let j = used
+            while j > 0 { j -= 1; let t = f[j].to_u64() * 10 + carry; f[j] = (t & 0xffffffff).to_u32(); carry = t >> 32 }
+            d.push(carry.to_u8())
+            while used > 0 && f[used - 1] == 0 { used -= 1 }
+        }
+    }
+    rt.Digits { d: move d, point: point }
+}
+/// Cuts to `n` digits, to the nearest, and to the even one in the middle.
+@overflow(wrap) fn rt.cut(mut x: rt.Digits, n: i64) {
+    if n < 0 { x.d = []; return }
+    let k = n.to_u64()
+    if k >= x.d.len() { return }
+    let up = x.d[k] > 5
+    if x.d[k] == 5 {
+        let i = k + 1
+        while i < x.d.len() && x.d[i] == 0 { i += 1 }
+        up = i < x.d.len() || (k > 0 && x.d[k - 1] % 2 == 1)
+    }
+    x.d.truncate(k)
+    if up {
+        let i = k
+        while i > 0 { i -= 1; if x.d[i] == 9 { x.d[i] = 0; if i == 0 { x.d.reverse(); x.d.push(1); x.d.reverse(); x.point += 1 } } else { x.d[i] = x.d[i] + 1; return } }
+        if k == 0 { x.d.push(1); x.point += 1 }
+    }
+}
+fn rt.digitAt(x: rt.Digits, i: i64) -> u8 { if i >= 0 && i.to_u64() < x.d.len() { '0' + x.d[i.to_u64()] } else { '0' } }
+
+/// rt.Digits of a number as printf writes them: kind is 'f', 'e' or 'g'.
+@overflow(wrap) pub fn rt.formatDouble(x: f64, kind0: u8, precision: i64, sharp: bool, mut out: std.bytes.Bytes) {
+    let upper = kind0 >= 'A' && kind0 <= 'Z'
+    let kind = kind0 | 32
+    if x != x { out.push_str(if upper { "NAN" } else { "nan" }); return }
+    if x == std.f64.INFINITY || x == -std.f64.INFINITY { out.push_str(if upper { "INF" } else { "inf" }); return }
+    let v = rt.exactDigits(if x < 0.0 { -x } else { x })
+    let first: u64 = 0
+    while first < v.d.len() && v.d[first] == 0 { first += 1 }
+    // Leading zeros of the fraction do not count.
+    if first > 0 { let t: Vec<u8> = []; for i in first..v.d.len() { t.push(v.d[i]) }; v.d = move t; v.point -= first.to_i64() }
+    let zero = v.d.len() == 0
+    if zero { v.point = 1 }
+    let p = precision
+    if kind == 'f' {
+        rt.cut(mut v, v.point + p)
+        if v.point <= 0 { out.push_byte('0') } else { for i in 0..v.point { out.push_byte(rt.digitAt(v, i)) } }
+        if p > 0 || sharp { out.push_byte('.') }
+        for i in 0..p { out.push_byte(rt.digitAt(v, v.point + i)) }
+        return
+    }
+    let strip = false
+    if kind == 'g' {
+        if p == 0 { p = 1 }
+        rt.cut(mut v, p)
+        let e = if zero { 0i64 } else { v.point - 1 }
+        if e >= -4 && e < p {
+            let n = p - 1 - e
+            if !sharp { while n > 0 && rt.digitAt(v, v.point + n - 1) == '0' { n -= 1 } }
+            if v.point <= 0 { out.push_byte('0') } else { for i in 0..v.point { out.push_byte(rt.digitAt(v, i)) } }
+            if n > 0 || sharp { out.push_byte('.') }
+            for i in 0..n { out.push_byte(rt.digitAt(v, v.point + i)) }
+            return
+        }
+        p -= 1
+        strip = !sharp
+    } else { rt.cut(mut v, p + 1) }
+    let e = if zero { 0i64 } else { v.point - 1 }
+    if strip { while p > 0 && rt.digitAt(v, p) == '0' { p -= 1 } }
+    out.push_byte(rt.digitAt(v, 0))
+    if p > 0 || sharp { out.push_byte('.') }
+    for i in 1..p + 1 { out.push_byte(rt.digitAt(v, i)) }
+    out.push_byte(if upper { 'E' } else { 'e' })
+    out.push_byte(if e < 0 { '-' } else { '+' })
+    let a = if e < 0 { -e } else { e }
+    if a < 10 { out.push_byte('0') }
+    out.push_i64(a)
+}
+
+@overflow(wrap) fn rt.formatUnsigned(v0: u64, base: u64, upper: bool, mut out: std.bytes.Bytes) {
+    let b: Vec<u8> = []
+    let v = v0
+    while v != 0 { let d = (v % base).to_u8(); b.push(if d < 10 { '0' + d } else if upper { 'A' + (d - 10) } else { 'a' + (d - 10) }); v = v / base }
+    let i = b.len()
+    while i > 0 { i -= 1; out.push_byte(b[i]) }
+}
+
+/// Everything that printf can do and the programs use.
+@overflow(wrap) pub fn rt.formatTo(fmt: u64, va: u64, mut out: std.bytes.Bytes, mut mem: Mem) needs { Os } {
+    let i = fmt
+    let arg = va
+    while true {
+        let ch = mem.u8(i)
+        if ch == 0 { return }
+        i += 1
+        if ch != '%' { out.push_byte(ch); continue }
+        let left = false
+        let plus = false
+        let space = false
+        let sharp = false
+        let zeros = false
+        while true {
+            let f = mem.u8(i)
+            if f == '-' { left = true } else if f == '+' { plus = true } else if f == ' ' { space = true } else if f == '#' { sharp = true } else if f == '0' { zeros = true } else { break }
+            i += 1
+        }
+        let width: i64 = 0
+        if mem.u8(i) == '*' { width = mem.i64(arg).to_i32().to_i64(); arg += 8; i += 1; if width < 0 { left = true; width = -width } }
+        else { while mem.u8(i) >= '0' && mem.u8(i) <= '9' { width = width * 10 + (mem.u8(i) - '0').to_i64(); i += 1 } }
+        let precision: i64 = -1
+        if mem.u8(i) == '.' {
+            i += 1
+            precision = 0
+            if mem.u8(i) == '*' { precision = mem.i64(arg).to_i32().to_i64(); arg += 8; i += 1 }
+            else { while mem.u8(i) >= '0' && mem.u8(i) <= '9' { precision = precision * 10 + (mem.u8(i) - '0').to_i64(); i += 1 } }
+        }
+        let size: i64 = 4
+        while true {
+            let f = mem.u8(i)
+            if f == 'l' || f == 'z' || f == 'j' || f == 't' || f == 'q' || f == 'L' { size = 8 } else if f == 'h' { size = if size == 2 { 1 } else { 2 } } else { break }
+            i += 1
+        }
+        let kind = mem.u8(i)
+        i += 1
+        if kind == '%' { out.push_byte('%'); continue }
+        let sign = ""
+        let b = std.bytes.Bytes.new()
+        let number = true
+        if kind == 'd' || kind == 'i' {
+            let v = mem.i64(arg)
+            arg += 8
+            if size == 4 { v = v.to_i32().to_i64() } else if size == 2 { v = v.to_i16().to_i64() } else if size == 1 { v = v.to_i8().to_i64() }
+            sign = if v < 0 { "-" } else if plus { "+" } else if space { " " } else { "" }
+            rt.formatUnsigned(if v < 0 { 0u64 - v.to_u64() } else { v.to_u64() }, 10, false, mut b)
+            while b.len().to_i64() < (if precision < 0 { 1 } else { precision }) { let t = std.bytes.Bytes.new(); t.push_byte('0'); t.push_bytes(b.view_of()); b = move t }
+            if precision >= 0 { zeros = false }
+        } else if kind == 'u' || kind == 'x' || kind == 'X' || kind == 'o' {
+            let v = mem.u64(arg)
+            arg += 8
+            if size == 4 { v &= 0xffffffff } else if size == 2 { v &= 0xffff } else if size == 1 { v &= 0xff }
+            rt.formatUnsigned(v, if kind == 'u' { 10 } else if kind == 'o' { 8 } else { 16 }, kind == 'X', mut b)
+            while b.len().to_i64() < (if precision < 0 { 1 } else { precision }) { let t = std.bytes.Bytes.new(); t.push_byte('0'); t.push_bytes(b.view_of()); b = move t }
+            if sharp && v != 0 && kind != 'u' { sign = if kind == 'x' { "0x" } else if kind == 'X' { "0X" } else { "0" } }
+            if precision >= 0 { zeros = false }
+        } else if kind == 'p' {
+            let v = mem.u64(arg)
+            arg += 8
+            if v == 0 { b.push_str("(nil)"); number = false } else { sign = "0x"; rt.formatUnsigned(v, 16, false, mut b) }
+        } else if kind == 'c' { b.push_byte(mem.u8(arg)); arg += 8; number = false }
+        else if kind == 's' {
+            let s = mem.u64(arg)
+            arg += 8
+            number = false
+            if s == 0 { b.push_str("(null)") } else { let k: u64 = 0; while (precision < 0 || k.to_i64() < precision) && mem.u8(s + k) != 0 { b.push_byte(mem.u8(s + k)); k += 1 } }
+        } else if kind == 'f' || kind == 'F' || kind == 'e' || kind == 'E' || kind == 'g' || kind == 'G' {
+            let v = mem.f64(arg)
+            arg += 8
+            sign = if (v.to_bits() >> 63) != 0 { "-" } else if plus { "+" } else if space { " " } else { "" }
+            rt.formatDouble(v, kind, if precision < 0 { 6 } else { precision }, sharp, mut b)
+            if v - v != 0.0 { zeros = false }
+        } else { rt.stop("printf format that is not ported\n", mut mem) }
+        let pad = width - b.len().to_i64() - sign.len().to_i64()
+        if !left && !(zeros && number) { while pad > 0 { out.push_byte(' '); pad -= 1 } }
+        out.push_str(sign)
+        if !left && zeros && number { while pad > 0 { out.push_byte('0'); pad -= 1 } }
+        out.push_bytes(b.view_of())
+        while pad > 0 { out.push_byte(' '); pad -= 1 }
+    }
+}
