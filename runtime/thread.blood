@@ -1,34 +1,411 @@
 namespace stla
 
-// Threads and monitors. (Only the main thread exists so far.)
+// Threads and monitors. Each thread has 16 words in a table at the start of the heap.
 
-pub const Thread.CURRENT: u32 = 15
-pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread { Thread { r: vm.ld(Thread.CURRENT) } }
-pub fn Object.enter(this: Object, vm: VM, mut th: Th) fails { Ex } { if this.r == 0 { fail npe() } }
-pub fn Object.exit(this: Object, vm: VM, mut th: Th) {}
-pub fn Object.notify(this: Object, vm: VM, mut th: Th) fails { Ex } {}
-pub fn Object.notifyAll(this: Object, vm: VM, mut th: Th) fails { Ex } {}
-pub fn Object.wait0(this: Object, ms: i64, vm: VM, mut th: Th) fails { Ex } {}
-pub fn Thread.start0(this: Thread, daemon: bool, vm: VM, mut th: Th) -> bool needs { Os } { false }
-pub fn Thread.sleep0(nanos: i64, vm: VM, mut th: Th) needs { Os } { let _ = Os.nanosleep(TimeSpec { s: nanos / 1000000000, n: nanos % 1000000000 }, .None) }
-pub fn Thread.wake(slot: i32, vm: VM, mut th: Th) {}
-pub fn Thread.yield0(vm: VM, mut th: Th) {}
-pub fn Thread.holds(o: Object, vm: VM, mut th: Th) -> bool { true }
-pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) fails { Ex } {}
+pub const THREADS: u32 = 1000
+pub const T_WORDS: u32 = 16
+/// One of the states below.
+pub const T_STATE: u32 = 0
+/// Top of its shadow stack while it does not run, and where the stack starts.
+pub const T_SP: u32 = 1
+pub const T_BASE: u32 = 2
+/// Its Thread object.
+pub const T_OBJ: u32 = 3
+/// The next one in the same queue.
+pub const T_NEXT: u32 = 4
+/// The object it waits for, and why.
+pub const T_WAITS: u32 = 5
+pub const T_WHY: u32 = 6
+pub const T_DAEMON: u32 = 7
 
-/// Whether this thread has to run the initializer of a class now.
-pub fn initBegin(flag: u32, cls: u32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let s = vm.ldv(flag)
-    if s == 3 { fail thrown(Native.badClass(cls.to_i32(), vm, mut th)?.r) }
-    if s != 0 { return false }
-    vm.stv(flag, 2)
+pub const FREE: u32 = 0
+pub const RUNNING: u32 = 1
+/// It does not touch the heap now: it waits, or is in a system call.
+pub const OUTSIDE: u32 = 2
+
+// Why a thread waits.
+pub const W_ENTER: u32 = 1
+pub const W_NOTIFY: u32 = 2
+pub const W_SLEEP: u32 = 3
+/// No longer in a queue: it was notified, or interrupted.
+pub const W_CALLED: u32 = 4
+pub const W_STOPPED: u32 = 5
+
+// The upper half of an object's first word is its monitor: owner, how often it entered again, whether others wait.
+pub const M_ALL: u32 = 0xffff0000
+pub const M_OWNER: u32 = 0x03ff0000
+pub const M_AGAIN: u32 = 0x7c000000
+pub const M_ONE: u32 = 0x04000000
+pub const M_WAITERS: u32 = 0x80000000
+
+pub struct Park {
+    /// Each thread waits at its own gate.
+    pub gates: Vec<std.sync.Semaphore>
+    /// Nobody ever opens this one: for short waits.
+    pub never: std.sync.Semaphore
+    /// Threads that wait, in 64 queues by the object they wait for: first and last one, and a lock.
+    pub heads: Vec<std.sync.Atomic<u32>>
+    pub tails: Vec<std.sync.Atomic<u32>>
+    pub locks: Vec<std.sync.Atomic<u32>>
+    /// Monitors that one thread entered more than 31 times.
+    pub deep: Vec<std.sync.Atomic<u32>>
+    pub deepLock: std.sync.Atomic<u32>
+    /// New threads for the starter, and whether the program is over.
+    pub starts: std.sync.Semaphore
+    pub fresh: Vec<std.sync.Atomic<u32>>
+    pub freshIn: std.sync.Atomic<u32>
+    /// Threads that keep the program alive, and a gate that opens when there are none left.
+    pub users: std.sync.Atomic<u32>
+    pub idle: std.sync.Semaphore
+}
+pub fn Park.new() -> Park {
+    Park {
+        gates: Vec.from_fn(THREADS.to_u64()) { i => std.sync.Semaphore.new(0) }
+        never: std.sync.Semaphore.new(0)
+        heads: Vec.zeroed_atomic_u32(64)
+        tails: Vec.zeroed_atomic_u32(64)
+        locks: Vec.zeroed_atomic_u32(1024)
+        deep: Vec.zeroed_atomic_u32(512)
+        deepLock: std.sync.Atomic.new(0)
+        starts: std.sync.Semaphore.new(0)
+        fresh: Vec.zeroed_atomic_u32(THREADS.to_u64())
+        freshIn: std.sync.Atomic.new(0)
+        users: std.sync.Atomic.new(0)
+        idle: std.sync.Semaphore.new(0)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn VM.t(vm: VM, id: u32, k: u32) -> u32 { vm.ldv(THREAD_TABLE + id * T_WORDS + k) }
+@inline(always) @overflow(wrap) pub fn VM.setT(vm: VM, id: u32, k: u32, v: u32) { vm.stv(THREAD_TABLE + id * T_WORDS + k, v) }
+/// Waits for a moment.
+pub fn VM.nap(vm: VM, micros: i64) { let _ = vm.park.never.acquire_timeout(1, std.time.Duration { ns: micros * 1000 }) }
+
+// ---------------------------------------------------------------- stopping for a collection
+
+/// From here on the thread does not touch the heap, so a collection need not wait for it.
+@inline(always) pub fn Th.outside(mut th: Th, vm: VM) needs { Os } { vm.setT(th.id, T_SP, th.sp); vm.setT(th.id, T_STATE, OUTSIDE) }
+/// Back to the heap, after a collection that is under way.
+pub fn Th.inside(mut th: Th, vm: VM) needs { Os } {
+    loop {
+        vm.setT(th.id, T_STATE, RUNNING)
+        if vm.gc.stop.load(std.sync.Ordering.SeqCst) == 0 { break }
+        vm.setT(th.id, T_STATE, OUTSIDE)
+        let spins: u32 = 0
+        while vm.gc.stop.load(std.sync.Ordering.SeqCst) != 0 { spins += 1; if spins > 1000 { vm.nap(50) } }
+    }
+    th.sync(vm)
+}
+@cold pub fn Th.stopped(mut th: Th, vm: VM) needs { Os } { th.outside(vm); th.inside(vm) }
+
+/// The rare part of entering a function: another thread wants to collect, or the stack grows by another 256 words.
+@cold @overflow(wrap) pub fn Th.check(mut th: Th, top: u32, vm: VM) needs { Os } fails { Ex } {
+    if vm.gc.stop.load(std.sync.Ordering.SeqCst) != 0 { th.stopped(vm) }
+    if top > th.limit || here() < th.low { fail Ex { r: EX_STACK, x: 0 } }
+}
+/// About where the native stack is now: the address of a local variable.
+pub fn here() -> u64 needs { Os } { let b: [u8; 1] = [0]; Os.find(b, 0, 1) }
+
+// ---------------------------------------------------------------- waiting
+
+@inline(always) fn seqAt(v: Vec<std.sync.Atomic<u32>>, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.SeqCst) }
+@inline(always) fn seqSet(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.SeqCst) }
+@inline(always) fn bucket(o: u32) -> u32 { (o ^ (o >> 7)) & 63 }
+fn Park.lock(p: Park, b: u32) { let l: [std.sync.Atomic<u32>] = p.locks.view_of(); spinLock(l[b << 4]) }
+fn Park.unlock(p: Park, b: u32) { let l: [std.sync.Atomic<u32>] = p.locks.view_of(); spinUnlock(l[b << 4]) }
+
+/// Puts a thread at the end of its queue. The queue is locked.
+fn VM.join(vm: VM, id: u32, o: u32, why: u32) {
+    let b = bucket(o)
+    vm.setT(id, T_NEXT, 0)
+    vm.setT(id, T_WHY, why)
+    vm.setT(id, T_WAITS, o)
+    let last = seqAt(vm.park.tails, b)
+    if last == 0 { seqSet(vm.park.heads, b, id) } else { vm.setT(last, T_NEXT, id) }
+    seqSet(vm.park.tails, b, id)
+}
+/// Takes a thread out of the queue, and leaves it with a new reason. The queue is locked.
+fn VM.remove(vm: VM, id: u32, why: u32) {
+    let b = bucket(vm.t(id, T_WAITS))
+    let i = seqAt(vm.park.heads, b)
+    let before: u32 = 0
+    while i != id { before = i; i = vm.t(i, T_NEXT) }
+    let next = vm.t(id, T_NEXT)
+    if before == 0 { seqSet(vm.park.heads, b, next) } else { vm.setT(before, T_NEXT, next) }
+    if next == 0 { seqSet(vm.park.tails, b, before) }
+    vm.setT(id, T_WHY, why)
+}
+/// The first thread that waits for an object for this reason, or 0. The queue is locked.
+fn VM.waiting(vm: VM, o: u32, why: u32, after: u32) -> u32 {
+    let i = if after == 0 { seqAt(vm.park.heads, bucket(o)) } else { vm.t(after, T_NEXT) }
+    while i != 0 && (vm.t(i, T_WAITS) != o || vm.t(i, T_WHY) != why) { i = vm.t(i, T_NEXT) }
+    i
+}
+fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
+
+// ---------------------------------------------------------------- monitors
+
+@inline(always) @overflow(wrap) pub fn Object.enter(this: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if this.r == 0 { fail npe() }
+    let h = vm.ld(this.r)
+    if (h & M_ALL) != 0 || !vm.cas(this.r, h, h | (th.id << 16)) { th.enterSlow(this.r, vm) }
+}
+@overflow(wrap) fn Th.enterSlow(mut th: Th, o: u32, vm: VM) needs { Os } {
+    let spins: u32 = 0
+    loop {
+        let h = vm.ldv(o)
+        let owner = h & M_OWNER
+        if owner == th.id << 16 {
+            if (h & M_AGAIN) == M_AGAIN { vm.deeper(o, 1); return () }
+            if vm.cas(o, h, h + M_ONE) { return () }
+            continue
+        }
+        if owner == 0 { if vm.cas(o, h, h | (th.id << 16)) { return () }; continue }
+        spins += 1
+        if spins < 200 { if (spins & 15) == 0 && vm.gc.stop.load(std.sync.Ordering.Relaxed) != 0 { th.stopped(vm) }; continue }
+        let b = bucket(o)
+        vm.park.lock(b)
+        h = vm.ldv(o)
+        if (h & M_OWNER) == 0 || (h & M_WAITERS) == 0 && !vm.cas(o, h, h | M_WAITERS) { vm.park.unlock(b); continue }
+        vm.join(th.id, o, W_ENTER)
+        vm.park.unlock(b)
+        th.outside(vm)
+        vm.park.gates[th.id].acquire(1)
+        th.inside(vm)
+        vm.setT(th.id, T_WAITS, 0)
+        spins = 0
+    }
+}
+@inline(always) @overflow(wrap) pub fn Object.exit(this: Object, vm: VM, mut th: Th) needs { Os } {
+    let h = vm.ld(this.r)
+    if (h & (M_AGAIN | M_WAITERS)) != 0 || !vm.cas(this.r, h, h & ~M_ALL) { vm.exitSlow(this.r) }
+}
+@overflow(wrap) fn VM.exitSlow(vm: VM, o: u32) {
+    loop {
+        let h = vm.ldv(o)
+        if (h & M_AGAIN) != 0 {
+            if (h & M_AGAIN) == M_AGAIN && vm.deeper(o, 0xffffffff) { return () }
+            if vm.cas(o, h, h - M_ONE) { return () }
+        } else if (h & M_WAITERS) == 0 {
+            if vm.cas(o, h, h & ~M_ALL) { return () }
+        } else { vm.leaveTo(o); return () }
+    }
+}
+/// Gives a monitor up that others wait for, and wakes the first of them.
+@overflow(wrap) fn VM.leaveTo(vm: VM, o: u32) {
+    let b = bucket(o)
+    vm.park.lock(b)
+    let w = vm.waiting(o, W_ENTER, 0)
+    let more = w != 0 && vm.waiting(o, W_ENTER, w) != 0
+    if w != 0 { vm.remove(w, W_CALLED) }
+    vm.stv(o, (vm.ldv(o) & ~M_ALL) | (if more { M_WAITERS } else { 0 }))
+    vm.park.unlock(b)
+    if w != 0 { vm.open(w) }
+}
+/// Counts entries beyond the 32 that fit into the object. Going down answers false if there are none left.
+@overflow(wrap) fn VM.deeper(vm: VM, o: u32, d: u32) -> bool {
+    let v: [std.sync.Atomic<u32>] = vm.park.deep.view_of()
+    spinLock(vm.park.deepLock)
+    let i: u64 = 0
+    let free: u64 = 512
+    while i < 512 && v[i].load(std.sync.Ordering.Relaxed) != o { if v[i].load(std.sync.Ordering.Relaxed) == 0 && free == 512 { free = i }; i += 2 }
+    let r = true
+    if i < 512 {
+        let n = v[i + 1].load(std.sync.Ordering.Relaxed) + d
+        v[i + 1].store(n, std.sync.Ordering.Relaxed)
+        if n == 0 { v[i].store(0, std.sync.Ordering.Relaxed) }
+    } else if d == 1 {
+        assert free < 512
+        v[free].store(o, std.sync.Ordering.Relaxed)
+        v[free + 1].store(1, std.sync.Ordering.Relaxed)
+    } else { r = false }
+    spinUnlock(vm.park.deepLock)
+    r
+}
+
+@inline(always) fn VM.owns(vm: VM, o: u32, th: Th) -> bool { (vm.ldv(o) & M_OWNER) == th.id << 16 }
+fn notOwner(vm: VM, mut th: Th) -> Ex needs { Os } { try { thrown(Native.notOwner(vm, mut th)?.r) } catch { x => x } }
+pub fn Thread.holds(o: Object, vm: VM, mut th: Th) -> bool needs { Os } { vm.owns(o.r, th) }
+
+pub fn Object.notify(this: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } { if !vm.owns(this.r, th) { fail notOwner(vm, mut th) }; let _ = vm.call(this.r) }
+pub fn Object.notifyAll(this: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } { if !vm.owns(this.r, th) { fail notOwner(vm, mut th) }; while vm.call(this.r) {} }
+/// Wakes the thread that waits longest for a notification. False if there is none.
+fn VM.call(vm: VM, o: u32) -> bool {
+    let b = bucket(o)
+    if seqAt(vm.park.heads, b) == 0 { return false }
+    vm.park.lock(b)
+    let w = vm.waiting(o, W_NOTIFY, 0)
+    if w != 0 { vm.remove(w, W_CALLED) }
+    vm.park.unlock(b)
+    if w != 0 { vm.open(w) }
+    w != 0
+}
+
+/// Waits until this thread is called, stopped, or the time is over. Its queue entry has been made.
+@overflow(wrap) fn Th.sit(mut th: Th, o: u32, nanos: i64, vm: VM) needs { Os } {
+    th.outside(vm)
+    let g: view std.sync.Semaphore = vm.park.gates[th.id]
+    let called = true
+    if nanos <= 0 { g.acquire(1) } else { called = g.acquire_timeout(1, std.time.Duration { ns: nanos }) }
+    if !called {
+        let b = bucket(o)
+        vm.park.lock(b)
+        let why = vm.t(th.id, T_WHY)
+        if why == W_NOTIFY || why == W_SLEEP { vm.remove(th.id, 0) } else { called = true }
+        vm.park.unlock(b)
+        // Someone called at the last moment, so the gate opens.
+        if called { g.acquire(1) }
+    }
+    th.inside(vm)
+}
+@overflow(wrap) pub fn Object.wait0(this: Object, ms: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let o = this.r
+    if !vm.owns(o, th) { fail notOwner(vm, mut th) }
+    let me = Thread { r: vm.t(th.id, T_OBJ) }
+    if me.interrupted_(vm) { me.interrupted_set(false, vm); fail interruption(vm, mut th) }
+    let b = bucket(o)
+    vm.park.lock(b)
+    vm.join(th.id, o, W_NOTIFY)
+    // An interrupt that came before the thread stood in the queue has not taken it out.
+    if me.interrupted_(vm) { vm.remove(th.id, W_STOPPED); vm.open(th.id) }
+    vm.park.unlock(b)
+    // Leave the monitor completely, however often it was entered.
+    let again = vm.ldv(o) & M_AGAIN
+    let more: u32 = 0
+    if again == M_AGAIN { while vm.deeper(o, 0xffffffff) { more += 1 } }
+    if again != 0 { loop { let h = vm.ldv(o); if vm.cas(o, h, h & ~M_AGAIN) { break } } }
+    this.exit(vm, mut th)
+    th.sit(o, if ms <= 0 { 0 } else if ms > 9223372036 { 9223372036000000 } else { ms * 1000000 }, vm)
+    let why = vm.t(th.id, T_WHY)
+    vm.setT(th.id, T_WHY, 0)
+    this.enter(vm, mut th)?
+    vm.setT(th.id, T_WAITS, 0)
+    if again != 0 { loop { let h = vm.ldv(o); if vm.cas(o, h, h | again) { break } } }
+    while more > 0 { let _ = vm.deeper(o, 1); more -= 1 }
+    if why == W_STOPPED { me.interrupted_set(false, vm); fail interruption(vm, mut th) }
+}
+fn interruption(vm: VM, mut th: Th) -> Ex needs { Os } { try { thrown(Native.interruption(vm, mut th)?.r) } catch { x => x } }
+
+pub fn Thread.sleep0(nanos: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if nanos <= 0 { vm.nap(1); return () }
+    let me = Thread { r: vm.t(th.id, T_OBJ) }
+    // Sleeping threads wait for their own Thread object.
+    let b = bucket(me.r)
+    vm.park.lock(b)
+    vm.join(th.id, me.r, W_SLEEP)
+    if me.interrupted_(vm) { vm.remove(th.id, W_STOPPED); vm.open(th.id) }
+    vm.park.unlock(b)
+    th.sit(me.r, nanos, vm)
+    vm.setT(th.id, T_WHY, 0)
+    vm.setT(th.id, T_WAITS, 0)
+}
+/// Interrupts the wait or the sleep of a thread.
+pub fn Thread.wake(slot: i32, vm: VM, mut th: Th) needs { Os } {
+    let id = slot.to_u32()
+    loop {
+        let o = vm.t(id, T_WAITS)
+        if o == 0 { return () }
+        let b = bucket(o)
+        vm.park.lock(b)
+        let same = vm.t(id, T_WAITS) == o
+        let why = vm.t(id, T_WHY)
+        let out = same && (why == W_NOTIFY || why == W_SLEEP)
+        if out { vm.remove(id, W_STOPPED) }
+        vm.park.unlock(b)
+        if out { vm.open(id) }
+        if same { return () }
+    }
+}
+pub fn Thread.yield0(vm: VM, mut th: Th) needs { Os } fails { Ex } { th.outside(vm); vm.nap(1); th.inside(vm) }
+
+// ---------------------------------------------------------------- threads
+
+/// Words of the shadow stacks: 4 MiB each. The native stack is what ends first.
+pub const STACK_WORDS: u32 = 1048576
+
+pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread { r: vm.ld(THREAD_TABLE + th.id * T_WORDS + T_OBJ) } }
+
+/// Asks for a thread that runs `Thread.main`. False if there are too many.
+@overflow(wrap) pub fn Thread.start0(this: Thread, daemon: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let id: u32 = 2
+    while id < THREADS && (vm.t(id, T_STATE) != FREE || !vm.cas(THREAD_TABLE + id * T_WORDS + T_STATE, FREE, OUTSIDE)) { id += 1 }
+    if id == THREADS { return false }
+    if vm.t(id, T_BASE) == 0 {
+        let b = largeRun(STACK_WORDS / BLOCK, 0, B_STACK, vm)
+        if b == 0 { vm.setT(id, T_STATE, FREE); return false }
+        vm.setT(id, T_BASE, b * BLOCK)
+    }
+    vm.setT(id, T_SP, vm.t(id, T_BASE))
+    vm.setT(id, T_OBJ, this.r)
+    vm.setT(id, T_DAEMON, if daemon { 1 } else { 0 })
+    if !daemon { let _ = vm.park.users.fetch_add(1, std.sync.Ordering.SeqCst) }
+    let i = vm.park.freshIn.fetch_add(1, std.sync.Ordering.SeqCst) % THREADS
+    seqSet(vm.park.fresh, i, id)
+    vm.park.starts.release(1)
     true
+}
+
+/// Starts threads: only code inside of a `scope` can do that.
+pub fn starter(vm: VM) needs { std.tasks.Tasks, Os } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let i: u32 = 0
+        loop {
+            vm.park.starts.acquire(1)
+            let id: u32 = 0
+            while id == 0 { id = seqAt(vm.park.fresh, i % THREADS) }
+            if id == THREADS { break }
+            seqSet(vm.park.fresh, i % THREADS, 0)
+            i += 1
+            tasks.push_linear(fork { threadMain(id, vm) })
+        }
+        tasks.drain_with() { move t => t.join_ok() }
+    }
+}
+/// Native stack that a thread may use: tasks get 8 MiB.
+pub const NATIVE_STACK: u64 = 7000000
+
+@overflow(wrap) fn threadMain(id: u32, vm: VM) needs { Os } {
+    let base = vm.t(id, T_BASE)
+    let th = Th { sp: base, limit: base + STACK_WORDS, low: here() - NATIVE_STACK, id: id, round: 0xffffffff, cur: 0, end: 0, big: 0, bigEnd: 0, line: 0, lineEnd: 0, color: 0 }
+    th.inside(vm)
+    try { Thread { r: vm.t(id, T_OBJ) }.main_(id.to_i32(), vm, mut th)? } catch { x => {} }
+    th.outside(vm)
+    let user = vm.t(id, T_DAEMON) == 0
+    vm.setT(id, T_OBJ, 0)
+    vm.setT(id, T_STATE, FREE)
+    if user && vm.park.users.fetch_sub(1, std.sync.Ordering.SeqCst) == 1 { vm.park.idle.release(1) }
+}
+/// The program ends when only daemon threads are left.
+pub fn Thread.awaitUsers(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    th.outside(vm)
+    while vm.park.users.load(std.sync.Ordering.SeqCst) != 0 { vm.park.idle.acquire(1) }
+    th.inside(vm)
+}
+
+// ---------------------------------------------------------------- class initializers
+
+/// Whether this thread has to run the initializer of a class now. The flag is 0, then 16 + the thread, then 1, or 3 after a failure.
+pub fn initBegin(flag: u32, cls: u32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    loop {
+        let s = vm.ldv(flag)
+        if s == 0 { if vm.cas(flag, 0, 16 + th.id) { return true }; continue }
+        if s == 1 || s == 16 + th.id { return false }
+        if s == 3 { fail thrown(Native.badClass(cls.to_i32(), vm, mut th)?.r) }
+        th.outside(vm)
+        vm.nap(20)
+        th.inside(vm)
+    }
 }
 pub fn initEnd(flag: u32, vm: VM) { vm.stv(flag, 1) }
 pub fn initFailed(flag: u32, cls: u32, e: Ex, vm: VM, mut th: Th) -> Ex needs { Os } {
+    let r = try {
+        let sf = th.enter(1, vm)?
+        let t = caught(e, sf, vm, mut th)
+        try { Native.badInit(cls.to_i32(), t, vm, mut th)? } catch { x => {} }
+        let x = if Error.is(t.r, vm) { thrown(t.r) } else { try { thrown(ExceptionInInitializerError.new_Throwable(t, vm, mut th)?.r) } catch { y => y } }
+        th.sp = sf
+        x
+    } catch { x => x }
     vm.stv(flag, 3)
-    let t = caught(e, 0, vm, mut th)
-    try { Native.badInit(cls.to_i32(), t, vm, mut th)? } catch { x => {} }
-    if Error.is(t.r, vm) { return thrown(t.r) }
-    try { thrown(ExceptionInInitializerError.new_Throwable(t, vm, mut th)?.r) } catch { x => x }
+    r
 }

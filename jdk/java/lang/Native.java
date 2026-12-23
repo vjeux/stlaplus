@@ -27,6 +27,8 @@ final class Native {
   }
   private static boolean library(String s) { return s.startsWith("java.") || s.startsWith("["); }
   static Throwable spare() { return SPARE; }
+  static Throwable notOwner() { return new IllegalMonitorStateException("current thread is not owner"); }
+  static Throwable interruption() { return new InterruptedException(); }
   static Throwable notCloneable(Object o) { return new CloneNotSupportedException(o.getClass().getName()); }
 
   /** Starts the program. */
@@ -36,7 +38,8 @@ final class Native {
       Class<?> c;
       try { c = Class.forName(cls); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls); System.exit(1); return; }
       Reflection.main(c.id(), args);
-    } catch (Throwable e) { t.uncaught(e); System.exit(1); }
+    } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
+    Thread.awaitUsers();
     System.exit(0);
   }
   static void uncaught(Throwable e) { Thread.currentThread().uncaught(e); }

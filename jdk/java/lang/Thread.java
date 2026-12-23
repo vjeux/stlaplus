@@ -46,10 +46,12 @@ public class Thread implements Runnable {
 
   @Fx("vm th") public static native Thread currentThread();
   /** Starts the thread; answers false if there are too many. */
-  @Fx("vm th io") private native boolean start0(boolean daemon);
-  @Fx("vm th io") private static native void sleep0(long nanos);
+  @Fx("gc") private native boolean start0(boolean daemon);
+  @Fx("gc") private static native void sleep0(long nanos);
+  /** Waits until only daemon threads are left. */
+  @Fx("gc") static native void awaitUsers();
   @Fx("vm th") private static native void wake(int slot);
-  @Fx("vm th") private static native void yield0();
+  @Fx("gc") private static native void yield0();
   @Fx("vm th") private static native boolean holds(Object o);
 
   public void start() {

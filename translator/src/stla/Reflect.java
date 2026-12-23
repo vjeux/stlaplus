@@ -51,12 +51,12 @@ final class Reflect {
       d.append("        C_").append(c.name).append(" => \"").append(t.toString().replace("$", "$$").replace("\n", "\\n")).append("\",\n");
     }
     s.append("\nfn description(id: u32) -> str {\n    match id {\n").append(d).append("        _ => \"\",\n    }\n}\n");
-    s.append("pub fn Reflection.describe(id: i32, vm: VM, mut th: Th) -> Str fails { Ex } { newString(description(id.to_u32()), vm, mut th)? }\n");
+    s.append("pub fn Reflection.describe(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(description(id.to_u32()), vm, mut th)? }\n");
     s.append("\npub fn Reflection.call(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {\n    match member {\n");
     for (int i = 0; i < members.size(); i++) s.append("        ").append(i).append(" => member").append(i).append("(self_, args, vm, mut th)?,\n");
     s.append("        _ => fail noMethod(args.r, vm),\n    }\n}\n");
     for (String m : members) s.append('\n').append(m);
-    s.append("\npub fn Reflection.annotation(number: i32, vm: VM, mut th: Th) -> Annotation fails { Ex } {\n    match number {\n");
+    s.append("\npub fn Reflection.annotation(number: i32, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {\n    match number {\n");
     for (int i = 0; i < notes.size(); i++) s.append("        ").append(i).append(" => ").append(notes.get(i)).append(",\n");
     return s.append("        _ => Annotation.null,\n    }\n}\n").toString();
   }

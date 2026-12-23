@@ -42,6 +42,7 @@ pub shareable extern service Os {
     fn getdents(fd: i32, mut b: [u8]) -> i64 fails { std.os.Errno } = "getdents64";
     fn readlink(@ptr path: [u8], mut b: [u8]) -> i64 fails { std.os.Errno } = "readlink";
     fn getpid() -> i32 = "getpid";
+    fn find(@ptr b: [u8], c: i32, n: u64) -> u64 = "memchr";
     fn isatty(fd: i32) -> i32 = "isatty";
     fn clock(id: i32, mut ts: TimeSpec) -> i32 = "clock_gettime";
     fn nanosleep(ts: TimeSpec, @ptr rest: Option<[u8]>) -> i32 = "nanosleep";
@@ -55,6 +56,14 @@ pub shareable extern service Os {
     fn shutdown(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "shutdown";
     fn setsockopt(fd: i32, level: i32, name: i32, value: [u8]) -> i32 fails { std.os.Errno } = "setsockopt";
     fn poll(mut fd: PollFd, n: u64, ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn accept(fd: i32, @ptr mut address: [u8], mut n: u32) -> i32 fails { std.os.Errno } = "accept";
+    fn sockname(fd: i32, @ptr mut address: [u8], mut n: u32) -> i32 fails { std.os.Errno } = "getsockname";
+    fn pipe(@ptr mut fds: [i32], flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
+    fn spawn(mut pid: i32, @ptr path: [u8], @ptr actions: [u64], attributes: u64, @ptr args: [u64], @ptr env: [u64]) -> i32 = "posix_spawnp";
+    fn actions(@ptr mut a: [u64]) -> i32 = "posix_spawn_file_actions_init";
+    fn addDup(@ptr mut a: [u64], from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2";
+    fn addDir(@ptr mut a: [u64], @ptr path: [u8]) -> i32 = "posix_spawn_file_actions_addchdir_np";
+    fn waitpid(pid: i32, mut status: i32, flags: i32) -> i32 fails { std.os.Errno } = "waitpid";
     fn kill(pid: i32, signal: i32) -> i32 fails { std.os.Errno } = "kill";
 }
 
@@ -62,16 +71,33 @@ fn VM.path(vm: VM, b: ByteArr) -> Vec<u8> { vm.bytes(b.r, 0, vm.ld(b.r + 1)) }
 
 pub fn Sys.open(path: ByteArr, flags: i32, mode: i32, vm: VM) -> i32 needs { Os } { try { Os.open(vm.path(path), flags | 0x80000, mode.to_u32())? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.close(fd: i32, vm: VM) -> i32 needs { Os } { try { Os.close(fd)? } catch { std.os.Errno { code } => -code } }
+/// Waits until a descriptor is ready. Tasks that wait in C would keep a processor from other threads, so this one looks and sleeps.
+@overflow(wrap) fn VM.ready(vm: VM, fd: i32, events: i16) needs { Os } {
+    let pause: i64 = 20
+    loop {
+        let p = PollFd { fd: fd, events: events, revents: 0 }
+        let r = try { Os.poll(mut p, 1, 0)? } catch { std.os.Errno { .. } => 1 }
+        if r != 0 { return () }
+        vm.nap(pause)
+        if pause < 2000 { pause *= 2 }
+    }
+}
 /// The buffer lies outside of the heap, since the heap is not plain memory for C.
-pub fn Sys.read(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } {
+pub fn Sys.read(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let t: Vec<u8> = std.Vec.zeroed_u8(std.num.min<u64>(n.to_u64(), 1048576))
+    th.outside(vm)
+    vm.ready(fd, 1)
     let k = try { Os.read(fd, mut t)? } catch { std.os.Errno { code } => (-code).to_i64() }
+    th.inside(vm)
     if k > 0 { vm.fillBytes(b.r, off.to_u32(), t.view_of()[0..k.to_u64()]) }
     k.to_i32()
 }
-pub fn Sys.write(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } {
+pub fn Sys.write(fd: i32, b: ByteArr, off: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let t = vm.bytes(b.r, off.to_u32(), n.to_u32())
-    (try { Os.write(fd, t)? } catch { std.os.Errno { code } => (-code).to_i64() }).to_i32()
+    th.outside(vm)
+    let k = try { Os.write(fd, t)? } catch { std.os.Errno { code } => (-code).to_i64() }
+    th.inside(vm)
+    k.to_i32()
 }
 pub fn Sys.seek(fd: i32, at: i64, whence: i32, vm: VM) -> i64 needs { Os } { try { Os.lseek(fd, at, whence)? } catch { std.os.Errno { code } => (-code).to_i64() } }
 pub fn Sys.truncate(fd: i32, n: i64, vm: VM) -> i32 needs { Os } { try { Os.ftruncate(fd, n)? } catch { std.os.Errno { code } => -code } }
@@ -127,9 +153,9 @@ pub fn Sys.random(b: ByteArr, vm: VM) -> i32 needs { Os } {
     k.to_i32()
 }
 /// Bytes of the heap: 0 at most, 1 now, 2 in use.
-pub fn Sys.memory(what: i32, vm: VM) -> i64 { if what == 2 { vm.next.load(std.sync.Ordering.Relaxed).to_i64() * 4 } else { vm.size.to_i64() * 4 } }
+pub fn Sys.memory(what: i32, vm: VM) -> i64 { if what == 2 { (vm.gc.alive.load(std.sync.Ordering.Relaxed).to_i64() + vm.gc.spent.load(std.sync.Ordering.Relaxed).to_i64()) * LINE.to_i64() * 4 } else { vm.size.to_i64() * 4 } }
 pub fn Sys.assertions(vm: VM) -> bool { !vm.noAssert }
-pub fn Sys.option(i: i32, vm: VM, mut th: Th) -> Str fails { Ex } { if i.to_u64() >= vm.options.len() { return Str.null }; newString(vm.options[i.to_u64()], vm, mut th)? }
+pub fn Sys.option(i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { if i.to_u64() >= vm.options.len() { return Str.null }; newString(vm.options[i.to_u64()], vm, mut th)? }
 @overflow(wrap) pub fn clockNanos(id: i32) -> i64 needs { Os } { let t = TimeSpec { s: 0, n: 0 }; let _ = Os.clock(id, mut t); t.s * 1000000000 + t.n }
 pub fn System.nanoTime(vm: VM, mut th: Th) -> i64 needs { Os } { clockNanos(1) }
 pub fn System.currentTimeMillis(vm: VM, mut th: Th) -> i64 needs { Os } { clockNanos(0) / 1000000 }
@@ -141,14 +167,94 @@ pub fn System.currentTimeMillis(vm: VM, mut th: Th) -> i64 needs { Os } { clockN
     [2, 0, (p >> 8).to_u8(), p.to_u8(), (a >> 24).to_u8(), (a >> 16).to_u8(), (a >> 8).to_u8(), a.to_u8(), 0, 0, 0, 0, 0, 0, 0, 0]
 }
 pub fn Sys.socket(family: i32, type_: i32, vm: VM) -> i32 needs { Os } { try { Os.socket(family, type_, 0)? } catch { std.os.Errno { code } => -code } }
-pub fn Sys.connect(fd: i32, address: i32, port: i32, vm: VM, mut th: Th) -> i32 needs { Os } { try { Os.connect(fd, inet(address, port))? } catch { std.os.Errno { code } => -code } }
+pub fn Sys.connect(fd: i32, address: i32, port: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    th.outside(vm)
+    let r = try { Os.connect(fd, inet(address, port))? } catch { std.os.Errno { code } => -code }
+    th.inside(vm)
+    r
+}
 pub fn Sys.bind(fd: i32, address: i32, port: i32, vm: VM) -> i32 needs { Os } { try { Os.bind(fd, inet(address, port))? } catch { std.os.Errno { code } => -code } }
 pub fn Sys.listen(fd: i32, backlog: i32, vm: VM) -> i32 needs { Os } { try { Os.listen(fd, backlog)? } catch { std.os.Errno { code } => -code } }
-pub fn Sys.accept(fd: i32, peer: IntArr, vm: VM, mut th: Th) -> i32 needs { Os } { -38 }
-pub fn Sys.sockname(fd: i32, out: IntArr, vm: VM) -> i32 needs { Os } { -38 }
+/// Puts the address and the port of a socket into an array.
+@overflow(wrap) fn VM.putInet(vm: VM, out: IntArr, a: [u8]) {
+    vm.st(out.r + 2, (a[4].to_u32() << 24) | (a[5].to_u32() << 16) | (a[6].to_u32() << 8) | a[7].to_u32())
+    vm.st(out.r + 3, (a[2].to_u32() << 8) | a[3].to_u32())
+}
+pub fn Sys.accept(fd: i32, peer: IntArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let a: [u8; 16] = [0; 16]
+    let n: u32 = 16
+    th.outside(vm)
+    vm.ready(fd, 1)
+    let r = try { Os.accept(fd, mut a, mut n)? } catch { std.os.Errno { code } => -code }
+    th.inside(vm)
+    if r >= 0 { vm.putInet(peer, a) }
+    r
+}
+pub fn Sys.sockname(fd: i32, out: IntArr, vm: VM) -> i32 needs { Os } {
+    let a: [u8; 16] = [0; 16]
+    let n: u32 = 16
+    let r = try { Os.sockname(fd, mut a, mut n)? } catch { std.os.Errno { code } => -code }
+    if r == 0 { vm.putInet(out, a) }
+    r
+}
 pub fn Sys.shutdown(fd: i32, how: i32, vm: VM) -> i32 needs { Os } { try { Os.shutdown(fd, how)? } catch { std.os.Errno { code } => -code } }
 @overflow(wrap) pub fn Sys.setsockopt(fd: i32, level: i32, name: i32, value: i32, vm: VM) -> i32 needs { Os } { let v = value.to_u32(); let b: [u8; 4] = [v.to_u8(), (v >> 8).to_u8(), (v >> 16).to_u8(), (v >> 24).to_u8()]; try { Os.setsockopt(fd, level, name, b)? } catch { std.os.Errno { code } => -code } }
-pub fn Sys.poll(fd: i32, events: i32, ms: i32, vm: VM, mut th: Th) -> i32 needs { Os } { let p = PollFd { fd: fd, events: events.to_i16(), revents: 0 }; let r = try { Os.poll(mut p, 1, ms)? } catch { std.os.Errno { code } => -code }; if r > 0 { p.revents.to_i32() } else { r } }
-pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM, mut th: Th) -> i32 needs { Os } { -38 }
-pub fn Sys.waitpid(pid: i32, block: bool, vm: VM, mut th: Th) -> i32 needs { Os } { -38 }
+pub fn Sys.poll(fd: i32, events: i32, ms: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let p = PollFd { fd: fd, events: events.to_i16(), revents: 0 }
+    th.outside(vm)
+    let r = try { Os.poll(mut p, 1, ms)? } catch { std.os.Errno { code } => -code }
+    th.inside(vm)
+    if r > 0 { p.revents.to_i32() } else { r }
+}
+/// The addresses of the texts in a list where each one ends with a zero, and a zero at the end.
+fn addresses(b: [u8]) -> Vec<u64> needs { Os } {
+    let r: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    while i < b.len() {
+        r.push(Os.find(b[i..b.len()], b[i].to_i32(), 1))
+        while b[i] != 0 { i += 1 }
+        i += 1
+    }
+    r.push(0)
+    r
+}
+/// Starts a program. `fds` says whether it uses our own input and output and whether errors go to its output, and gets the pipes.
+pub fn Sys.spawn(args: ByteArr, env: ByteArr, dir: ByteArr, fds: IntArr, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let a = vm.path(args)
+    let e = vm.path(env)
+    let d = vm.path(dir)
+    let inherit = fds.at(0, vm)? != 0
+    let merge = fds.at(1, vm)? != 0
+    let actions: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let pipes: Vec<i32> = [-1, -1, -1, -1, -1, -1]
+    let _ = Os.actions(mut actions)
+    if d.len() > 1 { let _ = Os.addDir(mut actions, d) }
+    if !inherit {
+        let k: u64 = 0
+        while k < 3 { let two: [i32; 2] = [0; 2]; let _ = try { Os.pipe(mut two, 0x80000)? } catch { std.os.Errno { code } => return -code }; pipes[k * 2] = two[0]; pipes[k * 2 + 1] = two[1]; k += 1 }
+        let _ = Os.addDup(mut actions, pipes[0], 0)
+        let _ = Os.addDup(mut actions, pipes[3], 1)
+        let _ = Os.addDup(mut actions, if merge { pipes[3] } else { pipes[5] }, 2)
+    } else if merge { let _ = Os.addDup(mut actions, 1, 2) }
+    let pid: i32 = 0
+    let r = Os.spawn(mut pid, a, actions, 0, addresses(a), addresses(e))
+    if !inherit {
+        for k in [0u64, 3, 5] { let _ = try { Os.close(pipes[k])? } catch { std.os.Errno { .. } => 0 } }
+        if r != 0 || merge { let _ = try { Os.close(pipes[4])? } catch { std.os.Errno { .. } => 0 } }
+        if r != 0 { for k in [1u64, 2] { let _ = try { Os.close(pipes[k])? } catch { std.os.Errno { .. } => 0 } } }
+    }
+    if r != 0 { return -r }
+    fds.set(0, pipes[1], vm)?
+    fds.set(1, pipes[2], vm)?
+    fds.set(2, pipes[4], vm)?
+    pid
+}
+/// The exit code of a program, or -1 while it runs.
+@overflow(wrap) pub fn Sys.waitpid(pid: i32, block: bool, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let s: i32 = 0
+    th.outside(vm)
+    let r = try { Os.waitpid(pid, mut s, if block { 0 } else { 1 })? } catch { std.os.Errno { code } => -code }
+    th.inside(vm)
+    if r <= 0 { -1 } else if (s & 0x7f) != 0 { 128 + (s & 0x7f) } else { (s >> 8) & 0xff }
+}
 pub fn Sys.kill(pid: i32, signal: i32, vm: VM) -> i32 needs { Os } { try { Os.kill(pid, signal)? } catch { std.os.Errno { code } => -code } }

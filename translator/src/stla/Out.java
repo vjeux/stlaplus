@@ -231,7 +231,7 @@ final class Out {
     object(s, c);
     StringBuilder ps = new StringBuilder();
     for (Fld v : c.fields) ps.append(v.jname).append(": ").append(bty(c, v.ty)).append(", ");
-    s.append("pub fn ").append(c.name).append(".new(").append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(" fails { Ex } {\n");
+    s.append("pub fn ").append(c.name).append(".new(").append(ps).append("vm: VM, mut th: Th) -> ").append(c.name).append(" needs { Os } fails { Ex } {\n");
     s.append("    let this = ").append(c.name).append(" { r: alloc(C_").append(c.name).append(", ").append(c.words).append(", vm, mut th)? }\n");
     for (Fld v : c.fields) s.append("    vm.put").append(acc(v.ty)).append("(this.r, ").append(v.off).append(", ").append(v.jname).append(Model.isRef(v.ty) ? ".r" : "").append(")\n");
     s.append("    return this\n}\n").append(m.body);

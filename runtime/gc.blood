@@ -1,0 +1,376 @@
+namespace stla
+
+// Memory management. The heap consists of blocks of 8192 words, and blocks of lines of 32 words. A thread takes a
+// block and fills the free lines in it. A collection stops all threads, marks what can be reached, and finds out
+// which lines are free again. Objects never move.
+
+pub const BLOCK: u32 = 8192
+pub const LINE: u32 = 32
+/// Objects from this size on get blocks of their own.
+pub const LARGE: u32 = 4096
+
+// What a block is used for.
+pub const B_FRESH: u32 = 0
+/// Free, but it has old data in it.
+pub const B_FREE: u32 = 1
+pub const B_SMALL: u32 = 2
+pub const B_LARGE: u32 = 3
+pub const B_MORE: u32 = 4
+pub const B_STACK: u32 = 5
+
+/// Memory and threads as the collector sees them.
+pub struct Mem {
+    /// First block of the heap, and the end of the blocks that were used so far.
+    pub first: u32
+    pub top: std.sync.Atomic<u32>
+    pub max: u32
+    pub blocks: Vec<std.sync.Atomic<u32>>
+    /// One bit for each line: it has something of a live object in it.
+    pub lines: Vec<std.sync.Atomic<u32>>
+    /// Blocks to fill, found by the last collection: first those that are partly used, then free ones.
+    pub part: Vec<std.sync.Atomic<u32>>
+    pub partAt: std.sync.Atomic<u32>
+    pub partEnd: std.sync.Atomic<u32>
+    pub free: Vec<std.sync.Atomic<u32>>
+    pub freeAt: std.sync.Atomic<u32>
+    pub freeEnd: std.sync.Atomic<u32>
+    /// Lines handed out since the last collection, and how many may be before the next one.
+    pub spent: std.sync.Atomic<u32>
+    pub budget: std.sync.Atomic<u32>
+    /// The bit that live and new objects have in their first word.
+    pub color: std.sync.Atomic<u32>
+    /// Number of collections.
+    pub rounds: std.sync.Atomic<u32>
+    /// Set while a thread wants to collect or does it.
+    pub stop: std.sync.Atomic<u32>
+    pub largeLock: std.sync.Atomic<u32>
+    /// Where to look for free blocks for the next large object.
+    pub largeAt: std.sync.Atomic<u32>
+    /// Lines with live objects at the last collection.
+    pub alive: std.sync.Atomic<u32>
+    /// Collect at every chance, and overwrite what is free: finds references that the collector cannot see.
+    pub stress: bool
+    // For each class the words of an object, and where its references are.
+    pub words: Vec<u32>
+    pub refsAt: Vec<u32>
+    pub refs: Vec<u32>
+}
+
+pub fn Mem.new(first: u32, size: u32, stress: bool, classes: Vec<ClassInfo>) -> Mem {
+    let n = (size / BLOCK).to_u64()
+    let words: Vec<u32> = Vec.new()
+    let refsAt: Vec<u32> = Vec.new()
+    let refs: Vec<u32> = Vec.new()
+    for c in classes {
+        words.push(c.words)
+        refsAt.push(refs.len().to_u32())
+        for r in c.refs { refs.push(r) }
+    }
+    refsAt.push(refs.len().to_u32())
+    Mem {
+        first: first / BLOCK
+        top: std.sync.Atomic.new(first / BLOCK)
+        max: size / BLOCK
+        blocks: Vec.zeroed_atomic_u32(n)
+        lines: Vec.zeroed_atomic_u32(n * 8)
+        part: Vec.zeroed_atomic_u32(n)
+        partAt: std.sync.Atomic.new(0)
+        partEnd: std.sync.Atomic.new(0)
+        free: Vec.zeroed_atomic_u32(n)
+        freeAt: std.sync.Atomic.new(0)
+        freeEnd: std.sync.Atomic.new(0)
+        spent: std.sync.Atomic.new(0)
+        budget: std.sync.Atomic.new(std.num.min<u32>(START_BUDGET, size / LINE / 2))
+        color: std.sync.Atomic.new(0)
+        rounds: std.sync.Atomic.new(0)
+        stop: std.sync.Atomic.new(0)
+        largeLock: std.sync.Atomic.new(0)
+        largeAt: std.sync.Atomic.new(first / BLOCK)
+        alive: std.sync.Atomic.new(0)
+        stress: stress
+        words: words
+        refsAt: refsAt
+        refs: refs
+    }
+}
+/// The first collection comes after 512 MiB.
+pub const START_BUDGET: u32 = 4194304
+
+@inline(always) fn at(v: Vec<std.sync.Atomic<u32>>, i: u32) -> u32 { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].load(std.sync.Ordering.Relaxed) }
+@inline(always) fn setAt(v: Vec<std.sync.Atomic<u32>>, i: u32, x: u32) { let s: [std.sync.Atomic<u32>] = v.view_of(); s[i].store(x, std.sync.Ordering.Relaxed) }
+@inline(always) fn casAt(v: Vec<std.sync.Atomic<u32>>, i: u32, a: u32, b: u32) -> bool { let s: [std.sync.Atomic<u32>] = v.view_of(); let (_, ok) = s[i].compare_exchange(a, b, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); ok }
+
+// ---------------------------------------------------------------- allocation
+
+/// Room for an object that does not fit into the thread's current gap.
+@cold @overflow(wrap) pub fn allocSlow(cls: u32, n: u32, vm: VM, mut th: Th) -> u32 needs { Os } fails { Ex } {
+    if vm.gc.stress { th.collect(vm) }
+    if n >= LARGE { return allocLarge(cls, n, vm, mut th)? }
+    // Larger objects come from a free block: looking for a gap for them would skip many small ones.
+    if n > LINE {
+        if n > th.bigEnd - th.big {
+            let b = freeBlock(vm)
+            if b == 0 { th.collect(vm); b = freeBlock(vm) }
+            if b == 0 { fail Ex { r: EX_MEMORY, x: 0 } }
+            th.big = b * BLOCK
+            th.bigEnd = th.big + BLOCK
+        }
+        let p = th.big
+        th.big = p + n
+        vm.st(p, cls | th.color)
+        return p
+    }
+    if !th.refill(vm) {
+        th.collect(vm)
+        if !th.refill(vm) { fail Ex { r: EX_MEMORY, x: 0 } }
+    }
+    let p = th.cur
+    th.cur = p + n
+    // The next object comes here again.
+    if vm.gc.stress { th.cur = th.end }
+    vm.st(p, cls | th.color)
+    p
+}
+
+@inline(always) @overflow(wrap) fn VM.live(vm: VM, line: u32) -> bool { ((at(vm.gc.lines, line >> 5) >> (line & 31)) & 1) != 0 }
+@overflow(wrap) fn VM.clear(vm: VM, from: u32, end: u32) { let a = from; while a < end { vm.st(a, 0); a += 1 } }
+
+/// Finds the next gap for small objects. False if it is time to collect.
+@overflow(wrap) fn Th.refill(mut th: Th, vm: VM) -> bool needs { Os } {
+    loop {
+        let l = th.line
+        while l < th.lineEnd && vm.live(l) { l += 1 }
+        if l < th.lineEnd {
+            let from = l
+            while l < th.lineEnd && !vm.live(l) { l += 1 }
+            th.line = l
+            th.cur = from * LINE
+            th.end = l * LINE
+            vm.clear(th.cur, th.end)
+            return true
+        }
+        th.line = l
+        if vm.gc.partAt.load(std.sync.Ordering.Relaxed) >= vm.gc.partEnd.load(std.sync.Ordering.Relaxed) || spent(vm) { break }
+        let i = vm.gc.partAt.fetch_add(1, std.sync.Ordering.Relaxed)
+        if i >= vm.gc.partEnd.load(std.sync.Ordering.Relaxed) { break }
+        let b = at(vm.gc.part, i)
+        let used: u32 = 0
+        let k: u32 = 0
+        while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
+        let _ = vm.gc.spent.fetch_add(BLOCK / LINE - used, std.sync.Ordering.Relaxed)
+        th.line = b * (BLOCK / LINE)
+        th.lineEnd = th.line + BLOCK / LINE
+    }
+    let b = freeBlock(vm)
+    if b == 0 { return false }
+    th.cur = b * BLOCK
+    th.end = th.cur + BLOCK
+    true
+}
+
+/// Whether it is time to collect.
+@inline(always) fn spent(vm: VM) -> bool { vm.gc.spent.load(std.sync.Ordering.Relaxed) >= vm.gc.budget.load(std.sync.Ordering.Relaxed) }
+
+/// An empty, cleared block, or 0 if it is time to collect.
+@overflow(wrap) fn freeBlock(vm: VM) -> u32 {
+    if spent(vm) { return 0 }
+    let _ = vm.gc.spent.fetch_add(BLOCK / LINE, std.sync.Ordering.Relaxed)
+    while vm.gc.freeAt.load(std.sync.Ordering.Relaxed) < vm.gc.freeEnd.load(std.sync.Ordering.Relaxed) {
+        let i = vm.gc.freeAt.fetch_add(1, std.sync.Ordering.Relaxed)
+        if i >= vm.gc.freeEnd.load(std.sync.Ordering.Relaxed) { break }
+        let b = at(vm.gc.free, i)
+        // A large object may have taken it.
+        if !casAt(vm.gc.blocks, b, B_FREE, B_SMALL) { continue }
+        vm.clear(b * BLOCK, (b + 1) * BLOCK)
+        return b
+    }
+    let b = fresh(1, vm)
+    if b != 0 { setAt(vm.gc.blocks, b, B_SMALL) }
+    b
+}
+
+/// Blocks that were never used, or 0.
+@overflow(wrap) fn fresh(n: u32, vm: VM) -> u32 {
+    loop {
+        let b = vm.gc.top.load(std.sync.Ordering.SeqCst)
+        if n > vm.gc.max - b { return 0 }
+        let (_, ok) = vm.gc.top.compare_exchange(b, b + n, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
+        if ok { return b }
+    }
+}
+
+@overflow(wrap) fn allocLarge(cls: u32, n: u32, vm: VM, mut th: Th) -> u32 needs { Os } fails { Ex } {
+    if spent(vm) { th.collect(vm) }
+    let k = n / BLOCK + (if n % BLOCK == 0 { 0 } else { 1 })
+    let b = largeRun(k, n, B_LARGE, vm)
+    if b == 0 { th.collect(vm); b = largeRun(k, n, B_LARGE, vm) }
+    if b == 0 { fail Ex { r: EX_MEMORY, x: 0 } }
+    vm.st(b * BLOCK, cls | th.color)
+    b * BLOCK
+}
+
+/// Blocks in a row for `n` cleared words, or 0.
+@overflow(wrap) pub fn largeRun(k: u32, n: u32, kind: u32, vm: VM) -> u32 {
+    spinLock(vm.gc.largeLock)
+    defer spinUnlock(vm.gc.largeLock)
+    let end = vm.gc.top.load(std.sync.Ordering.SeqCst)
+    let b = vm.gc.largeAt.load(std.sync.Ordering.Relaxed)
+    let from: u32 = 0
+    while b < end {
+        let run: u32 = 0
+        while run < k && b + run < end && casAt(vm.gc.blocks, b + run, B_FREE, kind) { run += 1 }
+        if run == k { from = b; break }
+        // Not enough of them: give them back, and go on behind the block that is taken.
+        let i: u32 = 0
+        while i < run { setAt(vm.gc.blocks, b + i, B_FREE); i += 1 }
+        b += run + 1
+    }
+    vm.gc.largeAt.store(if from == 0 { end } else { from + k }, std.sync.Ordering.Relaxed)
+    if from != 0 { vm.clear(from * BLOCK, from * BLOCK + n) } else {
+        from = fresh(k, vm)
+        if from == 0 { return 0 }
+        setAt(vm.gc.blocks, from, kind)
+    }
+    let i: u32 = 1
+    while i < k { setAt(vm.gc.blocks, from + i, B_MORE); i += 1 }
+    let _ = vm.gc.spent.fetch_add(k * (BLOCK / LINE), std.sync.Ordering.Relaxed)
+    from
+}
+
+// ---------------------------------------------------------------- collection
+
+/// Collects, or waits while another thread does it.
+@cold @overflow(wrap) pub fn Th.collect(mut th: Th, vm: VM) needs { Os } {
+    let (_, mine) = vm.gc.stop.compare_exchange(0, th.id, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
+    if !mine { th.stopped(vm); return () }
+    vm.setT(th.id, T_SP, th.sp)
+    let id: u32 = 1
+    while id < THREADS {
+        let spins: u32 = 0
+        while id != th.id && vm.t(id, T_STATE) == RUNNING { spins += 1; if spins > 2000 { vm.nap(20) } }
+        id += 1
+    }
+    mark(vm)
+    sweep(vm)
+    let _ = vm.gc.rounds.fetch_add(1, std.sync.Ordering.SeqCst)
+    vm.gc.stop.store(0, std.sync.Ordering.SeqCst)
+    th.sync(vm)
+}
+pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } { th.collect(vm) }
+/// Forgets what this thread knew about free memory if there was a collection.
+@inline(always) pub fn Th.sync(mut th: Th, vm: VM) needs { Os } {
+    let r = vm.gc.rounds.load(std.sync.Ordering.SeqCst)
+    if r == th.round { return () }
+    th.round = r
+    th.cur = 0
+    th.end = 0
+    th.big = 0
+    th.bigEnd = 0
+    th.line = 0
+    th.lineEnd = 0
+    th.color = vm.gc.color.load(std.sync.Ordering.SeqCst)
+}
+
+/// Marks everything that a static field, a class object or a thread leads to.
+@overflow(wrap) fn mark(vm: VM) {
+    let color = vm.gc.color.load(std.sync.Ordering.Relaxed) ^ COLOR_BIT
+    let top = vm.gc.top.load(std.sync.Ordering.SeqCst)
+    let i = vm.gc.first * 8
+    while i < top * 8 { setAt(vm.gc.lines, i, 0); i += 1 }
+    let work: Vec<u32> = Vec.with_capacity(65536)
+    for a in vm.statics { reach(vm.ld(a), color, vm, mut work) }
+    let c: u32 = 16
+    while c < CLASS_COUNT { children(classOf(c).r, C_Class, color, vm, mut work); c += 1 }
+    let id: u32 = 1
+    while id < THREADS {
+        if vm.t(id, T_STATE) != FREE {
+            reach(vm.t(id, T_OBJ), color, vm, mut work)
+            reach(vm.t(id, T_WAITS), color, vm, mut work)
+            let a = vm.t(id, T_BASE)
+            let end = vm.t(id, T_SP)
+            while a < end { reach(vm.ld(a), color, vm, mut work); a += 1 }
+        }
+        id += 1
+    }
+    trace(color, vm, mut work)
+    vm.gc.color.store(color, std.sync.Ordering.SeqCst)
+}
+@inline(always) @overflow(wrap) fn reach(o: u32, color: u32, vm: VM, mut work: Vec<u32>) {
+    if o < vm.start { return () }
+    let h = vm.ld(o)
+    if (h & COLOR_BIT) == color { return () }
+    vm.st(o, h ^ COLOR_BIT)
+    work.push(o)
+}
+@inline(always) @overflow(wrap) fn children(o: u32, c: u32, color: u32, vm: VM, mut work: Vec<u32>) {
+    let k = vm.gc.refsAt[c]
+    let end = vm.gc.refsAt[c + 1]
+    while k < end { reach(vm.ld(o + vm.gc.refs[k]), color, vm, mut work); k += 1 }
+}
+@overflow(wrap) fn trace(color: u32, vm: VM, mut work: Vec<u32>) {
+    while work.len() > 0 {
+        let o = work[work.len() - 1]
+        work.truncate(work.len() - 1)
+        let c = vm.ld(o) & CLASS_MASK
+        let n: u32 = 0
+        if c > A_REF {
+            n = vm.gc.words[c]
+            children(o, c, color, vm, mut work)
+        } else if c == A_REF {
+            let l = vm.ld(o + 1)
+            n = l + 3
+            let i: u32 = 0
+            while i < l { reach(vm.ld(o + 3 + i), color, vm, mut work); i += 1 }
+        } else { n = arrayWords(c, vm.ld(o + 1)).to_u32() }
+        if n >= LARGE { continue }
+        let line = o / LINE
+        let last = (o + n - 1) / LINE
+        while line <= last { setAt(vm.gc.lines, line >> 5, at(vm.gc.lines, line >> 5) | (1u32 << (line & 31))); line += 1 }
+    }
+}
+
+/// Finds out which blocks are free, and which have room.
+@overflow(wrap) fn sweep(vm: VM) {
+    let color = vm.gc.color.load(std.sync.Ordering.Relaxed)
+    let top = vm.gc.top.load(std.sync.Ordering.SeqCst)
+    let parts: u32 = 0
+    let frees: u32 = 0
+    let alive: u32 = 0
+    let b = vm.gc.first
+    while b < top {
+        let s = at(vm.gc.blocks, b)
+        if s == B_SMALL || s == B_FREE {
+            let used: u32 = 0
+            let k: u32 = 0
+            while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
+            alive += used
+            if used == 0 { setAt(vm.gc.blocks, b, B_FREE); setAt(vm.gc.free, frees, b); frees += 1 } else if used < BLOCK / LINE { setAt(vm.gc.part, parts, b); parts += 1 }
+            if vm.gc.stress { poison(b, vm) }
+        } else if s == B_LARGE {
+            let h = vm.ld(b * BLOCK)
+            let kept = (h & COLOR_BIT) == color
+            let n: u32 = 1
+            while b + n < top && at(vm.gc.blocks, b + n) == B_MORE { n += 1 }
+            if kept { alive += n * (BLOCK / LINE) } else {
+                let i: u32 = 0
+                while i < n { setAt(vm.gc.blocks, b + i, B_FREE); setAt(vm.gc.free, frees, b + i); frees += 1; if vm.gc.stress { poison(b + i, vm) }; i += 1 }
+            }
+            b += n - 1
+        }
+        b += 1
+    }
+    vm.gc.partAt.store(0, std.sync.Ordering.SeqCst)
+    vm.gc.partEnd.store(parts, std.sync.Ordering.SeqCst)
+    vm.gc.freeAt.store(0, std.sync.Ordering.SeqCst)
+    vm.gc.freeEnd.store(frees, std.sync.Ordering.SeqCst)
+    vm.gc.largeAt.store(vm.gc.first, std.sync.Ordering.SeqCst)
+    vm.gc.alive.store(alive, std.sync.Ordering.SeqCst)
+    vm.gc.spent.store(0, std.sync.Ordering.SeqCst)
+    vm.gc.budget.store(std.num.max<u32>(alive, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * (BLOCK / LINE) / 2)), std.sync.Ordering.SeqCst)
+}
+/// Overwrites the free lines of a block, so that a use of a lost object shows.
+@overflow(wrap) fn poison(b: u32, vm: VM) {
+    let l = b * (BLOCK / LINE)
+    let end = l + BLOCK / LINE
+    while l < end { if !vm.live(l) { let a = l * LINE; while a < (l + 1) * LINE { vm.st(a, 0xffffffff); a += 1 } }; l += 1 }
+}

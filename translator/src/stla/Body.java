@@ -681,7 +681,8 @@ final class Body extends Emit {
     return s + effects(m.fx);
   }
 
-  static String effects(int fx) { return ((fx & Model.IO) != 0 ? " needs { Os }" : "") + ((fx & Model.THR) != 0 ? " fails { Ex }" : ""); }
+  /** Everything that has a thread can reach the system: entering a function looks at the native stack. */
+  static String effects(int fx) { return ((fx & (Model.IO | Model.TH)) != 0 ? " needs { Os }" : "") + ((fx & Model.THR) != 0 ? " fails { Ex }" : ""); }
 
   String paramName(int i) { return m.decl == null ? "a" + i : names.get(m.decl.params.get(i).sym); }
 
