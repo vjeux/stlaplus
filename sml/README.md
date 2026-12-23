@@ -54,17 +54,17 @@ More arguments: `--facts FILE` writes all constants, axioms and theorems, `--opt
   original. The two files are identical: 161 constants, 1,293 axioms, 4,761 theorems.
 - **What tlapm asks.** The original `tlapm` ran on the 573 modules of its tests, examples and library with every theory file
   kept that it wrote for Isabelle: 1,059 different ones, from a single obligation to a whole module of 7 MB. Isabelle came to
-  an end for 940 of them, most within the time that `tlapm` gives it and some with more. All 940 end in the same way here: 532
-  are proved, 408 fail, with the same exit code. What is written is the same for 938 of them, apart from times and the order of
+  an end for 941 of them, most within the time that `tlapm` gives it and some with more. All 941 end in the same way here: 532
+  are proved, 409 fail, with the same exit code. What is written is the same for 939 of them, apart from times and the order of
   the lines. In the other two, one line that announces a proof is there only in one of the two; whether the original writes it
-  depends on how far its other threads are when a proof fails. The remaining 119 were stopped in the original after a minute,
+  depends on how far its other threads are when a proof fails. The remaining 118 were stopped in the original after a minute,
   so there is nothing to compare.
 - **Memory.** `SML_STRESS=N` in the environment collects at every Nth occasion and overwrites what is free. With 1 and 3 a small
   theory gives the same answer.
 
 ## Speed
 
-Building the two sessions takes 30 seconds, as long as the original, which uses several threads. Of the 940 theories 739 are
+Building the two sessions takes 30 seconds, as long as the original, which uses several threads. Of the 941 theories 739 are
 checked faster than by the original, because it starts in 20 milliseconds; half of them take less than 0.4 of its time. Long
 proofs take about twice as long, and the largest modules, where the original has several threads busy, up to seven times.
 

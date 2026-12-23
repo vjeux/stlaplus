@@ -14,8 +14,8 @@ fun params_text n = map (fn i => "a" ^ string_of_int i) (1 upto n);
 fun typed xs = map (fn x => x ^ ": V") xs;
 val effects = " needs { Os } fails { Ex }";
 
-(*One case: the function that belongs to a number.*)
-fun arm i ({code, inst, given}: entry) =
+(*The call of the function that belongs to a number, for the values of a closure f and arguments a1, a2, ..*)
+fun call_text ({code, inst, given}: entry) =
   let
     val params = code_params code;
     val n = length (code_env code) + Integer.sum (map par_size (take given (code_pars code)));
@@ -26,45 +26,55 @@ fun arm i ({code, inst, given}: entry) =
       map_index (fn (j, v) => arg v ("a" ^ string_of_int (j + 1))) passed;
     val {fails, ...} = Analysis.code_props code;
     val call = Gen.code_text code inst ^ "(" ^ commas (args @ ["mut vm"]) ^ ")" ^ (if fails then "?" else "");
-    val body =
-      (case code_ret code of
-        RV => "return " ^ call  (*so that it becomes a jump*)
-      | RB => "vbool(" ^ call ^ ")"
-      | RU => "{ " ^ call ^ "; unit }");
-  in string_of_int i ^ " => " ^ body ^ "," end;
+  in
+    (case code_ret code of
+      RV => call
+    | RB => "vbool(" ^ call ^ ")"
+    | RU => call ^ "; unit")
+  end;
 
 fun shape_size ns = Integer.sum ns;
 
 fun chunk [] = []
   | chunk es = let val (a, b) = chop group es in a :: chunk b end;
 
-(*call_S: calls the function with a number among those of shape S.*)
+(*call_S: calls the function with a number among those of shape S. Each case is a jump to a function of its own with the same
+  arguments, so that nothing has to be saved here.*)
 fun call_functions name ns =
   let
     val es = Symtab.lookup_list (! shape_entries) name;
     val xs = params_text (shape_size ns);
-    val sign = "(i: u32, " ^ commas ("f: V" :: typed xs) ^ ", mut vm: VM) -> V" ^ effects ^ " {";
+    val params = commas ("f: V" :: typed xs) ^ ", mut vm: VM";
+    val sign = "(" ^ params ^ ", i: u32) -> V" ^ effects ^ " {";
     val args = commas ("f" :: xs @ ["mut vm"]);
+    fun entry_fn (i, e) = "@inline(never) fn call_" ^ name ^ "_n" ^ string_of_int i ^ "(" ^ params ^ ") -> V" ^ effects ^ " { " ^ call_text e ^ " }";
     fun group_fn (g, es) =
       ["fn call_" ^ name ^ "_g" ^ string_of_int g ^ sign, "    match i {"] @
-      map_index (fn (i, e) => "        " ^ arm i e) es @
+      map_index (fn (i, _) => "        " ^ string_of_int i ^ " => return call_" ^ name ^ "_n" ^ string_of_int (g * group + i) ^ "(" ^ args ^ ")?,") es @
       ["        _ => fail no_function(f, mut vm),", "    }", "}"];
     val groups = map_index I (chunk es);
     val top =
       ["pub fn call_" ^ name ^ sign] @
       (case groups of
         [] => ["    fail no_function(f, mut vm)"]
+      | [(_, es)] => tl (group_fn (0, es)) |> (fn ls => take (length ls - 1) ls)
       | _ =>
-          ["    match i >> 7 {"] @
-          map (fn (g, _) => "        " ^ string_of_int g ^ " => return call_" ^ name ^ "_g" ^ string_of_int g ^ "(i & 127, " ^ args ^ ")?,") groups @
+          ["    match i / " ^ string_of_int group ^ " {"] @
+          map (fn (g, _) => "        " ^ string_of_int g ^ " => return call_" ^ name ^ "_g" ^ string_of_int g ^ "(" ^ args ^ ", i % " ^ string_of_int group ^ ")?,") groups @
           ["        _ => fail no_function(f, mut vm),", "    }"]) @ ["}"];
-  in maps group_fn groups @ top @ [""] end;
+  in map_index entry_fn es @ (if length groups < 2 then [] else maps group_fn groups) @ top @ [""] end;
 
 fun shape_id name = the (Symtab.lookup (! shape_ids) name);
 fun shape_const name = "SHAPE_" ^ name;
 
+(*Shapes of calls, and what is left of them when the function takes fewer arguments.*)
+fun all_ap_shapes () =
+  let
+    fun add ns = if null ns then I else Symtab.update (Gen.shape_text ns, ns) #> add (tl ns);
+  in Symtab.dest (Symtab.fold (add o #2) (! Gen.ap_shapes) Symtab.empty) end;
+
 (*ap_S: an unknown function with arguments of shape S.*)
-fun ap_functions name ns =
+fun ap_functions shapes name ns =
   let
     val n = shape_size ns;
     val xs = params_text n;
@@ -72,40 +82,53 @@ fun ap_functions name ns =
     fun split _ [] = []
       | split i (k :: ks) = map (fn j => "a" ^ string_of_int j) (i upto i + k - 1) :: split (i + k) ks;
     val parts = split 1 ns;
-    fun packed [] = "unit"
-      | packed [x] = x
-      | packed xs = Gen.arity "tup" (length xs) ^ "(" ^ commas (xs @ ["mut vm"]) ^ ")";
-    fun steps f [p] = ["    apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?"]
-      | steps f (p :: ps) =
+    fun packed xs = Gen.arity "tup" (length xs) ^ "(" ^ commas (xs @ ["mut vm"]) ^ ")";
+    (*an argument in the form that the function takes*)
+    fun convert [] 1 = SOME ["unit"]
+      | convert xs 1 = SOME (if length xs = 1 then xs else [packed xs])
+      | convert xs k =
+          if length xs = k then SOME xs
+          else (case xs of [x] => SOME (map (fn i => x ^ ".a(" ^ string_of_int i ^ ", vm)") (0 upto k - 1)) | _ => NONE);
+    fun case_of (name', ns') =
+      let
+        val m = Int.min (length ns, length ns');
+        val given = map2 convert (take m parts) (take m ns');
+        val later = flat (drop m parts);
+      in
+        if exists is_none given then NONE
+        else
           let
-            val later = flat ps;
-            val g = "g" ^ string_of_int (length ps);
-          in
-            (if null later then ["    let " ^ g ^ " = apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?"]
-             else
-              (*without a look at the collector, which does not know the function and the first argument here*)
-              ["    let s" ^ g ^ " = vm.sp"] @
-              map_index (fn (i, x) => "    let _ = keep(" ^ x ^ ", s" ^ g ^ " + " ^ string_of_int i ^ ", mut vm)") later @
-              [
-               "    let " ^ g ^ " = apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?",
-               "    vm.sp = s" ^ g]) @ steps g ps
-          end
-      | steps _ [] = [];
+            val vs = maps the given;
+            val call = "call_" ^ name' ^ "(" ^ commas ("f" :: vs @ ["mut vm"]) ^ ", c & 0xfffff)?";
+            val body =
+              if length ns' > length ns then "extend(f, " ^ string_of_int m ^ ", [" ^ commas vs ^ "], mut vm)"
+              else if length ns' = length ns then "return " ^ call
+              else if null later then "return ap_" ^ Gen.shape_text (drop m ns) ^ "(" ^ call ^ ", mut vm)?"
+              else
+                (*without a look at the collector, which does not know the function and the first arguments here*)
+                "{ let s = vm.sp; " ^
+                implode (map_index (fn (i, x) => "let _ = keep(" ^ x ^ ", s + " ^ string_of_int i ^ ", mut vm); ") later) ^
+                "let g = " ^ call ^ "; vm.sp = s; return ap_" ^ Gen.shape_text (drop m ns) ^ "(" ^ commas ("g" :: later @ ["mut vm"]) ^ ")? }";
+          in SOME ("        " ^ string_of_int (shape_id name') ^ " => " ^ body ^ ",") end
+      end;
   in
     ["pub fn ap_" ^ name ^ "(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
      "    " ^ Gen.arity "poll" (length args) ^ "(" ^ commas (args @ ["mut vm"]) ^ ")",
      "    let c = f.a(0, vm).r",
      "    if CHECKS {",
      "        let before = vm.sp",
-     "        let r = ap_" ^ name ^ "_slow(" ^ commas args ^ ", mut vm)?",
+     "        let r = ap_" ^ name ^ "_other(" ^ commas args ^ ", mut vm)?",
      "        if vm.sp != before { let _ = wrong_frame(c, before, vm) }",
      "        return r",
-     "    }",
-     "    if (c >> 20) == " ^ string_of_int (2048 + shape_id name) ^ " { return call_" ^ name ^ "(c & 0xfffff, " ^ commas args ^ ", mut vm)? }",
-     "    ap_" ^ name ^ "_slow(" ^ commas args ^ ", mut vm)?",
+     "    }"] @
+    (if Symtab.defined (! shape_ids) name then
+      ["    if (c >> 20) == " ^ string_of_int (2048 + shape_id name) ^ " { return call_" ^ name ^ "(" ^ commas args ^ ", mut vm, c & 0xfffff)? }"] else []) @
+    ["    ap_" ^ name ^ "_other(" ^ commas args ^ ", mut vm)?",
      "}",
-     "@cold fn ap_" ^ name ^ "_slow(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {"] @
-    steps "f" parts @ ["}", ""]
+     "/// A function that takes them in another shape, more of them, or fewer.",
+     "fn ap_" ^ name ^ "_other(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
+     "    let c = f.a(0, vm).r",
+     "    match (c >> 20) & 0x7ff {"] @ map_filter case_of shapes @ ["        _ => fail no_function(f, mut vm),", "    }", "}", ""]
   end;
 
 (*apply: one argument for a function of any shape.*)
@@ -117,8 +140,8 @@ fun apply_function shapes =
         val fields = if k = 1 then ["x"] else map (fn i => "x.a(" ^ string_of_int i ^ ", vm)") (0 upto k - 1);
       in
         "        " ^ string_of_int (shape_id name) ^ " => " ^
-        (if length ns = 1 then "call_" ^ name ^ "(c & 0xfffff, " ^ commas ("f" :: fields @ ["mut vm"]) ^ ")?,"
-         else "extend(f, [" ^ commas fields ^ "], mut vm),")
+        (if length ns = 1 then "return call_" ^ name ^ "(" ^ commas ("f" :: fields @ ["mut vm"]) ^ ", c & 0xfffff)?,"
+         else "extend(f, 1, [" ^ commas fields ^ "], mut vm),")
       end;
   in
     ["/// Gives a function its first argument, which is one value here.",
@@ -177,7 +200,7 @@ fun poll_function n =
 fun calls_file namespace =
   let
     val shapes = Symtab.dest (! Gen.shapes);
-    val aps = maps (fn (name, ns) => ap_functions name ns) (Symtab.dest (! Gen.ap_shapes));
+    val aps = maps (fn (name, ns) => ap_functions shapes name ns) (all_ap_shapes ());
     val calls = maps (fn (name, ns) => call_functions name ns) shapes;
     val apply = apply_function shapes;
   in

@@ -730,17 +730,19 @@ fun new_state c looping : st =
   depth = Unsynchronized.ref 0, polls = Unsynchronized.ref false, looping = looping,
   group = (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (g, _) => g | NONE => ~1), handlers = Unsynchronized.ref 0};
 
-(*Small functions that call no others.*)
+(*Small functions that only call others like them.*)
 fun is_tiny c =
   let
     exception No;
-    fun go e () =
+    fun cyclic c = (case Inttab.lookup (! Analysis.groups) (code_id c) of SOME (_, b) => b | NONE => true);
+    fun check c = if cyclic c orelse size_cx (code_body c) > 20 then raise No else go (code_body c) ()
+    and go e () =
       (case e of
-        XCall (d, _, es) => if code_id c <> code_id d andalso size_cx (code_body d) <= 8 then (go (code_body d) (); fold go es ()) else raise No
+        XCall (d, _, es) => (check d; fold go es ())
       | XApp _ => raise No | XArg _ => raise No | XHandle _ => raise No | XWhile _ => raise No | XRaise _ => raise No
       | XMatch _ => raise No
       | _ => fold_cx go e ());
-  in is_none (code_owner c) andalso size_cx (code_body c) <= 12 andalso (go (code_body c) (); true) handle No => false end;
+  in is_none (code_owner c) andalso (check c; true) handle No => false end;
 
 (*The lines of a function.*)
 fun function c =
