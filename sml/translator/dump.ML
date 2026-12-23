@@ -423,7 +423,14 @@ fun read_file (tables: tables) name f =
                   else
                     (seen := ! pid :: ! seen;
                       if String.isSubstring "\"src/Pure/ML/ml_statistics.ML\"" s then skip := ! pid :: ! skip else ());
-              in if member (op =) (! skip) (! pid) then () else f (convert t) end)
+                (*Numbers go on after the state of another process is loaded. Those of the program that loads it are not kept.*)
+                val {files, types, values} = tables;
+                val old = (! files, ! types, ! values);
+                val loads = String.isSubstring "\"PolyML.SaveState.load" s andalso String.isSubstring "/heaps/" s;
+              in
+                if member (op =) (! skip) (! pid) then () else f (convert t);
+                if loads then (files := #1 old; types := #2 old; values := #3 old) else ()
+              end)
       end;
     (*An item starts at the beginning of a line with one of three tags.*)
     fun starts line =

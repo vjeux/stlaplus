@@ -645,6 +645,7 @@ and elab_fbind env ({loc, arity, ty, res, clauses, value, ...}: fbind) : lam =
   let
     val (tys, _) = strip_fun ty;
     val tys = take arity tys;
+    val _ = if length tys = arity then () else raise Error ("arity of " ^ #name value ^ ": " ^ string_of_int arity ^ ", type " ^ full_ty ty, loc);
     fun clause {loc, args, body, ...} : clause =
       let val (qs, acc) = fold_map (elab_pat env) args []
       in {pats = qs, body = elab (bind_vals acc env) body, line = #l1 loc} end;

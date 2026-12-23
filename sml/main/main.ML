@@ -59,6 +59,48 @@ fun build pure_dir tla_dir =
   end;
 
 
+(* everything that the theories have proved, for comparison with the original *)
+
+fun raw_typ (Type (a, Ts)) = "(" :: a :: maps raw_typ Ts @ [")"]
+  | raw_typ (TFree (a, S)) = ["(free ", a, " ", commas S, ")"]
+  | raw_typ (TVar ((a, i), S)) = ["(var ", a, " ", string_of_int i, " ", commas S, ")"];
+
+fun raw_term (Const (a, T)) = ["(const ", a] @ raw_typ T @ [")"]
+  | raw_term (Free (a, T)) = ["(free ", a] @ raw_typ T @ [")"]
+  | raw_term (Var ((a, i), T)) = ["(var ", a, " ", string_of_int i] @ raw_typ T @ [")"]
+  | raw_term (Bound i) = ["(bound ", string_of_int i, ")"]
+  | raw_term (Abs (a, T, t)) = ["(abs ", a] @ raw_typ T @ raw_term t @ [")"]
+  | raw_term (t $ u) = "(app " :: raw_term t @ raw_term u @ [")"];
+
+fun write_facts file =
+  let
+    val out = TextIO.openOut file;
+    fun line ss = TextIO.output (out, implode ss ^ "\n");
+    fun digest ss = SHA1.rep (SHA1.digest (implode ss));
+    fun theory name =
+      let
+        val thy = Thy_Info.get_theory name;
+        val parents = Theory.parents_of thy;
+        val print = Syntax.string_of_term_global thy;
+        fun thm name (i, th) =
+          let val prop = Thm.full_prop_of th in
+            line [name, "(", string_of_int (i + 1), ") [", string_of_int (Thm.maxidx_of th), ", ", string_of_int (length (Thm.hyps_of th)),
+              ", ", commas (map (#1 o #1) (Thm_Deps.all_oracles [th])), "] ", digest (raw_term prop), " ", print prop]
+          end;
+        fun fact (name, ths) = List.app (thm name) (map_index I (map (Thm.transfer thy) ths));
+        fun axiom (name, t) = line ["axiom ", name, " ", digest (raw_term t), " ", print t];
+        fun const (name, (T, abbrev)) =
+          line ["const ", name, " ", Syntax.string_of_typ_global thy T, (case abbrev of SOME t => " = " ^ print t | NONE => "")];
+        val parent_consts = Symtab.make_set (maps (map #1 o #constants o Consts.dest o Sign.consts_of) parents);
+      in
+        line ["theory ", name];
+        #constants (Consts.dest (Sign.consts_of thy)) |> filter_out (Symtab.defined parent_consts o #1) |> sort_by #1 |> List.app const;
+        Name_Space.dest_table (Theory.axiom_table thy) |> sort_by #1 |> List.app axiom;
+        Facts.dest_static false (map Global_Theory.facts_of parents) (Global_Theory.facts_of thy) |> sort_by #1 |> List.app fact
+      end;
+  in List.app theory (Thy_Info.get_names ()); TextIO.closeOut out end;
+
+
 (* command line *)
 
 fun arguments args =
@@ -66,6 +108,7 @@ fun arguments args =
     [] => ()
   | "--build" :: pure_dir :: tla_dir :: rest => (build pure_dir tla_dir; arguments rest)
   | "--theory" :: file :: rest => (Thy_Info.use_thy file; writeln "((TLAPS SUCCESS))"; arguments rest)
+  | "--facts" :: file :: rest => (write_facts file; arguments rest)
   | arg :: _ => error ("bad argument: " ^ quote arg));
 
 fun run () =

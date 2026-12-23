@@ -60,13 +60,18 @@ fun read tables name =
             val place = {fctor = NONE, prefix = "", items = items};
             val _ = List.app (fn d => state := Elab.top_program place d (! state)
               handle Error (msg, l') => error_at (if #l1 l' = 0 then l else l') msg
-                | No_Param s => error_at l ("no parameter " ^ s)) ds;
+                | No_Param s => error_at l ("no parameter " ^ s)
+                | exn => (TextIO.print ("FAILED in the program at " ^ file_name (#file l) ^ ":" ^ string_of_int (#l1 l) ^ "\n"); Exn.reraise exn)) ds;
             val _ = (case ! Elab.local_cons of [] => () | cs => items := ! items @ [Elab.IData (no_loc, rev cs)]);
             val number = length (! programs);
             val _ = if ! Elab.catches_all then catch_all := Inttab.update (number, ()) (! catch_all) else ();
             val file = file_name (#file l);
             val prefix = "Init." ^ String.translate (fn c => if Char.isAlphaNum c then String.str c else "_") (base_name file);
-            val items' = map (lift_item NONE prefix) (rev (! items))
+            fun name (Elab.IFun t) = top_name t | name (Elab.IEval (_, l)) = "line " ^ string_of_int l | name _ = "item";
+            fun lift it = lift_item NONE prefix it
+              handle Error e => raise Error e
+                | exn => (TextIO.print ("FAILED at " ^ file_name (#file l) ^ ": " ^ name it ^ "\n"); Exn.reraise exn);
+            val items' = map lift (rev (! items))
               handle Error (msg, l') => (error_at (if #l1 l' = 0 then l else l') msg; []);
           in programs := {file = file, loc = l, items = items', text = Unsynchronized.ref "", number = number} :: ! programs end
       | Dump.Text s => (case ! programs of {text, ...} :: _ => if ! text = "" then text := s else () | [] => ()));
