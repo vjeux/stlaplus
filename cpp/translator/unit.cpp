@@ -186,6 +186,7 @@ static PrintingPolicy policy(ASTContext &C) {
   P.Bool = true;
   P.TerseOutput = true;
   P.SuppressDefaultTemplateArgs = true;
+  P.AnonymousTagNameStyle = llvm::to_underlying(PrintingPolicy::AnonymousTagMode::Plain);
   return P;
 }
 
