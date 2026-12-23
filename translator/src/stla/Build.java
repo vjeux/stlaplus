@@ -245,7 +245,7 @@ final class Build {
         if (b.length() >= 40) break;
       }
       String n = b.toString();
-      if (n.length() == 1 || !taken.add(n)) { n += "_" + e.getValue(); taken.add(n); }
+      if (n.length() == 1 || !taken.add(n)) { n += "__" + e.getValue(); taken.add(n); }
       litNames.put(e.getKey(), n);
     }
   }

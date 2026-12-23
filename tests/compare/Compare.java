@@ -18,6 +18,8 @@ import java.util.stream.*;
  *
  * Suites: `sany`, `xml`, `pcal`, `tex`, `fmt` take every module below the directories, `tlc` every configuration file
  * with a module of the same name, and `examples` the models that the manifests of the TLA+ examples list.
+ * `junit` runs the test classes in DIR/test, DIR being a copy of the tools' directory where they may write; `--jar` is then
+ * the whole class path. Only the lines about tests are compared.
  * What Java printed is kept in DIR/java and used again. Differences are in DIR/diff.
  */
 public final class Compare {
@@ -26,9 +28,9 @@ public final class Compare {
     Path root, dir; // what to copy, and where to run
     String main;
     List<String> options = new ArrayList<>(), args = new ArrayList<>();
-    String note = "";
+    boolean junit;
   }
-  static final class Run { String text; double seconds; boolean late; }
+  static final class Run { String text, all; double seconds; boolean late; }
 
   static String java, jar, port, lib = "";
   static Path out;
@@ -60,7 +62,7 @@ public final class Compare {
     List<Case> cases = new ArrayList<>();
     for (; i < a.length; i++) {
       Path d = Paths.get(a[i]).toAbsolutePath().normalize();
-      if (suite.equals("examples")) examples(d, cases); else modules(suite, d, cases);
+      if (suite.equals("examples")) examples(d, cases); else if (suite.equals("junit")) tests(d, cases); else modules(suite, d, cases);
     }
     cases.removeIf(c -> !only.matcher(c.name).find());
     for (String d : new String[] {"java", "port", "diff", "work"}) Files.createDirectories(out.resolve(d));
@@ -76,7 +78,7 @@ public final class Compare {
         Run p = run(c, false);
         String diff = p.late ? "sTLA+ needed more than " + limit(j) + " s\n" : diff(normal(j.text), normal(p.text));
         Path f = out.resolve("diff").resolve(c.name + ".txt");
-        Files.writeString(out.resolve("port").resolve(c.name + ".txt"), p.text);
+        Files.writeString(out.resolve("port").resolve(c.name + ".txt"), p.all != null ? p.all : p.text);
         synchronized (sum) { sum[0] += j.seconds; sum[1] += p.seconds; }
         if (details) System.out.printf("%8.2f %8.2f %s%n", j.seconds, p.seconds, c.name);
         if (diff.isEmpty()) { same.incrementAndGet(); Files.deleteIfExists(f); } else { other.incrementAndGet(); bad.add(c.name); Files.writeString(f, diff); }
@@ -107,7 +109,7 @@ public final class Compare {
         Path t = f.resolveSibling(m + ".tla");
         if (!Files.exists(t)) continue;
         c.main = "tlc2.TLC";
-        c.args.addAll(List.of("-workers", "1", "-fp", "0", "-seed", "1"));
+        c.args.addAll(List.of("-workers", "1", "-fp", "0", "-seed", "1", "-lncheck", "final")); // otherwise it also checks after some time
         c.args.addAll(extra);
         c.args.add(m);
         c.name = "tlc_" + id(base, f);
@@ -119,13 +121,31 @@ public final class Compare {
           case "sany": c.main = "tla2sany.SANY"; break;
           case "xml": c.main = "tla2sany.xml.XMLExporter"; break;
           case "pcal": if (!text.contains("--algorithm") && !text.contains("--fair")) continue; c.main = "pcal.trans"; break;
-          case "tex": c.main = "tla2tex.TLA"; c.args.addAll(List.of("-latexCommand", "true", "-dvipsCommand", "true")); break;
-          case "fmt": c.main = "tla2sany.output.Formatter"; break;
+          case "tex": c.main = "tla2tex.TLA"; break;
+          case "fmt": c.main = "formatter.Main"; break;
           default: throw new IllegalArgumentException(suite);
         }
         c.args.addAll(extra);
         c.args.add(n);
       }
+      out.add(c);
+    }
+  }
+
+  static void tests(Path base, List<Case> out) throws IOException {
+    Path src = base.resolve("test");
+    List<Path> files;
+    try (Stream<Path> s = Files.walk(src)) { files = s.filter(f -> f.toString().endsWith(".java")).sorted().collect(Collectors.toList()); }
+    for (Path f : files) {
+      String t = Files.readString(f, StandardCharsets.ISO_8859_1), n = src.relativize(f).toString().replace(".java", "").replace('/', '.'), simple = n.substring(n.lastIndexOf('.') + 1);
+      if (!Pattern.compile("public (?:final )?class " + simple + "\\b").matcher(t).find() || !t.contains("@Test") && !t.contains("extends TestCase") && !Pattern.compile("extends \\w*Test").matcher(t).find()) continue;
+      Case c = new Case();
+      c.junit = true;
+      c.root = c.dir = base;
+      c.main = "org.junit.runner.JUnitCore";
+      c.name = n;
+      c.options.addAll(List.of("-ea", "-Dbasedir=.", "-Dtlc2.tool.fp.FPSet.impl=tlc2.tool.fp.OffHeapDiskFPSet", "-Dutil.FileUtil.milliseconds=true", "-Dtlc2.overrides.TLCOverrides=tlc2.overrides.TLCOverrides:tlc2.overrides.TLCTestOverrides"));
+      c.args.add(n);
       out.add(c);
     }
   }
@@ -188,16 +208,17 @@ public final class Compare {
   static Run run(Case c, boolean reference) throws Exception {
     Path work = Files.createTempDirectory(out.resolve("work"), "w");
     try {
-      Path root = work.resolve("d");
-      copy(c.root, root);
+      Path root = c.junit ? out.resolve(reference ? "java-tree" : "port-tree") : work.resolve("d");
+      if (c.junit) synchronized (Compare.class) { if (!Files.exists(root)) copy(c.root, root); } else copy(c.root, root);
       Path dir = root.resolve(c.root.relativize(c.dir)), text = work.resolve("text");
-      Map<String, String> before = files(root);
+      Map<String, String> before = c.junit ? Map.of() : files(root);
       List<String> l = new ArrayList<>();
       if (reference) { l.addAll(List.of(java, "-XX:+UseParallelGC", "-Xmx8g", "-Xss16m", "-XX:ParallelGCThreads=4", "-XX:CICompilerCount=3")); l.addAll(javaOptions); l.addAll(List.of("-cp", jar)); } else { l.add(port); l.add("-Xmx8g"); l.addAll(portOptions); }
       if (!lib.isEmpty()) l.add("-DTLA-Library=" + lib);
       l.addAll(c.options);
       l.add(c.main);
       l.addAll(c.args);
+      if (c.junit && Files.exists(dir.resolve("test-model"))) dir = dir.toRealPath();
       ProcessBuilder b = new ProcessBuilder(l).directory(dir.toFile()).redirectErrorStream(true).redirectOutput(text.toFile());
       long t = System.nanoTime();
       Process p = b.start();
@@ -209,6 +230,11 @@ public final class Compare {
       r.seconds = (System.nanoTime() - t) / 1e9;
       StringBuilder s = new StringBuilder(new String(Files.readAllBytes(text), StandardCharsets.UTF_8));
       s.append("\nexit code ").append(r.late ? -1 : p.exitValue()).append('\n');
+      if (c.junit) {
+        r.all = s.toString();
+        r.text = Arrays.stream(r.all.split("\n")).filter(x -> x.matches("(passed|FAILED|ignored|not applicable) .*|\\d+ tests, .*|exit code .*|Exception in .*")).collect(Collectors.joining("\n")).replace(root.toString(), "DIR") + "\n";
+        return r;
+      }
       Map<String, String> after = files(root);
       for (Map.Entry<String, String> e : after.entrySet()) if (!e.getValue().equals(before.get(e.getKey()))) s.append("---- file ").append(e.getKey()).append('\n').append(e.getValue()).append('\n');
       for (String e : before.keySet()) if (!after.containsKey(e)) s.append("---- removed ").append(e).append('\n');
@@ -246,7 +272,11 @@ public final class Compare {
       {"with \\d+MB heap and \\d+MB offheap memory", "with N heap and N offheap memory"},
       {" \\[pid: \\d+\\]", ""},
       {"\\((Linux [^,]*), .*? 64bit", "($1, JAVA 64bit"},
+      {"(?m)^\\tat .*\\n", ""}, // sTLA+ has no stack traces
       // time
+      {"Total execution time: [\\d.]+ seconds", "Total execution time: N seconds"},
+      {"TeX output [\\d.:]+", "TeX output TIME"},
+      {"\\d+ [A-Z]{3} \\d{4} \\d\\d:\\d\\d", "TIME"},
       {"\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?", "TIME"},
       {"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} \\d\\d \\d\\d:\\d\\d:\\d\\d [A-Z]+ \\d{4}", "DATE"},
       {"Finished in [0-9hmins ]+ at", "Finished in N at"},

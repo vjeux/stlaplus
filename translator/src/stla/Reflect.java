@@ -62,9 +62,16 @@ final class Reflect {
     s.append("        _ => \"\",\n    }\n}\npub fn Reflection.serial_int(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(serialData(id.to_u32()), vm, mut th)? }\n");
     s.append("\nfn description(id: u32) -> str {\n    match id {\n").append(d).append("        _ => \"\",\n    }\n}\n");
     s.append("pub fn Reflection.describe(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(description(id.to_u32()), vm, mut th)? }\n");
-    s.append("\npub fn Reflection.call(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {\n    match member {\n");
-    for (int i = 0; i < members.size(); i++) s.append("        ").append(i).append(" => member").append(i).append("(self_, args, vm, mut th)?,\n");
+    // In groups: one function for all would take the compiler very long.
+    int size = 128, groups = (members.size() + size - 1) / size;
+    s.append("\npub fn Reflection.call(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {\n    match member / " + size + " {\n");
+    for (int g = 0; g < groups; g++) s.append("        ").append(g).append(" => group").append(g).append("(member, self_, args, vm, mut th)?,\n");
     s.append("        _ => fail noMethod(args.r, vm),\n    }\n}\n");
+    for (int g = 0; g < groups; g++) {
+      s.append("fn group").append(g).append("(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {\n    match member {\n");
+      for (int i = g * size; i < Math.min(members.size(), (g + 1) * size); i++) s.append("        ").append(i).append(" => member").append(i).append("(self_, args, vm, mut th)?,\n");
+      s.append("        _ => fail noMethod(args.r, vm),\n    }\n}\n");
+    }
     for (String m : members) s.append('\n').append(m);
     s.append("\npub fn Reflection.annotation(number: i32, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {\n    match number {\n");
     for (int i = 0; i < notes.size(); i++) s.append("        ").append(i).append(" => ").append(notes.get(i)).append(",\n");

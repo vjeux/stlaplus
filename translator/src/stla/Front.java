@@ -16,6 +16,8 @@ import javax.tools.*;
 
 /** Runs javac up to its lowered trees: generics erased, inner classes, lambdas and enums flattened. */
 final class Front {
+  /** Files that are left out. */
+  static String skip = "";
   /** One run of javac. */
   final Context ctx;
   final Types types;
@@ -95,7 +97,7 @@ final class Front {
     Map<Path, String> rels = new LinkedHashMap<>();
     for (Path root : roots) {
       try (Stream<Path> s = Files.walk(root)) {
-        s.filter(p -> p.toString().endsWith(".java")).sorted().forEach(p -> {
+        s.filter(p -> p.toString().endsWith(".java") && !p.toString().matches(skip)).sorted().forEach(p -> {
           String rel = root.relativize(p).toString();
           rel = rel.substring(0, rel.length() - 5);
           // An earlier root wins: that is how an overlay replaces a file.

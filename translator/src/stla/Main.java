@@ -7,7 +7,7 @@ import stla.Model.*;
 
 /**
  * Translates Java sources to Blood: `Main --lib DIR --ext DIRS --src DIR... --cp JARS --out DIR --reflect PREFIXES
- * --suids FILE`.
+ * --suids FILE --skip REGEX`.
  * `--lib` has the Java library, `--ext` other libraries, `--src` the program.
  * OUT/runtime has the part that is written by hand; `--reflect` names the classes whose members programs look up:
  * beginnings of names, with a `!` at the end if private members count too, or `@FILE` for a file with one per line.
@@ -25,6 +25,7 @@ public final class Main {
         case "--src": src.add(Paths.get(a[i + 1])); break;
         case "--cp": cp = a[i + 1]; break;
         case "--out": out = Paths.get(a[i + 1]); break;
+        case "--skip": Front.skip = a[i + 1]; break;
         case "--suids": for (String l : Files.readAllLines(Paths.get(a[i + 1]))) Reflect.SUIDS.put(l.split(" ")[0], l.split(" ")[1]); break;
         case "--reflect":
           for (String r : a[i + 1].split(",")) if (r.startsWith("@")) reflect.addAll(Files.readAllLines(Paths.get(r.substring(1)))); else reflect.add(r);

@@ -48,4 +48,19 @@ public class Random implements java.io.Serializable {
   public IntStream ints(long n, int a, int b) { return IntStream.generate(() -> nextInt(a, b)).limit(n); }
   public IntStream ints(int a, int b) { return IntStream.generate(() -> nextInt(a, b)); }
   public LongStream longs() { return LongStream.generate(() -> nextLong()); }
+  public long nextLong(long bound) {
+    if (bound <= 0) throw new IllegalArgumentException("bound must be positive");
+    long m = bound - 1, r = nextLong();
+    if ((bound & m) == 0) return r & m;
+    for (long u = r >>> 1; u + m - (r = u % bound) < 0; u = nextLong() >>> 1) { }
+    return r;
+  }
+  public long nextLong(long from, long bound) {
+    if (from >= bound) throw new IllegalArgumentException("bound must be greater than origin");
+    long r = nextLong(), n = bound - from, m = n - 1;
+    if ((n & m) == 0) return (r & m) + from;
+    if (n > 0) { for (long u = r >>> 1; u + m - (r = u % n) < 0; u = nextLong() >>> 1) { } return r + from; }
+    while (r < from || r >= bound) r = nextLong();
+    return r;
+  }
 }
