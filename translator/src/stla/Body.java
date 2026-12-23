@@ -599,7 +599,7 @@ final class Body extends Emit {
       ind++;
       passThrough(v, e);
       unwind();
-      if (frame) { fx |= Model.VM; line("vm.st(" + at(slot()) + ", " + e + ".r)"); }
+      if (frame) { fx |= Model.VM; line("vm.st(" + at(slot()) + ", " + e + ".ref())"); }
       finalizer.run();
       if (finalizerCompletes) line("fail " + e);
       ind--;

@@ -39,46 +39,38 @@ pub const M_ONE: u32 = 0x04000000
 pub const M_WAITERS: u32 = 0x80000000
 
 pub struct Park {
-    /// Each thread waits at its own gate.
+    /// Each thread waits at its own gate. There are three more, see below.
     pub gates: Vec<std.sync.Semaphore>
-    /// Nobody ever opens this one: for short waits.
-    pub never: std.sync.Semaphore
     /// Threads that wait, in 64 queues by the object they wait for: first and last one, and a lock.
     pub heads: Vec<std.sync.Atomic<u32>>
     pub tails: Vec<std.sync.Atomic<u32>>
     pub locks: Vec<std.sync.Atomic<u32>>
     /// Monitors that one thread entered more than 31 times.
     pub deep: Vec<std.sync.Atomic<u32>>
-    pub deepLock: std.sync.Atomic<u32>
-    /// New threads for the starter, and whether the program is over.
-    pub starts: std.sync.Semaphore
+    /// New threads for the starter.
     pub fresh: Vec<std.sync.Atomic<u32>>
-    pub freshIn: std.sync.Atomic<u32>
-    /// Threads that keep the program alive, and a gate that opens when there are none left.
-    pub users: std.sync.Atomic<u32>
-    pub idle: std.sync.Semaphore
 }
+/// Nobody ever opens this gate: for short waits.
+pub const GATE_NEVER: u32 = THREADS
+/// Opens for each new thread.
+pub const GATE_START: u32 = THREADS + 1
+/// Opens when only daemon threads are left.
+pub const GATE_IDLE: u32 = THREADS + 2
 pub fn Park.new() -> Park {
     Park {
-        gates: Vec.from_fn(THREADS.to_u64()) { i => std.sync.Semaphore.new(0) }
-        never: std.sync.Semaphore.new(0)
+        gates: Vec.from_fn((THREADS + 3).to_u64()) { i => std.sync.Semaphore.new(0) }
         heads: Vec.zeroed_atomic_u32(64)
         tails: Vec.zeroed_atomic_u32(64)
         locks: Vec.zeroed_atomic_u32(1024)
         deep: Vec.zeroed_atomic_u32(512)
-        deepLock: std.sync.Atomic.new(0)
-        starts: std.sync.Semaphore.new(0)
         fresh: Vec.zeroed_atomic_u32(THREADS.to_u64())
-        freshIn: std.sync.Atomic.new(0)
-        users: std.sync.Atomic.new(0)
-        idle: std.sync.Semaphore.new(0)
     }
 }
 
 @inline(always) @overflow(wrap) pub fn VM.t(vm: VM, id: u32, k: u32) -> u32 { vm.ldv(THREAD_TABLE + id * T_WORDS + k) }
 @inline(always) @overflow(wrap) pub fn VM.setT(vm: VM, id: u32, k: u32, v: u32) { vm.stv(THREAD_TABLE + id * T_WORDS + k, v) }
 /// Waits for a moment.
-pub fn VM.nap(vm: VM, micros: i64) { let _ = vm.park.never.acquire_timeout(1, std.time.Duration { ns: micros * 1000 }) }
+pub fn VM.nap(vm: VM, micros: i64) { let _ = vm.park.gates[GATE_NEVER].acquire_timeout(1, std.time.Duration { ns: micros * 1000 }) }
 
 // ---------------------------------------------------------------- stopping for a collection
 
@@ -88,21 +80,21 @@ pub fn VM.nap(vm: VM, micros: i64) { let _ = vm.park.never.acquire_timeout(1, st
 pub fn Th.inside(mut th: Th, vm: VM) needs { Os } {
     loop {
         vm.setT(th.id, T_STATE, RUNNING)
-        if vm.gc.stop.load(std.sync.Ordering.SeqCst) == 0 { break }
+        if vm.ldv(G_STOP) == 0 { break }
         vm.setT(th.id, T_STATE, OUTSIDE)
         let spins: u32 = 0
-        while vm.gc.stop.load(std.sync.Ordering.SeqCst) != 0 { spins += 1; if spins > 1000 { vm.nap(50) } }
+        while vm.ldv(G_STOP) != 0 { spins += 1; if spins > 1000 { vm.nap(50) } }
     }
     th.sync(vm)
 }
 /// For loops that wait for another thread.
-@inline(always) pub fn Th.poll(mut th: Th, vm: VM) needs { Os } { if vm.gc.stop.load(std.sync.Ordering.Relaxed) != 0 { th.stopped(vm) } }
+@inline(always) pub fn Th.poll(mut th: Th, vm: VM) needs { Os } { if vm.ld(G_STOP) != 0 { th.stopped(vm) } }
 @cold pub fn Th.stopped(mut th: Th, vm: VM) needs { Os } { th.outside(vm); th.inside(vm) }
 
-/// The rare part of entering a function: another thread wants to collect, or the stack grows by another 256 words.
+/// The rare part of entering a function: another thread wants to collect, or the stack grows by another 1024 words.
 @cold @overflow(wrap) pub fn Th.check(mut th: Th, top: u32, vm: VM) needs { Os } fails { Ex } {
-    if vm.gc.stop.load(std.sync.Ordering.SeqCst) != 0 { th.stopped(vm) }
-    if top > th.limit || here() < th.low { fail Ex { r: EX_STACK, x: 0 } }
+    if vm.ldv(G_STOP) != 0 { th.stopped(vm) }
+    if top > th.limit || here() < th.low { fail Ex { v: EX_STACK.to_u64() } }
 }
 /// About where the native stack is now: the address of a local variable.
 pub fn here() -> u64 needs { Os } { let b: [u8; 1] = [0]; Os.find(b, 0, 1) }
@@ -163,7 +155,7 @@ fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
         }
         if owner == 0 { if vm.cas(o, h, h | (th.id << 16)) { return () }; continue }
         spins += 1
-        if spins < 200 { if (spins & 15) == 0 && vm.gc.stop.load(std.sync.Ordering.Relaxed) != 0 { th.stopped(vm) }; continue }
+        if spins < 200 { if (spins & 15) == 0 && vm.ld(G_STOP) != 0 { th.stopped(vm) }; continue }
         let b = bucket(o)
         vm.park.lock(b)
         h = vm.ldv(o)
@@ -206,7 +198,7 @@ fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
 /// Counts entries beyond the 32 that fit into the object. Going down answers false if there are none left.
 @overflow(wrap) fn VM.deeper(vm: VM, o: u32, d: u32) -> bool {
     let v: [std.sync.Atomic<u32>] = vm.park.deep.view_of()
-    spinLock(vm.park.deepLock)
+    vm.spin(G_DEEP_LOCK)
     let i: u64 = 0
     let free: u64 = 512
     while i < 512 && v[i].load(std.sync.Ordering.Relaxed) != o { if v[i].load(std.sync.Ordering.Relaxed) == 0 && free == 512 { free = i }; i += 2 }
@@ -220,7 +212,7 @@ fn VM.open(vm: VM, id: u32) { vm.park.gates[id].release(1) }
         v[free].store(o, std.sync.Ordering.Relaxed)
         v[free + 1].store(1, std.sync.Ordering.Relaxed)
     } else { r = false }
-    spinUnlock(vm.park.deepLock)
+    vm.unspin(G_DEEP_LOCK)
     r
 }
 
@@ -339,10 +331,10 @@ pub fn Thread.currentThread(vm: VM, mut th: Th) -> Thread needs { Os } { Thread 
     vm.setT(id, T_SP, vm.t(id, T_BASE))
     vm.setT(id, T_OBJ, this.r)
     vm.setT(id, T_DAEMON, if daemon { 1 } else { 0 })
-    if !daemon { let _ = vm.park.users.fetch_add(1, std.sync.Ordering.SeqCst) }
-    let i = vm.park.freshIn.fetch_add(1, std.sync.Ordering.SeqCst) % THREADS
+    if !daemon { let _ = vm.add(G_USERS, 1) }
+    let i = vm.add(G_FRESH_IN, 1) % THREADS
     seqSet(vm.park.fresh, i, id)
-    vm.park.starts.release(1)
+    vm.park.gates[GATE_START].release(1)
     true
 }
 
@@ -352,7 +344,7 @@ pub fn starter(vm: VM) needs { std.tasks.Tasks, Os } {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         let i: u32 = 0
         loop {
-            vm.park.starts.acquire(1)
+            vm.park.gates[GATE_START].acquire(1)
             let id: u32 = 0
             while id == 0 { id = seqAt(vm.park.fresh, i % THREADS) }
             if id == THREADS { break }
@@ -375,12 +367,12 @@ pub const NATIVE_STACK: u64 = 7000000
     let user = vm.t(id, T_DAEMON) == 0
     vm.setT(id, T_OBJ, 0)
     vm.setT(id, T_STATE, FREE)
-    if user && vm.park.users.fetch_sub(1, std.sync.Ordering.SeqCst) == 1 { vm.park.idle.release(1) }
+    if user && vm.sub(G_USERS, 1) == 1 { vm.park.gates[GATE_IDLE].release(1) }
 }
 /// The program ends when only daemon threads are left.
 pub fn Thread.awaitUsers(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.outside(vm)
-    while vm.park.users.load(std.sync.Ordering.SeqCst) != 0 { vm.park.idle.acquire(1) }
+    while vm.ldv(G_USERS) != 0 { vm.park.gates[GATE_IDLE].acquire(1) }
     th.inside(vm)
 }
 

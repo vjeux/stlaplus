@@ -3,9 +3,12 @@ namespace stla
 // The heap. Every Java object, static field and shadow stack lives in one array of 32-bit words.
 // A reference is the index of an object's first word, 0 is null.
 
-/// A Java exception on its way up. `r` is the exception object. Values below 16 stand for exceptions
-/// that code without access to the allocator raises; [[caught]] turns them into objects.
-@derive(Copy) pub struct Ex { pub r: u32, pub x: u32 }
+/// A Java exception on its way up: the exception object. Values below 16 stand for exceptions that code without
+/// access to the allocator raises; [[caught]] turns them into objects. Their upper half is the number of a note.
+/// (One field of 64 bits, so that a function's result and the mark for a failure come back in different registers.)
+@derive(Copy) pub struct Ex { pub v: u64 }
+@inline(always) pub fn Ex.ref(e: Ex) -> u32 { (e.v & 0xffffffff).to_u32() }
+@inline(always) pub fn Ex.note(e: Ex) -> u32 { (e.v >> 32).to_u32() }
 
 pub const EX_NULL: u32 = 1
 pub const EX_INDEX: u32 = 2
@@ -41,7 +44,8 @@ pub const F32_INF: f32 = std.f32.INFINITY
 pub const I32_MIN: i32 = -2147483647 - 1
 pub const I64_MIN: i64 = -9223372036854775807i64 - 1i64
 
-/// What all threads share.
+/// What all threads share. Nothing in here changes, so the compiler may keep the address of the heap in a register:
+/// counters and flags lie in the heap too, see `G_STOP` and the ones after it.
 pub struct VM {
     pub mem: Vec<std.sync.Atomic<u32>>
     pub noAssert: bool
@@ -52,13 +56,10 @@ pub struct VM {
     pub statics: Vec<u32>
     /// Two numbers for each recent exception that needs them in its message.
     pub notes: Vec<std.sync.Atomic<u32>>
-    pub noteAt: std.sync.Atomic<u32>
     /// Locks for 64-bit values that threads share, 16 words apart.
     pub longLocks: Vec<std.sync.Atomic<u32>>
-    /// Memory outside of the heap, in 64-bit words.
+    /// Memory outside of the heap, in 64-bit words. Word 0 is the list of free pieces, word 1 the end of the used part.
     pub raw: Vec<std.sync.Atomic<u64>>
-    pub rawNext: std.sync.Atomic<u64>
-    pub rawLock: std.sync.Atomic<u32>
     /// First word of the part that is collected.
     pub start: u32
     pub gc: Mem
@@ -124,6 +125,11 @@ pub struct Th {
     let (_, ok) = m[a].compare_exchange(old, new, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
     ok
 }
+/// Adds, and answers what was there before.
+@inline(always) pub fn VM.add(vm: VM, a: u32, d: u32) -> u32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[a].fetch_add(d, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn VM.sub(vm: VM, a: u32, d: u32) -> u32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[a].fetch_sub(d, std.sync.Ordering.SeqCst) }
+pub fn VM.spin(vm: VM, a: u32) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); spinLock(m[a]) }
+pub fn VM.unspin(vm: VM, a: u32) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); spinUnlock(m[a]) }
 /// Class number of an object, 0 for null.
 @inline(always) pub fn VM.cls(vm: VM, o: u32) -> u32 { vm.ld(o) & CLASS_MASK }
 /// Whether a class was initialized.
@@ -134,24 +140,27 @@ pub struct Th {
 
 // ---------------------------------------------------------------- fields
 
-@inline(always) @overflow(wrap) pub fn VM.getL(vm: VM, o: u32, k: u32) -> u32 { vm.ld(o + k) }
-@inline(always) @overflow(wrap) pub fn VM.getI(vm: VM, o: u32, k: u32) -> i32 { vm.ld(o + k).to_i32() }
-@inline(always) @overflow(wrap) pub fn VM.getZ(vm: VM, o: u32, k: u32) -> bool { vm.ld(o + k) != 0 }
-@inline(always) @overflow(wrap) pub fn VM.getB(vm: VM, o: u32, k: u32) -> i8 { vm.ld(o + k).to_i8() }
-@inline(always) @overflow(wrap) pub fn VM.getS(vm: VM, o: u32, k: u32) -> i16 { vm.ld(o + k).to_i16() }
-@inline(always) @overflow(wrap) pub fn VM.getC(vm: VM, o: u32, k: u32) -> u16 { vm.ld(o + k).to_u16() }
-@inline(always) @overflow(wrap) pub fn VM.getF(vm: VM, o: u32, k: u32) -> f32 { std.f32.from_bits(vm.ld(o + k)) }
-@inline(always) @overflow(wrap) pub fn VM.ld64(vm: VM, a: u32) -> u64 { vm.ld(a).to_u64() | (vm.ld(a + 1).to_u64() << 32) }
-@inline(always) @overflow(wrap) pub fn VM.st64(vm: VM, a: u32, v: u64) { vm.st(a, v.to_u32()); vm.st(a + 1, (v >> 32).to_u32()) }
+// The sum of an address and an offset is taken in 64 bits, which the processor can do as part of the access.
+@inline(always) @overflow(wrap) pub fn VM.at(vm: VM, o: u32, k: u32) -> u32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[o.to_u64() + k.to_u64()].load(std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn VM.put(vm: VM, o: u32, k: u32, v: u32) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[o.to_u64() + k.to_u64()].store(v, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VM.getL(vm: VM, o: u32, k: u32) -> u32 { vm.at(o, k) }
+@inline(always) @overflow(wrap) pub fn VM.getI(vm: VM, o: u32, k: u32) -> i32 { vm.at(o, k).to_i32() }
+@inline(always) @overflow(wrap) pub fn VM.getZ(vm: VM, o: u32, k: u32) -> bool { vm.at(o, k) != 0 }
+@inline(always) @overflow(wrap) pub fn VM.getB(vm: VM, o: u32, k: u32) -> i8 { vm.at(o, k).to_i8() }
+@inline(always) @overflow(wrap) pub fn VM.getS(vm: VM, o: u32, k: u32) -> i16 { vm.at(o, k).to_i16() }
+@inline(always) @overflow(wrap) pub fn VM.getC(vm: VM, o: u32, k: u32) -> u16 { vm.at(o, k).to_u16() }
+@inline(always) @overflow(wrap) pub fn VM.getF(vm: VM, o: u32, k: u32) -> f32 { std.f32.from_bits(vm.at(o, k)) }
+@inline(always) @overflow(wrap) pub fn VM.ld64(vm: VM, a: u32) -> u64 { vm.at(a, 0).to_u64() | (vm.at(a, 1).to_u64() << 32) }
+@inline(always) @overflow(wrap) pub fn VM.st64(vm: VM, a: u32, v: u64) { vm.put(a, 0, v.to_u32()); vm.put(a, 1, (v >> 32).to_u32()) }
 @inline(always) @overflow(wrap) pub fn VM.getJ(vm: VM, o: u32, k: u32) -> i64 { vm.ld64(o + k).to_i64() }
 @inline(always) @overflow(wrap) pub fn VM.getD(vm: VM, o: u32, k: u32) -> f64 { std.f64.from_bits(vm.ld64(o + k)) }
-@inline(always) @overflow(wrap) pub fn VM.putL(vm: VM, o: u32, k: u32, v: u32) { vm.st(o + k, v) }
-@inline(always) @overflow(wrap) pub fn VM.putI(vm: VM, o: u32, k: u32, v: i32) { vm.st(o + k, v.to_u32()) }
-@inline(always) @overflow(wrap) pub fn VM.putZ(vm: VM, o: u32, k: u32, v: bool) { vm.st(o + k, if v { 1 } else { 0 }) }
-@inline(always) @overflow(wrap) pub fn VM.putB(vm: VM, o: u32, k: u32, v: i8) { vm.st(o + k, v.to_i32().to_u32()) }
-@inline(always) @overflow(wrap) pub fn VM.putS(vm: VM, o: u32, k: u32, v: i16) { vm.st(o + k, v.to_i32().to_u32()) }
-@inline(always) @overflow(wrap) pub fn VM.putC(vm: VM, o: u32, k: u32, v: u16) { vm.st(o + k, v.to_u32()) }
-@inline(always) @overflow(wrap) pub fn VM.putF(vm: VM, o: u32, k: u32, v: f32) { vm.st(o + k, v.to_bits()) }
+@inline(always) @overflow(wrap) pub fn VM.putL(vm: VM, o: u32, k: u32, v: u32) { vm.put(o, k, v) }
+@inline(always) @overflow(wrap) pub fn VM.putI(vm: VM, o: u32, k: u32, v: i32) { vm.put(o, k, v.to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putZ(vm: VM, o: u32, k: u32, v: bool) { vm.put(o, k, if v { 1 } else { 0 }) }
+@inline(always) @overflow(wrap) pub fn VM.putB(vm: VM, o: u32, k: u32, v: i8) { vm.put(o, k, v.to_i32().to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putS(vm: VM, o: u32, k: u32, v: i16) { vm.put(o, k, v.to_i32().to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putC(vm: VM, o: u32, k: u32, v: u16) { vm.put(o, k, v.to_u32()) }
+@inline(always) @overflow(wrap) pub fn VM.putF(vm: VM, o: u32, k: u32, v: f32) { vm.put(o, k, v.to_bits()) }
 @inline(always) @overflow(wrap) pub fn VM.putJ(vm: VM, o: u32, k: u32, v: i64) { vm.st64(o + k, v.to_u64()) }
 @inline(always) @overflow(wrap) pub fn VM.putD(vm: VM, o: u32, k: u32, v: f64) { vm.st64(o + k, v.to_bits()) }
 
@@ -186,10 +195,11 @@ pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_
 @inline(always) @overflow(wrap) pub fn Th.enter(mut th: Th, n: u32, vm: VM) -> u32 needs { Os } fails { Ex } {
     let f = th.sp
     let t = f + n
-    if ((f ^ t) >> 8) != 0 || vm.gc.stop.load(std.sync.Ordering.Relaxed) != 0 { th.check(t, vm)? }
+    if ((f ^ t) >> 10) != 0 || vm.ld(G_STOP) != 0 { th.check(t, vm)? }
     th.sp = t
-    let i = f
-    while i < t { vm.st(i, 0); i += 1 }
+    // The last word first: after that the compiler knows that the others exist too.
+    let i = n
+    while i > 0 { i -= 1; vm.put(f, i, 0) }
     f
 }
 /// Gives a function's frame back and passes its result through.
@@ -197,15 +207,16 @@ pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_
 
 // ---------------------------------------------------------------- exceptions
 
-@cold pub fn npe() -> Ex { Ex { r: EX_NULL, x: 0 } }
-@inline(always) pub fn thrown(r: u32) -> Ex { Ex { r: r, x: 0 } }
+@inline(always) pub fn npe() -> Ex { Ex { v: EX_NULL.to_u64() } }
+/// `throw`. Throwing null is a NullPointerException.
+@inline(always) pub fn thrown(r: u32) -> Ex { if r == 0 { npe() } else { Ex { v: r.to_u64() } } }
 /// An exception whose message needs two numbers.
 @cold @overflow(wrap) pub fn noted(kind: u32, a: u32, b: u32, vm: VM) -> Ex {
-    let i = vm.noteAt.fetch_add(1, std.sync.Ordering.Relaxed) % 64
+    let i = vm.add(G_NOTE_AT, 1) % 64
     let n: [std.sync.Atomic<u32>] = vm.notes.view_of()
     n[i * 2].store(a, std.sync.Ordering.Relaxed)
     n[i * 2 + 1].store(b, std.sync.Ordering.Relaxed)
-    Ex { r: kind, x: i }
+    Ex { v: kind.to_u64() | (i.to_u64() << 32) }
 }
 @cold pub fn badIndex(a: u32, i: i32, vm: VM) -> Ex { if a == 0 { return npe() }; noted(EX_INDEX, i.to_u32(), vm.ld(a + 1), vm) }
 @cold pub fn badCast(o: u32, cls: u32, vm: VM) -> Ex { noted(EX_CAST, vm.cls(o), cls, vm) }
@@ -213,12 +224,12 @@ pub fn VM.putDv(vm: VM, o: u32, k: u32, v: f64) { vm.putJv(o, k, v.to_bits().to_
 
 /// Makes the Java object for an exception that arrived in a catch clause, and keeps it at `at`.
 pub fn caught(e: Ex, at: u32, vm: VM, mut th: Th) -> Throwable needs { Os } {
-    let r = e.r
+    let r = e.ref()
     if r < FIRST_REF {
         let n: [std.sync.Atomic<u32>] = vm.notes.view_of()
-        let a: u32 = n[e.x % 64 * 2].load(std.sync.Ordering.Relaxed)
-        let b: u32 = n[e.x % 64 * 2 + 1].load(std.sync.Ordering.Relaxed)
-        r = try { Native.make(r.to_i32(), a.to_i32(), b.to_i32(), vm, mut th)?.r } catch { x => if x.r < FIRST_REF { Native.spare(vm).r } else { x.r } }
+        let a: u32 = n[e.note() % 64 * 2].load(std.sync.Ordering.Relaxed)
+        let b: u32 = n[e.note() % 64 * 2 + 1].load(std.sync.Ordering.Relaxed)
+        r = try { Native.make(r.to_i32(), a.to_i32(), b.to_i32(), vm, mut th)?.r } catch { x => if x.ref() < FIRST_REF { Native.spare(vm).r } else { x.ref() } }
     }
     if at != 0 { vm.st(at, r) }
     Throwable { r: r }
@@ -228,10 +239,10 @@ pub fn caught(e: Ex, at: u32, vm: VM, mut th: Th) -> Throwable needs { Os } {
 
 @inline(always) pub fn band(a: bool, b: bool) -> bool { if a { b } else { false } }
 @inline(always) pub fn bor(a: bool, b: bool) -> bool { if a { true } else { b } }
-@inline(always) @overflow(wrap) pub fn idiv(a: i32, b: i32) -> i32 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return -a }; a / b }
-@inline(always) @overflow(wrap) pub fn irem(a: i32, b: i32) -> i32 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return 0 }; a % b }
-@inline(always) @overflow(wrap) pub fn ldiv(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return -a }; a / b }
-@inline(always) @overflow(wrap) pub fn lrem(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail Ex { r: EX_DIVIDE, x: 0 } }; if b == -1 { return 0 }; a % b }
+@inline(always) @overflow(wrap) pub fn idiv(a: i32, b: i32) -> i32 fails { Ex } { if b == 0 { fail Ex { v: EX_DIVIDE.to_u64() } }; if b == -1 { return -a }; a / b }
+@inline(always) @overflow(wrap) pub fn irem(a: i32, b: i32) -> i32 fails { Ex } { if b == 0 { fail Ex { v: EX_DIVIDE.to_u64() } }; if b == -1 { return 0 }; a % b }
+@inline(always) @overflow(wrap) pub fn ldiv(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail Ex { v: EX_DIVIDE.to_u64() } }; if b == -1 { return -a }; a / b }
+@inline(always) @overflow(wrap) pub fn lrem(a: i64, b: i64) -> i64 fails { Ex } { if b == 0 { fail Ex { v: EX_DIVIDE.to_u64() } }; if b == -1 { return 0 }; a % b }
 pub fn drem(a: f64, b: f64) -> f64 { a % b }
 pub fn frem(a: f32, b: f32) -> f32 { a % b }
 
@@ -273,7 +284,7 @@ pub fn frem(a: f32, b: f32) -> f32 { a % b }
 @inline(always) @overflow(wrap) pub fn newArray(kind: u32, n: i32, vm: VM, mut th: Th) -> u32 needs { Os } fails { Ex } {
     if n < 0 { fail noted(EX_SIZE, n.to_u32(), 0, vm) }
     let w = arrayWords(kind, n.to_u32())
-    if w > vm.size.to_u64() { fail Ex { r: EX_MEMORY, x: 0 } }
+    if w > vm.size.to_u64() { fail Ex { v: EX_MEMORY.to_u64() } }
     let r = alloc(kind, w.to_u32(), vm, mut th)?
     vm.st(r + 1, n.to_u32())
     r

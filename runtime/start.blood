@@ -79,7 +79,8 @@ fn hexDigit(c: u8) -> u32 { if c <= '9' { (c - '0').to_u32() } else { (c - 'a').
 
 // Behind the string constants: the table of threads, the shadow stack of the main thread, and then what is collected.
 pub const THREAD_TABLE: u32 = LITERALS_END
-pub const MAIN_BASE: u32 = THREAD_TABLE + THREADS * T_WORDS
+pub const CONTROL: u32 = THREAD_TABLE + THREADS * T_WORDS
+pub const MAIN_BASE: u32 = CONTROL + 32 * 16
 pub const MAIN_STACK: u32 = 4000000
 pub const HEAP_START: u32 = (MAIN_BASE + MAIN_STACK + BLOCK - 1) / BLOCK * BLOCK
 /// Native stack that the main thread may use. The system leaves at least 128 MiB free for it.
@@ -96,17 +97,19 @@ pub fn boot(words: u64, raw: u64, asserts: bool, stress: u32, move options: Vec<
         classes: classes
         statics: scan.numbers(s)
         notes: Vec.zeroed_atomic_u32(128)
-        noteAt: std.sync.Atomic.new(0)
         longLocks: Vec.zeroed_atomic_u32(1024)
         raw: Vec.zeroed_atomic_u64(raw)
-        rawNext: std.sync.Atomic.new(1)
-        rawLock: std.sync.Atomic.new(0)
         start: HEAP_START
         gc: Mem.new(HEAP_START, words.to_u32(), stress, classes)
         park: Park.new()
         options: options
         env: env
     }
+    let off: [std.sync.Atomic<u64>] = vm.raw.view_of()
+    off[1].store(2, std.sync.Ordering.Relaxed)
+    vm.st(G_TOP, vm.gc.first)
+    vm.st(G_LARGE_AT, vm.gc.first)
+    vm.st(G_BUDGET, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * (BLOCK / LINE) / 2))
     let i: u32 = 16
     while i < CLASS_COUNT { let o = classOf(i); vm.st(o.r, C_Class); o.id_set(i.to_i32(), vm); i += 1 }
     vm.literals()
@@ -144,8 +147,8 @@ pub fn main() -> u8 needs { std.sys.Env } {
             let s = fork { starter(vm) }
             let code = launch(vm, rest)
             // The number stands for "no more threads".
-            seqSet(vm.park.fresh, vm.park.freshIn.fetch_add(1, std.sync.Ordering.SeqCst) % THREADS, THREADS)
-            vm.park.starts.release(1)
+            seqSet(vm.park.fresh, vm.add(G_FRESH_IN, 1) % THREADS, THREADS)
+            vm.park.gates[GATE_START].release(1)
             s.join_ok()
             code
         }

@@ -20,34 +20,15 @@ pub const B_STACK: u32 = 5
 
 /// Memory and threads as the collector sees them.
 pub struct Mem {
-    /// First block of the heap, and the end of the blocks that were used so far.
+    /// First block of the heap, and how many blocks there are.
     pub first: u32
-    pub top: std.sync.Atomic<u32>
     pub max: u32
     pub blocks: Vec<std.sync.Atomic<u32>>
     /// One bit for each line: it has something of a live object in it.
     pub lines: Vec<std.sync.Atomic<u32>>
     /// Blocks to fill, found by the last collection: first those that are partly used, then free ones.
     pub part: Vec<std.sync.Atomic<u32>>
-    pub partAt: std.sync.Atomic<u32>
-    pub partEnd: std.sync.Atomic<u32>
     pub free: Vec<std.sync.Atomic<u32>>
-    pub freeAt: std.sync.Atomic<u32>
-    pub freeEnd: std.sync.Atomic<u32>
-    /// Lines handed out since the last collection, and how many may be before the next one.
-    pub spent: std.sync.Atomic<u32>
-    pub budget: std.sync.Atomic<u32>
-    /// The bit that live and new objects have in their first word.
-    pub color: std.sync.Atomic<u32>
-    /// Number of collections.
-    pub rounds: std.sync.Atomic<u32>
-    /// Set while a thread wants to collect or does it.
-    pub stop: std.sync.Atomic<u32>
-    pub largeLock: std.sync.Atomic<u32>
-    /// Where to look for free blocks for the next large object.
-    pub largeAt: std.sync.Atomic<u32>
-    /// Lines with live objects at the last collection.
-    pub alive: std.sync.Atomic<u32>
     /// Collect after this many allocations, and overwrite what is free: finds references that the collector cannot see.
     pub stress: u32
     // For each class the words of an object, and where its references are.
@@ -55,6 +36,36 @@ pub struct Mem {
     pub refsAt: Vec<u32>
     pub refs: Vec<u32>
 }
+
+// Counters and flags of the runtime, each on a cache line of its own.
+/// Set while a thread wants to collect or does it. All threads look at it often.
+pub const G_STOP: u32 = 14
+/// End of the blocks that were used so far.
+pub const G_TOP: u32 = CONTROL
+/// Which entries of `part` and `free` are not taken yet.
+pub const G_PART_AT: u32 = CONTROL + 16
+pub const G_PART_END: u32 = CONTROL + 2 * 16
+pub const G_FREE_AT: u32 = CONTROL + 3 * 16
+pub const G_FREE_END: u32 = CONTROL + 4 * 16
+/// Lines handed out since the last collection, and how many may be before the next one.
+pub const G_SPENT: u32 = CONTROL + 5 * 16
+pub const G_BUDGET: u32 = CONTROL + 6 * 16
+/// The bit that live and new objects have in their first word.
+pub const G_COLOR: u32 = CONTROL + 7 * 16
+/// Number of collections.
+pub const G_ROUNDS: u32 = CONTROL + 8 * 16
+pub const G_LARGE_LOCK: u32 = CONTROL + 9 * 16
+/// Where to look for free blocks for the next large object.
+pub const G_LARGE_AT: u32 = CONTROL + 10 * 16
+/// Lines with live objects at the last collection.
+pub const G_ALIVE: u32 = CONTROL + 11 * 16
+pub const G_DEEP_LOCK: u32 = CONTROL + 12 * 16
+/// Number of threads that were started.
+pub const G_FRESH_IN: u32 = CONTROL + 13 * 16
+/// Threads that keep the program alive.
+pub const G_USERS: u32 = CONTROL + 14 * 16
+pub const G_NOTE_AT: u32 = CONTROL + 15 * 16
+pub const G_RAW_LOCK: u32 = CONTROL + 16 * 16
 
 pub fn Mem.new(first: u32, size: u32, stress: u32, classes: Vec<ClassInfo>) -> Mem {
     let n = (size / BLOCK).to_u64()
@@ -69,24 +80,11 @@ pub fn Mem.new(first: u32, size: u32, stress: u32, classes: Vec<ClassInfo>) -> M
     refsAt.push(refs.len().to_u32())
     Mem {
         first: first / BLOCK
-        top: std.sync.Atomic.new(first / BLOCK)
         max: size / BLOCK
         blocks: Vec.zeroed_atomic_u32(n)
         lines: Vec.zeroed_atomic_u32(n * 8)
         part: Vec.zeroed_atomic_u32(n)
-        partAt: std.sync.Atomic.new(0)
-        partEnd: std.sync.Atomic.new(0)
         free: Vec.zeroed_atomic_u32(n)
-        freeAt: std.sync.Atomic.new(0)
-        freeEnd: std.sync.Atomic.new(0)
-        spent: std.sync.Atomic.new(0)
-        budget: std.sync.Atomic.new(std.num.min<u32>(START_BUDGET, size / LINE / 2))
-        color: std.sync.Atomic.new(0)
-        rounds: std.sync.Atomic.new(0)
-        stop: std.sync.Atomic.new(0)
-        largeLock: std.sync.Atomic.new(0)
-        largeAt: std.sync.Atomic.new(first / BLOCK)
-        alive: std.sync.Atomic.new(0)
         stress: stress
         words: words
         refsAt: refsAt
@@ -109,7 +107,7 @@ pub const START_BUDGET: u32 = 4194304
         th.count += 1
         if th.count >= vm.gc.stress { th.count = 0; th.collect(vm) }
         if n <= LINE {
-            if n > th.gapEnd - th.gapAt && !th.stressGap(vm) { fail Ex { r: EX_MEMORY, x: 0 } }
+            if n > th.gapEnd - th.gapAt && !th.stressGap(vm) { fail Ex { v: EX_MEMORY.to_u64() } }
             let p = th.gapAt
             th.gapAt = p + n
             vm.st(p, cls | th.color)
@@ -122,7 +120,7 @@ pub const START_BUDGET: u32 = 4194304
         if n > th.bigEnd - th.big {
             let b = freeBlock(vm)
             if b == 0 { th.collect(vm); b = freeBlock(vm) }
-            if b == 0 { fail Ex { r: EX_MEMORY, x: 0 } }
+            if b == 0 { fail Ex { v: EX_MEMORY.to_u64() } }
             th.big = b * BLOCK
             th.bigEnd = th.big + BLOCK
         }
@@ -133,7 +131,7 @@ pub const START_BUDGET: u32 = 4194304
     }
     if !th.refill(vm) {
         th.collect(vm)
-        if !th.refill(vm) { fail Ex { r: EX_MEMORY, x: 0 } }
+        if !th.refill(vm) { fail Ex { v: EX_MEMORY.to_u64() } }
     }
     let p = th.cur
     th.cur = p + n
@@ -170,14 +168,14 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
             return true
         }
         th.line = l
-        if vm.gc.partAt.load(std.sync.Ordering.Relaxed) >= vm.gc.partEnd.load(std.sync.Ordering.Relaxed) || spent(vm) { break }
-        let i = vm.gc.partAt.fetch_add(1, std.sync.Ordering.Relaxed)
-        if i >= vm.gc.partEnd.load(std.sync.Ordering.Relaxed) { break }
+        if vm.ld(G_PART_AT) >= vm.ld(G_PART_END) || spent(vm) { break }
+        let i = vm.add(G_PART_AT, 1)
+        if i >= vm.ld(G_PART_END) { break }
         let b = at(vm.gc.part, i)
         let used: u32 = 0
         let k: u32 = 0
         while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
-        let _ = vm.gc.spent.fetch_add(BLOCK / LINE - used, std.sync.Ordering.Relaxed)
+        let _ = vm.add(G_SPENT, BLOCK / LINE - used)
         th.line = b * (BLOCK / LINE)
         th.lineEnd = th.line + BLOCK / LINE
     }
@@ -189,15 +187,15 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
 }
 
 /// Whether it is time to collect.
-@inline(always) fn spent(vm: VM) -> bool { vm.gc.spent.load(std.sync.Ordering.Relaxed) >= vm.gc.budget.load(std.sync.Ordering.Relaxed) }
+@inline(always) fn spent(vm: VM) -> bool { vm.ld(G_SPENT) >= vm.ld(G_BUDGET) }
 
 /// An empty, cleared block, or 0 if it is time to collect.
 @overflow(wrap) fn freeBlock(vm: VM) -> u32 {
     if spent(vm) { return 0 }
-    let _ = vm.gc.spent.fetch_add(BLOCK / LINE, std.sync.Ordering.Relaxed)
-    while vm.gc.freeAt.load(std.sync.Ordering.Relaxed) < vm.gc.freeEnd.load(std.sync.Ordering.Relaxed) {
-        let i = vm.gc.freeAt.fetch_add(1, std.sync.Ordering.Relaxed)
-        if i >= vm.gc.freeEnd.load(std.sync.Ordering.Relaxed) { break }
+    let _ = vm.add(G_SPENT, BLOCK / LINE)
+    while vm.ld(G_FREE_AT) < vm.ld(G_FREE_END) {
+        let i = vm.add(G_FREE_AT, 1)
+        if i >= vm.ld(G_FREE_END) { break }
         let b = at(vm.gc.free, i)
         // A large object may have taken it.
         if !casAt(vm.gc.blocks, b, B_FREE, B_SMALL) { continue }
@@ -212,10 +210,9 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
 /// Blocks that were never used, or 0.
 @overflow(wrap) fn fresh(n: u32, vm: VM) -> u32 {
     loop {
-        let b = vm.gc.top.load(std.sync.Ordering.SeqCst)
+        let b = vm.ldv(G_TOP)
         if n > vm.gc.max - b { return 0 }
-        let (_, ok) = vm.gc.top.compare_exchange(b, b + n, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
-        if ok { return b }
+        if vm.cas(G_TOP, b, b + n) { return b }
     }
 }
 
@@ -224,17 +221,17 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
     let k = n / BLOCK + (if n % BLOCK == 0 { 0 } else { 1 })
     let b = largeRun(k, n, B_LARGE, vm)
     if b == 0 { th.collect(vm); b = largeRun(k, n, B_LARGE, vm) }
-    if b == 0 { fail Ex { r: EX_MEMORY, x: 0 } }
+    if b == 0 { fail Ex { v: EX_MEMORY.to_u64() } }
     vm.st(b * BLOCK, cls | th.color)
     b * BLOCK
 }
 
 /// Blocks in a row for `n` cleared words, or 0.
 @overflow(wrap) pub fn largeRun(k: u32, n: u32, kind: u32, vm: VM) -> u32 {
-    spinLock(vm.gc.largeLock)
-    defer spinUnlock(vm.gc.largeLock)
-    let end = vm.gc.top.load(std.sync.Ordering.SeqCst)
-    let b = vm.gc.largeAt.load(std.sync.Ordering.Relaxed)
+    vm.spin(G_LARGE_LOCK)
+    defer vm.unspin(G_LARGE_LOCK)
+    let end = vm.ldv(G_TOP)
+    let b = vm.ld(G_LARGE_AT)
     let from: u32 = 0
     while b < end {
         let run: u32 = 0
@@ -245,7 +242,7 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
         while i < run { setAt(vm.gc.blocks, b + i, B_FREE); i += 1 }
         b += run + 1
     }
-    vm.gc.largeAt.store(if from == 0 { end } else { from + k }, std.sync.Ordering.Relaxed)
+    vm.st(G_LARGE_AT, if from == 0 { end } else { from + k })
     if from != 0 { vm.clear(from * BLOCK, from * BLOCK + n) } else {
         from = fresh(k, vm)
         if from == 0 { return 0 }
@@ -253,7 +250,7 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
     }
     let i: u32 = 1
     while i < k { setAt(vm.gc.blocks, from + i, B_MORE); i += 1 }
-    let _ = vm.gc.spent.fetch_add(k * (BLOCK / LINE), std.sync.Ordering.Relaxed)
+    let _ = vm.add(G_SPENT, k * (BLOCK / LINE))
     from
 }
 
@@ -261,8 +258,7 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
 
 /// Collects, or waits while another thread does it.
 @cold @overflow(wrap) pub fn Th.collect(mut th: Th, vm: VM) needs { Os } {
-    let (_, mine) = vm.gc.stop.compare_exchange(0, th.id, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst)
-    if !mine { th.stopped(vm); return () }
+    if !vm.cas(G_STOP, 0, th.id) { th.stopped(vm); return () }
     vm.setT(th.id, T_SP, th.sp)
     let id: u32 = 1
     while id < THREADS {
@@ -272,14 +268,14 @@ fn Th.stressGap(mut th: Th, vm: VM) -> bool needs { Os } {
     }
     mark(vm)
     sweep(vm)
-    let _ = vm.gc.rounds.fetch_add(1, std.sync.Ordering.SeqCst)
-    vm.gc.stop.store(0, std.sync.Ordering.SeqCst)
+    let _ = vm.add(G_ROUNDS, 1)
+    vm.stv(G_STOP, 0)
     th.sync(vm)
 }
 pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } { th.collect(vm) }
 /// Forgets what this thread knew about free memory if there was a collection.
 @inline(always) pub fn Th.sync(mut th: Th, vm: VM) needs { Os } {
-    let r = vm.gc.rounds.load(std.sync.Ordering.SeqCst)
+    let r = vm.ldv(G_ROUNDS)
     if r == th.round { return () }
     th.round = r
     th.cur = 0
@@ -290,13 +286,13 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     th.bigEnd = 0
     th.line = 0
     th.lineEnd = 0
-    th.color = vm.gc.color.load(std.sync.Ordering.SeqCst)
+    th.color = vm.ldv(G_COLOR)
 }
 
 /// Marks everything that a static field, a class object or a thread leads to.
 @overflow(wrap) fn mark(vm: VM) {
-    let color = vm.gc.color.load(std.sync.Ordering.Relaxed) ^ COLOR_BIT
-    let top = vm.gc.top.load(std.sync.Ordering.SeqCst)
+    let color = vm.ld(G_COLOR) ^ COLOR_BIT
+    let top = vm.ldv(G_TOP)
     let i = vm.gc.first * 8
     while i < top * 8 { setAt(vm.gc.lines, i, 0); i += 1 }
     let work: Vec<u32> = Vec.with_capacity(65536)
@@ -315,7 +311,7 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         id += 1
     }
     trace(color, vm, mut work)
-    vm.gc.color.store(color, std.sync.Ordering.SeqCst)
+    vm.stv(G_COLOR, color)
 }
 @inline(always) @overflow(wrap) fn reach(o: u32, color: u32, vm: VM, mut work: Vec<u32>) {
     if o < vm.start { return () }
@@ -354,8 +350,8 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 
 /// Finds out which blocks are free, and which have room.
 @overflow(wrap) fn sweep(vm: VM) {
-    let color = vm.gc.color.load(std.sync.Ordering.Relaxed)
-    let top = vm.gc.top.load(std.sync.Ordering.SeqCst)
+    let color = vm.ld(G_COLOR)
+    let top = vm.ldv(G_TOP)
     let parts: u32 = 0
     let frees: u32 = 0
     let alive: u32 = 0
@@ -382,14 +378,14 @@ pub fn Runtime.gc(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         }
         b += 1
     }
-    vm.gc.partAt.store(0, std.sync.Ordering.SeqCst)
-    vm.gc.partEnd.store(parts, std.sync.Ordering.SeqCst)
-    vm.gc.freeAt.store(0, std.sync.Ordering.SeqCst)
-    vm.gc.freeEnd.store(frees, std.sync.Ordering.SeqCst)
-    vm.gc.largeAt.store(vm.gc.first, std.sync.Ordering.SeqCst)
-    vm.gc.alive.store(alive, std.sync.Ordering.SeqCst)
-    vm.gc.spent.store(0, std.sync.Ordering.SeqCst)
-    vm.gc.budget.store(std.num.max<u32>(alive, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * (BLOCK / LINE) / 2)), std.sync.Ordering.SeqCst)
+    vm.stv(G_PART_AT, 0)
+    vm.stv(G_PART_END, parts)
+    vm.stv(G_FREE_AT, 0)
+    vm.stv(G_FREE_END, frees)
+    vm.stv(G_LARGE_AT, vm.gc.first)
+    vm.stv(G_ALIVE, alive)
+    vm.stv(G_SPENT, 0)
+    vm.stv(G_BUDGET, std.num.max<u32>(alive, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * (BLOCK / LINE) / 2)))
 }
 /// Overwrites the free lines of a block, so that a use of a lost object shows.
 @overflow(wrap) fn poison(b: u32, vm: VM) {
