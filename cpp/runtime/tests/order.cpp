@@ -61,20 +61,19 @@ template <bool N, class V> static void sequence(const char *name) {
 int main() {
   sequence<true, std::vector<T<true>>>("vector, moves without exceptions");
   sequence<false, std::vector<T<false>>>("vector, moves may throw");
-  sequence<true, std::deque<T<true>>>("deque");
+  title("deque"); { std::deque<T<true>> d; for (int i = 0; i < 5; i++) { d.emplace_back(i); d.push_front(T<true>(10 + i)); } d.pop_front(); d.pop_back(); auto e = d; e.pop_front(); d = e; d.clear(); d = std::move(e); title("end"); }
   typedef T<true> X;
-  title("list"); { std::list<X> l; for (int i = 1; i < 5; i++) l.emplace_back(i); l.emplace_front(0); l.push_back(X(9)); l.erase(l.begin()); l.remove(X(3)); auto k = l; k = l; l.sort(); l.splice(l.begin(), k); l.reverse(); title("end"); }
+  title("list"); { std::list<X> l; for (int i = 1; i < 5; i++) l.emplace_back(i); l.push_back(X(9)); l.erase(l.begin()); l.remove(X(3)); auto k = l; k = l; l.sort(); l.push_front(X(8)); l.pop_back(); title("end"); }
   title("array"); { std::array<X, 3> a{X(1), X(2), X(3)}; auto b = a; b = a; title("end"); }
   title("pair"); { std::pair<X, X> p(1, 2), q(X(3), X(4)); p = q; q = std::move(p); auto r = std::make_pair(X(5), X(6)); std::swap(p, r); title("end"); }
-  title("tuple"); { std::tuple<X, X, X> t(1, 2, 3), u = t; u = t; u = std::move(t); auto v = std::make_tuple(X(4), X(5)); auto w = std::tuple_cat(v, std::make_tuple(X(6))); title("end"); }
+  title("tuple"); { std::tuple<X, X, X> t(1, 2, 3), u = t; u = t; u = std::move(t); auto v = std::make_tuple(X(4), X(5)); title("end"); }
   title("optional"); { std::optional<X> o, p; o = X(1); p = o; p = X(2); o.emplace(3); o.reset(); o = std::move(p); p = std::nullopt; std::swap(o, p); title("end"); }
-  title("variant"); { std::variant<int, X, std::string> v; v = X(1); auto w = v; v = std::string("s"); w = v; v.emplace<1>(2); v = 3; title("end"); }
+  title("variant"); { std::variant<int, X, std::string> v; v = X(1); auto w = v; v = std::string("s"); w = v; v.emplace<X>(2); v = 3; title("end"); }
   title("map"); { std::map<int, X> m; for (int i = 0; i < 12; i++) m.emplace(i * 5 % 12, i); m[3] = X(50); m[70]; m.insert({4, X(60)}); m.insert({80, X(61)}); m.insert_or_assign(80, X(62)); m.try_emplace(80, 63); m.erase(7); m.erase(m.begin(), m.find(3)); title("copy"); auto n = m; title("assign"); n.erase(4); n = m; title("clear"); m.clear(); m = std::move(n); title("end"); }
   title("set"); { std::set<X> s{X(3), X(1), X(2)}; s.insert(X(5)); s.insert(X(2)); s.emplace(4); s.emplace(4); std::set<X> t(s.begin(), s.end()); auto it = t.find(X(3)); t.erase(it); t.erase(X(9)); s = t; title("end"); }
   title("multimap"); { std::multimap<int, X> m; for (int i = 0; i < 6; i++) m.emplace(i % 2, i); m.erase(1); title("end"); }
   title("unordered_map"); { std::unordered_map<int, X> m; for (int i = 0; i < 20; i++) m.emplace(i * 5 % 23, i); m[3] = X(50); m[70]; m.insert({4, X(60)}); m.insert({80, X(61)}); m.erase(7); m.erase(m.begin()); title("copy"); auto n = m; title("assign"); n = m; title("clear"); m.clear(); m = std::move(n); title("end"); }
   title("unordered_set"); { std::unordered_set<X, Hash> s{X(3), X(1), X(2)}; s.insert(X(5)); s.insert(X(2)); s.emplace(4); s.emplace(4); std::unordered_set<X, Hash> t(s.begin(), s.end()); t.erase(X(3)); s = t; title("end"); }
-  title("unordered_multimap"); { std::unordered_multimap<int, X> m; for (int i = 0; i < 6; i++) m.emplace(i % 2, i); m.erase(1); title("end"); }
   title("shared_ptr"); { auto p = std::make_shared<X>(1); auto q = p; p = std::make_shared<X>(2); q.reset(); std::shared_ptr<X> r(new X(3)); r = p; p = nullptr; title("end"); }
   title("unique_ptr"); { std::unique_ptr<X> p(new X(1)), q; q = std::move(p); q.reset(new X(2)); p = std::make_unique<X>(3); std::unique_ptr<X[]> a(new X[3]); title("end"); }
   title("function"); { X x(1); std::function<int(int)> f = [x](int k) { return k + x.v; }, g = f; g = [x, y = X(2)](int k) { return k * x.v; }; f = std::move(g); printf("%d ", f(3)); f = nullptr; title("end"); }

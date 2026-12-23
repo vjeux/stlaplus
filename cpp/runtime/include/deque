@@ -40,7 +40,7 @@ public:
   deque(deque &&o) noexcept : m_map(std::move(o.m_map)), m_first(o.m_first), m_size(o.m_size) { o.m_first = o.m_size = 0; }
   ~deque() { clear(); }
   deque &operator=(deque &&o) noexcept { if (this != &o) { clear(); m_map = std::move(o.m_map); m_first = o.m_first; m_size = o.m_size; o.m_first = o.m_size = 0; } return *this; }
-  deque &operator=(const deque &o) { if (this != &o) { clear(); for (const T &x : o) push_back(x); } return *this; }
+  deque &operator=(const deque &o) { if (this != &o) { size_t n = m_size < o.m_size ? m_size : o.m_size; for (size_t i = 0; i < n; ++i) (*this)[i] = o[i]; if (n < m_size) cut(n); for (size_t i = n; i < o.m_size; ++i) push_back(o[i]); } return *this; }
   iterator begin() { return iterator(this, 0); }
   iterator end() { return iterator(this, m_size); }
   const_iterator begin() const { return const_iterator(this, 0); }
@@ -56,9 +56,21 @@ public:
   template <class... A> T &emplace_back(A &&...a) { if (m_first + m_size == m_map.size() * per) m_map.push_back(static_cast<T *>(::operator new(per * sizeof(T)))); T *p = at_(m_size); ::new (static_cast<void *>(p)) T(std::forward<A>(a)...); ++m_size; return *p; }
   void push_back(const T &v) { emplace_back(v); }
   void push_back(T &&v) { emplace_back(std::move(v)); }
-  void push_front(const T &v) { if (m_first == 0) { m_map.insert(m_map.begin(), static_cast<T *>(::operator new(per * sizeof(T)))); m_first = per; } --m_first; ++m_size; ::new (static_cast<void *>(at_(0))) T(v); }
+  template <class... A> T &emplace_front(A &&...a) { if (m_first == 0) { m_map.insert(m_map.begin(), static_cast<T *>(::operator new(per * sizeof(T)))); m_first = per; } --m_first; ++m_size; return *::new (static_cast<void *>(at_(0))) T(std::forward<A>(a)...); }
+  void push_front(const T &v) { emplace_front(v); }
+  void push_front(T &&v) { emplace_front(std::move(v)); }
   void pop_front() { at_(0)->~T(); ++m_first; --m_size; if (m_first == per) { ::operator delete(m_map[0]); m_map.erase(m_map.begin()); m_first = 0; } }
   void pop_back() { at_(m_size - 1)->~T(); --m_size; }
-  void clear() { while (m_size) pop_back(); for (T *p : m_map) ::operator delete(p); m_map.clear(); m_first = 0; }
+  /// The elements from `n` on die: first the ones in whole pieces, then those in the first and in the last piece.
+  void cut(size_t n) {
+    if constexpr (!is_trivially_destructible_v<T>) {
+      size_t a = m_first + n, b = m_first + m_size, p = a / per, q = b / per;
+      for (size_t i = (p + 1) * per; i < q * per; ++i) at_(i - m_first)->~T();
+      for (size_t i = a; i < b && i < (p + 1) * per; ++i) at_(i - m_first)->~T();
+      if (p != q) for (size_t i = q * per; i < b; ++i) at_(i - m_first)->~T();
+    }
+    m_size = n;
+  }
+  void clear() { cut(0); for (T *p : m_map) ::operator delete(p); m_map.clear(); m_first = 0; }
 };
 } // namespace std

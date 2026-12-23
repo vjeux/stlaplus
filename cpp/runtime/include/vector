@@ -3,39 +3,51 @@
 #include <memory>
 #include <string>
 namespace std {
-/// Grows to twice the size when it is full, as in libstdc++.
+/// The same steps as in libstdc++ 15: when it grows, what it copies and what it moves, and in which order elements are made and destroyed.
 template <class T, class A = allocator<T>> class vector {
   T *m_begin, *m_end, *m_cap;
+  static constexpr bool relocates = is_nothrow_move_constructible_v<T> && is_nothrow_destructible_v<T>;
   static T *get(size_t n) { return n ? static_cast<T *>(::operator new(n * sizeof(T))) : nullptr; }
   size_t grown(size_t n) const { size_t s = size(); return s + (s > n ? s : n); }
-  /// Moves everything to a place for `cap` elements.
-  void move_to(size_t cap) {
-    T *p = get(cap), *q = p;
-    for (T *i = m_begin; i != m_end; ++i, ++q) { ::new (static_cast<void *>(q)) T(std::move_if_noexcept(*i)); i->~T(); }
+  static void drop(T *a, T *b) { if constexpr (!is_trivially_destructible_v<T>) for (; a != b; ++a) a->~T(); }
+  static T *make(T *p, size_t n) { for (; n > 0; --n, ++p) ::new (static_cast<void *>(p)) T(); return p; }
+  static T *fill_to(T *p, size_t n, const T &v) { for (; n > 0; --n, ++p) ::new (static_cast<void *>(p)) T(v); return p; }
+  template <class I> static T *copy_to(I a, I b, T *p) { for (; a != b; ++a, ++p) ::new (static_cast<void *>(p)) T(*a); return p; }
+  static T *move_to(T *a, T *b, T *p) { for (; a != b; ++a, ++p) ::new (static_cast<void *>(p)) T(std::move(*a)); return p; }
+  static T *keep_to(T *a, T *b, T *p) { for (; a != b; ++a, ++p) ::new (static_cast<void *>(p)) T(std::move_if_noexcept(*a)); return p; }
+  /// To new memory. If that cannot fail each old element dies at once, else `take` destroys all of them later.
+  static T *relocate(T *a, T *b, T *p) {
+    if constexpr (is_trivially_copyable_v<T>) { if (a != b) __builtin_memcpy(static_cast<void *>(p), a, (b - a) * sizeof(T)); return p + (b - a); }
+    else if constexpr (relocates) { for (; a != b; ++a, ++p) { ::new (static_cast<void *>(p)) T(std::move(*a)); a->~T(); } return p; }
+    else return keep_to(a, b, p);
+  }
+  void take(T *p, T *q, size_t cap, bool dead) {
+    if (!dead) drop(m_begin, m_end);
     ::operator delete(m_begin);
     m_begin = p;
     m_end = q;
     m_cap = p + cap;
   }
-  /// Makes room for `n` elements at `i`, without values.
-  T *open(T *i, size_t n) {
-    size_t at = i - m_begin;
-    if (size_t(m_cap - m_end) < n) {
-      size_t cap = grown(n);
-      T *p = get(cap), *q = p;
-      for (T *j = m_begin; j != i; ++j, ++q) { ::new (static_cast<void *>(q)) T(std::move_if_noexcept(*j)); j->~T(); }
-      q += n;
-      for (T *j = i; j != m_end; ++j, ++q) { ::new (static_cast<void *>(q)) T(std::move_if_noexcept(*j)); j->~T(); }
-      ::operator delete(m_begin);
-      m_begin = p;
-      m_end = q;
-      m_cap = p + cap;
-    } else {
-      for (T *j = m_end; j != i;) { --j; ::new (static_cast<void *>(j + n)) T(std::move(*j)); j->~T(); }
-      m_end += n;
-    }
+  void move_to(size_t cap) { T *p = get(cap), *q = relocate(m_begin, m_end, p); take(p, q, cap, relocates); }
+  void cut(T *p) { drop(p, m_end); m_end = p; }
+  /// The new element first: it may come from an old one.
+  template <class... X> T *grow_at(T *i, X &&...x) {
+    size_t at = i - m_begin, cap = grown(1);
+    T *p = get(cap);
+    ::new (static_cast<void *>(p + at)) T(std::forward<X>(x)...);
+    T *q = relocate(m_begin, i, p);
+    q = relocate(i, m_end, q + 1);
+    take(p, q, cap, relocates);
     return m_begin + at;
   }
+  template <class X> T *shift_in(T *i, X &&x) {
+    ::new (static_cast<void *>(m_end)) T(std::move(m_end[-1]));
+    ++m_end;
+    for (T *j = m_end - 2; j != i; --j) *j = std::move(j[-1]);
+    *i = std::forward<X>(x);
+    return i;
+  }
+  template <class I> static constexpr bool forward_ = is_base_of_v<forward_iterator_tag, typename iterator_traits<I>::iterator_category>;
 public:
   using value_type = T;
   using size_type = size_t;
@@ -49,18 +61,38 @@ public:
   using reverse_iterator = std::reverse_iterator<T *>;
   using const_reverse_iterator = std::reverse_iterator<const T *>;
   vector() noexcept : m_begin(nullptr), m_end(nullptr), m_cap(nullptr) {}
-  explicit vector(size_t n) : vector() { reserve(n); for (; n > 0; --n) { ::new (static_cast<void *>(m_end)) T(); ++m_end; } }
-  vector(size_t n, const T &v) : vector() { reserve(n); for (; n > 0; --n) { ::new (static_cast<void *>(m_end)) T(v); ++m_end; } }
-  vector(const vector &o) : vector() { reserve(o.size()); for (const T &x : o) { ::new (static_cast<void *>(m_end)) T(x); ++m_end; } }
+  explicit vector(size_t n) : m_begin(get(n)), m_end(m_begin), m_cap(m_begin + n) { m_end = make(m_begin, n); }
+  vector(size_t n, const T &v) : m_begin(get(n)), m_end(m_begin), m_cap(m_begin + n) { m_end = fill_to(m_begin, n, v); }
+  vector(const vector &o) : m_begin(get(o.size())), m_end(m_begin), m_cap(m_begin + o.size()) { m_end = copy_to(o.m_begin, o.m_end, m_begin); }
   vector(vector &&o) noexcept : m_begin(o.m_begin), m_end(o.m_end), m_cap(o.m_cap) { o.m_begin = o.m_end = o.m_cap = nullptr; }
-  vector(initializer_list<T> l) : vector() { reserve(l.size()); for (const T &x : l) { ::new (static_cast<void *>(m_end)) T(x); ++m_end; } }
-  template <class I> requires(!is_integral_v<I>) vector(I a, I b) : vector() { if constexpr (requires { b - a; }) reserve(b - a); for (; a != b; ++a) emplace_back(*a); }
-  ~vector() { clear(); ::operator delete(m_begin); }
-  vector &operator=(const vector &o) { if (this != &o) { clear(); reserve(o.size()); for (const T &x : o) { ::new (static_cast<void *>(m_end)) T(x); ++m_end; } } return *this; }
+  vector(initializer_list<T> l) : vector(l.begin(), l.end()) {}
+  template <class I> requires(!is_integral_v<I>) vector(I a, I b) : vector() {
+    if constexpr (forward_<I>) { size_t n = std::distance(a, b); m_begin = m_end = get(n); m_cap = m_begin + n; m_end = copy_to(a, b, m_begin); }
+    else for (; a != b; ++a) emplace_back(*a);
+  }
+  ~vector() { drop(m_begin, m_end); ::operator delete(m_begin); }
+  vector &operator=(const vector &o) { if (this != &o) assign(o.m_begin, o.m_end); return *this; }
   vector &operator=(vector &&o) noexcept { vector t(std::move(o)); t.swap(*this); return *this; }
   vector &operator=(initializer_list<T> l) { assign(l.begin(), l.end()); return *this; }
-  void assign(size_t n, const T &v) { T t(v); clear(); reserve(n); for (; n > 0; --n) { ::new (static_cast<void *>(m_end)) T(t); ++m_end; } }
-  template <class I> requires(!is_integral_v<I>) void assign(I a, I b) { clear(); for (; a != b; ++a) emplace_back(*a); }
+  void assign(size_t n, const T &v) {
+    if (n > capacity()) { vector t(n, v); t.swap(*this); }
+    else if (n > size()) { for (T *p = m_begin; p != m_end; ++p) *p = v; m_end = fill_to(m_end, n - size(), v); }
+    else { T *p = m_begin; for (; n > 0; --n, ++p) *p = v; cut(p); }
+  }
+  template <class I> requires(!is_integral_v<I>) void assign(I a, I b) {
+    if constexpr (forward_<I>) {
+      size_t n = std::distance(a, b);
+      if (n > capacity()) { T *p = get(n), *q = copy_to(a, b, p); take(p, q, n, false); return; }
+      T *p = m_begin;
+      for (; a != b && p != m_end; ++a, ++p) *p = *a;
+      if (a == b) cut(p); else m_end = copy_to(a, b, m_end);
+    } else {
+      T *p = m_begin;
+      for (; a != b && p != m_end; ++a, ++p) *p = *a;
+      if (a == b) cut(p); else for (; a != b; ++a) emplace_back(*a);
+    }
+  }
+  void assign(initializer_list<T> l) { assign(l.begin(), l.end()); }
   T *begin() noexcept { return m_begin; }
   T *end() noexcept { return m_end; }
   const T *begin() const noexcept { return m_begin; }
@@ -75,7 +107,7 @@ public:
   size_t capacity() const noexcept { return m_cap - m_begin; }
   bool empty() const noexcept { return m_begin == m_end; }
   void reserve(size_t n) { if (n > capacity()) move_to(n); }
-  void shrink_to_fit() { if (m_end != m_cap) move_to(size()); }
+  void shrink_to_fit() { if (m_end != m_cap) { size_t n = size(); T *p = get(n), *q = keep_to(m_begin, m_end, p); take(p, q, n, false); } }
   T &operator[](size_t i) { return m_begin[i]; }
   const T &operator[](size_t i) const { return m_begin[i]; }
   T &at(size_t i) { if (i >= size()) __throw_out_of_range("vector::_M_range_check"); return m_begin[i]; }
@@ -87,34 +119,97 @@ public:
   T *data() noexcept { return m_begin; }
   const T *data() const noexcept { return m_begin; }
   template <class... X> T &emplace_back(X &&...x) {
-    if (m_end == m_cap) {
-      // The new element first: it may come from an old one.
-      size_t n = size(), cap = grown(1);
-      T *p = get(cap), *q = p;
-      ::new (static_cast<void *>(p + n)) T(std::forward<X>(x)...);
-      for (T *i = m_begin; i != m_end; ++i, ++q) { ::new (static_cast<void *>(q)) T(std::move_if_noexcept(*i)); i->~T(); }
-      ::operator delete(m_begin);
-      m_begin = p;
-      m_end = p + n;
-      m_cap = p + cap;
-    } else ::new (static_cast<void *>(m_end)) T(std::forward<X>(x)...);
-    ++m_end;
+    if (m_end == m_cap) grow_at(m_end, std::forward<X>(x)...);
+    else { ::new (static_cast<void *>(m_end)) T(std::forward<X>(x)...); ++m_end; }
     return m_end[-1];
   }
   void push_back(const T &v) { emplace_back(v); }
   void push_back(T &&v) { emplace_back(std::move(v)); }
   void pop_back() { --m_end; m_end->~T(); }
-  void clear() noexcept { while (m_end != m_begin) { --m_end; m_end->~T(); } }
-  void resize(size_t n) { while (size() > n) pop_back(); if (n > capacity()) move_to(grown(n - size())); while (size() < n) { ::new (static_cast<void *>(m_end)) T(); ++m_end; } }
-  void resize(size_t n, const T &v) { T t(v); while (size() > n) pop_back(); if (n > capacity()) move_to(grown(n - size())); while (size() < n) { ::new (static_cast<void *>(m_end)) T(t); ++m_end; } }
-  template <class... X> T *emplace(const T *i, X &&...x) { T t(std::forward<X>(x)...); T *p = open(const_cast<T *>(i), 1); ::new (static_cast<void *>(p)) T(std::move(t)); return p; }
+  void clear() noexcept { cut(m_begin); }
+  void resize(size_t n) {
+    size_t s = size();
+    if (n <= s) cut(m_begin + n);
+    else if (n <= capacity()) m_end = make(m_end, n - s);
+    else { size_t cap = grown(n - s); T *p = get(cap); make(p + s, n - s); relocate(m_begin, m_end, p); take(p, p + n, cap, relocates); }
+  }
+  void resize(size_t n, const T &v) { if (n <= size()) cut(m_begin + n); else insert(m_end, n - size(), v); }
+  template <class... X> T *emplace(const T *at, X &&...x) {
+    T *i = const_cast<T *>(at);
+    if (m_end == m_cap) return grow_at(i, std::forward<X>(x)...);
+    if (i == m_end) { ::new (static_cast<void *>(m_end)) T(std::forward<X>(x)...); return m_end++; }
+    T t(std::forward<X>(x)...);
+    return shift_in(i, std::move(t));
+  }
   T *insert(const T *i, const T &v) { return emplace(i, v); }
-  T *insert(const T *i, T &&v) { return emplace(i, std::move(v)); }
-  T *insert(const T *i, size_t n, const T &v) { T t(v); T *p = open(const_cast<T *>(i), n); for (size_t k = 0; k < n; ++k) ::new (static_cast<void *>(p + k)) T(t); return p; }
-  template <class I> requires(!is_integral_v<I>) T *insert(const T *i, I a, I b) { size_t n = std::distance(a, b); T *p = open(const_cast<T *>(i), n), *q = p; for (; a != b; ++a, ++q) ::new (static_cast<void *>(q)) T(*a); return p; }
+  T *insert(const T *at, T &&v) {
+    T *i = const_cast<T *>(at);
+    if (m_end != m_cap && i != m_end) return shift_in(i, std::move(v));
+    return emplace(i, std::move(v));
+  }
+  T *insert(const T *at, size_t n, const T &v) {
+    T *i = const_cast<T *>(at);
+    size_t before = i - m_begin, after = m_end - i;
+    if (n == 0) return i;
+    if (size_t(m_cap - m_end) >= n) {
+      T t(v);
+      T *e = m_end;
+      if (after > n) {
+        m_end = move_to(e - n, e, e);
+        for (T *p = e, *q = e - n; q != i;) *--p = std::move(*--q);
+        for (T *p = i; p != i + n; ++p) *p = t;
+      } else {
+        m_end = fill_to(e, n - after, t);
+        m_end = move_to(i, e, m_end);
+        for (T *p = i; p != e; ++p) *p = t;
+      }
+    } else {
+      size_t cap = grown(n);
+      T *p = get(cap);
+      fill_to(p + before, n, v);
+      keep_to(m_begin, i, p);
+      T *q = keep_to(i, m_end, p + before + n);
+      take(p, q, cap, false);
+    }
+    return m_begin + before;
+  }
+  template <class I> requires(!is_integral_v<I>) T *insert(const T *at, I a, I b) {
+    T *i = const_cast<T *>(at);
+    size_t before = i - m_begin, after = m_end - i;
+    if constexpr (!forward_<I>) {
+      if (i == m_end) { for (; a != b; ++a) emplace_back(*a); return m_begin + before; }
+      vector t(a, b);
+      for (T &x : t) i = insert(i, std::move(x)) + 1;
+      return m_begin + before;
+    } else {
+      size_t n = std::distance(a, b);
+      if (n == 0) return i;
+      if (size_t(m_cap - m_end) >= n) {
+        T *e = m_end;
+        if (after > n) {
+          m_end = move_to(e - n, e, e);
+          for (T *p = e, *q = e - n; q != i;) *--p = std::move(*--q);
+          for (T *p = i; a != b; ++a, ++p) *p = *a;
+        } else {
+          I m = a;
+          std::advance(m, after);
+          m_end = copy_to(m, b, e);
+          m_end = move_to(i, e, m_end);
+          for (T *p = i; a != m; ++a, ++p) *p = *a;
+        }
+      } else {
+        size_t cap = grown(n);
+        T *p = get(cap), *q = keep_to(m_begin, i, p);
+        q = copy_to(a, b, q);
+        q = keep_to(i, m_end, q);
+        take(p, q, cap, false);
+      }
+      return m_begin + before;
+    }
+  }
   T *insert(const T *i, initializer_list<T> l) { return insert(i, l.begin(), l.end()); }
-  T *erase(const T *i) { return erase(i, i + 1); }
-  T *erase(const T *a, const T *b) { T *p = const_cast<T *>(a), *q = const_cast<T *>(b), *r = p; if (p != q) { for (; q != m_end; ++q, ++r) *r = std::move(*q); while (m_end != r) pop_back(); } return p; }
+  T *erase(const T *at) { T *i = const_cast<T *>(at); for (T *p = i; p + 1 != m_end; ++p) *p = std::move(p[1]); pop_back(); return i; }
+  T *erase(const T *a, const T *b) { T *r = const_cast<T *>(a), *p = r, *q = const_cast<T *>(b); if (p != q) { for (; q != m_end; ++q, ++p) *p = std::move(*q); cut(p); } return r; }
   void swap(vector &o) noexcept { std::swap(m_begin, o.m_begin); std::swap(m_end, o.m_end); std::swap(m_cap, o.m_cap); }
 };
 /// Bits.

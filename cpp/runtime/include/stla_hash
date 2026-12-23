@@ -96,14 +96,23 @@ protected:
     --m_count;
     return next;
   }
-  void copy_from(const stla_hash_table &o) {
+  /// The nodes of `old` are used first.
+  void copy_from(const stla_hash_table &o, stla_chain *&old) {
     if (o.m_bucket_count != 1) { m_buckets = get_buckets(o.m_bucket_count); m_bucket_count = o.m_bucket_count; }
     m_max_load = o.m_max_load;
     m_next_resize = o.m_next_resize;
     m_count = o.m_count;
     stla_chain *last = &m_before;
     for (stla_chain *p = o.m_before.next; p; p = p->next) {
-      node *n = make(static_cast<node *>(p)->value);
+      const V &v = static_cast<node *>(p)->value;
+      node *n;
+      if (!old) n = make(v);
+      else {
+        n = static_cast<node *>(old);
+        if constexpr (is_assignable<V &, const V &>::value) n->value = v;
+        else { n->value.~V(); ::new (static_cast<void *>(&n->value)) V(v); }
+        old = old->next;
+      }
       n->code = static_cast<node *>(p)->code;
       n->next = nullptr;
       last->next = n;
@@ -132,10 +141,10 @@ public:
   using const_iterator = stla_hash_iterator<V, true>;
   stla_hash_table() : m_hash(), m_equal() { reset(); }
   explicit stla_hash_table(size_t n, const Hash &h = Hash(), const Equal &e = Equal()) : m_hash(h), m_equal(e) { reset(); size_t k = stla_next_size(n, m_max_load, m_next_resize); if (k > 1) { m_buckets = get_buckets(k); m_bucket_count = k; } }
-  stla_hash_table(const stla_hash_table &o) : m_hash(o.m_hash), m_equal(o.m_equal) { reset(); copy_from(o); }
+  stla_hash_table(const stla_hash_table &o) : m_hash(o.m_hash), m_equal(o.m_equal) { reset(); stla_chain *none = nullptr; copy_from(o, none); }
   stla_hash_table(stla_hash_table &&o) noexcept : m_hash(o.m_hash), m_equal(o.m_equal) { take(o); }
   ~stla_hash_table() { clear(); free_buckets(); }
-  stla_hash_table &operator=(const stla_hash_table &o) { if (this != &o) { clear(); free_buckets(); reset(); m_hash = o.m_hash; m_equal = o.m_equal; copy_from(o); } return *this; }
+  stla_hash_table &operator=(const stla_hash_table &o) { if (this != &o) { stla_chain *old = m_before.next; free_buckets(); reset(); m_hash = o.m_hash; m_equal = o.m_equal; copy_from(o, old); while (old) { stla_chain *n = old->next; drop(static_cast<node *>(old)); old = n; } } return *this; }
   stla_hash_table &operator=(stla_hash_table &&o) noexcept { if (this != &o) { clear(); free_buckets(); m_hash = o.m_hash; m_equal = o.m_equal; take(o); } return *this; }
   iterator begin() { return iterator(m_before.next); }
   iterator end() { return iterator(nullptr); }
@@ -168,7 +177,7 @@ public:
   pair<iterator, bool> insert(V &&v) { return insert_one(std::move(v)); }
   iterator insert(const_iterator, const V &v) { return insert_one(v).first; }
   iterator insert(const_iterator, V &&v) { return insert_one(std::move(v)).first; }
-  template <class I> void insert(I a, I b) { for (; a != b; ++a) insert_one(V(*a)); }
+  template <class I> void insert(I a, I b) { for (; a != b; ++a) if constexpr (is_same_v<remove_cvref_t<decltype(*a)>, V>) insert_one(*a); else emplace(*a); }
   void insert(initializer_list<V> l) { for (const V &v : l) insert_one(v); }
   template <class... A> pair<iterator, bool> emplace(A &&...a) {
     node *n = make(std::forward<A>(a)...);

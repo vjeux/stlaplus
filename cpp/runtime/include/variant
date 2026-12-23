@@ -33,18 +33,44 @@ template <class... T> class variant {
   template <size_t... I> void copy(const variant &o, index_sequence<I...>) { (copy_one<I>(o), ...); m_index = o.m_index; }
   template <size_t... I> void move(variant &o, index_sequence<I...>) { (move_one<I>(o), ...); m_index = o.m_index; }
   template <size_t... I> void drop(index_sequence<I...>) { (drop_one<I>(), ...); }
+  /// The same alternative is assigned, another one takes its place.
+  template <size_t I> bool assign_one(const variant &o) {
+    if (o.m_index != I) return false;
+    using X = __type_pack_element<I, T...>;
+    const X &x = *reinterpret_cast<const X *>(o.m_data);
+    if (m_index == I) *reinterpret_cast<X *>(m_data) = x;
+    else if constexpr (is_nothrow_constructible_v<X, const X &> || !is_nothrow_move_constructible_v<X>) emplace<I>(x);
+    else { X t(x); emplace<I>(std::move(t)); }
+    return true;
+  }
+  template <size_t I> bool assign_one(variant &&o) {
+    if (o.m_index != I) return false;
+    using X = __type_pack_element<I, T...>;
+    X &x = *reinterpret_cast<X *>(o.m_data);
+    if (m_index == I) *reinterpret_cast<X *>(m_data) = std::move(x); else emplace<I>(std::move(x));
+    return true;
+  }
+  template <class O, size_t... I> void assign(O &&o, index_sequence<I...>) { (void)(assign_one<I>(std::forward<O>(o)) || ...); }
 public:
   variant() : m_index(0) { using X = __type_pack_element<0, T...>; ::new (static_cast<void *>(m_data)) X(); }
   variant(const variant &o) { copy(o, index_sequence_for<T...>()); }
   variant(variant &&o) noexcept((is_nothrow_move_constructible_v<T> && ...)) { move(o, index_sequence_for<T...>()); }
   template <class U> requires(!is_same_v<remove_cvref_t<U>, variant>) variant(U &&u) : m_index(stla_choose<U, T...>()) { using X = __type_pack_element<stla_choose<U, T...>(), T...>; ::new (static_cast<void *>(m_data)) X(std::forward<U>(u)); }
   ~variant() { drop(index_sequence_for<T...>()); }
-  variant &operator=(const variant &o) { if (this != &o) { drop(index_sequence_for<T...>()); copy(o, index_sequence_for<T...>()); } return *this; }
-  variant &operator=(variant &&o) { if (this != &o) { drop(index_sequence_for<T...>()); move(o, index_sequence_for<T...>()); } return *this; }
-  template <class U> requires(!is_same_v<remove_cvref_t<U>, variant>) variant &operator=(U &&u) { variant t(std::forward<U>(u)); return *this = std::move(t); }
+  variant &operator=(const variant &o) { if (this != &o) assign(o, index_sequence_for<T...>()); return *this; }
+  variant &operator=(variant &&o) { if (this != &o) assign(std::move(o), index_sequence_for<T...>()); return *this; }
+  template <class U> requires(!is_same_v<remove_cvref_t<U>, variant>) variant &operator=(U &&u) {
+    constexpr size_t I = stla_choose<U, T...>();
+    using X = __type_pack_element<I, T...>;
+    if (m_index == I) *reinterpret_cast<X *>(m_data) = std::forward<U>(u);
+    else if constexpr (is_nothrow_constructible_v<X, U> || !is_nothrow_move_constructible_v<X>) emplace<I>(std::forward<U>(u));
+    else { X x(std::forward<U>(u)); emplace<I>(std::move(x)); }
+    return *this;
+  }
   constexpr size_t index() const noexcept { return m_index; }
   constexpr bool valueless_by_exception() const noexcept { return false; }
-  template <class X, class... A> X &emplace(A &&...a) { drop(index_sequence_for<T...>()); m_index = stla_index_of<X, T...>(); return *::new (static_cast<void *>(m_data)) X(std::forward<A>(a)...); }
+  template <size_t I, class... A> __type_pack_element<I, T...> &emplace(A &&...a) { drop(index_sequence_for<T...>()); m_index = I; return *::new (static_cast<void *>(m_data)) __type_pack_element<I, T...>(std::forward<A>(a)...); }
+  template <class X, class... A> X &emplace(A &&...a) { return emplace<stla_index_of<X, T...>()>(std::forward<A>(a)...); }
   void *stla_data() { return m_data; }
   const void *stla_data() const { return m_data; }
 };

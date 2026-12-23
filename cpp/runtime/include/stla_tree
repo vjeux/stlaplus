@@ -160,14 +160,38 @@ protected:
   template <class... A> static node *make(A &&...a) { node *n = new node(); ::new (static_cast<void *>(&n->value)) V(std::forward<A>(a)...); return n; }
   static void drop(node *n) { n->value.~V(); delete n; }
   static void drop_all(stla_node *x) { while (x) { drop_all(x->right); stla_node *y = x->left; drop(static_cast<node *>(x)); x = y; } }
-  static stla_node *copy(const stla_node *x, stla_node *p) {
+  /// Takes the nodes of the old tree one after the other, as libstdc++ does it.
+  struct spare {
+    stla_node *root, *next;
+    explicit spare(stla_node *r) : root(r), next(nullptr) { if (r) { r->up = nullptr; next = r; while (next->right) next = next->right; if (next->left) next = next->left; } }
+    ~spare() { drop_all(root); }
+    stla_node *get() {
+      stla_node *n = next;
+      if (!n) return n;
+      next = n->up;
+      if (!next) { root = nullptr; return n; }
+      if (next->right != n) { next->left = nullptr; return n; }
+      next->right = nullptr;
+      if (next->left) { next = next->left; while (next->right) next = next->right; if (next->left) next = next->left; }
+      return n;
+    }
+    node *make(const V &v) {
+      node *n = static_cast<node *>(get());
+      if (!n) return stla_tree::make(v);
+      n->value.~V();
+      ::new (static_cast<void *>(&n->value)) V(v);
+      return n;
+    }
+  };
+  static stla_node *copy(const stla_node *x, stla_node *p, spare &old) {
     stla_node *top = nullptr, **at = &top;
     while (x) {
-      node *n = make(static_cast<const node *>(x)->value);
+      node *n = old.make(static_cast<const node *>(x)->value);
       n->red = x->red;
       n->up = p;
       n->left = nullptr;
-      n->right = x->right ? copy(x->right, n) : nullptr;
+      n->right = nullptr;
+      n->right = x->right ? copy(x->right, n, old) : nullptr;
       *at = n;
       p = n;
       at = &n->left;
@@ -175,7 +199,7 @@ protected:
     }
     return top;
   }
-  void copy_from(const stla_tree &o) { if (!o.m_head.up) return; m_head.up = copy(o.m_head.up, &m_head); m_head.left = stla_leftmost(m_head.up); m_head.right = stla_rightmost(m_head.up); m_count = o.m_count; }
+  void copy_from(const stla_tree &o, spare &old) { if (!o.m_head.up) return; m_head.up = copy(o.m_head.up, &m_head, old); m_head.left = stla_leftmost(m_head.up); m_head.right = stla_rightmost(m_head.up); m_count = o.m_count; }
   void take(stla_tree &o) { if (!o.m_head.up) { reset(); return; } m_head.red = true; m_head.up = o.m_head.up; m_head.left = o.m_head.left; m_head.right = o.m_head.right; m_head.up->up = &m_head; m_count = o.m_count; o.reset(); }
   /// Where a new key goes. For unique keys, the node that has it already.
   stla_node *place(const K &k, stla_node *&p, bool &left) const {
@@ -204,10 +228,10 @@ public:
   using const_reverse_iterator = std::reverse_iterator<const_iterator>;
   stla_tree() : m_less() { reset(); }
   explicit stla_tree(const Less &l) : m_less(l) { reset(); }
-  stla_tree(const stla_tree &o) : m_less(o.m_less) { reset(); copy_from(o); }
+  stla_tree(const stla_tree &o) : m_less(o.m_less) { reset(); spare none(nullptr); copy_from(o, none); }
   stla_tree(stla_tree &&o) noexcept : m_less(std::move(o.m_less)) { take(o); }
   ~stla_tree() { drop_all(m_head.up); }
-  stla_tree &operator=(const stla_tree &o) { if (this != &o) { clear(); m_less = o.m_less; copy_from(o); } return *this; }
+  stla_tree &operator=(const stla_tree &o) { if (this != &o) { spare old(m_head.up); reset(); m_less = o.m_less; copy_from(o, old); } return *this; }
   stla_tree &operator=(stla_tree &&o) noexcept { if (this != &o) { clear(); m_less = std::move(o.m_less); take(o); } return *this; }
   iterator begin() { return iterator(m_head.left); }
   iterator end() { return iterator(&m_head); }
@@ -240,7 +264,7 @@ public:
   auto insert(const V &v) { return insert_one(v); }
   auto insert(V &&v) { return insert_one(std::move(v)); }
   iterator insert(const_iterator, const V &v) { if constexpr (Multi) return insert_one(v); else return insert_one(v).first; }
-  template <class I> void insert(I a, I b) { for (; a != b; ++a) insert_one(V(*a)); }
+  template <class I> void insert(I a, I b) { for (; a != b; ++a) if constexpr (is_same_v<remove_cvref_t<decltype(*a)>, V>) insert_one(*a); else emplace(*a); }
   void insert(initializer_list<V> l) { for (const V &v : l) insert_one(v); }
   template <class... A> auto emplace(A &&...a) {
     node *n = make(std::forward<A>(a)...);
