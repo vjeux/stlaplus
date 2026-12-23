@@ -9,7 +9,7 @@ type source = {
   out : string;  (** the file to write *)
   origin : string;  (** the source file, as the header names it *)
   library : bool;  (** only what the programs use is written *)
-  cmt : cmt_infos;
+  tree : binary_annots;
   text : string;  (** the source *)
   comments : (string * Location.t) array;
   taken : bool array;  (** comments that were written *)
@@ -33,6 +33,19 @@ let set_path dirs =
   Hashtbl.reset envs
 
 let read_file f = In_channel.with_open_bin f In_channel.input_all
+
+(** Types a source file of our own, which stands for a unit of the original. *)
+let typed file uname =
+  let b = Lexing.from_string (read_file file) in
+  Location.init b (Filename.basename file);
+  let ast = Parse.implementation b in
+  Clflags.dont_write_files := true;
+  Clflags.nopervasives := false;
+  let info = Unit_info.make ~check_modname:false ~source_file:file Unit_info.Impl (Filename.concat (Filename.dirname file) (String.uncapitalize_ascii uname)) in
+  Env.set_current_unit info;
+  match Typemod.type_implementation info (Typemod.initial_env ~loc:Location.none ~initially_opened_module:(Some "Stdlib") ~open_implicit_modules:[]) ast with
+  | t -> Implementation t.structure
+  | exception e -> Location.report_exception Format.err_formatter e; failwith (file ^ " cannot be typed")
 
 (** The comments of a source file. The compiler does not keep them if a preprocessor ran. *)
 let comments_of name text =

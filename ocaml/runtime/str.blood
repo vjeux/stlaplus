@@ -1,0 +1,232 @@
+// Regular expressions for the library Str. Translated from otherlibs/str/strstubs.c of OCaml 5.5.2 (Copyright 1996 Institut
+// National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception, see LICENSE in this
+// directory).
+
+// Instructions of the matcher; `Str` compiles a regular expression to them.
+/// match a single character
+const RE_CHAR: u64 = 0
+/// match a single character, after normalization
+const RE_CHARNORM: u64 = 1
+/// match a character string
+const RE_STRING: u64 = 2
+/// match a character string, after normalization
+const RE_STRINGNORM: u64 = 3
+/// match a character class
+const RE_CHARCLASS: u64 = 4
+/// match at beginning of line
+const RE_BOL: u64 = 5
+/// match at end of line
+const RE_EOL: u64 = 6
+/// match on a word boundary
+const RE_WORDBOUNDARY: u64 = 7
+/// record the beginning of a group
+const RE_BEGGROUP: u64 = 8
+/// record the end of a group
+const RE_ENDGROUP: u64 = 9
+/// match a previously matched group
+const RE_REFGROUP: u64 = 10
+/// report success
+const RE_ACCEPT: u64 = 11
+/// match a character class 0 or 1 times
+const RE_SIMPLEOPT: u64 = 12
+/// match a character class 0, 1 or several times
+const RE_SIMPLESTAR: u64 = 13
+/// match a character class 1 or several times
+const RE_SIMPLEPLUS: u64 = 14
+/// unconditional branch
+const RE_GOTO: u64 = 15
+/// record a backtrack point -- where to jump in case of failure
+const RE_PUSHBACK: u64 = 16
+/// remember current position in given register #
+const RE_SETMARK: u64 = 17
+/// backtrack if no progress was made w.r.t. reg #
+const RE_CHECKPROGRESS: u64 = 18
+
+/// Position of a group that was not matched.
+const RE_NOWHERE: u64 = 0xffffffffffffffff
+
+/// Membership in a bit vector representing a set of booleans
+@inline(always) @overflow(wrap) fn VM.re_in(vm: VM, set: V, c: u64) -> bool { ((vm.u8(set, c >> 3) >> (c & 7)) & 1) != 0 }
+/// Determine if a character is a word constituent: letter, digit, underscore, accented letters of Latin-1.
+fn re_word(c: u64) -> bool { (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= 'a' && c <= 'z') || (c >= 0xc0 && c != 0xd7 && c != 0xf7) }
+
+/// The bytecode interpreter for the NFA. Gives the positions of the matched groups: the beginning of group #N is at 2N, its
+/// end at 2N+1. Nothing if there is no match.
+@overflow(wrap) fn VM.re_match(vm: VM, re: V, s: V, from: u64, partial: bool) -> Vec<u64> {
+    let end = vm.bytes(s)
+    let txt = from
+    let prog = vm.f(re, 0)
+    let cpool = vm.f(re, 1)
+    let normtable = vm.f(re, 2)
+    let groups = vm.f(re, 3).i().to_u64()
+    // Positions of the groups, then the registers.
+    let cells: Vec<u64> = Vec.new()
+    while cells.len() < 2 * groups + vm.f(re, 4).i().to_u64() { cells.push(RE_NOWHERE) }
+    // Backtracking: pairs of a cell and its old contents, or of twice a place in the program plus one and a position.
+    let stack: Vec<u64> = Vec.new()
+    let pc: u64 = 0
+    cells[0] = txt
+    loop {
+        let instr = vm.f(prog, pc).i()
+        pc += 1
+        let arg = (instr.to_u64()) >> 8
+        // 0: go on, 1: backtrack, 2: the end of the text was in the way.
+        let failed: u64 = 0
+        match instr.to_u64() & 0xff {
+            RE_CHAR => { if txt == end { failed = 2 } else if vm.u8(s, txt) != arg { failed = 1 } else { txt += 1 } }
+            RE_CHARNORM => { if txt == end { failed = 2 } else if vm.u8(normtable, vm.u8(s, txt)) != arg { failed = 1 } else { txt += 1 } }
+            RE_STRING | RE_STRINGNORM => {
+                let t = vm.f(cpool, arg)
+                let norm = (instr & 0xff) == 3
+                let i: u64 = 0
+                loop {
+                    let c = vm.u8(t, i)
+                    if c == 0 { break }
+                    if txt == end { failed = 2; break }
+                    let d = vm.u8(s, txt)
+                    if norm { d = vm.u8(normtable, d) }
+                    if c != d { failed = 1; break }
+                    txt += 1
+                    i += 1
+                }
+            }
+            RE_CHARCLASS => { if txt == end { failed = 2 } else if !vm.re_in(vm.f(cpool, arg), vm.u8(s, txt)) { failed = 1 } else { txt += 1 } }
+            RE_BOL => { if txt > 0 && vm.u8(s, txt - 1) != '\n' { failed = 1 } }
+            RE_EOL => { if txt < end && vm.u8(s, txt) != '\n' { failed = 1 } }
+            RE_WORDBOUNDARY => {
+                // At beginning and end of text: no
+                // At beginning of text: OK if current char is a letter
+                // At end of text: OK if previous char is a letter
+                // Otherwise: OK if previous char is a letter and current char not a letter or previous char is not a letter
+                // and current char is a letter
+                if txt == 0 { if txt == end { failed = 2 } else if !re_word(vm.u8(s, 0)) { failed = 1 } }
+                else if txt == end { if !re_word(vm.u8(s, txt - 1)) { failed = 1 } }
+                else if re_word(vm.u8(s, txt - 1)) == re_word(vm.u8(s, txt)) { failed = 1 }
+            }
+            RE_BEGGROUP => { stack.push(4 * arg); stack.push(cells[2 * arg]); cells[2 * arg] = txt }
+            RE_ENDGROUP => { stack.push(4 * arg + 2); stack.push(cells[2 * arg + 1]); cells[2 * arg + 1] = txt }
+            RE_REFGROUP => {
+                let a = cells[2 * arg]
+                let b = cells[2 * arg + 1]
+                if a == RE_NOWHERE || b == RE_NOWHERE { failed = 1 } else {
+                    while a < b {
+                        if txt == end { failed = 2; break }
+                        if vm.u8(s, a) != vm.u8(s, txt) { failed = 1; break }
+                        txt += 1
+                        a += 1
+                    }
+                }
+            }
+            RE_ACCEPT => { break }
+            RE_SIMPLEOPT => { if txt < end && vm.re_in(vm.f(cpool, arg), vm.u8(s, txt)) { txt += 1 } }
+            RE_SIMPLESTAR => { let set = vm.f(cpool, arg); while txt < end && vm.re_in(set, vm.u8(s, txt)) { txt += 1 } }
+            RE_SIMPLEPLUS => {
+                let set = vm.f(cpool, arg)
+                if txt == end { failed = 2 } else if !vm.re_in(set, vm.u8(s, txt)) { failed = 1 } else {
+                    txt += 1
+                    while txt < end && vm.re_in(set, vm.u8(s, txt)) { txt += 1 }
+                }
+            }
+            RE_GOTO => { pc = pc + (instr >> 8).to_u64() }
+            RE_PUSHBACK => { stack.push(2 * (pc + (instr >> 8).to_u64()) + 1); stack.push(txt) }
+            RE_SETMARK => { let k = 2 * groups + arg; stack.push(2 * k); stack.push(cells[k]); cells[k] = txt }
+            RE_CHECKPROGRESS => { if cells[2 * groups + arg] == txt { failed = 1 } }
+            _ => { let _ = V.trap("impossible case in re_match") }
+        }
+        if failed == 0 { continue }
+        // We get here when matching failed because the end of text was encountered.
+        if failed == 2 && partial { break }
+        // We get here when matching fails. Backtrack to most recent saved program point, undoing variable assignments on
+        // the way.
+        loop {
+            let n = stack.len()
+            if n == 0 { return Vec.new() }
+            let a = stack[n - 2]
+            let b = stack[n - 1]
+            stack.truncate(n - 2)
+            if (a & 1) != 0 { pc = a >> 1; txt = b; break }
+            cells[a >> 1] = b
+        }
+    }
+    // We get here when the regexp was successfully matched
+    cells[1] = txt
+    cells.truncate(2 * groups)
+    cells
+}
+/// The array for `Str`. Take position = -1 when group wasn't matched.
+@overflow(wrap) fn VM.re_groups(vm: VM, c: [u64], sp: u64) -> V {
+    if c.len() == 0 { return V.ATOM }
+    let r: Vec<V> = Vec.new()
+    let i: u64 = 0
+    while i < c.len() {
+        let bad = c[i] == RE_NOWHERE || c[i + 1] == RE_NOWHERE || c[i] > c[i + 1]
+        r.push(V.int(if bad { -1 } else { c[i].to_i64() }))
+        r.push(V.int(if bad { -1 } else { c[i + 1].to_i64() }))
+        i += 2
+    }
+    vm.new(0, r, sp)
+}
+
+// String matching and searching. All functions return the empty array on failure, and an array of positions on success.
+
+pub fn re_string_match(re: V, str: V, pos: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if pos < 0 || pos > vm.len(str) { fail vm.invalid_arg("Str.string_match", sp) }
+    vm.re_groups(vm.re_match(re, str, pos.to_u64(), false), sp)
+}
+pub fn re_partial_match(re: V, str: V, pos: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if pos < 0 || pos > vm.len(str) { fail vm.invalid_arg("Str.string_partial_match", sp) }
+    vm.re_groups(vm.re_match(re, str, pos.to_u64(), true), sp)
+}
+@overflow(wrap) pub fn re_search_forward(re: V, str: V, startpos: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let end = vm.bytes(str)
+    if startpos < 0 || startpos > vm.len(str) { fail vm.invalid_arg("Str.search_forward", sp) }
+    let txt = startpos.to_u64()
+    let k = vm.f(re, 5).i()
+    loop {
+        if k != -1 { let start = vm.f(vm.f(re, 1), k.to_u64()); while txt < end && vm.u8(start, vm.u8(str, txt)) == 0 { txt += 1 } }
+        let r = vm.re_match(re, str, txt, false)
+        if r.len() > 0 { return vm.re_groups(r, sp) }
+        txt += 1
+        if txt > end { return V.ATOM }
+    }
+}
+@overflow(wrap) pub fn re_search_backward(re: V, str: V, startpos: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let end = vm.bytes(str)
+    if startpos < 0 || startpos > vm.len(str) { fail vm.invalid_arg("Str.search_backward", sp) }
+    let txt = startpos.to_u64()
+    let k = vm.f(re, 5).i()
+    loop {
+        // At the end of the text the original looks at the zero behind it.
+        if k != -1 { let start = vm.f(vm.f(re, 1), k.to_u64()); while txt > 0 && vm.u8(start, if txt == end { 0 } else { vm.u8(str, txt) }) == 0 { txt -= 1 } }
+        let r = vm.re_match(re, str, txt, false)
+        if r.len() > 0 { return vm.re_groups(r, sp) }
+        if txt == 0 { return V.ATOM }
+        txt -= 1
+    }
+}
+
+// Replacement
+
+@overflow(wrap) pub fn re_replacement_text(repl: V, groups: V, orig: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let r: Vec<u8> = Vec.new()
+    let p: u64 = 0
+    let n = vm.bytes(repl)
+    while p < n {
+        let c = vm.u8(repl, p)
+        p += 1
+        if c != '\\' { r.push(c.to_u8()); continue }
+        if p == n { fail vm.failwith("Str.replace: illegal backslash sequence", sp) }
+        c = vm.u8(repl, p)
+        p += 1
+        if c == '\\' { r.push('\\') }
+        else if c >= '0' && c <= '9' {
+            let g = c - '0'
+            if g * 2 >= vm.words(groups) { fail vm.failwith("Str.replace: reference to unmatched group", sp) }
+            let start = vm.f(groups, g * 2).i()
+            let end = vm.f(groups, g * 2 + 1).i()
+            if start == -1 { fail vm.failwith("Str.replace: reference to unmatched group", sp) }
+            for b in vm.text(orig, start.to_u64(), (end - start).to_u64()) { r.push(b) }
+        } else { r.push('\\'); r.push(c.to_u8()) }
+    }
+    vm.string(r, sp)
+}

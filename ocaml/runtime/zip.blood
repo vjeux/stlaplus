@@ -1,0 +1,231 @@
+// Decompression for camlzip, in place of the library zlib: the format of RFC 1951 and RFC 1950. A stream collects what it
+// gets and decodes it when there is enough, or when nothing more comes.
+
+/// The bytes so far, and how it ended: 0 complete, 1 there is more to come, otherwise an error.
+struct Inflated { out: Vec<u8>, end: i64, used: u64 }
+
+struct Bits { b: Vec<u8>, at: u64, hold: u64, n: u64, short: bool }
+@overflow(wrap) fn Bits.need(mut s: Bits, k: u64) -> bool {
+    while s.n < k {
+        if s.at >= s.b.len() { s.short = true; return false }
+        s.hold = s.hold | (s.b[s.at].to_u64() << s.n)
+        s.at += 1
+        s.n += 8
+    }
+    true
+}
+/// Takes `k` bits. If they are not there, `short` is set.
+@overflow(wrap) fn Bits.take(mut s: Bits, k: u64) -> u64 { if !s.need(k) { return 0 }; let r = s.hold & ((1u64 << k) - 1); s.hold = s.hold >> k; s.n -= k; r }
+
+/// A code: how many symbols each length has, and the symbols in order.
+struct Code { count: Vec<u64>, symbol: Vec<u64> }
+/// `left` is 0 if the lengths use up all codes, less than 0 if there are too many.
+@overflow(wrap) fn make_code(len: [u8]) -> Code {
+    let count: Vec<u64> = zeros(16)
+    for l in len { count[l.to_u64()] += 1 }
+    let next: Vec<u64> = zeros(17)
+    let i: u64 = 1
+    while i < 16 { next[i + 1] = next[i] + count[i]; i += 1 }
+    let symbol: Vec<u64> = zeros(len.len())
+    i = 0
+    while i < len.len() { let l = len[i].to_u64(); if l != 0 { symbol[next[l]] = i; next[l] += 1 }; i += 1 }
+    Code { count: count, symbol: symbol }
+}
+@overflow(wrap) fn Code.left(c: Code) -> i64 { let left: i64 = 1; let i: u64 = 1; while i < 16 { left = left * 2 - c.count[i].to_i64(); if left < 0 { return left }; i += 1 }; left }
+/// The next symbol; 0xffff if there is none with this code.
+@overflow(wrap) fn Bits.symbol(mut s: Bits, c: Code) -> u64 {
+    let code: u64 = 0
+    let first: u64 = 0
+    let index: u64 = 0
+    let i: u64 = 1
+    while i < 16 {
+        code = code | s.take(1)
+        if s.short { return 0 }
+        let n = c.count[i]
+        if code < first + n { return c.symbol[index + (code - first)] }
+        index += n
+        first = (first + n) << 1
+        code = code << 1
+        i += 1
+    }
+    0xffff
+}
+const LENGTH_BASE: [u64; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const LENGTH_EXTRA: [u64; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const DISTANCE_BASE: [u64; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+const DISTANCE_EXTRA: [u64; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+const CODE_ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+fn ended_with(move out: Vec<u8>, end: i64, used: u64) -> Inflated { Inflated { out: out, end: end, used: used } }
+@overflow(wrap) fn inflate(b: Vec<u8>, header: bool) -> Inflated {
+    let s = Bits { b: b.clone(), at: 0, hold: 0, n: 0, short: false }
+    let out: Vec<u8> = Vec.new()
+    if header {
+        let h = s.take(16)
+        if s.short { return ended_with(out, 1, 0) }
+        if (((h & 255) << 8) | (h >> 8)) % 31 != 0 { return ended_with(out, 2, 0) }
+        if (h & 15) != 8 { return ended_with(out, 3, 0) }
+        if (h & 0x2000) != 0 { return ended_with(out, 9, 0) }
+    }
+    loop {
+        let last = s.take(1)
+        let kind = s.take(2)
+        if s.short { return ended_with(out, 1, 0) }
+        if kind == 3 { return ended_with(out, 4, 0) }
+        if kind == 0 {
+            // stored: goes on at the next whole byte
+            let _ = s.take(s.n & 7)
+            let len = s.take(16)
+            let not_len = s.take(16)
+            if s.short { return ended_with(out, 1, 0) }
+            if len != (not_len ^ 0xffff) { return ended_with(out, 5, 0) }
+            let i: u64 = 0
+            while i < len { let c = s.take(8); if s.short { return ended_with(out, 1, 0) }; out.push(c.to_u8()); i += 1 }
+        } else {
+            let lens: Vec<u8> = Vec.new()
+            let nlen: u64 = 288
+            if kind == 1 {
+                while lens.len() < 144 { lens.push(8) }
+                while lens.len() < 256 { lens.push(9) }
+                while lens.len() < 280 { lens.push(7) }
+                while lens.len() < 288 { lens.push(8) }
+                while lens.len() < 318 { lens.push(5) }
+            } else {
+                nlen = s.take(5) + 257
+                let ndist = s.take(5) + 1
+                let ncode = s.take(4) + 4
+                if s.short { return ended_with(out, 1, 0) }
+                if nlen > 286 || ndist > 30 { return ended_with(out, 6, 0) }
+                let c: Vec<u8> = std.Vec.zeroed_u8(19)
+                let i: u64 = 0
+                while i < ncode { c[CODE_ORDER[i]] = s.take(3).to_u8(); i += 1 }
+                let code = make_code(c)
+                if s.short { return ended_with(out, 1, 0) }
+                if code.left() != 0 { return ended_with(out, 6, 0) }
+                while lens.len() < nlen + ndist {
+                    let x = s.symbol(code)
+                    if s.short { return ended_with(out, 1, 0) }
+                    if x < 16 { lens.push(x.to_u8()); continue }
+                    let what: u8 = 0
+                    if x == 16 { if lens.len() == 0 { return ended_with(out, 6, 0) }; what = lens[lens.len() - 1] }
+                    let times = if x == 16 { 3 + s.take(2) } else if x == 17 { 3 + s.take(3) } else { 11 + s.take(7) }
+                    if s.short { return ended_with(out, 1, 0) }
+                    if lens.len() + times > nlen + ndist { return ended_with(out, 6, 0) }
+                    while times > 0 { lens.push(what); times -= 1 }
+                }
+                if lens[256] == 0 { return ended_with(out, 6, 0) }
+            }
+            let l = make_code(lens.view_of()[0..nlen])
+            let d = make_code(lens.view_of()[nlen..lens.len()])
+            if kind == 2 {
+                // An incomplete code is allowed if it has a single symbol.
+                if l.left() != 0 && nlen - l.count[0] != 1 { return ended_with(out, 6, 0) }
+                if d.left() < 0 || (d.left() > 0 && lens.len() - nlen - d.count[0] > 1) { return ended_with(out, 6, 0) }
+            }
+            loop {
+                let x = s.symbol(l)
+                if s.short { return ended_with(out, 1, 0) }
+                if x < 256 { out.push(x.to_u8()); continue }
+                if x == 256 { break }
+                if x > 285 { return ended_with(out, 7, 0) }
+                let len = LENGTH_BASE[x - 257] + s.take(LENGTH_EXTRA[x - 257])
+                let y = s.symbol(d)
+                if s.short { return ended_with(out, 1, 0) }
+                if y > 29 { return ended_with(out, 8, 0) }
+                let dist = DISTANCE_BASE[y] + s.take(DISTANCE_EXTRA[y])
+                if s.short { return ended_with(out, 1, 0) }
+                if dist > out.len() { return ended_with(out, 8, 0) }
+                while len > 0 { let c = out[out.len() - dist]; out.push(c); len -= 1 }
+            }
+        }
+        if last == 1 { break }
+    }
+    if header {
+        // Adler-32 of everything
+        let _ = s.take(s.n & 7)
+        let want: u64 = 0
+        let i: u64 = 0
+        while i < 4 { want = (want << 8) | s.take(8); i += 1 }
+        if s.short { return ended_with(out, 1, 0) }
+        let a: u64 = 1
+        let c: u64 = 0
+        for x in out { a = (a + x.to_u64()) % 65521; c = (c + a) % 65521 }
+        if want != ((c << 16) | a) { return ended_with(out, 10, 0) }
+    }
+    let used = s.at - s.n / 8
+    ended_with(out, 0, used)
+}
+fn inflate_message(end: i64) -> str {
+    match end {
+        2 => "incorrect header check"
+        3 => "unknown compression method"
+        4 => "invalid block type"
+        5 => "invalid stored block lengths"
+        6 => "invalid code lengths set"
+        7 => "invalid literal/length code"
+        8 => "invalid distance too far back"
+        10 => "incorrect data check"
+        _ => ""
+    }
+}
+
+// A stream: what it got, how much of that was there at the last attempt, what came out, how much of that was handed out,
+// whether it is complete, and whether it has the header of zlib.
+const Z_IN: u64 = 0
+const Z_TRIED: u64 = 1
+const Z_OUT: u64 = 2
+const Z_GIVEN: u64 = 3
+const Z_DONE: u64 = 4
+const Z_HEADER: u64 = 5
+
+pub fn camlzip_inflateInit(expect_header: bool, vm: VM, sp: u64) -> V {
+    let s = vm.string("", sp).keep(vm, sp)
+    vm.new6(0, s, V.int(0), s, V.int(0), FALSE, V.bool(expect_header), sp + 1)
+}
+@overflow(wrap) pub fn camlzip_inflate(z: V, src: V, srcpos: i64, srclen: i64, dst: V, dstpos: i64, dstlen: i64, flush: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, z)
+    vm.root(sp + 1, src)
+    vm.root(sp + 2, dst)
+    let used: u64 = 0
+    if vm.f(z, Z_GIVEN).i().to_u64() == vm.bytes(vm.f(z, Z_OUT)) && vm.f(z, Z_DONE) == FALSE {
+        used = srclen.to_u64()
+        let old = vm.bytes(vm.f(z, Z_IN))
+        let b = vm.text(vm.f(z, Z_IN), 0, old)
+        for c in vm.text(src, srcpos.to_u64(), used) { b.push(c) }
+        let all = vm.string(b, sp + 3)
+        vm.set(z, Z_IN, all)
+        // The last piece is shorter than the others.
+        if used < 1024 || b.len() >= 2 * vm.f(z, Z_TRIED).i().to_u64() + 1024 {
+            vm.set(z, Z_TRIED, V.int(b.len().to_i64()))
+            let r = inflate(b, vm.f(z, Z_HEADER).b())
+            if r.end > 1 {
+                let name = vm.string("Zlib.inflate", sp + 3).keep(vm, sp + 3)
+                let text = vm.string(inflate_message(r.end), sp + 4)
+                fail raise(vm.new3(0, vm.named("Zlib.Error"), name, text, sp + 4))
+            }
+            let out = vm.string(r.out, sp + 3)
+            vm.set(z, Z_OUT, out)
+            if r.end == 0 {
+                vm.set(z, Z_DONE, TRUE)
+                let left = b.len() - r.used
+                used -= std.num.min<u64>(left, used)
+            }
+        }
+    }
+    let given = vm.f(z, Z_GIVEN).i().to_u64()
+    let out = vm.f(z, Z_OUT)
+    let n = std.num.min<u64>(vm.bytes(out) - given, dstlen.to_u64())
+    vm.blit(out, given, dst, dstpos.to_u64(), n)
+    vm.set(z, Z_GIVEN, V.int((given + n).to_i64()))
+    let finished = vm.f(z, Z_DONE) == TRUE && given + n == vm.bytes(out)
+    vm.tuple3(V.bool(finished), V.int(used.to_i64()), V.int(n.to_i64()), sp + 3)
+}
+pub fn camlzip_inflateEnd(z: V, vm: VM) {}
+@overflow(wrap) pub fn camlzip_update_crc32(crc: V, buf: V, pos: i64, len: i64, vm: VM, sp: u64) -> V {
+    let table: Vec<u64> = zeros(256)
+    let i: u64 = 0
+    while i < 256 { let c = i; let k: u64 = 0; while k < 8 { c = if (c & 1) != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 }; k += 1 }; table[i] = c; i += 1 }
+    let c = (crc.j(vm).to_u64() & 0xffffffff) ^ 0xffffffff
+    for x in vm.text(buf, pos.to_u64(), len.to_u64()) { c = table[(c ^ x.to_u64()) & 255] ^ (c >> 8) }
+    vm.int32((c ^ 0xffffffff).to_i64(), sp)
+}

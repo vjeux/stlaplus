@@ -1,0 +1,1098 @@
+// Translated from str.ml of the library str of OCaml 5.5.2, under the LGPL 2.1 with the linking exception (LICENSE in this directory)
+
+// ************************************************************************
+
+// OCaml
+// Xavier Leroy, projet Cristal, INRIA Rocquencourt
+// Copyright 1996 Institut National de Recherche en Informatique et
+// en Automatique.
+// All rights reserved.  This file is distributed under the terms of
+// the GNU Lesser General Public License version 2.1, with the
+// special exception on linking described in the file LICENSE.
+// ************************************************************************
+// In this module, [@ocaml.warning "-3"] is used in several places
+// that use deprecated functions to preserve legacy behavior.
+// It overrides -w @3 given on the command line.
+// String utilities
+// string_before : string -> int -> string
+pub fn Str.string_before(s: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    String.sub(s, 0, n, vm, sp)?
+}
+
+// string_after : string -> int -> string
+@overflow(wrap) pub fn Str.string_after(s: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    String.sub(s, n, i63(vm.len(s) - n), vm, sp)?
+}
+
+// Representation of character sets *
+// lowercase_latin1 : char -> char
+pub fn Str.lowercase_latin1(c: i64) -> i64 {
+    if c >= 'A' && c <= 'Z' || c >= 192 && c <= 214 || c >= 216 && c <= 222 { return i63(c + 32) }
+    c
+}
+
+// uppercase_latin1 : char -> char
+pub fn Str.uppercase_latin1(c: i64) -> i64 {
+    if c >= 'a' && c <= 'z' || c >= 224 && c <= 246 || c >= 248 && c <= 254 { return i63(c - 32) }
+    c
+}
+
+// type t = bytes
+
+// of length 32
+// let empty = Bytes.make 32 '\000'
+pub fn Str.Charset.full_init(vm: VM, sp: u64) fails { Ex } {
+    vm.set_global(310, Bytes.make(32, 255, vm, sp)?)
+}
+@inline(always) pub fn Str.Charset.full(vm: VM) -> V { vm.global(310) }
+
+// make_empty : unit -> bytes
+pub fn Str.Charset.make_empty(vm: VM, sp: u64) -> V fails { Ex } {
+    Bytes.make(32, 0, vm, sp)?
+}
+
+// add : bytes -> char -> unit
+@overflow(wrap) pub fn Str.Charset.add(s: V, c: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, s)
+    let i: i64 = c
+    vm.set_char(s, V.lsr(i, 3), Char.chr(vm.char_at(s, V.lsr(i, 3))? | V.lsl(1, i & 7), vm, sp + 1)?)?
+}
+
+// add_range : bytes -> char -> char -> unit
+@overflow(wrap) pub fn Str.Charset.add_range(s: V, c1: i64, c2: i64, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, s)
+    for i in c1..=c2 {
+        add(s, Char.chr(i, vm, sp + 1)?, vm, sp + 1)?
+    }
+}
+
+// singleton : char -> bytes
+@overflow(wrap) pub fn Str.Charset.singleton(c: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let s = make_empty(vm, sp)?.keep(vm, sp)
+    add(s, c, vm, sp + 1)?
+    s
+}
+
+// let range c1 c2 =
+// let s = make_empty () in add_range s c1 c2; s
+// complement : bytes -> bytes
+@overflow(wrap) pub fn Str.Charset.complement(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let r = caml_create_bytes(32, vm, sp + 1)?.keep(vm, sp + 1)
+    for i: i64 in 0..=31 {
+        vm.set_char(r, i, Char.chr(vm.char_at(s, i)? ^ 255, vm, sp + 2)?)?
+    }
+    r
+}
+
+// union : bytes -> bytes -> bytes
+@overflow(wrap) pub fn Str.Charset.union(s1: V, s2: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s1)
+    vm.root(sp + 1, s2)
+    let r = caml_create_bytes(32, vm, sp + 2)?.keep(vm, sp + 2)
+    for i: i64 in 0..=31 {
+        let t1: i64 = vm.char_at(s2, i)?
+        vm.set_char(r, i, Char.chr(vm.char_at(s1, i)? | t1, vm, sp + 3)?)?
+    }
+    r
+}
+
+// disjoint : bytes -> bytes -> bool
+pub fn Str.Charset.disjoint(s1: V, s2: V, vm: VM) -> bool fails { Ex } {
+    try {
+        for i: i64 in 0..=31 {
+            let t1: i64 = vm.char_at(s2, i)?
+            if vm.char_at(s1, i)? & t1 != 0 { fail raise(Stdlib.Exit) }
+        }
+        true
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Stdlib.Exit { false } else { fail raise(exn) }
+        }
+    }
+}
+
+// iter : (char -> unit) -> bytes -> unit
+@overflow(wrap) pub fn Str.Charset.iter(fn_: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    vm.root(sp + 1, s)
+    for i: i64 in 0..=31 {
+        {
+            let c: i64 = vm.char_at(s, i)?
+            if c != 0 {
+                for j: i64 in 0..=7 {
+                    if c & V.lsl(1, j) != 0 { let _ = vm.apply1(fn_, V.int(Char.chr(i63(V.lsl(i, 3) + j), vm, sp + 2)?), sp + 2)? }
+                }
+            }
+        }
+    }
+}
+
+pub fn Str.Charset.expand_fun(c: i64, r: V, vm: VM) fails { Ex } {
+    vm.set_char(r, c, 1)?
+}
+// expand : bytes -> bytes
+@overflow(wrap) pub fn Str.Charset.expand(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let r = Bytes.make(256, 0, vm, sp + 1)?.keep(vm, sp + 1)
+    iter(vm.closure(232193, "expand_fun", [r], sp + 2), s, vm, sp + 2)?
+    r
+}
+
+@overflow(wrap) pub fn Str.Charset.fold_case_fun(c: i64, r: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, r)
+    add(r, Str.lowercase_latin1(c), vm, sp + 1)?
+    add(r, Str.uppercase_latin1(c), vm, sp + 1)?
+}
+// fold_case : bytes -> bytes
+@overflow(wrap) pub fn Str.Charset.fold_case(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let r = make_empty(vm, sp + 1)?.keep(vm, sp + 1)
+    iter(vm.closure(232449, "fold_case_fun", [r], sp + 2), s, vm, sp + 2)?
+    r
+}
+
+// Abstract syntax tree for regular expressions
+// type re_syntax =
+//   Char of char
+// | String of string
+// | CharClass of Charset.t * bool  (* true = complemented, false = normal *)
+// | Seq of re_syntax list
+// | Alt of re_syntax * re_syntax
+// | Star of re_syntax
+// | Plus of re_syntax
+// | Option of re_syntax
+// | Group of int * re_syntax
+// | Refgroup of int
+// | Bol
+// | Eol
+// | Wordboundary
+pub const Str.Char: u64 = 0
+pub const Str.String: u64 = 2
+pub const Str.CharClass: u64 = 4
+pub const Str.Seq: u64 = 6
+pub const Str.Alt: u64 = 8
+pub const Str.Star: u64 = 10
+pub const Str.Plus: u64 = 12
+pub const Str.Option: u64 = 14
+pub const Str.Group: u64 = 16
+pub const Str.Refgroup: u64 = 18
+pub const Str.Bol: u64 = 1
+pub const Str.Eol: u64 = 3
+pub const Str.Wordboundary: u64 = 5
+
+// Representation of compiled regular expressions
+// type regexp = {
+//   prog: int array;         (* bytecode instructions *)
+//   cpool: string array;     (* constant pool (string literals) *)
+//   normtable: string;       (* case folding table (if any) *)
+//   numgroups: int;          (* number of \(...\) groups *)
+//   numregisters: int;       (* number of nullable Star or Plus *)
+//   startchars: int          (* index of set of starting chars, or -1 if none *)
+// }
+// [@@warning "-unused-field"]
+pub const Str.prog: u64 = 0
+pub const Str.cpool: u64 = 1
+pub const Str.normtable: u64 = 2
+pub const Str.numgroups: u64 = 3
+pub const Str.numregisters: u64 = 4
+pub const Str.startchars: u64 = 5
+
+// Opcodes for bytecode instructions; see strstubs.c for description
+pub const Str.op_CHAR: i64 = 0
+
+pub const Str.op_CHARNORM: i64 = 1
+
+pub const Str.op_STRING: i64 = 2
+
+pub const Str.op_STRINGNORM: i64 = 3
+
+pub const Str.op_CHARCLASS: i64 = 4
+
+pub const Str.op_BOL: i64 = 5
+
+pub const Str.op_EOL: i64 = 6
+
+pub const Str.op_WORDBOUNDARY: i64 = 7
+
+pub const Str.op_BEGGROUP: i64 = 8
+
+pub const Str.op_ENDGROUP: i64 = 9
+
+pub const Str.op_REFGROUP: i64 = 10
+
+pub const Str.op_ACCEPT: i64 = 11
+
+pub const Str.op_SIMPLEOPT: i64 = 12
+
+pub const Str.op_SIMPLESTAR: i64 = 13
+
+pub const Str.op_SIMPLEPLUS: i64 = 14
+
+pub const Str.op_GOTO: i64 = 15
+
+pub const Str.op_PUSHBACK: i64 = 16
+
+pub const Str.op_SETMARK: i64 = 17
+
+pub const Str.op_CHECKPROGRESS: i64 = 18
+
+// Encoding of bytecode instructions
+// instr : int -> int -> int
+pub fn Str.instr(opc: i64, arg: i64) -> i64 {
+    opc | V.lsl(arg, 8)
+}
+
+// Computing relative displacements for GOTO and PUSHBACK instructions
+// displ : int -> int -> int
+@overflow(wrap) pub fn Str.displ(dest: i64, from_: i64) -> i64 {
+    i63(dest - from_ - 1)
+}
+
+// Compilation of a regular expression
+// Determine if a regexp can match the empty string
+// is_nullable : re_syntax -> bool
+pub fn Str.is_nullable(p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    loop (p: V = p) {
+        match vm.con(p) {
+            Str.Char => { return false }
+            Str.String => {
+                let s = vm.f(p, 0)
+                return vm.is(s, "")
+            }
+            Str.CharClass => { return false }
+            Str.Seq => {
+                let rl = vm.f(p, 0)
+                return List.for_all(fun(72644, "Str.is_nullable"), rl, vm, sp)?
+            }
+            Str.Alt => {
+                let r1 = vm.f(p, 0)
+                let r2 = vm.f(p, 1).keep(vm, sp)
+                return is_nullable(r1, vm, sp + 1)? || is_nullable(r2, vm, sp + 1)?
+            }
+            Str.Star => { return true }
+            Str.Plus => {
+                let r = vm.f(p, 0)
+                continue(r)
+            }
+            Str.Option => { return true }
+            Str.Group => {
+                let r = vm.f(p, 1)
+                continue(r)
+            }
+            Str.Refgroup => { return true }
+            Str.Bol => { return true }
+            Str.Eol => { return true }
+            _ => { return true } // Str.Wordboundary
+        }
+    }
+}
+
+// first r returns a set of characters C such that:
+//   for all string s, s matches r => the first character of s is in C.
+// For convenience, return Charset.full if r is nullable.
+// first : re_syntax -> Charset.t
+pub fn Str.first(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (p: V = p) {
+        match vm.con(p) {
+            Str.Char => {
+                let c: i64 = vm.f(p, 0).i()
+                return Str.Charset.singleton(c, vm, sp)?
+            }
+            Str.String => {
+                let s = vm.f(p, 0)
+                if vm.is(s, "") { return Str.Charset.full(vm) } else { return Str.Charset.singleton(vm.char_at(s, 0)?, vm, sp)? }
+            }
+            Str.CharClass => {
+                let cl = vm.f(p, 0)
+                let cmpl = vm.f(p, 1).b()
+                if cmpl { return Str.Charset.complement(cl, vm, sp)? } else { return cl }
+            }
+            Str.Seq => {
+                let rl = vm.f(p, 0)
+                return first_seq(rl, vm, sp)?
+            }
+            Str.Alt => {
+                let r1 = vm.f(p, 0).keep(vm, sp)
+                let r2 = vm.f(p, 1)
+                let t1 = first(r2, vm, sp + 1)?.keep(vm, sp + 1)
+                return Str.Charset.union(first(r1, vm, sp + 2)?, t1, vm, sp + 2)?
+            }
+            Str.Star => { return Str.Charset.full(vm) }
+            Str.Plus => {
+                let r = vm.f(p, 0)
+                continue(r)
+            }
+            Str.Option => { return Str.Charset.full(vm) }
+            Str.Group => {
+                let r = vm.f(p, 1)
+                continue(r)
+            }
+            Str.Refgroup => { return Str.Charset.full(vm) }
+            Str.Bol => { return Str.Charset.full(vm) }
+            Str.Eol => { return Str.Charset.full(vm) }
+            _ => { return Str.Charset.full(vm) } // Str.Wordboundary
+        }
+    }
+}
+
+// first_seq : re_syntax list -> Charset.t
+pub fn Str.first_seq(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (p: V = p) {
+        if p == NIL { return Str.Charset.full(vm) } else {
+            let r = vm.f(p, 0)
+            match vm.con(r) {
+                Str.Bol | Str.Eol | Str.Wordboundary => {
+                    let rl = vm.f(p, 1)
+                    continue(rl)
+                }
+                Str.Star => {
+                    let rl = vm.f(p, 1)
+                    let r = vm.f(r, 0).keep(vm, sp)
+                    let t1 = first_seq(rl, vm, sp + 1)?.keep(vm, sp + 1)
+                    return Str.Charset.union(first(r, vm, sp + 2)?, t1, vm, sp + 2)?
+                }
+                Str.Option => {
+                    let rl = vm.f(p, 1)
+                    let r = vm.f(r, 0).keep(vm, sp)
+                    let t1 = first_seq(rl, vm, sp + 1)?.keep(vm, sp + 1)
+                    return Str.Charset.union(first(r, vm, sp + 2)?, t1, vm, sp + 2)?
+                }
+                _ => {}
+            }
+            return first(r, vm, sp)?
+        }
+    }
+}
+
+// Transform a Char or CharClass regexp into a character class
+// charclass_of_regexp : bool -> re_syntax -> string
+pub fn Str.charclass_of_regexp(fold_case: bool, re: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = loop {
+        if vm.con(re) == Str.Char {
+            let c: i64 = vm.f(re, 0).i()
+            break vm.tuple2(Str.Charset.singleton(c, vm, sp)?, V.int(0), sp)
+        } else if vm.con(re) == Str.CharClass {
+            let cl = vm.f(re, 0)
+            let compl = vm.f(re, 1).b()
+            break vm.tuple2(cl, V.bool(compl), sp)
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(72652, "(\"str.ml\", 228, 11)"), sp))
+    }
+    let cl1 = vm.f(t, 0)
+    let compl = vm.f(t, 1).b()
+    let cl2 = if fold_case { Str.Charset.fold_case(cl1, vm, sp)? } else { cl1 }
+    Bytes.to_string(if compl { Str.Charset.complement(cl2, vm, sp)? } else { cl2 }, vm, sp)?
+}
+
+// The case fold table: maps characters to their lowercase equivalent
+@overflow(wrap) pub fn Str.fold_case_table_init(vm: VM, sp: u64) fails { Ex } {
+    let t1 = {
+        let t = caml_create_bytes(256, vm, sp)?.keep(vm, sp)
+        for i: i64 in 0..=255 {
+            vm.set_char(t, i, lowercase_latin1(Char.chr(i, vm, sp + 1)?))?
+        }
+        Bytes.to_string(t, vm, sp + 1)?
+    }
+    vm.set_global(311, t1)
+}
+@inline(always) pub fn Str.fold_case_table(vm: VM) -> V { vm.global(311) }
+
+// type t = string
+pub fn Str.StringMap_compare(x: V, y: V, vm: VM) -> i64 {
+    vm.str_compare(x, y)
+}
+pub fn Str.StringMap_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.tuple1(fun(72660, "Str.StringMap_compare"), sp)
+    }
+    vm.set_global(312, Map.Make(t1, vm, sp))
+}
+@inline(always) pub fn Str.StringMap(vm: VM) -> V { vm.global(312) }
+
+// Compilation of a regular expression
+@overflow(wrap) pub fn Str.compile_emit_instr(opc: i64, arg: i64, prog: V, progpos: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, prog)
+    vm.root(sp + 1, progpos)
+    if vm.f(progpos, 0).i() >= vm.size(vm.f(prog, 0)) {
+        let newlen: i64 = vm.size(vm.f(prog, 0))
+        while vm.f(progpos, 0).i() >= newlen {
+            newlen = i63(newlen * 2)
+        }
+        let nprog = caml_array_make(newlen, V.int(0), vm, sp + 2)?.keep(vm, sp + 2)
+        Array.blit(vm.f(prog, 0), 0, nprog, 0, vm.size(vm.f(prog, 0)), vm, sp + 3)?
+        vm.set(prog, 0, nprog)
+    }
+    vm.set_at(vm.f(prog, 0), vm.f(progpos, 0).i(), V.int(instr(opc, arg)))?
+    vm.incr(progpos, 1)
+}
+pub fn Str.compile_emit_hole(prog: V, progpos: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let p: i64 = vm.f(progpos, 0).i()
+    compile_emit_instr(op_CHAR, 0, prog, progpos, vm, sp)?
+    p
+}
+pub fn Str.compile_patch_instr(pos: i64, opc: i64, dest: i64, prog: V, vm: VM) fails { Ex } {
+    vm.set_at(vm.f(prog, 0), pos, V.int(instr(opc, displ(dest, pos))))?
+}
+@overflow(wrap) pub fn Str.compile_cpool_index(s: V, cpool: V, cpoolpos: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, cpool)
+    vm.root(sp + 2, cpoolpos)
+    try {
+        vm.apply2(vm.f(StringMap(vm), 8), s, vm.f(cpool, 0), sp + 3)?.i()
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found {
+                let p: i64 = vm.f(cpoolpos, 0).i()
+                vm.set(cpool, 0, vm.apply3(vm.f(StringMap(vm), 7), s, V.int(p), vm.f(cpool, 0), sp + 3)?)
+                vm.incr(cpoolpos, 1)
+                p
+            } else { fail raise(exn) }
+        }
+    }
+}
+@overflow(wrap) pub fn Str.compile_allocate_register_if_nullable(r: V, numregs: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, numregs)
+    if is_nullable(r, vm, sp + 1)? {
+        let n: i64 = vm.f(numregs, 0).i()
+        if n >= 64 { let _ = Stdlib.failwith(lit(72664, "too many r* or r+ where r is nullable"), vm, sp + 1)? }
+        vm.incr(numregs, 1)
+        n
+    } else { -1 }
+}
+@overflow(wrap) pub fn Str.compile_emit_code(p: V, fold_case: bool, prog: V, progpos: V, cpool: V, cpoolpos: V, numgroups: V, numregs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, prog)
+    vm.root(sp + 1, progpos)
+    vm.root(sp + 2, cpool)
+    vm.root(sp + 3, cpoolpos)
+    vm.root(sp + 4, numgroups)
+    vm.root(sp + 5, numregs)
+    match vm.con(p) {
+        Str.Char => {
+            let c: i64 = vm.f(p, 0).i()
+            if fold_case { compile_emit_instr(op_CHARNORM, lowercase_latin1(c), prog, progpos, vm, sp + 6)? } else { compile_emit_instr(op_CHAR, c, prog, progpos, vm, sp + 6)? }
+        }
+        Str.String => {
+            let s = vm.f(p, 0).keep(vm, sp + 6)
+            let x: i64 = vm.len(s)
+            if x == 0 { return } else if x == 1 {
+                if fold_case {
+                    compile_emit_instr(op_CHARNORM, lowercase_latin1(vm.char_at(s, 0)?), prog, progpos, vm, sp + 7)?
+                    return
+                } else {
+                    compile_emit_instr(op_CHAR, vm.char_at(s, 0)?, prog, progpos, vm, sp + 7)?
+                    return
+                }
+            }
+            try {
+                // null characters are not accepted by the STRING* instructions;
+                // if one is found, split string at null character
+                let i: i64 = String.index(s, 0, vm)?
+                compile_emit_code(vm.new1(Str.String, string_before(s, i, vm, sp + 7)?, sp + 7), fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+                compile_emit_instr(op_CHAR, 0, prog, progpos, vm, sp + 7)?
+                compile_emit_code(vm.new1(Str.String, string_after(s, i63(i + 1), vm, sp + 7)?, sp + 7), fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+            } catch {
+                caught => {
+                    let exn = V.of(caught)
+                    if exn == Not_found {
+                        if fold_case {
+                            compile_emit_instr(op_STRINGNORM, compile_cpool_index(String.map(fun(72676, "Str.lowercase_latin1"), s, vm, sp + 7)?, cpool, cpoolpos, vm, sp + 7)?, prog, progpos, vm, sp + 7)?
+                        } else {
+                            compile_emit_instr(op_STRING, compile_cpool_index(s, cpool, cpoolpos, vm, sp + 7)?, prog, progpos, vm, sp + 7)?
+                        }
+                    } else { fail raise(exn) }
+                }
+            }
+        }
+        Str.CharClass => {
+            let cl = vm.f(p, 0)
+            let compl = vm.f(p, 1).b()
+            let cl1 = if fold_case { Str.Charset.fold_case(cl, vm, sp + 6)? } else { cl }
+            let cl2 = if compl { Str.Charset.complement(cl1, vm, sp + 6)? } else { cl1 }
+            compile_emit_instr(op_CHARCLASS, compile_cpool_index(Bytes.to_string(cl2, vm, sp + 6)?, cpool, cpoolpos, vm, sp + 6)?, prog, progpos, vm, sp + 6)?
+        }
+        Str.Seq => {
+            let rl = vm.f(p, 0)
+            compile_emit_seq_code(rl, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 6)?
+        }
+        Str.Alt => {
+            let r1 = vm.f(p, 0).keep(vm, sp + 6)
+            let r2 = vm.f(p, 1).keep(vm, sp + 7)
+            // PUSHBACK lbl1
+            //       <match r1>
+            //       GOTO lbl2
+            // lbl1: <match r2>
+            // lbl2: ...
+            let pos_pushback: i64 = compile_emit_hole(prog, progpos, vm, sp + 8)?
+            compile_emit_code(r1, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 8)?
+            let pos_goto_end: i64 = compile_emit_hole(prog, progpos, vm, sp + 8)?
+            let lbl1: i64 = vm.f(progpos, 0).i()
+            compile_emit_code(r2, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 8)?
+            let lbl2: i64 = vm.f(progpos, 0).i()
+            compile_patch_instr(pos_pushback, op_PUSHBACK, lbl1, prog, vm)?
+            compile_patch_instr(pos_goto_end, op_GOTO, lbl2, prog, vm)?
+        }
+        Str.Star => {
+            let r = vm.f(p, 0).keep(vm, sp + 6)
+            // Implement longest match semantics for compatibility with old Str
+            // General translation:
+            //   lbl1: PUSHBACK lbl2
+            //         SETMARK regno
+            //         <match r>
+            //         CHECKPROGRESS regno
+            //         GOTO lbl1
+            //   lbl2:
+            // If r cannot match the empty string, code can be simplified:
+            //   lbl1: PUSHBACK lbl2
+            //         <match r>
+            //         GOTO lbl1
+            //   lbl2:
+            let regno: i64 = compile_allocate_register_if_nullable(r, numregs, vm, sp + 7)?
+            let lbl1: i64 = compile_emit_hole(prog, progpos, vm, sp + 7)?
+            if regno >= 0 { compile_emit_instr(op_SETMARK, regno, prog, progpos, vm, sp + 7)? }
+            compile_emit_code(r, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+            if regno >= 0 { compile_emit_instr(op_CHECKPROGRESS, regno, prog, progpos, vm, sp + 7)? }
+            compile_emit_instr(op_GOTO, displ(lbl1, vm.f(progpos, 0).i()), prog, progpos, vm, sp + 7)?
+            let lbl2: i64 = vm.f(progpos, 0).i()
+            compile_patch_instr(lbl1, op_PUSHBACK, lbl2, prog, vm)?
+        }
+        Str.Plus => {
+            let r = vm.f(p, 0).keep(vm, sp + 6)
+            // Implement longest match semantics for compatibility with old Str
+            // General translation:
+            //   lbl1: <match r>
+            //         CHECKPROGRESS regno
+            //         PUSHBACK lbl2
+            //         SETMARK regno
+            //         GOTO lbl1
+            //   lbl2:
+            // If r cannot match the empty string, code can be simplified:
+            //   lbl1: <match r>
+            //         PUSHBACK lbl2
+            //         GOTO_PLUS lbl1
+            //   lbl2:
+            let regno: i64 = compile_allocate_register_if_nullable(r, numregs, vm, sp + 7)?
+            let lbl1: i64 = vm.f(progpos, 0).i()
+            compile_emit_code(r, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+            if regno >= 0 { compile_emit_instr(op_CHECKPROGRESS, regno, prog, progpos, vm, sp + 7)? }
+            let pos_pushback: i64 = compile_emit_hole(prog, progpos, vm, sp + 7)?
+            if regno >= 0 { compile_emit_instr(op_SETMARK, regno, prog, progpos, vm, sp + 7)? }
+            compile_emit_instr(op_GOTO, displ(lbl1, vm.f(progpos, 0).i()), prog, progpos, vm, sp + 7)?
+            let lbl2: i64 = vm.f(progpos, 0).i()
+            compile_patch_instr(pos_pushback, op_PUSHBACK, lbl2, prog, vm)?
+        }
+        Str.Option => {
+            let r = vm.f(p, 0).keep(vm, sp + 6)
+            // Implement longest match semantics for compatibility with old Str
+            // PUSHBACK lbl
+            //      <match r>
+            // lbl:
+            let pos_pushback: i64 = compile_emit_hole(prog, progpos, vm, sp + 7)?
+            compile_emit_code(r, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+            let lbl: i64 = vm.f(progpos, 0).i()
+            compile_patch_instr(pos_pushback, op_PUSHBACK, lbl, prog, vm)?
+        }
+        Str.Group => {
+            let n: i64 = vm.f(p, 0).i()
+            let r = vm.f(p, 1).keep(vm, sp + 6)
+            compile_emit_instr(op_BEGGROUP, n, prog, progpos, vm, sp + 7)?
+            compile_emit_code(r, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+            compile_emit_instr(op_ENDGROUP, n, prog, progpos, vm, sp + 7)?
+            vm.seti(numgroups, 0, V.int(Int.max(vm.f(numgroups, 0).i(), i63(n + 1))))
+        }
+        Str.Refgroup => {
+            let n: i64 = vm.f(p, 0).i()
+            compile_emit_instr(op_REFGROUP, n, prog, progpos, vm, sp + 6)?
+            vm.seti(numgroups, 0, V.int(Int.max(vm.f(numgroups, 0).i(), i63(n + 1))))
+        }
+        Str.Bol => { compile_emit_instr(op_BOL, 0, prog, progpos, vm, sp + 6)? }
+        Str.Eol => { compile_emit_instr(op_EOL, 0, prog, progpos, vm, sp + 6)? }
+        _ => { compile_emit_instr(op_WORDBOUNDARY, 0, prog, progpos, vm, sp + 6)? } // Str.Wordboundary
+    }
+}
+@overflow(wrap) pub fn Str.compile_emit_seq_code(p: V, fold_case: bool, prog: V, progpos: V, cpool: V, cpoolpos: V, numgroups: V, numregs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, prog)
+    vm.root(sp + 1, progpos)
+    vm.root(sp + 2, cpool)
+    vm.root(sp + 3, cpoolpos)
+    vm.root(sp + 4, numgroups)
+    vm.root(sp + 5, numregs)
+    loop (p: V = p) {
+        vm.root(sp + 6, p)
+        if p == NIL { return } else {
+            let r = vm.f(p, 0).keep(vm, sp + 7)
+            match vm.con(r) {
+                Str.Star => {
+                    let r = vm.f(r, 0).keep(vm, sp + 8)
+                    if vm.con(r) == Str.Char || vm.con(r) == Str.CharClass {
+                        let rl = vm.f(p, 1).keep(vm, sp + 9)
+                        let t1 = first_seq(rl, vm, sp + 10)?.keep(vm, sp + 10)
+                        if compile_disjoint_modulo_case(first(r, vm, sp + 11)?, t1, fold_case, vm, sp + 11)? {
+                            compile_emit_instr(op_SIMPLESTAR, compile_cpool_index(charclass_of_regexp(fold_case, r, vm, sp + 10)?, cpool, cpoolpos, vm, sp + 10)?, prog, progpos, vm, sp + 10)?
+                            continue(rl)
+                        }
+                    }
+                }
+                Str.Plus => {
+                    let r = vm.f(r, 0).keep(vm, sp + 8)
+                    if vm.con(r) == Str.Char || vm.con(r) == Str.CharClass {
+                        let rl = vm.f(p, 1).keep(vm, sp + 9)
+                        let t1 = first_seq(rl, vm, sp + 10)?.keep(vm, sp + 10)
+                        if compile_disjoint_modulo_case(first(r, vm, sp + 11)?, t1, fold_case, vm, sp + 11)? {
+                            compile_emit_instr(op_SIMPLEPLUS, compile_cpool_index(charclass_of_regexp(fold_case, r, vm, sp + 10)?, cpool, cpoolpos, vm, sp + 10)?, prog, progpos, vm, sp + 10)?
+                            continue(rl)
+                        }
+                    }
+                }
+                Str.Option => {
+                    let r = vm.f(r, 0).keep(vm, sp + 8)
+                    if vm.con(r) == Str.Char || vm.con(r) == Str.CharClass {
+                        let rl = vm.f(p, 1).keep(vm, sp + 9)
+                        let t1 = first_seq(rl, vm, sp + 10)?.keep(vm, sp + 10)
+                        if compile_disjoint_modulo_case(first(r, vm, sp + 11)?, t1, fold_case, vm, sp + 11)? {
+                            compile_emit_instr(op_SIMPLEOPT, compile_cpool_index(charclass_of_regexp(fold_case, r, vm, sp + 10)?, cpool, cpoolpos, vm, sp + 10)?, prog, progpos, vm, sp + 10)?
+                            continue(rl)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let rl = vm.f(p, 1).keep(vm, sp + 8)
+            compile_emit_code(r, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 9)?
+            continue(rl)
+        }
+    }
+}
+pub fn Str.compile_disjoint_modulo_case(c1: V, c2: V, fold_case: bool, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, c1)
+    if fold_case {
+        let t1 = Str.Charset.fold_case(c2, vm, sp + 1)?.keep(vm, sp + 1)
+        Str.Charset.disjoint(Str.Charset.fold_case(c1, vm, sp + 2)?, t1, vm)?
+    } else { Str.Charset.disjoint(c1, c2, vm)? }
+}
+pub fn Str.compile_fun(str_: V, idx: i64, constantpool: V, vm: VM) fails { Ex } {
+    vm.set_at(constantpool, idx, str_)?
+}
+// compile : bool -> re_syntax -> regexp
+@overflow(wrap) pub fn Str.compile(fold_case: bool, re: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, re)
+    // Instruction buffering
+    let prog = vm.new_ref(caml_array_make(32, V.int(0), vm, sp + 1)?, sp + 1).keep(vm, sp + 1)
+    let progpos = vm.new_ref(V.int(0), sp + 2).keep(vm, sp + 2)
+    let cpool = vm.new_ref(vm.f(StringMap(vm), 4), sp + 3).keep(vm, sp + 3)
+    let cpoolpos = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+    let numgroups = vm.new_ref(V.int(1), sp + 5).keep(vm, sp + 5)
+    let numregs = vm.new_ref(V.int(0), sp + 6).keep(vm, sp + 6)
+    // Add a new instruction
+    // Reserve an instruction slot and return its position
+    // Fill a reserved instruction slot with a GOTO or PUSHBACK instruction
+    // Return the cpool index for the given string, adding it if not
+    // already there
+    // Allocate fresh register if regexp is nullable
+    // Main recursive compilation function
+    compile_emit_code(re, fold_case, prog, progpos, cpool, cpoolpos, numgroups, numregs, vm, sp + 7)?
+    compile_emit_instr(op_ACCEPT, 0, prog, progpos, vm, sp + 7)?
+    let start = first(re, vm, sp + 7)?.keep(vm, sp + 7)
+    let start_ = if fold_case { Str.Charset.fold_case(start, vm, sp + 8)? } else { start }
+    let start_pos: i64 = if vm.str_equal(start, Str.Charset.full(vm)) { -1 } else { compile_cpool_index(Bytes.to_string(Str.Charset.expand(start_, vm, sp + 8)?, vm, sp + 8)?, cpool, cpoolpos, vm, sp + 8)? }
+    let constantpool = caml_array_make(vm.f(cpoolpos, 0).i(), lit(72680, ""), vm, sp + 8)?.keep(vm, sp + 8)
+    let t1 = vm.f(cpool, 0).keep(vm, sp + 9)
+    let _ = vm.apply2(vm.f(StringMap(vm), 27), vm.closure(110594, "compile_fun", [constantpool], sp + 10), t1, sp + 10)?
+    let t2 = vm.f(numregs, 0).keep(vm, sp + 9)
+    let t3 = vm.f(numgroups, 0).keep(vm, sp + 10)
+    vm.tuple6(Array.sub(vm.f(prog, 0), 0, vm.f(progpos, 0).i(), vm, sp + 11)?, constantpool, if fold_case { fold_case_table(vm) } else { lit(72680, "") }, t3, t2, V.int(start_pos), sp + 11)
+}
+
+// Parsing of a regular expression
+// Efficient buffering of sequences
+// type t = { sb_chars: Buffer.t; mutable sb_next: re_syntax list }
+pub const Str.SeqBuffer.sb_chars: u64 = 0
+pub const Str.SeqBuffer.sb_next: u64 = 1
+
+// create : unit -> t
+pub fn Str.SeqBuffer.create(vm: VM, sp: u64) -> V fails { Ex } {
+    vm.tuple2(Buffer.create(16, vm, sp)?, NIL, sp)
+}
+
+// flush : t -> unit
+@overflow(wrap) pub fn Str.SeqBuffer.flush(buf_: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, buf_)
+    let s = Buffer.contents(vm.f(buf_, Str.SeqBuffer.sb_chars), vm, sp + 1)?
+    Buffer.clear(vm.f(buf_, Str.SeqBuffer.sb_chars), vm)
+    let x: i64 = vm.len(s)
+    if x == 0 { return } else if x == 1 {
+        let t1 = vm.f(buf_, Str.SeqBuffer.sb_next).keep(vm, sp + 1)
+        vm.set(buf_, Str.SeqBuffer.sb_next, vm.cons(vm.new1(Str.Char, V.int(vm.char_at(s, 0)?), sp + 2), t1, sp + 2))
+        return
+    }
+    let t1 = vm.f(buf_, Str.SeqBuffer.sb_next).keep(vm, sp + 1)
+    vm.set(buf_, Str.SeqBuffer.sb_next, vm.cons(vm.new1(Str.String, s, sp + 2), t1, sp + 2))
+}
+
+// add : t -> re_syntax -> unit
+@overflow(wrap) pub fn Str.SeqBuffer.add(buf_: V, re: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, buf_)
+    vm.root(sp + 1, re)
+    if vm.con(re) == Str.Char {
+        let c: i64 = vm.f(re, 0).i()
+        Buffer.add_char(vm.f(buf_, Str.SeqBuffer.sb_chars), c, vm, sp + 2)?
+        return
+    }
+    flush(buf_, vm, sp + 2)?
+    vm.set(buf_, Str.SeqBuffer.sb_next, vm.cons(re, vm.f(buf_, Str.SeqBuffer.sb_next), sp + 2))
+}
+
+// extract : t -> re_syntax
+@overflow(wrap) pub fn Str.SeqBuffer.extract(buf_: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, buf_)
+    flush(buf_, vm, sp + 1)?
+    vm.new1(Str.Seq, List.rev(vm.f(buf_, Str.SeqBuffer.sb_next), vm, sp + 1), sp + 1)
+}
+
+// The character class corresponding to `.'
+pub fn Str.dotclass_init(vm: VM, sp: u64) fails { Ex } {
+    vm.set_global(313, Str.Charset.complement(Str.Charset.singleton('\n', vm, sp)?, vm, sp)?)
+}
+@inline(always) pub fn Str.dotclass(vm: VM) -> V { vm.global(313) }
+
+// Parse a regular expression
+@overflow(wrap) pub fn Str.parse_regexp0(i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, group_counter)
+    let t = parse_regexp1(i, s, len, group_counter, vm, sp + 2)?
+    let r = vm.f(t, 0)
+    let j: i64 = vm.f(t, 1).i()
+    parse_regexp0cont(r, j, s, len, group_counter, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Str.parse_regexp0cont(r1: V, i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, group_counter)
+    loop (r1: V = r1, i: i64 = i) {
+        vm.root(sp + 2, r1)
+        if i63(i + 2) <= len && (vm.char_at(s, i)? == '\\' && vm.char_at(s, i63(i + 1))? == '|') {
+            let t = parse_regexp1(i63(i + 2), s, len, group_counter, vm, sp + 3)?
+            let r2 = vm.f(t, 0)
+            let j: i64 = vm.f(t, 1).i()
+            continue(vm.new2(Str.Alt, r1, r2, sp + 3), j)
+        } else { return vm.tuple2(r1, V.int(i), sp + 3) }
+    }
+}
+@overflow(wrap) pub fn Str.parse_regexp1(i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, group_counter)
+    parse_regexp1cont(Str.SeqBuffer.create(vm, sp + 2)?, i, s, len, group_counter, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Str.parse_regexp1cont(sb: V, i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, sb)
+    vm.root(sp + 1, s)
+    vm.root(sp + 2, group_counter)
+    loop (i: i64 = i) {
+        let t1 = if i >= len { true } else {
+            let t2 = if i63(i + 2) <= len {
+                let t3 = if vm.char_at(s, i)? == '\\' {
+                    let c: i64 = vm.char_at(s, i63(i + 1))?
+                    c == '|' || c == ')'
+                } else { false }
+                t3
+            } else { false }
+            t2
+        }
+        if t1 { return vm.tuple2(Str.SeqBuffer.extract(sb, vm, sp + 3)?, V.int(i), sp + 3) } else {
+            let t = parse_regexp2(i, s, len, group_counter, vm, sp + 3)?
+            let r = vm.f(t, 0)
+            let j: i64 = vm.f(t, 1).i()
+            Str.SeqBuffer.add(sb, r, vm, sp + 3)?
+            continue(j)
+        }
+    }
+}
+@overflow(wrap) pub fn Str.parse_regexp2(i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let t = parse_regexp3(i, s, len, group_counter, vm, sp + 1)?
+    let r = vm.f(t, 0)
+    let j: i64 = vm.f(t, 1).i()
+    parse_regexp2cont(r, j, s, len, vm, sp + 1)?
+}
+pub fn Str.parse_regexp2cont(r: V, i: i64, s: V, len: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    loop (r: V = r, i: i64 = i) {
+        if i >= len { return vm.tuple2(r, V.int(i), sp + 1) } else {
+            let x: i64 = vm.char_at(s, i)?
+            match x {
+                '?' => { continue(vm.new1(Str.Option, r, sp + 1), i63(i + 1)) }
+                '*' => { continue(vm.new1(Str.Star, r, sp + 1), i63(i + 1)) }
+                '+' => { continue(vm.new1(Str.Plus, r, sp + 1), i63(i + 1)) }
+                _ => {}
+            }
+            return vm.tuple2(r, V.int(i), sp + 1)
+        }
+    }
+}
+@overflow(wrap) pub fn Str.parse_regexp3(i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let c: i64 = vm.char_at(s, i)?
+    match c {
+        '\\' => { return parse_regexpbackslash(i63(i + 1), s, len, group_counter, vm, sp)? }
+        '[' => {
+            let t = parse_regexpclass0(i63(i + 1), s, len, vm, sp)?
+            let c = vm.f(t, 0)
+            let compl = vm.f(t, 1).b()
+            let j: i64 = vm.f(t, 2).i()
+            return vm.tuple2(vm.new2(Str.CharClass, c, V.bool(compl), sp), V.int(j), sp)
+        }
+        '^' => { return vm.tuple2(V.con(Str.Bol), V.int(i63(i + 1)), sp) }
+        '$' => { return vm.tuple2(V.con(Str.Eol), V.int(i63(i + 1)), sp) }
+        '.' => { return vm.tuple2(vm.new2(Str.CharClass, dotclass(vm), V.int(0), sp), V.int(i63(i + 1)), sp) }
+        _ => {}
+    }
+    vm.tuple2(vm.new1(Str.Char, V.int(c), sp), V.int(i63(i + 1)), sp)
+}
+pub fn Str.parse_regexpbackslash(i: i64, s: V, len: i64, group_counter: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    if i >= len { vm.tuple2(lit(72684, "(92)"), V.int(i), sp + 1) } else {
+        let c: i64 = vm.char_at(s, i)?
+        if c == ')' || c == '|' { fail raise(vm.tuple2(Assert_failure, lit(72688, "(\"str.ml\", 533, 10)"), sp + 1)) } else if c == '(' {
+            let group_no: i64 = vm.f(group_counter, 0).i()
+            vm.incr(group_counter, 1)
+            let t = parse_regexp0(i63(i + 1), s, len, group_counter, vm, sp + 1)?
+            let r = vm.f(t, 0)
+            let j: i64 = vm.f(t, 1).i()
+            if i63(j + 1) < len && (vm.char_at(s, j)? == '\\' && vm.char_at(s, i63(j + 1))? == ')') { return vm.tuple2(vm.new2(Str.Group, V.int(group_no), r, sp + 1), V.int(i63(j + 2)), sp + 1) } else { return Stdlib.failwith(lit(72696, "\\( group not closed by \\)"), vm, sp + 1)? }
+        } else if c >= '1' && c <= '9' { return vm.tuple2(vm.new1(Str.Refgroup, V.int(c - 48), sp + 1), V.int(i63(i + 1)), sp + 1) } else if c == 'b' { return vm.tuple2(V.con(Str.Wordboundary), V.int(i63(i + 1)), sp + 1) }
+        vm.tuple2(vm.new1(Str.Char, V.int(c), sp + 1), V.int(i63(i + 1)), sp + 1)
+    }
+}
+pub fn Str.parse_regexpclass0(i: i64, s: V, len: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if i < len && vm.char_at(s, i)? == '^' {
+        let t = parse_regexpclass1(i63(i + 1), s, len, vm, sp)?
+        let c = vm.f(t, 0)
+        let j: i64 = vm.f(t, 1).i()
+        vm.tuple3(c, V.int(1), V.int(j), sp)
+    } else {
+        let t = parse_regexpclass1(i, s, len, vm, sp)?
+        let c = vm.f(t, 0)
+        let j: i64 = vm.f(t, 1).i()
+        vm.tuple3(c, V.int(0), V.int(j), sp)
+    }
+}
+@overflow(wrap) pub fn Str.parse_regexpclass1(i: i64, s: V, len: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let c = Str.Charset.make_empty(vm, sp + 1)?.keep(vm, sp + 1)
+    let j: i64 = parse_regexpclass2(c, i, i, s, len, vm, sp + 2)?
+    vm.tuple2(c, V.int(j), sp + 2)
+}
+@overflow(wrap) pub fn Str.parse_regexpclass2(c: V, start: i64, i: i64, s: V, len: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    vm.root(sp, c)
+    vm.root(sp + 1, s)
+    loop (i: i64 = i) {
+        if i >= len { let _ = Stdlib.failwith(lit(72706, "[ class not closed by ]"), vm, sp + 2)? }
+        if vm.char_at(s, i)? == ']' && i > start { return i63(i + 1) } else {
+            let c1: i64 = vm.char_at(s, i)?
+            if i63(i + 2) < len && (vm.char_at(s, i63(i + 1))? == '-' && vm.char_at(s, i63(i + 2))? != ']') {
+                let c2: i64 = vm.char_at(s, i63(i + 2))?
+                Str.Charset.add_range(c, c1, c2, vm, sp + 2)?
+                continue(i63(i + 3))
+            } else {
+                Str.Charset.add(c, c1, vm, sp + 2)?
+                continue(i63(i + 1))
+            }
+        }
+    }
+}
+// parse : string -> re_syntax
+@overflow(wrap) pub fn Str.parse(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let len: i64 = vm.len(s)
+    let group_counter = vm.new_ref(V.int(1), sp + 1)
+    let t = parse_regexp0(0, s, len, group_counter, vm, sp + 1)?
+    let r = vm.f(t, 0)
+    let j: i64 = vm.f(t, 1).i()
+    if j == len { r } else { Stdlib.failwith(lit(72714, "spurious \\) in regular expression"), vm, sp + 1)? }
+}
+
+// Parsing and compilation
+// regexp : string -> regexp
+pub fn Str.regexp(e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    compile(false, parse(e, vm, sp)?, vm, sp)?
+}
+
+// quote_ : string -> string
+@overflow(wrap) pub fn Str.quote_(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, s)
+    let len: i64 = vm.len(s)
+    let buf_ = caml_create_bytes(2 * len, vm, sp + 1)?
+    let pos: i64 = 0
+    for i in 0..=len - 1 {
+        {
+            let c: i64 = vm.char_at(s, i)?
+            loop {
+                if c == '$' || c == '*' || c == '+' || c == '.' || c == '?' || c >= '[' && c <= '^' {
+                    vm.set_char(buf_, pos, '\\')?
+                    vm.set_char(buf_, i63(pos + 1), c)?
+                    pos = i63(pos + 2)
+                    break
+                }
+                vm.set_char(buf_, pos, c)?
+                pos = i63(pos + 1)
+                break
+            }
+        }
+    }
+    Bytes.sub_string(buf_, 0, pos, vm, sp + 1)?
+}
+
+// regexp_string : string -> regexp
+pub fn Str.regexp_string(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    compile(false, vm.new1(Str.String, s, sp), vm, sp)?
+}
+
+// Matching functions *
+pub fn Str.last_search_result_key_fun() -> V {
+    V.ATOM
+}
+pub fn Str.last_search_result_key_init(vm: VM, sp: u64) {
+    vm.set_global(314, Domain.DLS.new_key(NONE, fun(72726, "Str.last_search_result_key_fun"), vm, sp))
+}
+@inline(always) pub fn Str.last_search_result_key(vm: VM) -> V { vm.global(314) }
+
+// string_match : regexp -> string -> int -> bool
+@overflow(wrap) pub fn Str.string_match(re: V, s: V, pos: i64, vm: VM, sp: u64) -> bool fails { Ex } {
+    let res = re_string_match(re, s, pos, vm, sp)?.keep(vm, sp)
+    Domain.DLS.set(last_search_result_key(vm), res, vm, sp + 1)?
+    vm.size(res) > 0
+}
+
+// search_forward : regexp -> string -> int -> int
+@overflow(wrap) pub fn Str.search_forward(re: V, s: V, pos: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let res = re_search_forward(re, s, pos, vm, sp)?.keep(vm, sp)
+    Domain.DLS.set(last_search_result_key(vm), res, vm, sp + 1)?
+    if vm.size(res) == 0 { fail raise(Not_found) }
+    vm.at(res, 0)?.i()
+}
+
+// group_end : int -> int
+@overflow(wrap) pub fn Str.group_end(n: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    let last_search_result = {
+        let t = last_search_result_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp)?
+    }
+    let n2: i64 = i63(n + n)
+    if n < 0 || n2 >= vm.size(last_search_result) { Stdlib.invalid_arg(lit(72730, "Str.group_end"), vm, sp)?.i() } else {
+        let pos: i64 = vm.at(last_search_result, i63(n2 + 1))?.i()
+        if pos == -1 { fail raise(Not_found) }
+        pos
+    }
+}
+
+// matched_group : int -> string -> string
+@overflow(wrap) pub fn Str.matched_group(n: i64, txt: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, txt)
+    let last_search_result = {
+        let t = last_search_result_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp + 1)?
+    }
+    let n2: i64 = i63(n + n)
+    if n < 0 || n2 >= vm.size(last_search_result) { Stdlib.invalid_arg(lit(72736, "Str.matched_group"), vm, sp + 1)? } else {
+        let b: i64 = vm.at(last_search_result, n2)?.i()
+        let e: i64 = vm.at(last_search_result, i63(n2 + 1))?.i()
+        if b == -1 { fail raise(Not_found) }
+        String.sub(txt, b, i63(e - b), vm, sp + 1)?
+    }
+}
+
+// match_end : unit -> int
+pub fn Str.match_end(vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    group_end(0, vm, sp)?
+}
+
+// Replacement *
+// replace_matched : string -> string -> string
+@overflow(wrap) pub fn Str.replace_matched(repl: V, matched: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, repl)
+    vm.root(sp + 1, matched)
+    let last_search_result = {
+        let t = last_search_result_key(vm)
+        Domain.DLS.get(vm.f(t, 0).i(), vm.f(t, 1), vm, sp + 2)?
+    }
+    re_replacement_text(repl, last_search_result, matched, vm, sp + 2)?
+}
+
+// substitute_first : regexp -> (string -> string) -> string -> string
+@overflow(wrap) pub fn Str.substitute_first(expr: V, repl_fun: V, text: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, repl_fun)
+    vm.root(sp + 1, text)
+    try {
+        let pos: i64 = search_forward(expr, text, 0, vm, sp + 2)?
+        let t1 = string_after(text, match_end(vm, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+        let t2 = vm.apply1(repl_fun, text, sp + 3)?.keep(vm, sp + 3)
+        String.concat(lit(72680, ""), vm.list([string_before(text, pos, vm, sp + 4)?, t2, t1], NIL, sp + 4), vm, sp + 4)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { text } else { fail raise(exn) }
+        }
+    }
+}
+
+// opt_search_forward : regexp -> string -> int -> int option
+pub fn Str.opt_search_forward(re: V, s: V, pos: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    try {
+        vm.some(V.int(search_forward(re, s, pos, vm, sp)?), sp)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { NONE } else { fail raise(exn) }
+        }
+    }
+}
+
+@overflow(wrap) pub fn Str.global_substitute_replace(accu: V, start: i64, last_was_empty: bool, expr: V, repl_fun: V, text: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expr)
+    vm.root(sp + 1, repl_fun)
+    vm.root(sp + 2, text)
+    loop (accu: V = accu, start: i64 = start, last_was_empty: bool = last_was_empty) {
+        vm.root(sp + 3, accu)
+        let startpos: i64 = if last_was_empty { i63(start + 1) } else { start }
+        if startpos > vm.len(text) { return vm.cons(string_after(text, start, vm, sp + 4)?, accu, sp + 4) } else {
+            let x = opt_search_forward(expr, text, startpos, vm, sp + 4)?
+            if x == NONE { return vm.cons(string_after(text, start, vm, sp + 4)?, accu, sp + 4) } else {
+                let pos: i64 = vm.f(x, 0).i()
+                let end_pos: i64 = match_end(vm, sp + 4)?
+                let repl_text = vm.apply1(repl_fun, text, sp + 4)?.keep(vm, sp + 4)
+                continue(vm.list([repl_text, String.sub(text, start, i63(pos - start), vm, sp + 5)?], accu, sp + 5), end_pos, end_pos == pos)
+            }
+        }
+    }
+}
+// global_substitute : regexp -> (string -> string) -> string -> string
+pub fn Str.global_substitute(expr: V, repl_fun: V, text: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    String.concat(lit(72680, ""), List.rev(global_substitute_replace(NIL, 0, false, expr, repl_fun, text, vm, sp)?, vm, sp), vm, sp)?
+}
+
+// global_replace : regexp -> string -> string -> string
+@overflow(wrap) pub fn Str.global_replace(expr: V, repl: V, text: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expr)
+    vm.root(sp + 1, text)
+    global_substitute(expr, vm.partial(fun(72744, "Str.replace_matched"), [repl], sp + 2), text, vm, sp + 2)?
+}
+
+// replace_first : regexp -> string -> string -> string
+@overflow(wrap) pub fn Str.replace_first(expr: V, repl: V, text: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expr)
+    vm.root(sp + 1, text)
+    substitute_first(expr, vm.partial(fun(72744, "Str.replace_matched"), [repl], sp + 2), text, vm, sp + 2)?
+}
+
+// type split_result = Text of string | Delim of string
+pub const Str.Text: u64 = 0
+pub const Str.Delim: u64 = 2
+
+// What runs when the program starts, in order.
+pub fn Str.start(vm: VM, sp: u64) fails { Ex } {
+    Str.Charset.full_init(vm, sp)?
+    Str.fold_case_table_init(vm, sp)?
+    Str.StringMap_init(vm, sp)
+    Str.dotclass_init(vm, sp)?
+    Str.last_search_result_key_init(vm, sp)
+}

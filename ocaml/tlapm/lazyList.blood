@@ -1,0 +1,301 @@
+namespace tlapm
+
+// Translated from src/pars/lazyList.ml
+
+// * lazyList.ml --- lazy lists
+// *
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// type 'a llist = Ll of 'a front Lazy.t
+//
+// and 'a front =
+//   | Nil
+//   | Cons of 'a * 'a llist
+pub const LazyList.Ll: u64 = 0
+pub const LazyList.Nil: u64 = 1
+pub const LazyList.Cons: u64 = 0
+
+// type 'a t = 'a llist
+
+// expose : 'a llist -> 'a front
+pub fn LazyList.expose(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let ll = vm.f(p, 0)
+    if vm.forced(ll) { vm.forced_value(ll) } else { CamlinternalLazy.force_lazy_block(ll, vm, sp)? }
+}
+
+// exact_1 : 'a front -> 'a llist
+pub fn LazyList.exact_1(fr: V, vm: VM, sp: u64) -> V {
+    vm.new1(LazyList.Ll, Lazy.from_val(fr, vm, sp), sp)
+}
+
+// delay_1 : (unit -> 'a front) -> 'a llist
+pub fn LazyList.delay_1(fr: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.new1(LazyList.Ll, Lazy.from_fun(fr, vm, sp)?, sp)
+}
+
+pub fn LazyList.empty_init(vm: VM, sp: u64) {
+    vm.set_global(412, exact_1(V.con(LazyList.Nil), vm, sp))
+}
+@inline(always) pub fn LazyList.empty(vm: VM) -> V { vm.global(412) }
+
+// cons : 'a -> 'a llist -> 'a llist
+pub fn LazyList.cons(x: V, ll: V, vm: VM, sp: u64) -> V {
+    exact_1(vm.new2(LazyList.Cons, x, ll, sp), vm, sp)
+}
+
+// null : 'a llist -> bool
+pub fn LazyList.null(ll: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let x = expose(ll, vm, sp)?
+    if x.v == LazyList.Nil { return true }
+    false
+}
+
+@overflow(wrap) pub fn LazyList.map_fun(f: V, ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let x = expose(ll, vm, sp + 1)?
+    if x.v == LazyList.Nil { V.con(LazyList.Nil) } else {
+        let a = vm.f(x, 0).keep(vm, sp + 1)
+        let ll = vm.f(x, 1)
+        let t1 = map(f, ll, vm, sp + 2)?.keep(vm, sp + 2)
+        vm.new2(LazyList.Cons, vm.apply1(f, a, sp + 3)?, t1, sp + 3)
+    }
+}
+// map : ('a -> 'b) -> 'a llist -> 'b llist
+pub fn LazyList.map(f: V, ll: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(254465, "map_fun", [f, ll], sp), vm, sp)?
+}
+
+@overflow(wrap) pub fn LazyList.filter_fun(f: V, ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let x = expose(ll, vm, sp + 1)?
+    if x.v == LazyList.Nil { V.con(LazyList.Nil) } else {
+        let a = vm.f(x, 0).keep(vm, sp + 1)
+        let ll = vm.f(x, 1)
+        let ll = filter(f, ll, vm, sp + 2)?.keep(vm, sp + 2)
+        if vm.apply1(f, a, sp + 3)?.b() { vm.new2(LazyList.Cons, a, ll, sp + 3) } else { expose(ll, vm, sp + 3)? }
+    }
+}
+// filter : ('a -> bool) -> 'a llist -> 'a llist
+pub fn LazyList.filter(f: V, ll: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(254721, "filter_fun", [f, ll], sp), vm, sp)?
+}
+
+@overflow(wrap) pub fn LazyList.filter_map_fun(f: V, ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let x = expose(ll, vm, sp + 1)?
+    if x.v == LazyList.Nil { V.con(LazyList.Nil) } else {
+        let a = vm.f(x, 0).keep(vm, sp + 1)
+        let ll = vm.f(x, 1)
+        let ll = filter_map(f, ll, vm, sp + 2)?.keep(vm, sp + 2)
+        let x = vm.apply1(f, a, sp + 3)?
+        if x == NONE { expose(ll, vm, sp + 3)? } else {
+            let b = vm.f(x, 0)
+            vm.new2(LazyList.Cons, b, ll, sp + 3)
+        }
+    }
+}
+// filter_map : ('a -> 'b option) -> 'a llist -> 'b llist
+pub fn LazyList.filter_map(f: V, ll: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(254977, "filter_map_fun", [f, ll], sp), vm, sp)?
+}
+
+@overflow(wrap) pub fn LazyList.rev_doit(ll: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (ll: V = ll, acc: V = acc) {
+        vm.root(sp, acc)
+        let x = expose(ll, vm, sp + 1)?
+        if x.v == LazyList.Nil { return acc } else {
+            let a = vm.f(x, 0).keep(vm, sp + 1)
+            let ll = vm.f(x, 1).keep(vm, sp + 2)
+            continue(ll, vm.new2(LazyList.Cons, a, exact_1(acc, vm, sp + 3), sp + 3))
+        }
+    }
+}
+pub fn LazyList.rev_fun(ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    rev_doit(ll, V.con(LazyList.Nil), vm, sp)?
+}
+// rev : 'a llist -> 'a llist
+pub fn LazyList.rev(ll: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(255233, "rev_fun", [ll], sp), vm, sp)?
+}
+
+// fold_left : ('a -> 'b -> 'a) -> 'a -> 'b llist -> 'a
+@overflow(wrap) pub fn LazyList.fold_left(f: V, a: V, ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (a: V = a, ll: V = ll) {
+        vm.root(sp + 1, a)
+        let x = expose(ll, vm, sp + 2)?
+        if x.v == LazyList.Nil { return a } else {
+            let b = vm.f(x, 0)
+            let ll = vm.f(x, 1).keep(vm, sp + 2)
+            continue(vm.apply2(f, a, b, sp + 3)?, ll)
+        }
+    }
+}
+
+// lifted straight from ExtList
+pub const LazyList.fold_right_max: i64 = 100
+
+@overflow(wrap) pub fn LazyList.fold_right_tail_loop(acc: V, ll: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (acc: V = acc, ll: V = ll) {
+        vm.root(sp + 1, acc)
+        let x = expose(ll, vm, sp + 2)?
+        if x.v == LazyList.Nil { return acc } else {
+            let h = vm.f(x, 0)
+            let t = vm.f(x, 1).keep(vm, sp + 2)
+            continue(vm.apply2(f, h, acc, sp + 3)?, t)
+        }
+    }
+}
+@overflow(wrap) pub fn LazyList.fold_right_loop_(n: i64, ll: V, f: V, init: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, init)
+    let x = expose(ll, vm, sp + 2)?
+    if x.v == LazyList.Nil { init } else {
+        let h = vm.f(x, 0).keep(vm, sp + 2)
+        let t = vm.f(x, 1)
+        if n < fold_right_max { vm.apply2(f, h, fold_right_loop_(i63(n + 1), t, f, init, vm, sp + 3)?, sp + 3)? } else { vm.apply2(f, h, fold_right_tail_loop(init, rev(t, vm, sp + 3)?, f, vm, sp + 3)?, sp + 3)? }
+    }
+}
+// fold_right : ('a -> 'b -> 'b) -> 'a llist -> 'b -> 'b
+pub fn LazyList.fold_right(f: V, ll: V, init: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fold_right_loop_(0, ll, f, init, vm, sp)?
+}
+
+@overflow(wrap) pub fn LazyList.unfold_fun(i: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let x = vm.apply1(f, i, sp + 1)?
+    if x != NONE {
+        let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp + 1)
+        let i = vm.f(vm.f(x, 0), 1)
+        vm.new2(LazyList.Cons, x1, unfold(i, f, vm, sp + 2)?, sp + 2)
+    } else { V.con(LazyList.Nil) }
+}
+// unfold : 'a -> ('a -> ('b * 'a) option) -> 'b llist
+pub fn LazyList.unfold(i: V, f: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(255489, "unfold_fun", [i, f], sp), vm, sp)?
+}
+
+@overflow(wrap) pub fn LazyList.length_fun(n: i64, p: V) -> i64 {
+    i63(n + 1)
+}
+// length : 'a llist -> int
+pub fn LazyList.length(ll: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    fold_left(fun(79516, "LazyList.length_fun"), V.int(0), ll, vm, sp)?.i()
+}
+
+// split : 'a list -> 'a llist -> int -> 'a list * 'a llist
+@overflow(wrap) pub fn LazyList.split(inits: V, ll: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (inits: V = inits, ll: V = ll, n: i64 = n) {
+        vm.root(sp, inits)
+        if n == 0 { return vm.tuple2(inits, ll, sp + 1) }
+        let x = expose(ll, vm, sp + 1)?
+        if x.v == LazyList.Nil { return Stdlib.failwith(lit(79520, "LazyList.split"), vm, sp + 1)? } else {
+            let a = vm.f(x, 0)
+            let ll = vm.f(x, 1).keep(vm, sp + 1)
+            continue(vm.cons(a, inits, sp + 2), ll, i63(n - 1))
+        }
+    }
+}
+
+// hd : 'a llist -> 'a
+pub fn LazyList.hd(ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = expose(ll, vm, sp)?
+    if x.v == LazyList.Nil { Stdlib.failwith(lit(79526, "LazyList.hd"), vm, sp)? } else {
+        let a = vm.f(x, 0)
+        a
+    }
+}
+
+pub fn LazyList.tl_fun(ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = expose(ll, vm, sp)?
+    if vm.con(x) == LazyList.Cons {
+        let ll = vm.f(x, 1)
+        expose(ll, vm, sp)?
+    } else { Stdlib.failwith(lit(79532, "LazyList.tl"), vm, sp)? }
+}
+// tl : 'a llist -> 'a llist
+pub fn LazyList.tl(ll: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(255745, "tl_fun", [ll], sp), vm, sp)?
+}
+
+// take : int -> 'a llist -> 'a llist
+pub fn LazyList.take(n: i64, ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if n == 0 { empty(vm) } else {
+        let x = expose(ll, vm, sp)?
+        if x.v == LazyList.Nil { Stdlib.failwith(lit(79538, "LazyList.take"), vm, sp)? } else {
+            let a = vm.f(x, 0).keep(vm, sp)
+            let ll = vm.f(x, 1)
+            cons(a, take(i63(n - 1), ll, vm, sp + 1)?, vm, sp + 1)
+        }
+    }
+}
+
+pub fn LazyList.drop_fun(n: i64, ll: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    expose(vm.f(split(NIL, ll, n, vm, sp)?, 1), vm, sp)?
+}
+// drop : int -> 'a llist -> 'a llist
+pub fn LazyList.drop(n: i64, ll: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(256001, "drop_fun", [V.int(n), ll], sp), vm, sp)?
+}
+
+@overflow(wrap) pub fn LazyList.op_at_at_fun(ll: V, mm: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mm)
+    let x = expose(ll, vm, sp + 1)?
+    if x.v == LazyList.Nil { expose(mm, vm, sp + 1)? } else {
+        let a = vm.f(x, 0).keep(vm, sp + 1)
+        let ll = vm.f(x, 1)
+        vm.new2(LazyList.Cons, a, op_at_at(ll, mm, vm, sp + 2)?, sp + 2)
+    }
+}
+// op_at_at : 'a llist -> 'a llist -> 'a llist
+pub fn LazyList.op_at_at(ll: V, mm: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(256257, "op_at_at_fun", [ll, mm], sp), vm, sp)?
+}
+
+// concat : 'a llist list -> 'a llist
+pub fn LazyList.concat(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if p == NIL { empty(vm) } else {
+        let ll = vm.f(p, 0).keep(vm, sp)
+        let lls = vm.f(p, 1)
+        op_at_at(ll, concat(lls, vm, sp + 1)?, vm, sp + 1)?
+    }
+}
+
+@overflow(wrap) pub fn LazyList.make_fun(gen: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, gen)
+    let x = vm.apply1(gen, V.int(0), sp + 1)?
+    if x == NONE { V.con(LazyList.Nil) } else {
+        let a = vm.f(x, 0).keep(vm, sp + 1)
+        vm.new2(LazyList.Cons, a, make(gen, vm, sp + 2)?, sp + 2)
+    }
+}
+// make : (unit -> 'a option) -> 'a llist
+pub fn LazyList.make(gen: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(256513, "make_fun", [gen], sp), vm, sp)?
+}
+
+// * let expose (Ll ll) = match force ll with
+// *   | Nil -> None
+// *   | Cons (a, l) -> Some (a, l)
+// exact : 'a * 'a llist -> 'a llist
+pub fn LazyList.exact(a: V, ll: V, vm: VM, sp: u64) -> V {
+    exact_1(vm.new2(LazyList.Cons, a, ll, sp), vm, sp)
+}
+
+pub fn LazyList.delay_fun(lf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = vm.apply1(lf, V.int(0), sp)?
+    let a = vm.f(t, 0)
+    let ll = vm.f(t, 1)
+    vm.new2(LazyList.Cons, a, ll, sp)
+}
+// delay : (unit -> 'a * 'a llist) -> 'a llist
+pub fn LazyList.delay(lf: V, vm: VM, sp: u64) -> V fails { Ex } {
+    delay_1(vm.closure(256769, "delay_fun", [lf], sp), vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn LazyList.start(vm: VM, sp: u64) {
+    LazyList.empty_init(vm, sp)
+}

@@ -1,0 +1,1156 @@
+namespace tlapm
+
+// Translated from src/encode/n_standardize.ml
+
+// * encode/standardize.ml
+// *
+// *
+// * Copyright (C) 2022  INRIA and Microsoft Corporation
+
+// error : ?at:'a -> string -> 'b
+pub fn N_standardize.error(at: V, mssg: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let mssg = vm.concat(lit(162490, "Encode.Standardize: "), mssg, sp)
+    // Errors.bug ?at mssg
+    Stdlib.failwith(mssg, vm, sp)?
+}
+
+// {3 Helpers}
+// adj : 'a Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib__Expr.T.hyp -> 'a Tlapm_lib__.Expr.Visit.scx
+pub fn N_standardize.adj(scx: V, h: V, vm: VM, sp: u64) -> V {
+    E_visit.adj(scx, h, vm, sp)
+}
+
+// mk_opq : Tlapm_lib__.N_smb.smb -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn N_standardize.mk_opq(smb: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, smb)
+    let op = Property.op_percent_percent(vm.new1(2, N_smb.get_name(smb, vm), sp + 1), NIL, vm, sp + 1)
+    Property.assign(op, N_smb.smb_prop(vm), smb, vm, sp + 1)?
+}
+
+pub fn N_standardize.err_count_init(vm: VM, sp: u64) {
+    vm.set_global(670, vm.new_ref(V.int(0), sp))
+}
+@inline(always) pub fn N_standardize.err_count(vm: VM) -> V { vm.global(670) }
+
+// is_set : Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> bool
+pub fn N_standardize.is_set(e: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let core = vm.f(e, Property.core)
+    if vm.con(core) == 12 {
+        let core1 = vm.f(vm.f(core, 0), Property.core)
+        if vm.con(core1) == 2 {
+            let op = vm.f(core, 0).keep(vm, sp)
+            if Property.has(op, N_smb.smb_prop(vm), vm, sp + 1)? {
+                let smb = Property.get(op, N_smb.smb_prop(vm), vm, sp + 1)?
+                let x = N_smb.get_defn(smb, vm)
+                if vm.con(x) == N_table.SetEnum || vm.con(x) == N_table.Union || vm.con(x) == N_table.Subset || vm.con(x) == N_table.Cup || vm.con(x) == N_table.Cap || vm.con(x) == N_table.SetMinus || vm.con(x) == N_table.SetSt || vm.con(x) == N_table.SetOf || vm.con(x) == N_table.BoolSet || vm.con(x) == N_table.StrSet || vm.con(x) == N_table.IntSet || vm.con(x) == N_table.NatSet || vm.con(x) == N_table.IntRange || vm.con(x) == N_table.FunSet || vm.con(x) == N_table.Product || vm.con(x) == N_table.RecSet || vm.con(x) == N_table.SeqSeq { return true }
+                return false
+            }
+        }
+    }
+    false
+}
+
+// Lower [CASE p1 -> e1 [] ... [] pn -> en [] OTHER -> oth] to IF/ite.
+// *
+// * Semantics (tlaplus/tlapm#304).  A CASE denotes
+// *     CHOOSE v : (p1 /\ v = e1) \/ ... \/ (pn /\ v = en)
+// *                \/ (~p1 /\ ... /\ ~pn /\ v = oth)
+// * (Specifying Systems, Sec. 16.1.4; isabelle/CaseExpressions.thy).  Arms are
+// * unordered: if several guards hold, the value is one of their results, but
+// * which one is unspecified.  Lowering to the ordered
+// *     IF p1 THEN e1 ELSE IF p2 THEN e2 ELSE ... oth
+// * is therefore unsound: it wrongly proves that the first enabled arm wins,
+// * e.g. [(CASE TRUE -> 1 [] TRUE -> 2) = 1], which TLA+ does not entail.
+// *
+// * Encoding.  Each arm but the last gets an oracle, an uninterpreted Boolean
+// * function [case_choice_n_i] (n arms, arm i).  Arm i is selected iff the
+// * IF-chain reaches it and
+// *     p_i /\ (oracle_i \/ ~(p_{i+1} \/ ... \/ p_n))
+// * i.e. its guard holds and either the oracle picks it or no later arm could
+// * be picked instead.  The last arm needs no oracle.  For three arms:
+// *     IF p1 /\ (o1 \/ ~(p2 \/ p3)) THEN e1
+// *     ELSE IF p2 /\ (o2 \/ ~p3) THEN e2
+// *     ELSE IF p3 THEN e3
+// *     ELSE oth
+// *
+// * The oracles act as an arbiter between overlapping arms.  oracle_i only
+// * matters when arm i and some later arm are both enabled: it decides
+// * whether arm i wins or defers to a later arm.  The winner is thus the
+// * first enabled arm whose oracle accepts, or else the last enabled arm.
+// * The oracles are uninterpreted, so a proof cannot rely on how they
+// * decide, i.e., on which overlapping arm wins.  Since they decide from
+// * the guards and results alone, the same CASE always gets the same
+// * decision.
+// * Local LETs bind the guards and results once, so nested CASEs are not
+// * duplicated by the IF-chain or oracle arguments.  These bindings are
+// * introduced after the frontend's LET inlining pass.
+// * For example, with Boolean p and q,
+// *     CASE p -> (CASE q -> 10 [] TRUE -> 20) [] TRUE -> 30
+// * becomes (writing O for the two-arm oracle and simplifying TRUE guards):
+// *     LET g1 == p
+// *         g2 == TRUE
+// *         v1 == LET h1 == q
+// *                   h2 == TRUE
+// *                   u1 == 10
+// *                   u2 == 20
+// *               IN IF h1 /\ O(h1, h2, u1, u2) THEN u1 ELSE u2
+// *         v2 == 30
+// *     IN IF g1 /\ O(g1, g2, v1, v2) THEN v1 ELSE v2
+// * Without the binding for v1, its entire RHS would occur both in the
+// * outer oracle's arguments and in the THEN branch.  Each further enclosing
+// * two-arm CASE could double it again; the LET keeps the RHS in one place.
+// *
+// * Example.  Every oracle takes all guards followed by all results; oracles
+// * of different arms differ only in their name.  With x \in Int,
+// *     CASE x > 0 -> 1 [] x > 5 -> 2 [] x < 10 -> 3
+// * has overlapping arms (all three hold at x = 7, the first and the third
+// * at x = 3) and becomes
+// *     IF x > 0 /\ (o1(A) \/ ~(x > 5 \/ x < 10)) THEN 1
+// *     ELSE IF x > 5 /\ (o2(A) \/ ~(x < 10)) THEN 2
+// *     ELSE IF x < 10 THEN 3
+// *     ELSE oth
+// * where A is the argument list (x > 0, x > 5, x < 10, 1, 2, 3).  Since A
+// * mentions x, the oracles may decide differently for different x: at x = 7
+// * they see (TRUE, TRUE, TRUE, 1, 2, 3), at x = 3 (TRUE, FALSE, TRUE, 1, 2, 3).
+// * The same CASE over y uses the same oracles applied to y's arguments, so
+// * given x = y the solver proves both CASEs equal.  With the arms permuted,
+// *     CASE x > 5 -> 2 [] x > 0 -> 1 [] x < 10 -> 3
+// * the oracles see (x > 5, x > 0, x < 10, 2, 1, 3) instead; as the arms
+// * overlap, the solver cannot relate this CASE to the original, although
+// * TLA+ considers them equal.
+// *
+// * What the solver can derive:
+// * - If exactly one guard holds, that arm is selected whatever the oracles,
+// *   as with the ordered IF; disjoint CASEs behave as before.
+// * - If no guard holds, the value is [oth].
+// * - Every branch requires its own guard, so the value is always the result
+// *   of an enabled arm, e.g. [(CASE TRUE -> 1 [] TRUE -> 2) \in {1, 2}].
+// * - Which overlapping arm is selected depends on the oracles, about which
+// *   nothing is known; neither the first nor the last arm can be proved.
+// *
+// * Why oracles.  Encoding a CASE as an opaque term would be sound but would
+// * lose disjoint and OTHER cases, the common use in specs.  Keeping the
+// * ordered IF only for disjoint guards is not an option either: whether the
+// * guards are disjoint usually depends on hypotheses, which only the solver
+// * sees.  With oracles, the solver proves everything it proved with the
+// * ordered IF, minus the false proofs.
+// *
+// * Soundness.  Whatever value v the CHOOSE picks, interpreting oracle_i as
+// * [e_i = v] makes the IF-chain select v: the first enabled arm whose result
+// * is v is selected, as every earlier enabled arm has a different result.
+// * The CHOOSE'n value depends only on the set of enabled results, hence on
+// * the guards and results, so this interpretation is a function of the
+// * oracle's arguments ([oth] only matters when no guard holds).  Oracles with
+// * fewer arguments would be unsound, e.g. with
+// *     C(x) == CASE TRUE -> x [] TRUE -> 0
+// * and a constant oracle, the solver could prove
+// *     [(\A x : C(x) = x) \/ (\A x : C(x) = 0)]
+// * whereas the CHOOSE may pick x for some x and 0 for others.
+// *
+// * Completeness.  Repeated occurrences of one CASE, e.g. in a hypothesis and
+// * in the goal, must be provably equal.  Hence the oracle symbol depends
+// * only on the number of arms, the arm index, and the result type, and is
+// * shared by all CASEs of that shape.  Sharing is sound, because CASEs whose
+// * guards and results agree have the same set of enabled results, hence the
+// * same CHOOSE'n value.
+// *
+// * Sharing does not give full completeness.  CHOOSE picks the same value for
+// * equivalent predicates, so CASEs with the same set of enabled results are
+// * equal.  The encoding relates two CASEs only if they have the same number
+// * of arms and agree arm by arm: CASEs that differ in arm count use
+// * different oracles, and
+// * permuting arms reorders the oracles' arguments, as in the example.
+// * The solver can then prove such CASEs equal only if no arms overlap, e.g.
+// * neither
+// *     (CASE p -> "u" [] q -> "v") = (CASE p -> "u" [] q -> "v" [] p -> "u")
+// * nor
+// *     (CASE p -> x [] q -> y [] OTHER -> z)
+// *         = (CASE q -> y [] p -> x [] OTHER -> z)
+// * Zenon has the same limitation.  Isabelle, which reasons about the CHOOSE
+// * itself, proves the former automatically but not the latter.
+@overflow(wrap) pub fn N_standardize.lower_case_fun(j: i64, e: V, ty0: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, ty0)
+    let t = if j < n { vm.tuple2(vm.concat(lit(162498, "case_guard_"), Stdlib.string_of_int(i63(j + 1), vm, sp + 2), sp + 2), lit(162504, "1(1)"), sp + 2) } else { vm.tuple2(vm.concat(lit(162508, "case_value_"), Stdlib.string_of_int(i63(j - n + 1), vm, sp + 2), sp + 2), ty0, sp + 2) }
+    let name = vm.f(t, 0)
+    let ty = vm.f(t, 1).keep(vm, sp + 2)
+    let v = Property.assign(Property.op_percent_percent(name, NIL, vm, sp + 3), T_t.Props.ty0_prop(vm), ty, vm, sp + 3)?.keep(vm, sp + 3)
+    // This RHS is under [j] earlier bindings; the body is under all.
+    let e = vm.send2(N_subst.subst(vm), M.expr, E_subst.shift(j, vm, sp + 4), e, sp + 4)?
+    Property.op_percent_percent(vm.new2(2, v, e, sp + 4), NIL, vm, sp + 4)
+}
+@overflow(wrap) pub fn N_standardize.lower_case_fun2(j: i64, n: i64, vm: VM, sp: u64) -> V {
+    Property.op_percent_percent(vm.tuple1(V.int(i63(2 * n - j)), sp), NIL, vm, sp)
+}
+pub fn N_standardize.lower_case_fun3(p: V) -> V {
+    lit(162514, "(0, 1(1))")
+}
+pub fn N_standardize.lower_case_fun4(p: V, ty0: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(NIL, ty0, sp)
+}
+@overflow(wrap) pub fn N_standardize.lower_case_oracle(i: i64, ty0: V, n: i64, cs: V, es: V, ty1s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cs)
+    vm.root(sp + 1, es)
+    vm.root(sp + 2, ty1s)
+    let t2 = vm.concat(lit(162520, "_"), T_t.ty_to_string(ty0, vm, sp + 3)?, sp + 3).keep(vm, sp + 3)
+    let t1 = vm.concat(lit(162520, "_"), vm.concat(Stdlib.string_of_int(i, vm, sp + 4), t2, sp + 4), sp + 4).keep(vm, sp + 3)
+    let s = vm.concat(lit(162524, "case_choice_"), vm.concat(Stdlib.string_of_int(n, vm, sp + 4), t1, sp + 4), sp + 4).keep(vm, sp + 3)
+    let smb = N_smb.mk_smb(vm.new2(N_table.Anon, s, vm.tuple2(ty1s, lit(162504, "1(1)"), sp + 4), sp + 4), vm, sp + 4)?.keep(vm, sp + 4)
+    let t3 = Stdlib.op_at(cs, es, vm, sp + 5).keep(vm, sp + 5)
+    Property.op_percent_percent(vm.new2(12, mk_opq(smb, vm, sp + 6)?, t3, sp + 6), NIL, vm, sp + 6)
+}
+@overflow(wrap) pub fn N_standardize.lower_case_mk_if(c: V, e: V, f: V, ty0: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, c)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, f)
+    let t1 = vm.cons(ty0, NIL, sp + 3).keep(vm, sp + 3)
+    Property.assign(Property.op_percent_percent(vm.new3(16, c, e, f, sp + 4), NIL, vm, sp + 4), T_t.Props.tpars_prop(vm), t1, vm, sp + 4)?
+}
+pub fn N_standardize.lower_case_spin_fst(a1: V, vm: VM) -> V {
+    vm.f(a1, 0)
+}
+@overflow(wrap) pub fn N_standardize.lower_case_spin(i: i64, p: V, ty0: V, n: i64, oth: V, cs: V, es: V, ty1s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ty0)
+    vm.root(sp + 1, oth)
+    vm.root(sp + 2, cs)
+    vm.root(sp + 3, es)
+    vm.root(sp + 4, ty1s)
+    if p == NIL { oth } else {
+        let ps = vm.f(p, 1).keep(vm, sp + 5)
+        if ps == NIL {
+            let c = vm.f(vm.f(p, 0), 0)
+            let e = vm.f(vm.f(p, 0), 1)
+            return lower_case_mk_if(c, e, oth, ty0, vm, sp + 6)?
+        }
+        let c = vm.f(vm.f(p, 0), 0).keep(vm, sp + 6)
+        let e = vm.f(vm.f(p, 0), 1).keep(vm, sp + 7)
+        let later = Property.op_percent_percent(vm.new2(18, V.int(1), Ext.List.map(fun(162530, "N_standardize.lower_case_spin_fst"), ps, vm, sp + 8)?, sp + 8), NIL, vm, sp + 8)
+        let t1 = vm.cons(later, NIL, sp + 8).keep(vm, sp + 8)
+        let none_later = Property.op_percent_percent(vm.new2(12, Property.op_percent_percent(lit(162534, "2(6)"), NIL, vm, sp + 9), t1, sp + 9), NIL, vm, sp + 9).keep(vm, sp + 8)
+        let c = Property.op_percent_percent(vm.new2(18, V.int(0), vm.list([c, Property.op_percent_percent(vm.new2(18, V.int(1), vm.list([lower_case_oracle(i, ty0, n, cs, es, ty1s, vm, sp + 9)?, none_later], NIL, sp + 9), sp + 9), NIL, vm, sp + 9)], NIL, sp + 9), sp + 9), NIL, vm, sp + 9).keep(vm, sp + 9)
+        lower_case_mk_if(c, e, lower_case_spin(i63(i + 1), ps, ty0, n, oth, cs, es, ty1s, vm, sp + 10)?, ty0, vm, sp + 10)?
+    }
+}
+@overflow(wrap) pub fn N_standardize.lower_case_fun5(df: V, e: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, e)
+    Property.op_percent_percent(vm.new2(20, vm.cons(df, NIL, sp + 1), e, sp + 1), NIL, vm, sp + 1)
+}
+// lower_case : Tlapm_lib__.Type.T.ty -> (Tlapm_lib__.Expr.T.expr * Tlapm_lib__.Expr.T.expr) list -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__.Expr.T.expr
+@overflow(wrap) pub fn N_standardize.lower_case(ty0: V, ps: V, oth: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ty0)
+    vm.root(sp + 1, oth)
+    let n: i64 = List.length(ps, vm)
+    // Bind guards and results once.  Singleton LETs preserve the AST's
+    // * sequential scopes when printed as SMT's parallel LET bindings.
+    let t = if n < 2 { vm.tuple3(NIL, ps, oth, sp + 2) } else {
+        let t = List.split(ps, vm, sp + 2)
+        let cs = vm.f(t, 0)
+        let es = vm.f(t, 1)
+        let t1 = Stdlib.op_at(cs, es, vm, sp + 2).keep(vm, sp + 2)
+        let defs = Ext.List.mapi(vm.closure(237826, "lower_case_fun", [ty0, V.int(n)], sp + 3), t1, vm, sp + 3)?.keep(vm, sp + 2)
+        let vars = Ext.List.init(i63(2 * n), vm.closure(502017, "lower_case_fun2", [V.int(n)], sp + 3), vm, sp + 3)?
+        let t = Ext.List.split_nth(n, vars, vm, sp + 3)?
+        let cs = vm.f(t, 0).keep(vm, sp + 3)
+        let es = vm.f(t, 1).keep(vm, sp + 4)
+        let oth = vm.send2(N_subst.subst(vm), M.expr, E_subst.shift(i63(2 * n), vm, sp + 5), oth, sp + 5)?.keep(vm, sp + 5)
+        vm.tuple3(defs, List.combine(cs, es, vm, sp + 6)?, oth, sp + 6)
+    }
+    let defs = vm.f(t, 0).keep(vm, sp + 2)
+    let ps = vm.f(t, 1).keep(vm, sp + 3)
+    let oth = vm.f(t, 2).keep(vm, sp + 4)
+    let t = List.split(ps, vm, sp + 5)
+    let cs = vm.f(t, 0).keep(vm, sp + 5)
+    let es = vm.f(t, 1).keep(vm, sp + 6)
+    // Oracle signature: n Booleans (the guards) and n values of the result
+    // * type (the results), returning a Boolean.
+    let t1 = Ext.List.map(vm.closure(502529, "lower_case_fun4", [ty0], sp + 7), es, vm, sp + 7)?.keep(vm, sp + 7)
+    let ty1s = Stdlib.op_at(Ext.List.map(fun(162538, "N_standardize.lower_case_fun3"), cs, vm, sp + 8)?, t1, vm, sp + 8)
+    // Symbols are identified by name, so the name must determine the
+    // * signature: the arity is fixed by [n], the argument and result types by
+    // * [ty0].  Frontend renaming ([Coalesce.rename_with_loc]) keeps user
+    // * identifiers separate from the generated [TLA__Anon_] namespace.
+    // [spin i ps] encodes arms [i..n], given as [ps].
+    List.fold_right(fun(162542, "N_standardize.lower_case_fun5"), defs, lower_case_spin(1, ps, ty0, n, oth, cs, es, ty1s, vm, sp + 7)?, vm, sp + 7)?
+}
+
+// {3 Main}
+// NOTE This module does not perform type inference, it only works
+// * from the type annotations it can find.
+pub fn N_standardize.visitor.expr_fun(p: V) -> V {
+    lit(162546, "1(0)")
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr_fun2(r_es: V, e: V, self_: V, scx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, r_es)
+    let e = vm.send2(self_, M.expr, scx, e, sp + 1)?
+    vm.cons(e, r_es, sp + 1)
+}
+pub fn N_standardize.visitor.expr_fun3(r_es: V, vm: VM, sp: u64) -> V {
+    List.rev(r_es, vm, sp)
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr_fun4(p: V, p1: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let r_ds = vm.f(p, 0).keep(vm, sp)
+    let r_bs = vm.f(p, 1).keep(vm, sp + 1)
+    let last = vm.f(p, 2)
+    let v = vm.f(p1, 0).keep(vm, sp + 2)
+    let dom = vm.f(p1, 2)
+    if vm.con(dom) == 0 || dom.v == 3 && last != NONE {
+        let d = (if vm.con(dom) == 0 { vm.f(dom, 0) } else { vm.f(last, 0) }).keep(vm, sp + 3)
+        let t1 = vm.some(d, sp + 4).keep(vm, sp + 4)
+        let t2 = vm.cons(vm.tuple2(v, V.int(0), sp + 5), r_bs, sp + 5).keep(vm, sp + 5)
+        vm.tuple3(vm.cons(d, r_ds, sp + 6), t2, t1, sp + 6)
+    } else { N_standardize.error(vm.some(v, sp + 3), lit(162550, "Missing domain on bound"), vm, sp + 3)? }
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr_fun5(r_ds: V, r_bs: V, p: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, r_ds)
+    let t1 = List.rev(r_bs, vm, sp + 1).keep(vm, sp + 1)
+    vm.tuple2(List.rev(r_ds, vm, sp + 2), t1, sp + 2)
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr_fun6(f: V, e: V, self_: V, scx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.tuple2(f, vm.send2(self_, M.expr, scx, e, sp + 1)?, sp + 1)
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr_fun7(f: V, e: V, self_: V, scx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.tuple2(f, vm.send2(self_, M.expr, scx, e, sp + 1)?, sp + 1)
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr_fun8(p: V, e: V, self_: V, scx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, self_)
+    vm.root(sp + 2, scx)
+    let t1 = vm.send2(self_, M.expr, scx, e, sp + 3)?.keep(vm, sp + 3)
+    vm.tuple2(vm.send2(self_, M.expr, scx, p, sp + 4)?, t1, sp + 4)
+}
+@overflow(wrap) pub fn N_standardize.visitor.expr(self_: V, scx: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, oe)
+    if Property.has(oe, T_t.Props.icast_prop(vm), vm, sp + 3)? {
+        let ty0 = Property.get(oe, T_t.Props.icast_prop(vm), vm, sp + 3)?.keep(vm, sp + 3)
+        let oe = vm.send2(self_, M.expr, scx, Property.remove(oe, T_t.Props.icast_prop(vm), vm, sp + 4)?, sp + 4)?.keep(vm, sp + 4)
+        let smb = N_smb.mk_smb(vm.new1(N_table.Cast, ty0, sp + 5), vm, sp + 5)?
+        let opq = N_standardize.mk_opq(smb, vm, sp + 5)?.keep(vm, sp + 5)
+        Property.op_percent_percent(vm.new2(12, opq, vm.cons(oe, NIL, sp + 6), sp + 6), NIL, vm, sp + 6)
+    } else if Property.has(oe, T_t.Props.sproj_prop(vm), vm, sp + 3)? {
+        let ty0 = Property.get(oe, T_t.Props.sproj_prop(vm), vm, sp + 3)?.keep(vm, sp + 3)
+        let oe = vm.send2(self_, M.expr, scx, Property.remove(oe, T_t.Props.sproj_prop(vm), vm, sp + 4)?, sp + 4)?.keep(vm, sp + 4)
+        let smb = N_smb.mk_smb(vm.new1(N_table.Proj, ty0, sp + 5), vm, sp + 5)?
+        let opq = N_standardize.mk_opq(smb, vm, sp + 5)?.keep(vm, sp + 5)
+        Property.op_percent_percent(vm.new2(12, opq, vm.cons(oe, NIL, sp + 6), sp + 6), NIL, vm, sp + 6)
+    } else if Property.has(oe, T_t.Props.bproj_prop(vm), vm, sp + 3)? {
+        let ty0 = Property.get(oe, T_t.Props.bproj_prop(vm), vm, sp + 3)?.keep(vm, sp + 3)
+        let oe = vm.send2(self_, M.expr, scx, Property.remove(oe, T_t.Props.bproj_prop(vm), vm, sp + 4)?, sp + 4)?.keep(vm, sp + 4)
+        let smb = N_smb.mk_smb(vm.new1(N_table.True, ty0, sp + 5), vm, sp + 5)?
+        let opq = N_standardize.mk_opq(smb, vm, sp + 5)?.keep(vm, sp + 5)
+        let t1 = vm.cons(ty0, NIL, sp + 6).keep(vm, sp + 6)
+        let op = Property.assign(Property.op_percent_percent(lit(162558, "2(7)"), NIL, vm, sp + 7), T_t.Props.tpars_prop(vm), t1, vm, sp + 7)?.keep(vm, sp + 6)
+        Property.op_percent_percent(vm.new2(12, op, vm.list([oe, opq], NIL, sp + 7), sp + 7), NIL, vm, sp + 7)
+    } else {
+        // FIXME Rewriting may add this special primitive in expressions
+        // Ignored builtins
+        // | Exp,        Some [ TAtm TAInt ]   -> TIntExp
+        let t1 = vm.partial(fun(161110, "E_t.map_pats"), [vm.partial(fun(75680, "Ext.List.map"), [vm.send1(self_, M.expr, scx, sp + 3)?], sp + 3)], sp + 3).keep(vm, sp + 3)
+        let t2 = {
+            let core = vm.f(oe, Property.core)
+            loop {
+                if vm.con(core) == 12 {
+                    let core1 = vm.f(vm.f(core, 0), Property.core)
+                    if vm.con(core1) == 2 {
+                        let x = vm.f(core1, 0)
+                        if vm.is(x, "IsAFcn") {
+                            let x = vm.f(core, 1)
+                            if x != NIL {
+                                let x1 = vm.f(x, 1)
+                                if x1 == NIL {
+                                    let op = vm.f(core, 0).keep(vm, sp + 4)
+                                    let e = vm.f(x, 0)
+                                    let e = vm.send2(self_, M.expr, scx, e, sp + 5)?.keep(vm, sp + 5)
+                                    let smb = N_smb.mk_smb(V.con(N_table.FunIsafcn), vm, sp + 6)?
+                                    let opq = Property.op_dollar_dollar(N_standardize.mk_opq(smb, vm, sp + 6)?, op, vm, sp + 6)?.keep(vm, sp + 6)
+                                    break Property.op_at_at(vm.new2(12, opq, vm.cons(e, NIL, sp + 7), sp + 7), oe, vm, sp + 7)
+                                }
+                            }
+                        }
+                    }
+                } else if vm.con(core) == 2 {
+                    let s = vm.f(core, 0)
+                    let ty2 = lit(162562, "(0, 1(0))").keep(vm, sp + 4)
+                    let s = vm.concat(lit(162568, "OPAQUE_"), s, sp + 5)
+                    let smb = N_smb.mk_smb(vm.new2(N_table.Anon, s, ty2, sp + 5), vm, sp + 5)?
+                    break Property.op_dollar_dollar(N_standardize.mk_opq(smb, vm, sp + 5)?, oe, vm, sp + 5)?
+                }
+                match vm.con(core) {
+                    12 => {
+                        let core1 = vm.f(vm.f(core, 0), Property.core)
+                        if vm.con(core1) == 2 {
+                            let op = vm.f(core, 0).keep(vm, sp + 4)
+                            let es = vm.f(core, 1).keep(vm, sp + 5)
+                            let s = vm.f(core1, 0).keep(vm, sp + 6)
+                            let es = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 7)?, es, vm, sp + 7)?.keep(vm, sp + 7)
+                            let ty1 = vm.tuple2(Ext.List.map(fun(162572, "N_standardize.visitor.expr_fun"), es, vm, sp + 8)?, lit(162546, "1(0)"), sp + 8)
+                            let smb = N_smb.mk_smb(vm.new2(N_table.Anon, s, T_t.upcast_ty2(ty1, vm, sp + 8)?, sp + 8), vm, sp + 8)?
+                            let opq = Property.op_dollar_dollar(N_standardize.mk_opq(smb, vm, sp + 8)?, op, vm, sp + 8)?
+                            break Property.op_at_at(vm.new2(12, opq, es, sp + 8), oe, vm, sp + 8)
+                        }
+                    }
+                    4 => {
+                        let b = vm.f(core, 0).keep(vm, sp + 4)
+                        if b.v == Builtin.TRUE_ || b.v == Builtin.FALSE_ || b.v == Builtin.Implies || b.v == Builtin.Equiv || b.v == Builtin.Conj || b.v == Builtin.Disj || b.v == Builtin.Neg || b.v == Builtin.Eq || b.v == Builtin.Neq || b.v == Builtin.Unprimable || b.v == Builtin.Irregular { break oe }
+                        let tla_smb = {
+                            let t = Property.query(oe, T_t.Props.tpars_prop(vm), vm, sp + 5)?
+                            loop {
+                                match vm.con(b) {
+                                    Builtin.Mem => { if t == NONE { break V.con(N_table.Mem) } }
+                                    Builtin.Subseteq => { if t == NONE { break V.con(N_table.SubsetEq) } }
+                                    Builtin.UNION => { if t == NONE { break V.con(N_table.Union) } }
+                                    Builtin.SUBSET => { if t == NONE { break V.con(N_table.Subset) } }
+                                    Builtin.Cup => { if t == NONE { break V.con(N_table.Cup) } }
+                                    Builtin.Cap => { if t == NONE { break V.con(N_table.Cap) } }
+                                    Builtin.Setminus => { if t == NONE { break V.con(N_table.SetMinus) } }
+                                    Builtin.BOOLEAN => { if t == NONE { break V.con(N_table.BoolSet) } }
+                                    Builtin.STRING => { if t == NONE { break V.con(N_table.StrSet) } }
+                                    Builtin.Int => { if t == NONE { break V.con(N_table.IntSet) } }
+                                    Builtin.Nat => { if t == NONE { break V.con(N_table.NatSet) } }
+                                    Builtin.Plus => { if t == NONE { break V.con(N_table.IntPlus) } }
+                                    Builtin.Uminus => { if t == NONE { break V.con(N_table.IntUminus) } }
+                                    Builtin.Minus => { if t == NONE { break V.con(N_table.IntMinus) } }
+                                    Builtin.Times => { if t == NONE { break V.con(N_table.IntTimes) } }
+                                    Builtin.Exp => { if t == NONE { break V.con(N_table.IntExp) } }
+                                    Builtin.Quotient => { if t == NONE { break V.con(N_table.IntQuotient) } }
+                                    Builtin.Remainder => { if t == NONE { break V.con(N_table.IntRemainder) } }
+                                    Builtin.Lteq => { if t == NONE { break V.con(N_table.IntLteq) } }
+                                    Builtin.Lt => { if t == NONE { break V.con(N_table.IntLt) } }
+                                    Builtin.Gteq => { if t == NONE { break V.con(N_table.IntGteq) } }
+                                    Builtin.Gt => { if t == NONE { break V.con(N_table.IntGt) } }
+                                    Builtin.Range => { if t == NONE { break V.con(N_table.IntRange) } }
+                                    Builtin.DOMAIN => { if t == NONE { break V.con(N_table.FunDom) } }
+                                    Builtin.Seq => { if t == NONE { break V.con(N_table.SeqSeq) } }
+                                    Builtin.Len => { if t == NONE { break V.con(N_table.SeqLen) } }
+                                    Builtin.BSeq => { if t == NONE { break V.con(N_table.SeqBSeq) } }
+                                    Builtin.Cat => { if t == NONE { break V.con(N_table.SeqCat) } }
+                                    Builtin.Append => { if t == NONE { break V.con(N_table.SeqAppend) } }
+                                    Builtin.Head => { if t == NONE { break V.con(N_table.SeqHead) } }
+                                    Builtin.Tail => { if t == NONE { break V.con(N_table.SeqTail) } }
+                                    Builtin.SubSeq => { if t == NONE { break V.con(N_table.SeqSubSeq) } }
+                                    Builtin.SelectSeq => { if t == NONE { break V.con(N_table.SeqSelectSeq) } }
+                                    _ => {}
+                                }
+                                match vm.con(b) {
+                                    Builtin.Plus => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntPlus) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Uminus => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntUminus) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Minus => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntMinus) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Times => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntTimes) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Quotient => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x == NIL { break V.con(N_table.TIntQuotient) }
+                                        }
+                                    }
+                                    Builtin.Remainder => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x == NIL { break V.con(N_table.TIntRemainder) }
+                                        }
+                                    }
+                                    Builtin.Lteq => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntLteq) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Lt => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntLt) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Gteq => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntGteq) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Builtin.Gt => {
+                                        if t != NONE {
+                                            let x = vm.f(t, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 2 {
+                                                    let x1 = vm.f(x1, 0)
+                                                    if x1.v == 5 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL { break V.con(N_table.TIntGt) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                if b.v == Builtin.Plus || b.v == Builtin.Uminus || b.v == Builtin.Minus || b.v == Builtin.Times || b.v == Builtin.Exp || b.v == Builtin.Lteq || b.v == Builtin.Lt || b.v == Builtin.Gteq || b.v == Builtin.Gt {
+                                    if t != NONE {
+                                        let x = vm.f(t, 0)
+                                        if x != NIL {
+                                            let x1 = vm.f(x, 0)
+                                            if vm.con(x1) == 2 {
+                                                let x1 = vm.f(x1, 0)
+                                                if x1.v == 7 {
+                                                    let x = vm.f(x, 1)
+                                                    if x == NIL {
+                                                        break N_standardize.error(vm.some(oe, sp + 5), lit(162576, "Real numbers not implemented"), vm, sp + 5)?
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if t != NONE {
+                                    break N_standardize.error(vm.some(oe, sp + 5), lit(162586, "unexpected type annotation"), vm, sp + 5)?
+                                }
+                                let mssg = vm.concat(lit(162600, "Unexpected builtin '"), vm.concat(Builtin.builtin_to_string(b, vm), lit(162596, "'"), sp + 5), sp + 5).keep(vm, sp + 5)
+                                break N_standardize.error(vm.some(oe, sp + 6), mssg, vm, sp + 6)?
+                            }
+                        }
+                        let smb = N_smb.mk_smb(tla_smb, vm, sp + 5)?
+                        break N_standardize.mk_opq(smb, vm, sp + 5)?
+                    }
+                    28 => {
+                        let x = vm.f(core, 1)
+                        if x != NONE {
+                            break N_standardize.error(vm.some(oe, sp + 4), lit(162608, "Unsupported bounded choose-expression"), vm, sp + 4)?
+                        } else {
+                            let v = vm.f(core, 0).keep(vm, sp + 4)
+                            let e = vm.f(core, 2).keep(vm, sp + 5)
+                            let h = Property.op_percent_percent(vm.tuple4(v, V.int(0), V.int(0), V.int(0), sp + 6), NIL, vm, sp + 6)
+                            let scx = N_standardize.adj(scx, h, vm, sp + 6)
+                            let e = vm.send2(self_, M.expr, scx, e, sp + 6)?.keep(vm, sp + 6)
+                            if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 7)? {
+                                break N_standardize.error(vm.some(oe, sp + 7), lit(162586, "unexpected type annotation"), vm, sp + 7)?
+                            } else {
+                                let smb = N_smb.mk_smb(V.con(N_table.Choose), vm, sp + 7)?
+                                let opq = N_standardize.mk_opq(smb, vm, sp + 7)?.keep(vm, sp + 7)
+                                break Property.op_at_at(vm.new2(12, opq, vm.cons(Property.op_percent_percent(vm.new2(6, vm.cons(vm.tuple2(v, V.int(0), sp + 8), NIL, sp + 8), e, sp + 8), NIL, vm, sp + 8), NIL, sp + 8), sp + 8), oe, vm, sp + 8)
+                            }
+                        }
+                    }
+                    40 => {
+                        let es = vm.f(core, 0).keep(vm, sp + 4)
+                        let es = expr_fun3(List.fold_left(vm.closure(238338, "expr_fun2", [self_, scx], sp + 5), NIL, es, vm, sp + 5)?, vm, sp + 5).keep(vm, sp + 5)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 6)? { break N_standardize.error(vm.some(oe, sp + 6), lit(162620, "T1 not implemented"), vm, sp + 6)? } else {
+                            let n: i64 = List.length(es, vm)
+                            let smb = N_smb.mk_smb(vm.new1(N_table.SetEnum, V.int(n), sp + 6), vm, sp + 6)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 6)?
+                            break Property.op_at_at(vm.new2(12, opq, es, sp + 6), oe, vm, sp + 6)
+                        }
+                    }
+                    32 => {
+                        let v = vm.f(core, 0).keep(vm, sp + 4)
+                        let e1 = vm.f(core, 1)
+                        let e2 = vm.f(core, 2).keep(vm, sp + 5)
+                        let e1 = vm.send2(self_, M.expr, scx, e1, sp + 6)?.keep(vm, sp + 6)
+                        let h = Property.op_percent_percent(vm.tuple4(v, V.int(0), V.int(0), vm.tuple2(e1, V.int(0), sp + 7), sp + 7), NIL, vm, sp + 7)
+                        let scx = N_standardize.adj(scx, h, vm, sp + 7)
+                        let e2 = vm.send2(self_, M.expr, scx, e2, sp + 7)?.keep(vm, sp + 7)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 8)? {
+                            break N_standardize.error(vm.some(oe, sp + 8), lit(162586, "unexpected type annotation"), vm, sp + 8)?
+                        } else {
+                            let smb = N_smb.mk_smb(V.con(N_table.SetSt), vm, sp + 8)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 8)?.keep(vm, sp + 8)
+                            break Property.op_percent_percent(vm.new2(12, opq, vm.list([e1, Property.op_percent_percent(vm.new2(6, vm.cons(vm.tuple2(v, V.int(0), sp + 9), NIL, sp + 9), e2, sp + 9), NIL, vm, sp + 9)], NIL, sp + 9), sp + 9), NIL, vm, sp + 9)
+                        }
+                    }
+                    36 => {
+                        let e = vm.f(core, 0).keep(vm, sp + 4)
+                        let bs = vm.f(core, 1)
+                        let t = vm.send2(self_, M.bounds, scx, bs, sp + 5)?
+                        let scx = vm.f(t, 0)
+                        let bs = vm.f(t, 1).keep(vm, sp + 5)
+                        let e = vm.send2(self_, M.expr, scx, e, sp + 6)?.keep(vm, sp + 6)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 7)? {
+                            break N_standardize.error(vm.some(oe, sp + 7), lit(162586, "unexpected type annotation"), vm, sp + 7)?
+                        } else {
+                            let n: i64 = List.length(bs, vm)
+                            let smb = N_smb.mk_smb(vm.new1(N_table.SetOf, V.int(n), sp + 7), vm, sp + 7)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 7)?.keep(vm, sp + 7)
+                            let t = {
+                                let t = List.fold_left(fun(162628, "N_standardize.visitor.expr_fun4"), lit(162632, "(0, 0, 0)"), bs, vm, sp + 8)?
+                                expr_fun5(vm.f(t, 0), vm.f(t, 1), vm.f(t, 2), vm, sp + 8)
+                            }
+                            let ds = vm.f(t, 0).keep(vm, sp + 8)
+                            let bs = vm.f(t, 1)
+                            break Property.op_percent_percent(vm.new2(12, opq, Stdlib.op_at(ds, vm.cons(Property.op_percent_percent(vm.new2(6, bs, e, sp + 9), NIL, vm, sp + 9), NIL, sp + 9), vm, sp + 9), sp + 9), NIL, vm, sp + 9)
+                        }
+                    }
+                    70 => {
+                        let str_ = vm.f(core, 0)
+                        let smb = N_smb.mk_smb(vm.new1(N_table.StrLit, str_, sp + 4), vm, sp + 4)?
+                        break N_standardize.mk_opq(smb, vm, sp + 4)?
+                    }
+                    72 => {
+                        let x = vm.f(core, 1)
+                        if vm.is(x, "") {
+                            let m = vm.f(core, 0).keep(vm, sp + 4)
+                            if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 5)? {
+                                let n: i64 = caml_int_of_string(m, vm, sp + 5)?
+                                let smb = N_smb.mk_smb(vm.new1(N_table.TIntLit, V.int(n), sp + 5), vm, sp + 5)?
+                                break N_standardize.mk_opq(smb, vm, sp + 5)?
+                            } else {
+                                let n: i64 = caml_int_of_string(m, vm, sp + 5)?
+                                let smb = N_smb.mk_smb(vm.new1(N_table.IntLit, V.int(n), sp + 5), vm, sp + 5)?
+                                break N_standardize.mk_opq(smb, vm, sp + 5)?
+                            }
+                        }
+                    }
+                    52 => {
+                        let e1 = vm.f(core, 0)
+                        let e2 = vm.f(core, 1).keep(vm, sp + 4)
+                        let e1 = vm.send2(self_, M.expr, scx, e1, sp + 5)?.keep(vm, sp + 5)
+                        let e2 = vm.send2(self_, M.expr, scx, e2, sp + 6)?.keep(vm, sp + 6)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 7)? {
+                            break N_standardize.error(vm.some(oe, sp + 7), lit(162586, "unexpected type annotation"), vm, sp + 7)?
+                        } else {
+                            let smb = N_smb.mk_smb(V.con(N_table.FunSet), vm, sp + 7)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 7)?.keep(vm, sp + 7)
+                            break Property.op_percent_percent(vm.new2(12, opq, vm.list([e1, e2], NIL, sp + 8), sp + 8), NIL, vm, sp + 8)
+                        }
+                    }
+                    46 => {
+                        let bs = vm.f(core, 0)
+                        if List.length(bs, vm) != 1 {
+                            break N_standardize.error(vm.some(oe, sp + 4), lit(162640, "Unsupported multi-arguments function"), vm, sp + 4)?
+                        }
+                        let x = vm.f(core, 0)
+                        if x != NIL {
+                            let x1 = vm.f(vm.f(x, 0), 1)
+                            if x1.v == 1 {
+                                let x1 = vm.f(vm.f(x, 0), 2)
+                                if vm.con(x1) == 0 {
+                                    let x2 = vm.f(x, 1)
+                                    if x2 == NIL {
+                                        let e2 = vm.f(core, 1).keep(vm, sp + 4)
+                                        let v = vm.f(vm.f(x, 0), 0).keep(vm, sp + 5)
+                                        let e1 = vm.f(x1, 0)
+                                        let e1 = vm.send2(self_, M.expr, scx, e1, sp + 6)?.keep(vm, sp + 6)
+                                        let h = Property.op_percent_percent(vm.tuple4(v, V.int(0), V.int(0), vm.tuple2(e1, V.int(0), sp + 7), sp + 7), NIL, vm, sp + 7)
+                                        let scx = N_standardize.adj(scx, h, vm, sp + 7)
+                                        let e2 = vm.send2(self_, M.expr, scx, e2, sp + 7)?.keep(vm, sp + 7)
+                                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 8)? {
+                                            break N_standardize.error(vm.some(oe, sp + 8), lit(162586, "unexpected type annotation"), vm, sp + 8)?
+                                        } else {
+                                            let smb = N_smb.mk_smb(V.con(N_table.FunConstr), vm, sp + 8)?
+                                            let opq = N_standardize.mk_opq(smb, vm, sp + 8)?.keep(vm, sp + 8)
+                                            break Property.op_percent_percent(vm.new2(12, opq, vm.list([e1, Property.op_percent_percent(vm.new2(6, vm.cons(vm.tuple2(v, V.int(0), sp + 9), NIL, sp + 9), e2, sp + 9), NIL, vm, sp + 9)], NIL, sp + 9), sp + 9), NIL, vm, sp + 9)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    50 => {
+                        let es = vm.f(core, 1)
+                        if List.length(es, vm) != 1 {
+                            break N_standardize.error(vm.some(oe, sp + 4), lit(162652, "Unsupported multi-arguments application"), vm, sp + 4)?
+                        }
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 == NIL {
+                                let e1 = vm.f(core, 0)
+                                let e2 = vm.f(x, 0).keep(vm, sp + 4)
+                                let e1 = vm.send2(self_, M.expr, scx, e1, sp + 5)?.keep(vm, sp + 5)
+                                let e2 = vm.send2(self_, M.expr, scx, e2, sp + 6)?.keep(vm, sp + 6)
+                                if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 7)? {
+                                    break N_standardize.error(vm.some(oe, sp + 7), lit(162586, "unexpected type annotation"), vm, sp + 7)?
+                                } else {
+                                    let smb = N_smb.mk_smb(V.con(N_table.FunApp), vm, sp + 7)?
+                                    let opq = N_standardize.mk_opq(smb, vm, sp + 7)?.keep(vm, sp + 7)
+                                    break Property.op_percent_percent(vm.new2(12, opq, vm.list([e1, e2], NIL, sp + 8), sp + 8), NIL, vm, sp + 8)
+                                }
+                            }
+                        }
+                    }
+                    58 => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(vm.f(x, 0), 0)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 0)
+                                if vm.con(x2) == 2 {
+                                    let x1 = vm.f(x1, 1)
+                                    if x1 == NIL {
+                                        let x1 = vm.f(x, 1)
+                                        if x1 == NIL {
+                                            let e1 = vm.f(core, 0)
+                                            let e3 = vm.f(vm.f(x, 0), 1).keep(vm, sp + 4)
+                                            let e2 = vm.f(x2, 0).keep(vm, sp + 5)
+                                            let e1 = vm.send2(self_, M.expr, scx, e1, sp + 6)?.keep(vm, sp + 6)
+                                            let e2 = vm.send2(self_, M.expr, scx, e2, sp + 7)?.keep(vm, sp + 7)
+                                            let e3 = vm.send2(self_, M.expr, scx, e3, sp + 8)?.keep(vm, sp + 8)
+                                            if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 9)? {
+                                                break N_standardize.error(vm.some(oe, sp + 9), lit(162586, "unexpected type annotation"), vm, sp + 9)?
+                                            } else {
+                                                let smb = N_smb.mk_smb(V.con(N_table.FunExcept), vm, sp + 9)?
+                                                let opq = N_standardize.mk_opq(smb, vm, sp + 9)?.keep(vm, sp + 9)
+                                                break Property.op_percent_percent(vm.new2(12, opq, vm.list([e1, e2, e3], NIL, sp + 10), sp + 10), NIL, vm, sp + 10)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    let x1 = vm.f(x1, 1)
+                                    if x1 == NIL {
+                                        let x1 = vm.f(x, 1)
+                                        if x1 == NIL {
+                                            let e1 = vm.f(core, 0)
+                                            let e3 = vm.f(vm.f(x, 0), 1).keep(vm, sp + 4)
+                                            let s = vm.f(x2, 0).keep(vm, sp + 5)
+                                            let e1 = vm.send2(self_, M.expr, scx, e1, sp + 6)?.keep(vm, sp + 6)
+                                            let e3 = vm.send2(self_, M.expr, scx, e3, sp + 7)?.keep(vm, sp + 7)
+                                            if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 8)? {
+                                                break N_standardize.error(vm.some(oe, sp + 8), lit(162586, "unexpected type annotation"), vm, sp + 8)?
+                                            } else {
+                                                let smb = N_smb.mk_smb(V.con(N_table.FunExcept), vm, sp + 8)?
+                                                let opq = N_standardize.mk_opq(smb, vm, sp + 8)?.keep(vm, sp + 8)
+                                                let strlit = N_smb.mk_smb(vm.new1(N_table.StrLit, s, sp + 9), vm, sp + 9)?
+                                                let strlit_opq = N_standardize.mk_opq(strlit, vm, sp + 9)?
+                                                break Property.op_percent_percent(vm.new2(12, opq, vm.list([e1, strlit_opq, e3], NIL, sp + 9), sp + 9), NIL, vm, sp + 9)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        break N_standardize.error(vm.some(oe, sp + 4), lit(162664, "Unsupported EXCEPT expression"), vm, sp + 4)?
+                    }
+                    44 => {
+                        let es = vm.f(core, 0).keep(vm, sp + 4)
+                        let es = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 5)?, es, vm, sp + 5)?.keep(vm, sp + 5)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 6)? {
+                            break N_standardize.error(vm.some(oe, sp + 6), lit(162586, "unexpected type annotation"), vm, sp + 6)?
+                        } else {
+                            let n: i64 = List.length(es, vm)
+                            let smb = N_smb.mk_smb(vm.new1(N_table.Tuple, V.int(n), sp + 6), vm, sp + 6)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 6)?
+                            break Property.op_percent_percent(vm.new2(12, opq, es, sp + 6), NIL, vm, sp + 6)
+                        }
+                    }
+                    42 => {
+                        let es = vm.f(core, 0).keep(vm, sp + 4)
+                        let es = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 5)?, es, vm, sp + 5)?.keep(vm, sp + 5)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 6)? {
+                            break N_standardize.error(vm.some(oe, sp + 6), lit(162586, "unexpected type annotation"), vm, sp + 6)?
+                        } else {
+                            let n: i64 = List.length(es, vm)
+                            let smb = N_smb.mk_smb(vm.new1(N_table.Product, V.int(n), sp + 6), vm, sp + 6)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 6)?
+                            break Property.op_percent_percent(vm.new2(12, opq, es, sp + 6), NIL, vm, sp + 6)
+                        }
+                    }
+                    56 => {
+                        let fs = vm.f(core, 0).keep(vm, sp + 4)
+                        let fs = Ext.List.map(vm.closure(503297, "expr_fun6", [self_, scx], sp + 5), fs, vm, sp + 5)?.keep(vm, sp + 5)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 6)? {
+                            break N_standardize.error(vm.some(oe, sp + 6), lit(162586, "unexpected type annotation"), vm, sp + 6)?
+                        } else {
+                            let t = List.split(fs, vm, sp + 6)
+                            let fs = vm.f(t, 0)
+                            let es = vm.f(t, 1).keep(vm, sp + 6)
+                            let smb = N_smb.mk_smb(vm.new1(N_table.Rec, fs, sp + 7), vm, sp + 7)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 7)?
+                            break Property.op_percent_percent(vm.new2(12, opq, es, sp + 7), NIL, vm, sp + 7)
+                        }
+                    }
+                    54 => {
+                        let fs = vm.f(core, 0).keep(vm, sp + 4)
+                        let fs = Ext.List.map(vm.closure(503553, "expr_fun7", [self_, scx], sp + 5), fs, vm, sp + 5)?.keep(vm, sp + 5)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 6)? {
+                            break N_standardize.error(vm.some(oe, sp + 6), lit(162586, "unexpected type annotation"), vm, sp + 6)?
+                        } else {
+                            let t = List.split(fs, vm, sp + 6)
+                            let fs = vm.f(t, 0)
+                            let es = vm.f(t, 1).keep(vm, sp + 6)
+                            let smb = N_smb.mk_smb(vm.new1(N_table.RecSet, fs, sp + 7), vm, sp + 7)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 7)?
+                            break Property.op_percent_percent(vm.new2(12, opq, es, sp + 7), NIL, vm, sp + 7)
+                        }
+                    }
+                    60 => {
+                        let e = vm.f(core, 0)
+                        let s = vm.f(core, 1).keep(vm, sp + 4)
+                        let e = vm.send2(self_, M.expr, scx, e, sp + 5)?.keep(vm, sp + 5)
+                        if Property.has(oe, T_t.Props.tpars_prop(vm), vm, sp + 6)? {
+                            break N_standardize.error(vm.some(oe, sp + 6), lit(162586, "unexpected type annotation"), vm, sp + 6)?
+                        } else {
+                            let smb = N_smb.mk_smb(V.con(N_table.FunApp), vm, sp + 6)?
+                            let opq = N_standardize.mk_opq(smb, vm, sp + 6)?.keep(vm, sp + 6)
+                            let strlit = N_smb.mk_smb(vm.new1(N_table.StrLit, s, sp + 7), vm, sp + 7)?
+                            let strlit_opq = N_standardize.mk_opq(strlit, vm, sp + 7)?
+                            break Property.op_percent_percent(vm.new2(12, opq, vm.list([e, strlit_opq], NIL, sp + 7), sp + 7), NIL, vm, sp + 7)
+                        }
+                    }
+                    68 => {
+                        let ps = vm.f(core, 0).keep(vm, sp + 4)
+                        let oth = vm.f(core, 1).keep(vm, sp + 5)
+                        let ps = Ext.List.map(vm.closure(503809, "expr_fun8", [self_, scx], sp + 6), ps, vm, sp + 6)?.keep(vm, sp + 6)
+                        let ty0 = {
+                            let x = Property.get(oe, T_t.Props.tpars_prop(vm), vm, sp + 7)?
+                            loop {
+                                if x != NIL {
+                                    let x1 = vm.f(x, 1)
+                                    if x1 == NIL {
+                                        let ty0 = vm.f(x, 0)
+                                        break ty0
+                                    }
+                                }
+                                break N_standardize.error(vm.some(oe, sp + 7), lit(162674, "Bad type annotation"), vm, sp + 7)?
+                            }
+                        }
+                        vm.root(sp + 7, ty0)
+                        let oth = if oth != NONE {
+                            let o = vm.f(oth, 0)
+                            vm.send2(self_, M.expr, scx, o, sp + 8)?
+                        } else {
+                            vm.incr(N_standardize.err_count(vm), 1)
+                            let err = vm.concat(lit(162682, "incomplete_case_error_"), Stdlib.string_of_int(vm.f(N_standardize.err_count(vm), 0).i(), vm, sp + 8), sp + 8).keep(vm, sp + 8)
+                            let smb = N_smb.mk_smb(vm.new2(N_table.Anon, err, vm.tuple2(NIL, ty0, sp + 9), sp + 9), vm, sp + 9)?
+                            N_standardize.mk_opq(smb, vm, sp + 9)?
+                        }
+                        break Property.op_at_at(vm.f(N_standardize.lower_case(ty0, ps, oth, vm, sp + 8)?, Property.core), oe, vm, sp + 8)
+                    }
+                    _ => {}
+                }
+                break E_visit.map.expr(self_, scx, oe, vm, sp + 4)?
+            }
+        }
+        vm.apply1(t1, t2, sp + 4)?
+    }
+}
+pub fn N_standardize.visitor.hyp(self_: V, scx: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let core = vm.f(h, Property.core)
+    if vm.con(core) == 6 && vm.f(core, 2).v == 3 || vm.con(core) == 8 && vm.f(core, 1).v == 3 {
+        let scx = N_standardize.adj(scx, h, vm, sp + 1)
+        vm.tuple2(scx, h, sp + 1)
+    } else { E_visit.map.hyp(self_, scx, h, vm, sp + 1)? }
+}
+pub fn N_standardize.visitor_init(vm: VM, sp: u64) {
+    vm.set_global(671, vm.object(lit(162698, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp))
+}
+@inline(always) pub fn N_standardize.visitor(vm: VM) -> V { vm.global(671) }
+
+// For SMT, we also replace equalities by uninterpreted symbols to permit
+// additional trigger instantiations
+// type pol =
+// | Positive
+// | Negative
+// | Neither
+pub const N_standardize.Positive: u64 = 1
+pub const N_standardize.Negative: u64 = 3
+pub const N_standardize.Neither: u64 = 5
+
+// inv : pol -> pol
+pub fn N_standardize.inv(p: V) -> V {
+    match p.v {
+        N_standardize.Positive => { V.con(N_standardize.Negative) }
+        N_standardize.Negative => { V.con(N_standardize.Positive) }
+        _ => { V.con(N_standardize.Neither) } // N_standardize.Neither
+    }
+}
+
+@overflow(wrap) pub fn N_standardize.set_extensionality_visitor.expr(self_: V, scx: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, oe)
+    let pol = vm.f(scx, 0).keep(vm, sp + 3)
+    let hx = vm.f(scx, 1).keep(vm, sp + 4)
+    let core = vm.f(oe, Property.core).keep(vm, sp + 5)
+    if vm.con(core) == 12 {
+        let core1 = vm.f(vm.f(core, 0), Property.core)
+        if vm.con(core1) == 4 {
+            let x = vm.f(core1, 0)
+            match vm.con(x) {
+                Builtin.Eq => {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let op = vm.f(core, 0).keep(vm, sp + 6)
+                                let e = vm.f(x, 0).keep(vm, sp + 7)
+                                let f = vm.f(x1, 0).keep(vm, sp + 8)
+                                let t1 = if pol == V.con(N_standardize.Positive) || pol == V.con(N_standardize.Neither) {
+                                    let x = Property.query(op, T_t.Props.tpars_prop(vm), vm, sp + 9)?
+                                    loop {
+                                        if x != NONE {
+                                            let x = vm.f(x, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 4 {
+                                                    let x = vm.f(x, 1)
+                                                    if x == NIL { break true }
+                                                }
+                                            }
+                                        }
+                                        break N_standardize.is_set(e, vm, sp + 9)? || N_standardize.is_set(f, vm, sp + 9)?
+                                    }
+                                } else { false }
+                                if t1 {
+                                    let e = vm.send2(self_, M.expr, scx, e, sp + 9)?.keep(vm, sp + 9)
+                                    let f = vm.send2(self_, M.expr, scx, f, sp + 10)?.keep(vm, sp + 10)
+                                    let ty0 = {
+                                        let x = Property.query(op, T_t.Props.tpars_prop(vm), vm, sp + 11)?
+                                        loop {
+                                            if x != NONE {
+                                                let x = vm.f(x, 0)
+                                                if x != NIL {
+                                                    let x1 = vm.f(x, 0)
+                                                    if vm.con(x1) == 4 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL {
+                                                            let ty0 = vm.f(x1, 0)
+                                                            break vm.new1(4, ty0, sp + 11)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            break lit(162728, "2(1(0))")
+                                        }
+                                    }
+                                    let smb = N_smb.mk_smb(vm.new1(N_table.ExtTrigEq, ty0, sp + 11), vm, sp + 11)?
+                                    let opq = Property.op_dollar_dollar(N_standardize.mk_opq(smb, vm, sp + 11)?, op, vm, sp + 11)?.keep(vm, sp + 11)
+                                    return Property.op_at_at(vm.new2(12, opq, vm.list([e, f], NIL, sp + 12), sp + 12), oe, vm, sp + 12)
+                                }
+                            }
+                        }
+                    }
+                }
+                Builtin.Neq => {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let op = vm.f(core, 0).keep(vm, sp + 6)
+                                let e = vm.f(x, 0).keep(vm, sp + 7)
+                                let f = vm.f(x1, 0).keep(vm, sp + 8)
+                                let t1 = if pol == V.con(N_standardize.Negative) || pol == V.con(N_standardize.Neither) {
+                                    let x = Property.query(op, T_t.Props.tpars_prop(vm), vm, sp + 9)?
+                                    loop {
+                                        if x != NONE {
+                                            let x = vm.f(x, 0)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 0)
+                                                if vm.con(x1) == 4 {
+                                                    let x = vm.f(x, 1)
+                                                    if x == NIL { break true }
+                                                }
+                                            }
+                                        }
+                                        break N_standardize.is_set(e, vm, sp + 9)? || N_standardize.is_set(f, vm, sp + 9)?
+                                    }
+                                } else { false }
+                                if t1 {
+                                    let e = vm.send2(self_, M.expr, scx, e, sp + 9)?.keep(vm, sp + 9)
+                                    let f = vm.send2(self_, M.expr, scx, f, sp + 10)?.keep(vm, sp + 10)
+                                    let ty0 = {
+                                        let x = Property.query(op, T_t.Props.tpars_prop(vm), vm, sp + 11)?
+                                        loop {
+                                            if x != NONE {
+                                                let x = vm.f(x, 0)
+                                                if x != NIL {
+                                                    let x1 = vm.f(x, 0)
+                                                    if vm.con(x1) == 4 {
+                                                        let x = vm.f(x, 1)
+                                                        if x == NIL {
+                                                            let ty0 = vm.f(x1, 0)
+                                                            break vm.new1(4, ty0, sp + 11)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            break lit(162728, "2(1(0))")
+                                        }
+                                    }
+                                    let smb = N_smb.mk_smb(vm.new1(N_table.ExtTrigEq, ty0, sp + 11), vm, sp + 11)?
+                                    let opq = Property.op_dollar_dollar(N_standardize.mk_opq(smb, vm, sp + 11)?, op, vm, sp + 11)?.keep(vm, sp + 11)
+                                    let t2 = vm.cons(Property.op_percent_percent(vm.new2(12, opq, vm.list([e, f], NIL, sp + 12), sp + 12), NIL, vm, sp + 12), NIL, sp + 12).keep(vm, sp + 12)
+                                    return Property.op_at_at(vm.new2(12, Property.op_percent_percent(lit(162534, "2(6)"), NIL, vm, sp + 13), t2, sp + 13), oe, vm, sp + 13)
+                                }
+                            }
+                        }
+                    }
+                }
+                Builtin.Implies => {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let op = vm.f(core, 0).keep(vm, sp + 6)
+                                let e = vm.f(x, 0).keep(vm, sp + 7)
+                                let f = vm.f(x1, 0).keep(vm, sp + 8)
+                                let e = vm.send2(self_, M.expr, vm.tuple2(N_standardize.inv(pol), hx, sp + 9), e, sp + 9)?.keep(vm, sp + 9)
+                                let f = vm.send2(self_, M.expr, scx, f, sp + 10)?
+                                return Property.op_at_at(vm.new2(12, op, vm.list([e, f], NIL, sp + 10), sp + 10), oe, vm, sp + 10)
+                            }
+                        }
+                    }
+                }
+                Builtin.Conj | Builtin.Disj => {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 != NIL {
+                            let x2 = vm.f(x1, 1)
+                            if x2 == NIL {
+                                let op = vm.f(core, 0).keep(vm, sp + 6)
+                                let e = vm.f(x, 0).keep(vm, sp + 7)
+                                let f = vm.f(x1, 0).keep(vm, sp + 8)
+                                let e = vm.send2(self_, M.expr, vm.tuple2(pol, hx, sp + 9), e, sp + 9)?.keep(vm, sp + 9)
+                                let f = vm.send2(self_, M.expr, vm.tuple2(pol, hx, sp + 10), f, sp + 10)?
+                                return Property.op_at_at(vm.new2(12, op, vm.list([e, f], NIL, sp + 10), sp + 10), oe, vm, sp + 10)
+                            }
+                        }
+                    }
+                }
+                Builtin.Neg => {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 == NIL {
+                            let op = vm.f(core, 0).keep(vm, sp + 6)
+                            let e = vm.f(x, 0).keep(vm, sp + 7)
+                            let e = vm.send2(self_, M.expr, vm.tuple2(N_standardize.inv(pol), hx, sp + 8), e, sp + 8)?
+                            return Property.op_at_at(vm.new2(12, op, vm.cons(e, NIL, sp + 8), sp + 8), oe, vm, sp + 8)
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let op = vm.f(core, 0).keep(vm, sp + 6)
+        let es = vm.f(core, 1).keep(vm, sp + 7)
+        let es = Ext.List.map(vm.send1(self_, M.expr, vm.tuple2(V.con(N_standardize.Neither), hx, sp + 8), sp + 8)?, es, vm, sp + 8)?
+        return Property.op_at_at(vm.new2(12, op, es, sp + 8), oe, vm, sp + 8)
+    }
+    E_visit.map.expr(self_, scx, oe, vm, sp + 6)?
+}
+@overflow(wrap) pub fn N_standardize.set_extensionality_visitor.sequent(self_: V, p: V, sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, sq)
+    let pol = vm.f(p, 0).keep(vm, sp + 2)
+    let hx = vm.f(p, 1)
+    let t = vm.send2(self_, M.hyps, vm.tuple2(N_standardize.inv(pol), hx, sp + 3), vm.f(sq, 0), sp + 3)?
+    let hx = vm.f(vm.f(t, 0), 1).keep(vm, sp + 3)
+    let hs = vm.f(t, 1).keep(vm, sp + 4)
+    let e = vm.send2(self_, M.expr, vm.tuple2(pol, hx, sp + 5), vm.f(sq, 1), sp + 5)?
+    let t1 = vm.tuple2(hs, e, sp + 5).keep(vm, sp + 5)
+    vm.tuple2(vm.tuple2(pol, hx, sp + 6), t1, sp + 6)
+}
+pub fn N_standardize.set_extensionality_visitor_init(vm: VM, sp: u64) {
+    vm.set_global(672, vm.object(lit(162740, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp))
+}
+@inline(always) pub fn N_standardize.set_extensionality_visitor(vm: VM) -> V { vm.global(672) }
+
+// main_ : ?smt_set_extensionality:bool -> Tlapm_lib__Expr.T.sequent -> Tlapm_lib__Expr.T.sequent
+@overflow(wrap) pub fn N_standardize.main_(smt_set_extensionality_opt: V, sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    let smt_set_extensionality = if smt_set_extensionality_opt == NONE { false } else { vm.f(smt_set_extensionality_opt, 0).b() }
+    let cx = vm.tuple2(V.int(0), Deque.empty, sp + 1)
+    let t = vm.send2(visitor(vm), M.sequent, cx, sq, sp + 1)?
+    let sq = vm.f(t, 1).keep(vm, sp + 1)
+    if smt_set_extensionality {
+        vm.f(vm.send2(set_extensionality_visitor(vm), M.sequent, vm.tuple2(V.con(N_standardize.Positive), Deque.empty, sp + 2), sq, sp + 2)?, 1)
+    } else { sq }
+}
+
+// What runs when the program starts, in order.
+pub fn N_standardize.start(vm: VM, sp: u64) {
+    N_standardize.err_count_init(vm, sp)
+    N_standardize.visitor_init(vm, sp)
+    N_standardize.set_extensionality_visitor_init(vm, sp)
+}

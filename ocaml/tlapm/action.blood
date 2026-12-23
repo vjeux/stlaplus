@@ -1,0 +1,410 @@
+namespace tlapm
+
+// Translated from src/frontend/action.ml
+
+// * frontend/action.ml
+// * The action frontend is responsible on transforming obligations containing
+// * actions to purely first-order obligations
+// * 1) expend definitions of UNCHANGED, [A]_v and <<A>>_v
+// * 2) distribute primes over constant operators
+// * 3) for a leibniz non-constant operator op, distribute primes over hash(op) (we
+// * treat all non-constant operators right now, see comment below)
+// * 4) primed atoms: constant atoms -> a, else -> hash(a)
+// * 5) coalesce all non-leibniz operators and primed non-leibniz operators
+// * (postponed, see comment below).
+// *
+// * comment:
+// * this will be done only after we integrate the SANY parser to TLAPM as we dont
+// * have the leibnizicy information right now in TLAPM.
+//
+// * Copyright (C) 2013-2019 INRIA and Microsoft Corporation
+
+// type ctx = int Ctx.ctx
+
+pub fn Action.dot_init(vm: VM) {
+    vm.set_global(625, Ctx.dot(vm))
+}
+@inline(always) pub fn Action.dot(vm: VM) -> V { vm.global(625) }
+
+// cook : string -> string
+pub fn Action.cook(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.concat(lit(155012, "is"), Tla_parser.pickle(x, vm, sp)?, sp)
+}
+
+// adj : int Tlapm_lib__.Ctx.ctx -> string Tlapm_lib__.Property.wrapped -> int Tlapm_lib__.Ctx.ctx * string
+@overflow(wrap) pub fn Action.adj(cx: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    let cx = Ctx.push(cx, Tla_parser.pickle(vm.f(v, Property.core), vm, sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    vm.tuple2(cx, Tla_parser.pickle(Ctx.string_of_ident(vm.f(Ctx.top(cx, vm, sp + 2)?, 0), vm, sp + 2), vm, sp + 2)?, sp + 2)
+}
+
+// adjs : int Tlapm_lib__.Ctx.ctx -> string Tlapm_lib__.Property.wrapped list -> int Tlapm_lib__.Ctx.ctx * string list
+pub fn Action.adjs(cx: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p == NIL { vm.tuple2(cx, NIL, sp) } else {
+        let v = vm.f(p, 0)
+        let vs = vm.f(p, 1).keep(vm, sp)
+        let t = adj(cx, v, vm, sp + 1)?
+        let cx = vm.f(t, 0)
+        let v = vm.f(t, 1).keep(vm, sp + 1)
+        let t = adjs(cx, vs, vm, sp + 2)?
+        let cx = vm.f(t, 0).keep(vm, sp + 2)
+        let vs = vm.f(t, 1)
+        vm.tuple2(cx, vm.cons(v, vs, sp + 3), sp + 3)
+    }
+}
+
+// lookup_id : 'a Tlapm_lib__.Ctx.ctx -> int -> string
+pub fn Action.lookup_id(cx: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if n > 0 && n <= Ctx.length(cx, vm) {} else { fail raise(vm.tuple2(Assert_failure, lit(155024, "(\"src/frontend/action.ml\", 55, 2)"), sp)) }
+    Ctx.string_of_ident(vm.f(Ctx.index(cx, n, vm, sp)?, 0), vm, sp)
+}
+
+// crypthash : ctx -> Tlapm_lib__Expr.T.expr -> string
+@overflow(wrap) pub fn Action.crypthash(cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, e)
+    let s = {
+        let b = Buffer.create(10, vm, sp + 2)?.keep(vm, sp + 2)
+        let fmt = Format.formatter_of_buffer(b, vm, sp + 3).keep(vm, sp + 3)
+        E_fmt.pp_print_expr(NONE, vm.tuple2(Deque.empty, cx, sp + 4), fmt, e, vm, sp + 4)?
+        Format.pp_print_flush(fmt, vm, sp + 4)?
+        Buffer.contents(b, vm, sp + 4)?
+    }
+    vm.concat(lit(155032, "hash'"), Digest.MD5.to_hex(Digest.MD5.string(s, vm, sp + 2), vm, sp + 2)?, sp + 2)
+}
+
+// Note: we append "#prime" to get a variable name that is not in the
+// space of regular TLA identifers. It will be transcoded by
+// [Tla_parser.pickle] into a regular identifier without clash.
+// prime_replace : string -> Tlapm_lib__.Expr.T.expr_
+pub fn Action.prime_replace(str_: V, vm: VM, sp: u64) -> V {
+    vm.new1(2, vm.concat(str_, lit(155036, "#prime"), sp), sp)
+}
+
+@overflow(wrap) pub fn Action.eliminate_primes_visitor.expr(self_: V, scx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, scx)
+    let core = vm.f(e, Property.core)
+    if vm.con(core) == 12 {
+        let core1 = vm.f(vm.f(core, 0), Property.core)
+        if vm.con(core1) == 4 && vm.f(core1, 0).v == Builtin.Prime || vm.con(core1) == 4 && vm.f(core1, 0).v == Builtin.StrongPrime {
+            let args = vm.f(core, 1).keep(vm, sp + 1)
+            let e2 = List.hd(args, vm, sp + 2)?.keep(vm, sp + 2)
+            if args != NIL {
+                let core = vm.f(vm.f(args, 0), Property.core)
+                if vm.con(core) == 0 {
+                    let x = vm.f(args, 1)
+                    if x == NIL {
+                        let n: i64 = vm.f(core, 0).i()
+                        let x = Deque.nth(lit(155040, "(1)"), vm.f(scx, 1), i63(n - 1), vm, sp + 3)?
+                        if x != NONE {
+                            let core = vm.f(vm.f(x, 0), Property.core)
+                            match vm.con(core) {
+                                0 => {
+                                    let name = vm.f(core, 0)
+                                    return vm.tuple2(Action.prime_replace(vm.f(name, Property.core), vm, sp + 3), vm.f(e2, Property.props), sp + 3)
+                                }
+                                4 => {
+                                    let name = vm.f(vm.f(core, 0), Property.core)
+                                    return vm.tuple2(Action.prime_replace(name, vm, sp + 3), vm.f(e2, Property.props), sp + 3)
+                                }
+                                6 => {
+                                    let core = vm.f(vm.f(core, 0), Property.core)
+                                    if vm.con(core) == 2 {
+                                        let name = vm.f(core, 0)
+                                        return vm.tuple2(Action.prime_replace(vm.f(name, Property.core), vm, sp + 3), vm.f(e2, Property.props), sp + 3)
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        return Stdlib.failwith(lit(155044, "Action.eliminate_primes: cannot find DB index"), vm, sp + 3)?
+                    }
+                } else if vm.con(core) == 12 {
+                    let x = vm.f(args, 1)
+                    if x == NIL {
+                        // TODO:
+                        // since we cannot distinguish between leibniz and non-leibniz
+                        // operators, we treat all of them as leibniz and we cannot obtain a
+                        // primed application. We need to change distribute_primes to check for
+                        // leibnizity and in case of non-leibniz, instead of prime-distribute,
+                        // we jst need to return the primed application. In the prime
+                        // elimination we need to coalesce the application
+                        return Stdlib.failwith(lit(155058, "Action.eliminate_primes: should be impossible for now, se..."), vm, sp + 3)?
+                    }
+                }
+            }
+            return Stdlib.failwith(lit(155080, "Action.eliminate_primes: unknown arguments for Prime"), vm, sp + 3)?
+        }
+    }
+    E_visit.map.expr(self_, scx, e, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Action.eliminate_primes_fun_fun(ff: V, scx: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    E_fmt.pp_print_expr(NONE, vm.tuple2(vm.f(scx, 1), Ctx.dot(vm), sp + 2), ff, e, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Action.eliminate_primes_fun(scx: V, e: V, visitor: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, scx)
+    vm.root(sp + 1, e)
+    try {
+        vm.send2(visitor, M.expr, scx, e, sp + 2)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Failure {
+                let msg = vm.f(exn, 1).keep(vm, sp + 2)
+                {
+                    let t = vm.some(e, sp + 3)
+                    let t1 = Util.eprintf(NONE, t, NONE, NONE, lit(155180, "(18(1((11(\"<v2>\", 0), \"<v2>\")), 11(\"offending expr =\", 17..."), vm, sp + 3)?.keep(vm, sp + 3)
+                    let _ = vm.apply1(t1, vm.closure(475393, "eliminate_primes_fun_fun", [scx, e], sp + 4), sp + 4)?
+                }
+                Stdlib.prerr_string(lit(155186, "Message: "), vm, sp + 3)?
+                Stdlib.prerr_string(msg, vm, sp + 3)?
+                Stdlib.failwith(msg, vm, sp + 3)?
+            } else { fail raise(exn) }
+        }
+    }
+}
+pub fn Action.eliminate_primes_init(vm: VM, sp: u64) {
+    let t1 = {
+        let visitor = vm.object(lit(155196, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp)
+        vm.closure(226306, "eliminate_primes_fun", [visitor], sp)
+    }
+    vm.set_global(626, t1)
+}
+@inline(always) pub fn Action.eliminate_primes(vm: VM) -> V { vm.global(626) }
+
+// expand_prime_defs : unit Tlapm_lib__Expr.Visit.scx -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__Expr.T.expr
+@overflow(wrap) pub fn Action.expand_prime_defs(scx: V, ob: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, scx)
+    let ob = vm.apply2(E_tla_norm.expand_action(vm), scx, ob, sp + 1)?
+    vm.apply2(E_tla_norm.expand_unchanged(vm), scx, ob, sp + 1)?
+}
+
+// coalesce_non_leibniz : 'a -> 'a
+pub fn Action.coalesce_non_leibniz(ob: V) -> V {
+    ob
+}
+
+// Aux functions for commuting symbols *
+// all symbols must be idempotent?
+// Prime commuter:
+// * prime should be always commutted over applications since there is an
+// * assumption that SANY will prevent applying a non-leibniz operator.
+// * prime should not commute over other structures like sequents, etc.
+// * Note1: we assume that all primed expressions must be leibniz and that
+// * this is determined by SANY!
+// *
+@overflow(wrap) pub fn Action.prime_commuter_prime(e: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, e)
+    let t1 = vm.cons(e, NIL, sp + 1).keep(vm, sp + 1)
+    Property.op_at_at(vm.new2(12, Property.op_at_at(lit(155226, "2(20)"), e, vm, sp + 2), t1, sp + 2), e, vm, sp + 2)
+}
+pub fn Action.prime_commuter.expr(self_: V, scx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    let base_depth: i64 = vm.f(scx, 0).i()
+    let cx = vm.f(scx, 1)
+    let core = vm.f(e, Property.core)
+    if vm.con(core) == 0 {
+        let n: i64 = vm.f(core, 0).i()
+        let bound_here = n <= i63(Deque.size(cx, vm) - base_depth)
+        let core = vm.f(E_t.get_val_from_id(cx, n, vm, sp + 1)?, Property.core)
+        if vm.con(core) == 0 {
+            let x = vm.f(core, 2)
+            if x.v == 1 { return e } else if x.v == 9 { if bound_here { return e } }
+        } else if vm.con(core) == 6 {
+            let core = vm.f(vm.f(core, 0), Property.core)
+            if vm.con(core) == 2 {
+                let op = vm.f(core, 1)
+                if E_levels.get_level(op, vm, sp + 1)? == 0 { return e }
+            }
+        }
+        return Action.prime_commuter_prime(e, vm, sp + 1)
+    }
+    if vm.con(core) == 12 && vm.con(vm.f(vm.f(core, 0), Property.core)) == 4 && vm.f(vm.f(vm.f(core, 0), Property.core), 0).v == Builtin.ENABLED || vm.con(core) == 2 || vm.con(core) == 8 || vm.con(core) == 20 { return Action.prime_commuter_prime(e, vm, sp + 1) }
+    if vm.con(core) == 12 && vm.con(vm.f(vm.f(core, 0), Property.core)) == 4 && (vm.con(vm.f(vm.f(vm.f(core, 0), Property.core), 0)) == Builtin.UNCHANGED || vm.con(vm.f(vm.f(vm.f(core, 0), Property.core), 0)) == Builtin.Cdot || vm.con(vm.f(vm.f(vm.f(core, 0), Property.core), 0)) == Builtin.Leadsto || vm.con(vm.f(vm.f(vm.f(core, 0), Property.core), 0)) == Builtin.Actplus || vm.con(vm.f(vm.f(vm.f(core, 0), Property.core), 0)) == Builtin.Box || vm.con(vm.f(vm.f(vm.f(core, 0), Property.core), 0)) == Builtin.Diamond) || vm.con(core) == 26 || vm.con(core) == 62 || vm.con(core) == 64 || vm.con(core) == 66 { fail raise(vm.tuple2(Assert_failure, lit(155230, "(\"src/frontend/action.ml\", 170, 10)"), sp + 1)) } else { E_visit.map.expr(self_, scx, e, vm, sp + 1)? }
+}
+pub fn Action.prime_commuter_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.object(lit(155242, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp)
+    }
+    vm.set_global(627, t1)
+    // method expr scx e =
+    // (* all constant expression cancel the modality *)
+    // if (Expr.Constness.is_const e) then e
+    // else match e.core with
+    // (* atoms, whether definitios, variables, constants, etc, are assumed here
+    //  * to be non-constant and therefpre prime cannot be further commuted *)
+    // | Ix n -> prime e
+    // (* we cannot commute primes over this symbols *)
+    // |  Opaque _ | Sequent _ | Let _ | Tquant _ | Tsub _ |
+    //   Fair _  -> prime e
+    // (* for the rest, we just commute the prime one step down the structure of
+    //  * the expression *)
+    // | _ -> super#expr scx e
+}
+@inline(always) pub fn Action.prime_commuter(vm: VM) -> V { vm.global(627) }
+
+// Box commuter:
+// * Box commutes with conjunctions and universal quantifiers with constant-level domains
+// * Box should be cancelled over constant expressions
+// *
+@overflow(wrap) pub fn Action.box_commuter_box(e: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, e)
+    let t1 = vm.cons(e, NIL, sp + 1).keep(vm, sp + 1)
+    Property.op_at_at(vm.new2(12, Property.op_at_at(lit(155272, "2((1))"), e, vm, sp + 2), t1, sp + 2), e, vm, sp + 2)
+}
+pub fn Action.box_commuter.expr_fun(p: V, p1: V, p2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    if vm.con(p2) == 0 {
+        let dom = vm.f(p2, 0)
+        E_levels.get_level(dom, vm, sp)? == 0
+    } else { true }
+}
+@overflow(wrap) pub fn Action.box_commuter.expr(self_: V, scx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, e)
+    // all constant expression cancel the modality
+    if E_levels.get_level(e, vm, sp + 3)? == 0 { e } else {
+        let core = vm.f(e, Property.core)
+        if vm.con(core) == 12 && vm.con(vm.f(vm.f(core, 0), Property.core)) == 4 && vm.f(vm.f(vm.f(core, 0), Property.core), 0).v == Builtin.Conj || vm.con(core) == 26 && vm.f(core, 0).v == 1 {
+            // Conjunctions
+            return E_visit.map.expr(self_, scx, e, vm, sp + 3)?
+        }
+        if vm.con(core) == 22 {
+            let x = vm.f(core, 0)
+            if x.v == 1 {
+                let bounds = vm.f(core, 1)
+                // The generic visitor also visits domains. Keep the whole quantifier
+                // boxed if a domain is not constant-level, rather than applying [] to it.
+                if List.for_all(fun(155276, "Action.box_commuter.expr_fun"), bounds, vm, sp + 3)? { return E_visit.map.expr(self_, scx, e, vm, sp + 3)? }
+            }
+        }
+        Action.box_commuter_box(e, vm, sp + 3)
+    }
+}
+pub fn Action.box_commuter_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.object(lit(155284, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp)
+    }
+    vm.set_global(628, t1)
+}
+@inline(always) pub fn Action.box_commuter(vm: VM) -> V { vm.global(628) }
+
+// Diamond commuter:
+// * Diamond commutes with disjunctions and existential quantifiers with constant-level domains
+// * Dia should be cancelled over constant expressions
+// *
+@overflow(wrap) pub fn Action.dia_commuter_dia(e: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, e)
+    let t1 = vm.cons(e, NIL, sp + 1).keep(vm, sp + 1)
+    Property.op_at_at(vm.new2(12, Property.op_at_at(lit(155314, "2(27)"), e, vm, sp + 2), t1, sp + 2), e, vm, sp + 2)
+}
+pub fn Action.dia_commuter.expr_fun(p: V, p1: V, p2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    if vm.con(p2) == 0 {
+        let dom = vm.f(p2, 0)
+        E_levels.get_level(dom, vm, sp)? == 0
+    } else { true }
+}
+@overflow(wrap) pub fn Action.dia_commuter.expr(self_: V, scx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, e)
+    // all constant expression cancel the modality
+    if E_levels.get_level(e, vm, sp + 3)? == 0 { e } else {
+        let core = vm.f(e, Property.core)
+        if vm.con(core) == 12 && vm.con(vm.f(vm.f(core, 0), Property.core)) == 4 && vm.f(vm.f(vm.f(core, 0), Property.core), 0).v == Builtin.Disj || vm.con(core) == 26 && vm.f(core, 0).v == 3 {
+            // Disjunctions
+            return E_visit.map.expr(self_, scx, e, vm, sp + 3)?
+        }
+        if vm.con(core) == 22 {
+            let x = vm.f(core, 0)
+            if x.v == 3 {
+                let bounds = vm.f(core, 1)
+                // As with [], only descend when all domains are constant-level.
+                if List.for_all(fun(155318, "Action.dia_commuter.expr_fun"), bounds, vm, sp + 3)? { return E_visit.map.expr(self_, scx, e, vm, sp + 3)? }
+            }
+        }
+        Action.dia_commuter_dia(e, vm, sp + 3)
+    }
+}
+pub fn Action.dia_commuter_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.object(lit(155326, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp)
+    }
+    vm.set_global(629, t1)
+}
+@inline(always) pub fn Action.dia_commuter(vm: VM) -> V { vm.global(629) }
+
+// general functions for commuting symbols
+// *
+// apply_stripper : Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Expr.T.expr
+pub fn Action.apply_stripper(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let core = vm.f(p, Property.core)
+    if vm.con(core) == 12 {
+        let x = vm.f(core, 1)
+        if x != NIL {
+            let x1 = vm.f(x, 1)
+            if x1 == NIL {
+                let e = vm.f(x, 0)
+                return e
+            }
+        }
+    }
+    Stdlib.failwith(lit(155356, "apply_stripper can be applied only to mondaic applications"), vm, sp)?
+}
+
+@overflow(wrap) pub fn Action.mymap_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let m = vm.f(Symbol_commute.SymbolMap(vm), 4).keep(vm, sp)
+        let t2 = vm.tuple2(prime_commuter(vm), fun(155374, "Action.apply_stripper"), sp + 1).keep(vm, sp + 1)
+        let m = vm.apply3(vm.f(Symbol_commute.SymbolMap(vm), 7), Property.noprops(vm.new2(12, Property.noprops(lit(155226, "2(20)"), vm, sp + 2), NIL, sp + 2), vm, sp + 2), t2, m, sp + 2)?.keep(vm, sp + 1)
+        let t3 = vm.tuple2(box_commuter(vm), fun(155374, "Action.apply_stripper"), sp + 2).keep(vm, sp + 2)
+        let m = vm.apply3(vm.f(Symbol_commute.SymbolMap(vm), 7), Property.noprops(vm.new2(12, Property.noprops(lit(155272, "2((1))"), vm, sp + 3), NIL, sp + 3), vm, sp + 3), t3, m, sp + 3)?.keep(vm, sp + 2)
+        let t4 = vm.tuple2(dia_commuter(vm), fun(155374, "Action.apply_stripper"), sp + 3).keep(vm, sp + 3)
+        vm.apply3(vm.f(Symbol_commute.SymbolMap(vm), 7), Property.noprops(vm.new2(12, Property.noprops(lit(155314, "2(27)"), vm, sp + 4), NIL, sp + 4), vm, sp + 4), t4, m, sp + 4)?
+    }
+    vm.set_global(630, t1)
+}
+@inline(always) pub fn Action.mymap(vm: VM) -> V { vm.global(630) }
+
+// END of aux functions section
+// process_eob : Tlapm_lib__Expr.T.expr -> Tlapm_lib__.Expr.T.expr
+@overflow(wrap) pub fn Action.process_eob(ob: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ob)
+    let cx = Deque.empty.keep(vm, sp + 1)
+    let scx = vm.tuple2(V.int(0), cx, sp + 2).keep(vm, sp + 2)
+    let ob = E_levels.compute_level(cx, ob, vm, sp + 3)?
+    let ob = E_substitutive.compute_subst(cx, ob, vm, sp + 3)?
+    let ob = expand_prime_defs(scx, ob, vm, sp + 3)?.keep(vm, sp + 3)
+    let ob = {
+        let t = mymap(vm)
+        vm.apply1(Symbol_commute.symbol_commute(t, vm, sp + 4), ob, sp + 4)?
+    }
+    Coalesce.coalesce_modal(cx, ob, vm, sp + 4)?
+}
+
+// process_obligation : Tlapm_lib__.Proof.T.obligation -> Tlapm_lib__.Proof.T.obligation
+@overflow(wrap) pub fn Action.process_obligation(ob: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ob)
+    let core = vm.f(process_eob(Property.noprops(vm.new1(8, vm.f(vm.f(ob, 1), Property.core), sp + 1), vm, sp + 1), vm, sp + 1)?, Property.core)
+    if vm.con(core) == 8 {
+        let sq = vm.f(core, 0)
+        let t1 = {
+            let init = vm.f(ob, 1)
+            vm.tuple2(sq, vm.f(init, Property.props), sp + 1)
+        }
+        return vm.tuple4(vm.f(ob, 0), t1, vm.f(ob, 2), vm.f(ob, 3), sp + 1)
+    }
+    Stdlib.failwith(lit(155378, "Proof_prep.normalize"), vm, sp + 1)?
+}
+
+// What runs when the program starts, in order.
+pub fn Action.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Action.dot_init(vm)
+    Action.eliminate_primes_init(vm, sp)
+    Action.prime_commuter_init(vm, sp)
+    Action.box_commuter_init(vm, sp)
+    Action.dia_commuter_init(vm, sp)
+    Action.mymap_init(vm, sp)?
+}

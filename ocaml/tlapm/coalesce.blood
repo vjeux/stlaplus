@@ -1,0 +1,594 @@
+namespace tlapm
+
+// Translated from src/frontend/coalesce.ml
+
+// * frontend/coalesce.ml
+// *
+// *
+// * Copyright (C) 2013-2019  INRIA and Microsoft Corporation
+
+pub fn Coalesce.dot_init(vm: VM) {
+    vm.set_global(620, Ctx.dot(vm))
+}
+@inline(always) pub fn Coalesce.dot(vm: VM) -> V { vm.global(620) }
+
+// string_to_hex : string -> string
+pub fn Coalesce.string_to_hex(s: V, vm: VM, sp: u64) -> V fails { Ex } {
+    // Return hexadecimal digest of string `s`.
+    Digest.MD5.to_hex(Digest.MD5.string(s, vm, sp), vm, sp)?
+}
+
+// shorter_string_to_hex : string -> string
+pub fn Coalesce.shorter_string_to_hex(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Return 5-character hexadecimal digest of string `s`.
+    String.sub(string_to_hex(s, vm, sp)?, 0, 5, vm, sp)?
+}
+
+// string_to_base32 : string -> string
+pub fn Coalesce.string_to_base32(s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Unpadded RFC 4648 base32 preserves all 128 MD5 bits in 26 characters.
+    // With the "h" prefix, the name fits LS4's 31-character limit.
+    Base32.encode_string(lit(154534, "(0)"), NONE, Digest.MD5.string(s, vm, sp), vm, sp)?
+}
+
+// to fix it to use Ix instead of variable names
+// crypthash : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> int Tlapm_lib__.Ctx.ctx -> Tlapm_lib__Expr.T.expr -> string
+@overflow(wrap) pub fn Coalesce.crypthash(scx: V, cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, scx)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    let s = {
+        let b = Buffer.create(10, vm, sp + 3)?.keep(vm, sp + 3)
+        let fmt = Format.formatter_of_buffer(b, vm, sp + 4).keep(vm, sp + 4)
+        E_fmt.pp_print_expr(NONE, vm.tuple2(scx, cx, sp + 5), fmt, e, vm, sp + 5)?
+        Format.pp_print_flush(fmt, vm, sp + 5)?
+        Buffer.contents(b, vm, sp + 5)?
+    }
+    vm.concat(lit(154538, "h"), string_to_base32(s, vm, sp + 3)?, sp + 3)
+}
+
+// for using it with PLTL it is enough to have a trivial coalescing returning a
+// * unique constant depending on all symbols in it, TODO make a smarter (according
+// * to document) coalsecing later
+// coalesce : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn Coalesce.coalesce(cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    Property.op_at_at(vm.new1(2, crypthash(cx, dot(vm), e, vm, sp + 1)?, sp + 1), e, vm, sp + 1)
+}
+
+// int_compr : int list -> int -> int list
+@overflow(wrap) pub fn Coalesce.int_compr(ls: V, m: i64, vm: VM, sp: u64) -> V {
+    if m == 0 {
+        // Return the list of numbers `[m; m-1; ..; 1]`.
+        return ls
+    }
+    vm.cons(V.int(m), int_compr(ls, i63(m - 1), vm, sp), sp)
+}
+
+@overflow(wrap) pub fn Coalesce.indexed_args_fun(i: i64, x: V, n: i64, vm: VM, sp: u64) -> V {
+    vm.tuple2(V.int(i63(n - i)), x, sp)
+}
+// indexed_args : 'a list -> (int * 'a) list
+@overflow(wrap) pub fn Coalesce.indexed_args(args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, args)
+    // Combine each item in `args` with an index to form the list
+    // `[(n, args[0]); (n - 1, args[1]); ..; (1, args[n - 1])]`
+    let n: i64 = List.length(args, vm)
+    Ext.List.mapi(vm.closure(225538, "indexed_args_fun", [V.int(n)], sp + 1), args, vm, sp + 1)?
+}
+
+pub fn Coalesce.coalesce_operator_star(e: V, vm: VM, sp: u64) -> V {
+    Property.op_at_at(lit(154546, "1(\"*\")"), e, vm, sp)
+}
+@overflow(wrap) pub fn Coalesce.coalesce_operator_map_fun(id: i64, arg: V, op: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, arg)
+    vm.root(sp + 1, op)
+    if E_levels.get_level(arg, vm, sp + 2)? == 0 || E_substitutive.get_substitutive_arg(op, i63(id - 1), vm, sp + 2)? { coalesce_operator_star(arg, vm, sp + 2) } else { arg }
+}
+// coalesce_operator : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__.Expr.T.defn_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped list -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn Coalesce.coalesce_operator(cx: V, op: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, op)
+    vm.root(sp + 2, args)
+    let nm = {
+        let core = vm.f(op, Property.core)
+        loop {
+            if vm.con(core) == 2 {
+                let nm = vm.f(core, 0)
+                break nm
+            }
+            break Stdlib.failwith(lit(154550, "expected operator"), vm, sp + 3)?
+        }
+    }
+    vm.root(sp + 3, nm)
+    let args = {
+        let map_fun = vm.closure(474369, "coalesce_operator_map_fun", [op], sp + 4).keep(vm, sp + 4)
+        Ext.List.map(map_fun, indexed_args(args, vm, sp + 5)?, vm, sp + 5)?
+    }
+    vm.root(sp + 4, args)
+    let op_ = Property.op_at_at(vm.new1(2, vm.f(nm, Property.core), sp + 5), nm, vm, sp + 5)
+    let expr_ = Property.op_at_at(vm.new2(12, op_, args, sp + 5), op, vm, sp + 5)
+    coalesce(cx, expr_, vm, sp + 5)?
+}
+
+// coalesce_apply : Tlapm_lib__Expr.T.ctx -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn Coalesce.coalesce_apply(cx: V, expr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, expr)
+    // Return string that uniquely describes operator application.
+    //
+    // Uniquely here means up to hash equality.
+    let core = vm.f(expr, Property.core)
+    if vm.con(core) == 12 {
+        let op = vm.f(core, 0)
+        let args = vm.f(core, 1).keep(vm, sp + 2)
+        let op = E_substitutive.compute_subst(cx, op, vm, sp + 3)?
+        let op_name = E_fmt.string_of_expr(cx, op, vm, sp + 3)?.keep(vm, sp + 3)
+        let op_e = Property.op_at_at(lit(154558, "2(0)"), expr, vm, sp + 4).keep(vm, sp + 4)
+        let defn = Property.op_at_at(vm.new2(2, Property.op_at_at(op_name, expr, vm, sp + 5), op_e, sp + 5), expr, vm, sp + 5).keep(vm, sp + 5)
+        // print_string (Expr.Fmt.string_of_expr cx expr);
+        if E_levels.has_level(expr, vm, sp + 6)? && E_substitutive.has_substitutive(expr, vm, sp + 6)? {} else { fail raise(vm.tuple2(Assert_failure, lit(154572, "(\"src/frontend/coalesce.ml\", 98, 8)"), sp + 6)) }
+        return coalesce_operator(cx, defn, args, vm, sp + 6)?
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(154580, "(\"src/frontend/coalesce.ml\", 102, 11)"), sp + 2))
+}
+
+// Coalescing of modal operators follows the paper. A main difference is that we
+// * do not compute a set of bound rigid variables since all variables are
+// * considered bound in TLA
+// type t = expr
+pub fn Coalesce.IxSet_compare(e1: V, e2: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let t = vm.f(e2, Property.core)
+    let t1 = vm.f(e1, Property.core)
+    if vm.con(t1) == 0 {
+        if vm.con(t) == 0 {
+            let n: i64 = vm.f(t1, 0).i()
+            let m: i64 = vm.f(t, 0).i()
+            return V.cmp(n, m)
+        }
+    }
+    Stdlib.failwith(lit(154588, "illegal type"), vm, sp)?.i()
+}
+pub fn Coalesce.IxSet_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.tuple1(fun(154594, "Coalesce.IxSet_compare"), sp)
+    }
+    vm.set_global(621, Set.Make(t1, vm, sp))
+}
+@inline(always) pub fn Coalesce.IxSet(vm: VM) -> V { vm.global(621) }
+
+// level_to_kind : int -> string
+pub fn Coalesce.level_to_kind(level: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    match level {
+        0 => { return lit(154598, "CONSTANT") }
+        1 => { return lit(154604, "STATE") }
+        2 => { return lit(154608, "ACTION") }
+        3 => { return lit(154612, "TEMPORAL") }
+        _ => {}
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(154618, "(\"src/frontend/coalesce.ml\", 123, 11)"), sp))
+}
+
+// If the constant `with_unique_identifiers` is `true`,
+// then include in the coalesced identifiers the location
+// of their definition in source code.
+pub const Coalesce.with_unique_identifiers: bool = false
+
+@overflow(wrap) pub fn Coalesce.rename_with_loc_visitor.rename(self_: V, cx: V, hyp: V, name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, hyp)
+    vm.root(sp + 2, name)
+    let locus = Coalesce.shorter_string_to_hex(E_t.format_locus(hyp, vm, sp + 3)?, vm, sp + 3)?
+    let locus = (if Coalesce.with_unique_identifiers { locus } else { lit(154626, "") }).keep(vm, sp + 3)
+    let core = vm.f(hyp, Property.core)
+    match vm.con(core) {
+        0 => {
+            let nm = vm.f(core, 0).keep(vm, sp + 4)
+            let shp = vm.f(core, 1).keep(vm, sp + 5)
+            let kind = vm.f(core, 2).keep(vm, sp + 6)
+            let dom = vm.f(core, 3).keep(vm, sp + 7)
+            let kind_str = match kind.v {
+                1 => { lit(154598, "CONSTANT") }
+                3 => { lit(154604, "STATE") }
+                5 => { lit(154608, "ACTION") }
+                7 => { lit(154612, "TEMPORAL") }
+                _ => { lit(154630, "Unknown") } // 9
+            }
+            vm.root(sp + 8, kind_str)
+            let name = vm.concat(kind_str, vm.concat(lit(154634, "_"), vm.concat(vm.f(nm, Property.core), vm.concat(lit(154634, "_"), locus, sp + 9), sp + 9), sp + 9), sp + 9)
+            let nm = Property.op_at_at(name, nm, vm, sp + 9).keep(vm, sp + 9)
+            let h = Property.op_at_at(vm.tuple4(nm, shp, kind, dom, sp + 10), hyp, vm, sp + 10)
+            vm.tuple2(h, nm, sp + 10)
+        }
+        4 => {
+            let var_name = vm.f(core, 0).keep(vm, sp + 4)
+            let str_ = vm.concat(lit(154638, "VARIABLE"), vm.concat(lit(154634, "_"), vm.concat(vm.f(var_name, Property.core), vm.concat(lit(154634, "_"), locus, sp + 5), sp + 5), sp + 5), sp + 5)
+            let var_name = Property.op_at_at(str_, var_name, vm, sp + 5)
+            let h = Property.op_at_at(vm.new1(4, var_name, sp + 5), hyp, vm, sp + 5)
+            vm.tuple2(h, name, sp + 5)
+        }
+        6 => {
+            let df = vm.f(core, 0).keep(vm, sp + 4)
+            let wd = vm.f(core, 1).keep(vm, sp + 5)
+            let vis = vm.f(core, 2).keep(vm, sp + 6)
+            let ex = vm.f(core, 3).keep(vm, sp + 7)
+            let t = {
+                let core = vm.f(df, Property.core)
+                match vm.con(core) {
+                    0 => {
+                        let name = vm.f(core, 0)
+                        vm.tuple2(vm.f(df, Property.core), name, sp + 8)
+                    }
+                    2 => {
+                        let nm = vm.f(core, 0).keep(vm, sp + 8)
+                        let expr = vm.f(core, 1)
+                        let expr = E_levels.compute_level(cx, expr, vm, sp + 9)?.keep(vm, sp + 9)
+                        let level: i64 = E_levels.get_level(expr, vm, sp + 10)?
+                        let kind_str = Coalesce.level_to_kind(level, vm, sp + 10)?.keep(vm, sp + 10)
+                        let name = vm.concat(kind_str, vm.concat(lit(154634, "_"), vm.concat(vm.f(nm, Property.core), vm.concat(lit(154634, "_"), locus, sp + 11), sp + 11), sp + 11), sp + 11)
+                        let nm = Property.op_at_at(name, nm, vm, sp + 11).keep(vm, sp + 11)
+                        vm.tuple2(vm.new2(2, nm, expr, sp + 12), nm, sp + 12)
+                    }
+                    4 => {
+                        let name = vm.f(core, 0)
+                        vm.tuple2(vm.f(df, Property.core), name, sp + 8)
+                    }
+                    _ => {
+                        let name = vm.f(core, 0)
+                        vm.tuple2(vm.f(df, Property.core), name, sp + 8)
+                    } // 6
+                }
+            }
+            let core = vm.f(t, 0)
+            let name = vm.f(t, 1).keep(vm, sp + 8)
+            let df = Property.op_at_at(core, df, vm, sp + 9)
+            // Same name for defined operators because `LET` definitions
+            // have been expanded. Definitions from only module scope remain.
+            // These definitions do not include multiple operators with the
+            // same identifier.
+            let h = Property.op_at_at(vm.new4(6, df, wd, vis, ex, sp + 9), hyp, vm, sp + 9)
+            vm.tuple2(h, name, sp + 9)
+        }
+        _ => {
+            fail raise(vm.tuple2(Assert_failure, lit(154644, "(\"src/frontend/coalesce.ml\", 182, 16)"), sp + 4))
+        } // 2 | 8
+    }
+}
+// rename_with_loc : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__Expr.T.expr
+@overflow(wrap) pub fn Coalesce.rename_with_loc(cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, e)
+    // Rename declared operators to include location information.
+    let visitor = vm.object(lit(154684, "(E_visit.map.bound, E_visit.map_rename.bounds, E_visit.ma..."), 0, sp + 2).keep(vm, sp + 2)
+    // unexpected cases
+    vm.send2(visitor, M.expr, vm.tuple2(V.int(0), cx, sp + 3), e, sp + 3)?
+}
+
+// coalesce_primed_var : Tlapm_lib__.Expr.T.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Util.Deque.dq -> int -> string
+@overflow(wrap) pub fn Coalesce.coalesce_primed_var(cx: V, index: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Append `"#prime"` to the identifier name.
+    let name = {
+        let hyp = E_t.get_val_from_id(cx, index, vm, sp)?
+        let core = vm.f(hyp, Property.core)
+        loop {
+            if vm.con(core) == 0 {
+                let name = vm.f(core, 0)
+                break vm.f(name, Property.core)
+            } else if vm.con(core) == 4 {
+                let name = vm.f(core, 0)
+                break vm.f(name, Property.core)
+            }
+            break Stdlib.failwith(lit(154718, "Expecting variable or constant but got a Fact or Def"), vm, sp)?
+        }
+    }
+    let t = vm.concat(name, lit(154734, "#prime"), sp).keep(vm, sp)
+    vm.apply1(Printf.sprintf(lit(154748, "(2(0, 0), \"%s\")"), vm, sp + 1)?, t, sp + 1)?
+}
+
+@overflow(wrap) pub fn Coalesce.vars_visitor.compute(self_: V, cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, e)
+    // Empty the instance variable `vars` of `vars_visitor`, declared
+    // above, so that it collects only what the method `expr` adds to it
+    // while traversing `e`.  The values it holds come from the previous
+    // call of `compute`, which already returned them as a list, so they
+    // can be discarded.
+    vm.set(vm.f(self_, I.vars), 0, vm.f(Coalesce.IxSet(vm), 16))
+    let max_bound_idx: i64 = 0
+    let _ = vm.send2(self_, M.expr, vm.tuple2(V.int(max_bound_idx), cx, sp + 2), e, sp + 2)?
+    vm.apply1(vm.f(Coalesce.IxSet(vm), 39), vm.f(vm.f(self_, I.vars), 0), sp + 2)?
+}
+@overflow(wrap) pub fn Coalesce.vars_visitor.expr(self_: V, scx: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, e)
+    let max_bound_idx: i64 = vm.f(scx, 0).i()
+    let cx = vm.f(scx, 1).keep(vm, sp + 3)
+    let core = vm.f(e, Property.core)
+    match vm.con(core) {
+        0 => {
+            let n: i64 = vm.f(core, 0).i()
+            let hyp = E_t.get_val_from_id(cx, n, vm, sp + 4)?
+            let core = vm.f(hyp, Property.core)
+            if vm.con(core) == 0 || vm.con(core) == 4 {
+                if n > max_bound_idx {
+                    let m: i64 = i63(n - max_bound_idx)
+                    let t2 = vm.f(vm.f(self_, I.vars), 0).keep(vm, sp + 4)
+                    let t1 = vm.apply2(vm.f(Coalesce.IxSet(vm), 3), Property.op_at_at(vm.tuple1(V.int(m), sp + 5), e, vm, sp + 5), t2, sp + 5)?
+                    vm.set(vm.f(self_, I.vars), 0, t1)
+                    return
+                } else { return }
+            } else if vm.con(core) == 6 {
+                let core1 = vm.f(vm.f(core, 0), Property.core)
+                if vm.con(core1) == 2 {
+                    let x = vm.f(core, 2)
+                    if x.v == 1 {
+                        let expr = vm.f(core1, 1).keep(vm, sp + 4)
+                        if !(E_levels.get_level(expr, vm, sp + 5)? == 0) {
+                            // TODO: what about considering hidden nonconstant
+                            // operators as variables ?
+                            // Different operator applications could be to different variables
+                            // so there occurrences would need to be represented as different
+                            // variables.
+                            // visit both `Hidden` and `Visible` definitions
+                            // The function `Backend.Prep.expand_defs` removes from the
+                            // sequent context visible definitions and pragma definitions
+                            // (both visible and hidden pragma definitions).)
+                            let scx = E_t.scx_front(scx, n, vm, sp + 5)?
+                            E_visit.iter.expr(self_, scx, expr, vm, sp + 5)?
+                            return
+                        }
+                    }
+                }
+            }
+            E_visit.iter.expr(self_, scx, e, vm, sp + 4)?
+            return
+        }
+        6 => {
+            let ls = vm.f(core, 0)
+            let max_bound_idx: i64 = i63(max_bound_idx + List.length(ls, vm))
+            E_visit.iter.expr(self_, vm.tuple2(V.int(max_bound_idx), cx, sp + 4), e, vm, sp + 4)?
+            return
+        }
+        20 => {
+            let defs = vm.f(core, 0)
+            let expr = vm.f(core, 1).keep(vm, sp + 4)
+            let scx = vm.send2(self_, M.defns, scx, defs, sp + 5)?
+            let _ = vm.send2(self_, M.expr, scx, expr, sp + 5)?
+            return
+        }
+        22 => {
+            let ls = vm.f(core, 1)
+            let expr = vm.f(core, 2).keep(vm, sp + 4)
+            let scx_ = vm.send2(self_, M.bounds, scx, ls, sp + 5)?
+            let _ = vm.send2(self_, M.expr, scx_, expr, sp + 5)?
+            return
+        }
+        26 => {
+            let ls = vm.f(core, 1)
+            let max_bound_idx: i64 = i63(max_bound_idx + List.length(ls, vm))
+            E_visit.iter.expr(self_, vm.tuple2(V.int(max_bound_idx), cx, sp + 4), e, vm, sp + 4)?
+            return
+        }
+        28 => {
+            let v = vm.f(core, 0).keep(vm, sp + 4)
+            let optdom = vm.f(core, 1)
+            let expr = vm.f(core, 2).keep(vm, sp + 5)
+            let bound = if optdom == NONE { V.int(0) } else {
+                let dom = vm.f(optdom, 0).keep(vm, sp + 6)
+                let _ = vm.send2(self_, M.expr, scx, dom, sp + 7)?
+                vm.tuple2(dom, V.int(0), sp + 7)
+            }
+            let hyp = Property.op_at_at(vm.tuple4(v, V.int(0), V.int(0), bound, sp + 6), v, vm, sp + 6)
+            let max_bound_idx: i64 = i63(max_bound_idx + 1)
+            let cx_ = Deque.snoc(cx, hyp, vm, sp + 6)
+            let scx_ = vm.tuple2(V.int(max_bound_idx), cx_, sp + 6)
+            let _ = vm.send2(self_, M.expr, scx_, expr, sp + 6)?
+            return
+        }
+        32 => {
+            let v = vm.f(core, 0).keep(vm, sp + 4)
+            let dom = vm.f(core, 1).keep(vm, sp + 5)
+            let expr = vm.f(core, 2).keep(vm, sp + 6)
+            let _ = vm.send2(self_, M.expr, scx, dom, sp + 7)?
+            let bound = vm.tuple2(dom, V.int(0), sp + 7)
+            let hyp = Property.op_at_at(vm.tuple4(v, V.int(0), V.int(0), bound, sp + 7), v, vm, sp + 7)
+            let cx_ = Deque.snoc(cx, hyp, vm, sp + 7)
+            let max_bound_idx: i64 = i63(max_bound_idx + 1)
+            let scx_ = vm.tuple2(V.int(max_bound_idx), cx_, sp + 7)
+            let _ = vm.send2(self_, M.expr, scx_, expr, sp + 7)?
+            return
+        }
+        36 => {
+            let expr = vm.f(core, 0).keep(vm, sp + 4)
+            let bs = vm.f(core, 1)
+            let scx_ = vm.send2(self_, M.bounds, scx, bs, sp + 5)?
+            let _ = vm.send2(self_, M.expr, scx_, expr, sp + 5)?
+            return
+        }
+        46 => {
+            let bs = vm.f(core, 0)
+            let expr = vm.f(core, 1).keep(vm, sp + 4)
+            let scx_ = vm.send2(self_, M.bounds, scx, bs, sp + 5)?
+            let _ = vm.send2(self_, M.expr, scx_, expr, sp + 5)?
+            return
+        }
+        _ => {}
+    }
+    E_visit.iter.expr(self_, scx, e, vm, sp + 4)?
+}
+@overflow(wrap) pub fn Coalesce.vars_visitor.defn(self_: V, scx: V, df: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = E_visit.iter.defn(self_, scx, df, vm, sp)?
+    let max_bound_idx: i64 = vm.f(t, 0).i()
+    let cx = vm.f(t, 1)
+    let max_bound_idx: i64 = i63(max_bound_idx + 1)
+    vm.tuple2(V.int(max_bound_idx), cx, sp)
+}
+@overflow(wrap) pub fn Coalesce.vars_visitor.bounds(self_: V, scx: V, bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bs)
+    let t = E_visit.iter.bounds(self_, scx, bs, vm, sp + 1)?
+    let max_bound_idx: i64 = vm.f(t, 0).i()
+    let cx = vm.f(t, 1)
+    let max_bound_idx: i64 = i63(max_bound_idx + List.length(bs, vm))
+    vm.tuple2(V.int(max_bound_idx), cx, sp + 1)
+}
+pub fn Coalesce.vars_visitor.instance(self_: V, scx: V, inst: V, vm: VM, sp: u64) fails { Ex } {
+    fail raise(vm.tuple2(Assert_failure, lit(154754, "(\"src/frontend/coalesce.ml\", 299, 8)"), sp))
+}
+pub fn Coalesce.vars_visitor.bound(self_: V, scx: V, b: V, vm: VM, sp: u64) -> V fails { Ex } {
+    fail raise(vm.tuple2(Assert_failure, lit(154762, "(\"src/frontend/coalesce.ml\", 302, 8)"), sp))
+}
+pub fn Coalesce.vars_visitor.hyp(self_: V, scx: V, h: V, vm: VM, sp: u64) -> V fails { Ex } {
+    fail raise(vm.tuple2(Assert_failure, lit(154770, "(\"src/frontend/coalesce.ml\", 305, 8)"), sp))
+}
+pub fn Coalesce.vars_visitor.hyps(self_: V, scx: V, hs: V, vm: VM, sp: u64) -> V fails { Ex } {
+    fail raise(vm.tuple2(Assert_failure, lit(154778, "(\"src/frontend/coalesce.ml\", 308, 8)"), sp))
+}
+@overflow(wrap) pub fn Coalesce.vars_visitor_init(vm: VM, sp: u64) {
+    let t1 = {
+        let self_ = vm.object(lit(154818, "(Coalesce.vars_visitor.bound, Coalesce.vars_visitor.bound..."), 1, sp).keep(vm, sp)
+        // A visitor for accumulating free variables and free constants.
+        vm.set(self_, I.vars, vm.new_ref(vm.f(IxSet(vm), 16), sp + 1))
+        self_
+    }
+    vm.set_global(622, t1)
+    // `INSTANCE` statements have been expanded
+    // unused method
+    // sequents do not occur in expressions
+    // sequents do not occur in expressions
+}
+@inline(always) pub fn Coalesce.vars_visitor(vm: VM) -> V { vm.global(622) }
+
+// compute_vars : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> IxSet.elt list
+pub fn Coalesce.compute_vars(cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.send2(vars_visitor(vm), M.compute, cx, e, sp)?
+}
+
+@overflow(wrap) pub fn Coalesce.coalesce_modal_visitor.expr_f(id: i64, arg: V, cx: V, op: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    let arg = E_levels.compute_level(cx, arg, vm, sp + 1)?
+    if E_levels.get_level(arg, vm, sp + 1)? == 0 || E_substitutive.get_substitutive_arg(op, i63(id - 1), vm, sp + 1)? { true } else { false }
+}
+@overflow(wrap) pub fn Coalesce.coalesce_modal_visitor.expr(self_: V, scx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, e)
+    let cx = vm.f(scx, 1).keep(vm, sp + 3)
+    let core = vm.f(e, Property.core)
+    if vm.con(core) == 12 {
+        let core1 = vm.f(vm.f(core, 0), Property.core)
+        if vm.con(core1) == 4 {
+            let x = vm.f(core1, 0).keep(vm, sp + 4)
+            if x.v == Builtin.Prime || x.v == Builtin.StrongPrime {
+                let x = vm.f(core, 1)
+                if x != NIL {
+                    let core = vm.f(vm.f(x, 0), Property.core)
+                    if vm.con(core) == 0 {
+                        let x = vm.f(x, 1)
+                        if x == NIL {
+                            let n: i64 = vm.f(core, 0).i()
+                            // modal expressions
+                            let t1 = {
+                                let hyp = E_t.get_val_from_id(cx, n, vm, sp + 5)?
+                                let core = vm.f(hyp, Property.core)
+                                loop {
+                                    if vm.con(core) == 0 { break true } else if vm.con(core) == 4 { break true }
+                                    break false
+                                }
+                            }
+                            if t1 {
+                                return Property.op_at_at(vm.new1(2, Coalesce.coalesce_primed_var(cx, n, vm, sp + 5)?, sp + 5), e, vm, sp + 5)
+                            }
+                        }
+                    }
+                }
+            }
+            if vm.con(x) == Builtin.Prime || vm.con(x) == Builtin.StrongPrime || vm.con(x) == Builtin.Box || vm.con(x) == Builtin.Diamond || vm.con(x) == Builtin.Leadsto || vm.con(x) == Builtin.ENABLED || vm.con(x) == Builtin.Cdot || vm.con(x) == Builtin.UNCHANGED {
+                let vars = Coalesce.compute_vars(cx, e, vm, sp + 5)?.keep(vm, sp + 5)
+                let op = Coalesce.coalesce(cx, e, vm, sp + 6)?
+                if vars == NIL { return op }
+                return Property.op_at_at(vm.new2(12, op, vars, sp + 6), e, vm, sp + 6)
+            }
+        } else if vm.con(core1) == 0 {
+            let index = vm.f(core, 0).keep(vm, sp + 4)
+            let args = vm.f(core, 1).keep(vm, sp + 5)
+            let n: i64 = vm.f(core1, 0).i()
+            let hyp = E_t.get_val_from_id(cx, n, vm, sp + 6)?
+            let core = vm.f(hyp, Property.core)
+            match vm.con(core) {
+                6 => {
+                    let core1 = vm.f(vm.f(core, 0), Property.core)
+                    if vm.con(core1) == 2 {
+                        let op = vm.f(core, 0).keep(vm, sp + 6)
+                        // user defined operators
+                        let not_to_coalesce = {
+                            let f = vm.closure(474625, "expr_f", [cx, op], sp + 7).keep(vm, sp + 7)
+                            List.for_all(f, Coalesce.indexed_args(args, vm, sp + 8)?, vm, sp + 8)?
+                        }
+                        if not_to_coalesce { return E_visit.map.expr(self_, scx, e, vm, sp + 7)? } else {
+                            let t1 = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 7)?, args, vm, sp + 7)?.keep(vm, sp + 7)
+                            return Property.op_at_at(vm.new2(12, Coalesce.coalesce_operator(cx, op, args, vm, sp + 8)?, t1, sp + 8), e, vm, sp + 8)
+                        }
+                    }
+                }
+                4 => { return E_visit.map.expr(self_, scx, e, vm, sp + 6)? }
+                0 => {
+                    let op_name = vm.f(core, 0)
+                    let kind = vm.f(core, 2)
+                    let coalesced_op = op_name.keep(vm, sp + 6)
+                    if kind.v == 1 {
+                        // let op = Opaque (coalesced_op.core) @@ index in
+                        let op = index.keep(vm, sp + 7)
+                        let args_ = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 8)?, args, vm, sp + 8)?
+                        return Property.op_at_at(vm.new2(12, op, args_, sp + 8), e, vm, sp + 8)
+                    }
+                    let expr = Property.noprops(lit(154558, "2(0)"), vm, sp + 7)
+                    let op_ = Property.op_at_at(vm.new2(2, coalesced_op, expr, sp + 7), index, vm, sp + 7).keep(vm, sp + 7)
+                    let t1 = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 8)?, args, vm, sp + 8)?.keep(vm, sp + 8)
+                    return Property.op_at_at(vm.new2(12, Coalesce.coalesce_operator(cx, op_, args, vm, sp + 9)?, t1, sp + 9), e, vm, sp + 9)
+                }
+                2 | 8 => {
+                    fail raise(vm.tuple2(Assert_failure, lit(154846, "(\"src/frontend/coalesce.ml\", 382, 16)"), sp + 6))
+                }
+                _ => {}
+            }
+            let core = vm.f(vm.f(core, 0), Property.core)
+            match vm.con(core) {
+                0 => {
+                    // unexpected cases
+                    // not implemented case
+                    fail raise(vm.tuple2(Assert_failure, lit(154854, "(\"src/frontend/coalesce.ml\", 384, 44)"), sp + 6))
+                }
+                4 => {
+                    // `INSTANCE` statements have been expanded
+                    fail raise(vm.tuple2(Assert_failure, lit(154862, "(\"src/frontend/coalesce.ml\", 386, 64)"), sp + 6))
+                }
+                _ => {
+                    // unexpected back-end proof directive
+                    fail raise(vm.tuple2(Assert_failure, lit(154870, "(\"src/frontend/coalesce.ml\", 388, 59)"), sp + 6))
+                } // 6
+            }
+        }
+    }
+    E_visit.map.expr(self_, scx, e, vm, sp + 4)?
+}
+pub fn Coalesce.coalesce_modal_visitor_init(vm: VM, sp: u64) {
+    vm.set_global(623, vm.object(lit(154882, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp))
+}
+@inline(always) pub fn Coalesce.coalesce_modal_visitor(vm: VM) -> V { vm.global(623) }
+
+// coalesce_modal : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__Expr.T.expr
+@overflow(wrap) pub fn Coalesce.coalesce_modal(cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    let e = rename_with_loc(cx, e, vm, sp + 1)?.keep(vm, sp + 1)
+    let scx = vm.tuple2(V.int(0), cx, sp + 2)
+    vm.send2(coalesce_modal_visitor(vm), M.expr, scx, e, sp + 2)?
+}
+
+// What runs when the program starts, in order.
+pub fn Coalesce.start(vm: VM, sp: u64) {
+    Coalesce.dot_init(vm)
+    Coalesce.IxSet_init(vm, sp)
+    Coalesce.vars_visitor_init(vm, sp)
+    Coalesce.coalesce_modal_visitor_init(vm, sp)
+}

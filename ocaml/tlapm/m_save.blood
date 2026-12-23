@@ -1,0 +1,489 @@
+namespace tlapm
+
+// Translated from src/module/m_save.ml
+
+// Writing and loading of modules.
+//
+// Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// let debug = Printf.eprintf
+pub fn M_save.Unknown_module_exception_init(vm: VM) {
+    vm.define(M_save.Unknown_module_exception)
+}
+pub const M_save.Unknown_module_exception: V = V { v: 173980 }
+
+pub fn M_save.Not_loadable_exception_init(vm: VM) {
+    vm.define(M_save.Not_loadable_exception)
+}
+pub const M_save.Not_loadable_exception: V = V { v: 174000 }
+
+// clocking : Tlapm_lib__.Timing.clock option -> ('a -> 'b) -> 'a -> 'b
+@overflow(wrap) pub fn M_save.clocking(cl: V, fn_: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    vm.root(sp + 1, x)
+    if cl != NONE {
+        let cl = vm.f(cl, 0)
+        Timing.start(cl, vm, sp + 2)
+        let ret = vm.apply1(fn_, x, sp + 2)?.keep(vm, sp + 2)
+        Timing.stop(vm, sp + 3)
+        ret
+    } else { vm.apply1(fn_, x, sp + 2)? }
+}
+
+// type module_content = Channel of in_channel | String of string | Filesystem
+pub const M_save.Channel: u64 = 0
+pub const M_save.String: u64 = 2
+pub const M_save.Filesystem: u64 = 1
+
+pub fn M_save.module_content_prop_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(711, Property.make(NONE, lit(174006, "module_content"), vm, sp)?)
+}
+@inline(always) pub fn M_save.module_content_prop(vm: VM) -> V { vm.global(711) }
+
+pub fn M_save.file_search__scan(p: V, fh: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fh)
+    loop (p: V = p) {
+        if p == NIL { return NONE } else {
+            let d = vm.f(p, 0)
+            let ds = vm.f(p, 1).keep(vm, sp + 1)
+            let f = Filename.concat(d, vm.f(fh, Property.core), vm, sp + 2)?
+            if caml_sys_file_exists(f, vm) { return vm.some(Property.op_at_at(f, fh, vm, sp + 2), sp + 2) } else { continue(ds) }
+        }
+    }
+}
+// file_search_ : string Tlapm_lib__.Property.wrapped -> string Tlapm_lib__.Property.wrapped option
+@overflow(wrap) pub fn M_save.file_search_(fh: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fh)
+    if vm.apply1(vm.f(Filename.Sysdeps(vm), 6), vm.f(fh, Property.core), sp + 1)?.b() {
+        file_search__scan(vm.cons(lit(174012, "."), List.rev(vm.f(Params.rev_search_path(vm), 0), vm, sp + 1), sp + 1), fh, vm, sp + 1)?
+    } else if caml_sys_file_exists(vm.f(fh, Property.core), vm) { vm.some(fh, sp + 1) } else { NONE }
+}
+
+// file_search__ : string Tlapm_lib__.Property.wrapped -> string Tlapm_lib__.Property.wrapped option
+@overflow(wrap) pub fn M_save.file_search__(fh: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fh)
+    let x = file_search_(fh, vm, sp + 1)?
+    if x == NONE {
+        let x = Loader.Global.load(vm.f(fh, Property.core), vm, sp + 1)?
+        if x != NONE {
+            let content = vm.f(x, 0)
+            let fh = Property.assign(fh, module_content_prop(vm), vm.new1(M_save.String, content, sp + 1), vm, sp + 1)?
+            vm.some(fh, sp + 1)
+        } else { NONE }
+    } else {
+        let fh = vm.f(x, 0)
+        vm.some(fh, sp + 1)
+    }
+}
+
+// file_search : string Tlapm_lib__.Property.wrapped -> string Tlapm_lib__.Property.wrapped option
+@overflow(wrap) pub fn M_save.file_search(fh: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fh)
+    let x = Property.query(fh, module_content_prop(vm), vm, sp + 1)?
+    if x != NONE && vm.con(vm.f(x, 0)) == M_save.Channel || x != NONE && vm.con(vm.f(x, 0)) == M_save.String { vm.some(fh, sp + 1) } else { file_search__(fh, vm, sp + 1)? }
+}
+
+// really_parse_file : string Tlapm_lib__.Property.wrapped -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn M_save.really_parse_file(fn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    let x = file_search(fn_, vm, sp + 1)?
+    if x == NONE {
+        {
+            let t = vm.f(fn_, Property.core).keep(vm, sp + 1)
+            let t1 = vm.some(fn_, sp + 2)
+            let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(174064, "(11(\"Could not find file \", 3(0, 11(\" in the search path...."), vm, sp + 2)?, t, sp + 2)?
+        }
+        Stdlib.failwith(lit(174070, "Module.Parser.parse_file"), vm, sp + 1)?
+    } else {
+        let fn_ = vm.f(x, 0).keep(vm, sp + 1)
+        let t = {
+            let x = Property.query(fn_, module_content_prop(vm), vm, sp + 2)?
+            loop {
+                if x != NONE {
+                    let x = vm.f(x, 0)
+                    if vm.con(x) == M_save.Channel {
+                        let ch = vm.f(x, 0)
+                        break Alexer.lex_channel(vm.f(fn_, Property.core), ch, vm, sp + 2)?
+                    } else if vm.con(x) == M_save.String {
+                        let str_ = vm.f(x, 0).keep(vm, sp + 2)
+                        break Alexer.lex_string(vm.some(vm.f(fn_, Property.core), sp + 3), str_, vm, sp + 3)?
+                    }
+                }
+                break Alexer.lex(vm.f(fn_, Property.core), vm, sp + 2)?
+            }
+        }
+        let flex = vm.f(t, 0).keep(vm, sp + 2)
+        let hparse = vm.apply1(vm.f(Tla_parser.P(vm), 21), M_parser.parse(vm), sp + 3)?
+        let x = vm.apply3(vm.f(Tla_parser.P(vm), 10), hparse, Tla_parser.init, flex, sp + 3)?
+        if x == NONE {
+            {
+                let t = vm.f(fn_, Property.core).keep(vm, sp + 3)
+                let t1 = vm.some(fn_, sp + 4)
+                let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(174124, "(11(\"Could not parse \", 3(0, 11(\" successfully.\", 0))), \"..."), vm, sp + 4)?, t, sp + 4)?
+            }
+            Stdlib.failwith(lit(174070, "Module.Parser.parse_file"), vm, sp + 3)?
+        } else {
+            let mule = vm.f(x, 0).keep(vm, sp + 3)
+            if vm.f(Params.verbose(vm), 0).b() {
+                let t = vm.f(fn_, Property.core).keep(vm, sp + 4)
+                let t1 = vm.f(vm.f(vm.f(mule, Property.core), M_t.name), Property.core).keep(vm, sp + 5)
+                let _ = vm.apply2(Util.printf(NONE, NONE, NONE, NONE, lit(174186, "(11(\"(* module \", 3(0, 11(\" parsed from \", 3(0, 11(\" *)\",..."), vm, sp + 6)?, t1, t, sp + 6)?
+            }
+            let rawname = Filename.chop_suffix(vm.apply1(vm.f(Filename.Sysdeps(vm), 11), vm.f(fn_, Property.core), sp + 4)?, lit(174192, ".tla"), vm, sp + 4)?.keep(vm, sp + 4)
+            if !vm.str_equal(vm.f(vm.f(vm.f(mule, Property.core), M_t.name), Property.core), rawname) {
+                {
+                    let t = vm.apply1(vm.f(Filename.Sysdeps(vm), 11), vm.f(fn_, Property.core), sp + 5)?.keep(vm, sp + 5)
+                    let t1 = vm.f(vm.f(vm.f(mule, Property.core), M_t.name), Property.core).keep(vm, sp + 6)
+                    let t2 = vm.some(mule, sp + 7)
+                    let _ = vm.apply2(Errors.err(t2, lit(174260, "(11(\"Warning: module name \", 3(0, 11(\" does not match fil..."), vm, sp + 7)?, t1, t, sp + 7)?
+                }
+                let newname = {
+                    let init = vm.f(vm.f(mule, Property.core), M_t.name)
+                    vm.tuple2(rawname, vm.f(init, Property.props), sp + 5)
+                }
+                let t1 = {
+                    let init = vm.f(mule, Property.core)
+                    vm.tuple7(newname, vm.f(init, M_t.extendees), vm.f(init, M_t.instancees), vm.f(init, M_t.body), vm.f(init, M_t.defdepth), vm.f(init, M_t.stage), vm.f(init, M_t.important), sp + 5)
+                }
+                vm.tuple2(t1, vm.f(mule, Property.props), sp + 5)
+            } else { mule }
+        }
+    }
+}
+
+pub fn M_save.validate_from_channel(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_input_value(a1, vm, sp)?
+}
+pub fn M_save.validate_from_channel2(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_input_value(a1, vm, sp)?
+}
+pub fn M_save.validate_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+pub fn M_save.validate_close_in2(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+pub fn M_save.validate_close_in3(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+// validate : 'a -> in_channel -> (Digest.t * Tlapm_lib__.M_t.mule) option
+@overflow(wrap) pub fn M_save.validate(mn: V, inch: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, inch)
+    let v = validate_from_channel(inch, vm, sp + 1)?
+    if vm.str_equal(v, Params.rawversion(vm)) {
+        let h = Digest.MD5.input(inch, vm, sp + 1)?
+        if vm.str_equal(h, Params.self_sum(vm)) {
+            let csum = Digest.MD5.input(inch, vm, sp + 1)?.keep(vm, sp + 1)
+            let mule = validate_from_channel2(inch, vm, sp + 2)?.keep(vm, sp + 2)
+            validate_close_in(inch, vm, sp + 3)?
+            vm.some(vm.tuple2(csum, mule, sp + 3), sp + 3)
+        } else {
+            validate_close_in2(inch, vm, sp + 1)?
+            NONE
+        }
+    } else {
+        validate_close_in3(inch, vm, sp + 1)?
+        NONE
+    }
+}
+
+// really_load_module : 'a -> string Tlapm_lib__.Property.wrapped option -> string Tlapm_lib__.Property.wrapped option -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn M_save.really_load_module(mn: V, fn_: V, fnx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mn)
+    loop (fnx: V = fnx) {
+        if fn_ != NONE { if fnx != NONE { if !vm.f(Params.use_xtla(vm), 0).b() { continue(NONE) } } } else if fn_ == NONE {
+            if fnx == NONE {
+                // Util.eprintf ~at:mn
+                //     "Unknown module %S" mn.core;
+                // Errors.set mn (Printf.sprintf  "Unknown module %S" mn.core);
+                // failwith "Module.Parser.load_module"
+                fail raise(Unknown_module_exception)
+            }
+        }
+        if fn_ != NONE {
+            if fnx == NONE {
+                let fn_ = vm.f(fn_, 0)
+                return really_parse_file(fn_, vm, sp + 1)?
+            }
+        } else if fn_ == NONE {
+            if fnx != NONE {
+                let fnx = vm.f(fnx, 0).keep(vm, sp + 1)
+                let x = validate(mn, Stdlib.open_in_bin(vm.f(fnx, Property.core), vm, sp + 2)?, vm, sp + 2)?
+                if x != NONE {
+                    let m = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+                    if vm.f(Params.verbose(vm), 0).b() {
+                        let t = vm.f(fnx, Property.core).keep(vm, sp + 3)
+                        let t1 = vm.f(vm.f(vm.f(m, Property.core), M_t.name), Property.core).keep(vm, sp + 4)
+                        let _ = vm.apply2(Util.printf(NONE, NONE, NONE, NONE, lit(174300, "(11(\"(* module \", 3(0, 11(\" loaded from \", 3(0, 11(\" *)\",..."), vm, sp + 5)?, t1, t, sp + 5)?
+                    }
+                    return m
+                } else {
+                    // Util.eprintf ~at:fnx
+                    //     "%S not loadable\nNo corresponding source found either!"
+                    //     fnx.core;
+                    // failwith "Module.Parser.load_module"
+                    fail raise(vm.tuple2(Not_loadable_exception, fnx, sp + 2))
+                }
+            }
+        }
+        let fn_ = vm.f(fn_, 0).keep(vm, sp + 1)
+        let fnx = vm.f(fnx, 0).keep(vm, sp + 2)
+        let x = validate(mn, Stdlib.open_in_bin(vm.f(fnx, Property.core), vm, sp + 3)?, vm, sp + 3)?
+        if x != NONE {
+            let csum = vm.f(vm.f(x, 0), 0).keep(vm, sp + 3)
+            let m = vm.f(vm.f(x, 0), 1).keep(vm, sp + 4)
+            if vm.str_equal(csum, Digest.MD5.file(vm.f(fn_, Property.core), vm, sp + 5)?) {
+                if vm.f(Params.verbose(vm), 0).b() {
+                    let t = vm.f(fnx, Property.core).keep(vm, sp + 5)
+                    let t1 = vm.f(vm.f(vm.f(m, Property.core), M_t.name), Property.core).keep(vm, sp + 6)
+                    let _ = vm.apply2(Util.printf(NONE, NONE, NONE, NONE, lit(174300, "(11(\"(* module \", 3(0, 11(\" loaded from \", 3(0, 11(\" *)\",..."), vm, sp + 7)?, t1, t, sp + 7)?
+                }
+                return m
+            }
+        }
+        return really_parse_file(fn_, vm, sp + 3)?
+    }
+}
+
+@overflow(wrap) pub fn M_save.load_module_fun(mn: V, r: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mn)
+    vm.root(sp + 1, r)
+    let fn_ = Property.op_at_at(Filename.concat(r, vm.concat(vm.f(mn, Property.core), lit(174192, ".tla"), sp + 2), vm, sp + 2)?, mn, vm, sp + 2).keep(vm, sp + 2)
+    let fnx = Property.op_at_at(Filename.concat(r, vm.concat(vm.f(mn, Property.core), lit(174306, ".xtla"), sp + 3), vm, sp + 3)?, mn, vm, sp + 3)
+    let t1 = file_search(fnx, vm, sp + 3)?.keep(vm, sp + 3)
+    really_load_module(mn, file_search(fn_, vm, sp + 4)?, t1, vm, sp + 4)?
+}
+// load_module : ?clock:Tlapm_lib__.Timing.clock -> ?root:string -> string Tlapm_lib__.Property.wrapped -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn M_save.load_module(clock: V, r_opt: V, mn: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, clock)
+    let r = if r_opt == NONE { lit(174310, "") } else { vm.f(r_opt, 0) }
+    clocking(clock, vm.closure(537345, "load_module_fun", [mn, r], sp + 1), V.int(0), vm, sp + 1)?
+}
+
+@overflow(wrap) pub fn M_save.parse_file_fun(gfn: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, gfn)
+    let fn_ = Property.op_at_at(if vm.apply2(vm.f(Filename.Sysdeps(vm), 7), vm.f(gfn, Property.core), lit(174192, ".tla"), sp + 1)?.b() { Filename.chop_suffix(vm.f(gfn, Property.core), lit(174192, ".tla"), vm, sp + 1)? } else { vm.f(gfn, Property.core) }, gfn, vm, sp + 1).keep(vm, sp + 1)
+    let mn = Property.op_at_at(vm.apply1(vm.f(Filename.Sysdeps(vm), 11), vm.f(fn_, Property.core), sp + 2)?, fn_, vm, sp + 2).keep(vm, sp + 2)
+    let fnx = file_search(Property.op_at_at(vm.concat(vm.f(fn_, Property.core), lit(174306, ".xtla"), sp + 3), fn_, vm, sp + 3), vm, sp + 3)?.keep(vm, sp + 3)
+    let fn_ = file_search(Property.op_at_at(vm.concat(vm.f(fn_, Property.core), lit(174192, ".tla"), sp + 4), fn_, vm, sp + 4), vm, sp + 4)?
+    if fn_ == NONE && fnx == NONE {
+        {
+            let t = vm.f(gfn, Property.core).keep(vm, sp + 4)
+            let t1 = vm.some(gfn, sp + 5)
+            let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(174350, "(11(\"File \", 3(0, 11(\" not found\", 0))), \"File %S not fou..."), vm, sp + 5)?, t, sp + 5)?
+        }
+        let t1 = {
+            let t = vm.f(gfn, Property.core).keep(vm, sp + 4)
+            vm.apply1(Printf.sprintf(lit(174376, "(11(\"File \", 2(0, 11(\" not found\", 0))), \"File %s not fou..."), vm, sp + 5)?, t, sp + 5)?
+        }
+        Errors.set(gfn, t1, vm, sp + 4)?
+        Stdlib.failwith(lit(174070, "Module.Parser.parse_file"), vm, sp + 4)?
+    } else { really_load_module(mn, fn_, fnx, vm, sp + 4)? }
+}
+// parse_file : ?clock:Tlapm_lib__.Timing.clock -> string Tlapm_lib__.Property.wrapped -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn M_save.parse_file(clock: V, gfn: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, clock)
+    clocking(clock, vm.closure(537601, "parse_file_fun", [gfn], sp + 1), V.int(0), vm, sp + 1)?
+}
+
+@overflow(wrap) pub fn M_save.complete_load_fun_fun(p: V, mule: V, mods: V, vm: VM, sp: u64) {
+    vm.root(sp, mods)
+    vm.set(mods, 0, Deque.snoc(vm.f(mods, 0), mule, vm, sp + 1))
+}
+pub fn M_save.complete_load_fun_spin_fun(k: V, v1: V, v2: V) -> V {
+    if v1 == NONE { v2 } else { v1 }
+}
+@overflow(wrap) pub fn M_save.complete_load_fun_spin_fun2(ed: V, mcx: V, r: V, requested: V, mods: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ed)
+    vm.root(sp + 1, mcx)
+    vm.root(sp + 2, r)
+    vm.root(sp + 3, requested)
+    vm.root(sp + 4, mods)
+    // let mn = ed in
+    // if module name is also a name of
+    // a standrd module, try to load it anyway
+    if !vm.f(Params.prefer_stdlib(vm), 0).b() && vm.apply2(vm.f(Util.Coll.Sm(vm), 18), vm.f(ed, Property.core), M_standard.initctx(vm), sp + 5)?.b() {
+        try {
+            let emule = load_module(NONE, vm.some(r, sp + 5), ed, vm, sp + 5)?.keep(vm, sp + 5)
+            vm.set(mods, 0, Deque.snoc(vm.f(mods, 0), emule, vm, sp + 6))
+            vm.apply3(vm.f(Util.Coll.Sm(vm), 7), vm.f(ed, Property.core), emule, mcx, sp + 6)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Unknown_module_exception {
+                    // expected behavior--standard module
+                    // will be used
+                    return mcx
+                }
+                if vm.f(exn, 0) == Not_loadable_exception {
+                    let fnx = vm.f(exn, 1)
+                    {
+                        let t = vm.f(fnx, Property.core).keep(vm, sp + 5)
+                        let t1 = vm.some(fnx, sp + 6)
+                        let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(174426, "(3(0, 11(\" not loadable\\nNo corresponding source found ei..."), vm, sp + 6)?, t, sp + 6)?
+                    }
+                    Stdlib.failwith(lit(174432, "Module.Parser.load_module"), vm, sp + 5)?
+                } else { fail raise(exn) }
+            }
+        }
+    } else if vm.apply2(vm.f(Util.Coll.Sm(vm), 18), vm.f(ed, Property.core), mcx, sp + 5)?.b() {
+        // else load it only if it is not already defined
+        // (either because a file already loaded, or
+        // because a submodule of
+        // the current module, or a submodule of
+        // a module already loaded)
+        mcx
+    } else {
+        try {
+            let emule = load_module(NONE, vm.some(r, sp + 5), ed, vm, sp + 5)?.keep(vm, sp + 5)
+            vm.set(mods, 0, Deque.snoc(vm.f(mods, 0), emule, vm, sp + 6))
+            vm.apply3(vm.f(Util.Coll.Sm(vm), 7), vm.f(ed, Property.core), emule, mcx, sp + 6)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == Unknown_module_exception {
+                    // Modules from `INSTANCE` and `EXTENDS`
+                    // statements could be
+                    // submodules of a module that the
+                    // module extends, and is
+                    // itself another file.
+                    vm.set(requested, 0, vm.apply2(vm.f(Util.Coll.Hs(vm), 3), ed, vm.f(requested, 0), sp + 5)?)
+                    return mcx
+                }
+                if vm.f(exn, 0) == Not_loadable_exception {
+                    let fnx = vm.f(exn, 1)
+                    {
+                        // Util.eprintf ~at:mn
+                        //     "Unknown module %S" mn.core;
+                        // Errors.set
+                        //     mn
+                        //     (Printf.sprintf
+                        //         "Unknown module %S" mn.core);
+                        // failwith "Module.Parser.load_module"
+                        let t = vm.f(fnx, Property.core).keep(vm, sp + 5)
+                        let t1 = vm.some(fnx, sp + 6)
+                        let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(174426, "(3(0, 11(\" not loadable\\nNo corresponding source found ei..."), vm, sp + 6)?, t, sp + 6)?
+                    }
+                    Stdlib.failwith(lit(174432, "Module.Parser.load_module"), vm, sp + 5)?
+                } else { fail raise(exn) }
+            }
+        }
+    }
+}
+@overflow(wrap) pub fn M_save.complete_load_fun_spin(mcx: V, r: V, requested: V, found: V, mods: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    vm.root(sp + 1, requested)
+    vm.root(sp + 2, found)
+    vm.root(sp + 3, mods)
+    loop (mcx: V = mcx) {
+        vm.root(sp + 4, mcx)
+        let x = Deque.front(vm.f(mods, 0), vm, sp + 5)?
+        if x == NONE { return mcx } else {
+            let mule = vm.f(vm.f(x, 0), 0)
+            let rest = vm.f(vm.f(x, 0), 1)
+            vm.set(mods, 0, rest)
+            let t = M_dep.external_deps(mule, vm, sp + 5)?
+            let eds = vm.f(t, 0).keep(vm, sp + 5)
+            let submodule_names = vm.f(t, 1)
+            let submodules = vm.f(t, 2).keep(vm, sp + 6)
+            vm.set(found, 0, vm.apply2(vm.f(Util.Coll.Hs(vm), 21), submodule_names, vm.f(found, 0), sp + 7)?)
+            let mcx = vm.apply3(vm.f(Util.Coll.Sm(vm), 39), fun(174442, "M_save.complete_load_fun_spin_fun"), mcx, submodules, sp + 7)?.keep(vm, sp + 7)
+            // print_string "\n--------\n";
+            // Hs.iter (fun x -> print_string (x.core ^ "\n")) eds;
+            // print_string "\n--------\n";
+            let mcx = vm.apply3(vm.f(Util.Coll.Hs(vm), 32), vm.closure(258562, "complete_load_fun_spin_fun2", [r, requested, mods], sp + 8), eds, mcx, sp + 8)?
+            continue(mcx)
+        }
+    }
+}
+@overflow(wrap) pub fn M_save.complete_load_fun_fun2(mn: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, mn)
+    {
+        let t = vm.f(mn, Property.core).keep(vm, sp + 1)
+        let t1 = vm.some(mn, sp + 2)
+        let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(174472, "(11(\"Unknown module \", 3(0, 0)), \"Unknown module %S\")"), vm, sp + 2)?, t, sp + 2)?
+    }
+    let t1 = {
+        let t = vm.f(mn, Property.core).keep(vm, sp + 1)
+        vm.apply1(Printf.sprintf(lit(174472, "(11(\"Unknown module \", 3(0, 0)), \"Unknown module %S\")"), vm, sp + 2)?, t, sp + 2)?
+    }
+    Errors.set(mn, t1, vm, sp + 1)?
+}
+@overflow(wrap) pub fn M_save.complete_load_fun(mcx: V, r: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mcx)
+    vm.root(sp + 1, r)
+    let requested = vm.new_ref(vm.f(Util.Coll.Hs(vm), 16), sp + 2).keep(vm, sp + 2)
+    // suffices to compare to found modules by name.
+    // `Module.Elab` will add submodules of extended modules to the
+    // module context, before those are instantiated.
+    let found = vm.new_ref(vm.f(Util.Coll.Hs(vm), 16), sp + 3).keep(vm, sp + 3)
+    let mods = vm.new_ref(Deque.empty, sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply2(vm.f(Util.Coll.Sm(vm), 27), vm.closure(258306, "complete_load_fun_fun", [mods], sp + 5), mcx, sp + 5)?
+    let res = complete_load_fun_spin(mcx, r, requested, found, mods, vm, sp + 5)?.keep(vm, sp + 5)
+    // print_int (Sm.cardinal res);
+    // print_int (Hs.cardinal !found);
+    // print_int (Hs.cardinal !requested);
+    //
+    // print_string "\nResult:\n";
+    // Sm.iter
+    //     (fun x y -> print_string (y.core.name.core ^ "\n"))
+    //     res;
+    //
+    // print_string "\nFound modules:\n";
+    // Hs.iter
+    //     (fun x -> print_string (x.core ^ "\n"))
+    //     !found;
+    //
+    // print_string "\nRequested modules:\n";
+    // Hs.iter
+    //     (fun x -> print_string (x.core ^ "\n"))
+    //     !requested;
+    if !vm.apply2(vm.f(Util.Coll.Hs(vm), 30), vm.f(requested, 0), vm.f(found, 0), sp + 6)?.b() {
+        let not_found = vm.apply2(vm.f(Util.Coll.Hs(vm), 25), vm.f(requested, 0), vm.f(found, 0), sp + 6)?
+        let _ = vm.apply2(vm.f(Util.Coll.Hs(vm), 31), fun(174478, "M_save.complete_load_fun_fun2"), not_found, sp + 6)?
+        let _ = Stdlib.failwith(lit(174432, "Module.Parser.load_module"), vm, sp + 6)?
+    }
+    res
+}
+// complete_load : ?clock:Tlapm_lib__.Timing.clock -> ?root:string -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Util.Coll.Sm.t -> Tlapm_lib__.M_t.mule Tlapm_lib__.Util.Coll.Sm.t
+@overflow(wrap) pub fn M_save.complete_load(clock: V, r_opt: V, mcx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, clock)
+    let r = if r_opt == NONE { lit(174310, "") } else { vm.f(r_opt, 0) }
+    clocking(clock, vm.closure(537857, "complete_load_fun", [mcx, r], sp + 1), V.int(0), vm, sp + 1)?
+}
+
+pub fn M_save.store_module_fun_to_channel(a1: V, a2: V, a3: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_output_value(a1, a2, a3, vm, sp)?
+}
+pub fn M_save.store_module_fun_to_channel2(a1: V, a2: V, a3: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_output_value(a1, a2, a3, vm, sp)?
+}
+@overflow(wrap) pub fn M_save.store_module_fun(mule: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, mule)
+    let fn_ = vm.f(Util.get_locus(mule, vm, sp + 1)?, Loc.file).keep(vm, sp + 1)
+    let fnx = vm.concat(Filename.chop_extension(fn_, vm, sp + 2)?, lit(174306, ".xtla"), sp + 2).keep(vm, sp + 2)
+    let fx = Stdlib.open_out_bin(fnx, vm, sp + 3)?.keep(vm, sp + 3)
+    store_module_fun_to_channel(fx, fun(174482, "Params.rawversion"), NIL, vm, sp + 4)?
+    Digest.MD5.output(fx, Params.self_sum(vm), vm, sp + 4)?
+    Digest.MD5.output(fx, Digest.MD5.file(fn_, vm, sp + 4)?, vm, sp + 4)?
+    store_module_fun_to_channel2(fx, mule, NIL, vm, sp + 4)?
+    Stdlib.close_out(fx, vm, sp + 4)?
+    if vm.f(Params.verbose(vm), 0).b() {
+        let t = vm.f(vm.f(vm.f(mule, Property.core), M_t.name), Property.core).keep(vm, sp + 4)
+        let _ = vm.apply2(Util.printf(NONE, NONE, NONE, NONE, lit(174530, "(11(\"(* compiled module \", 3(0, 11(\" saved to \", 3(0, 11(..."), vm, sp + 5)?, t, fnx, sp + 5)?
+    }
+}
+// store_module : ?clock:Tlapm_lib__.Timing.clock -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped -> unit
+pub fn M_save.store_module(clock: V, mule: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, clock)
+    if vm.f(Params.xtla(vm), 0).b() {
+        let _ = clocking(clock, vm.closure(538369, "store_module_fun", [mule], sp + 1), V.int(0), vm, sp + 1)?
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn M_save.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    M_save.Unknown_module_exception_init(vm)
+    M_save.Not_loadable_exception_init(vm)
+    M_save.module_content_prop_init(vm, sp)?
+}

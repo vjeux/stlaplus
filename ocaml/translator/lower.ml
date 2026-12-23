@@ -34,13 +34,11 @@ and layout = { lenv : Env.t; lsg : Types.signature }
 and functor_ = { code_ : fn; takes : layout option list;  (** of the parameters *) gives : layout option }
 
 and cls = {
-  clname : string;
-  meths : (string, fn) Hashtbl.t;  (** all methods, inherited ones too *)
-  order : string list ref;
-  ivars : string list ref;  (** instance variables in order *)
-  mutable inits : fn option;  (** gives the variables their first values and runs the initializers *)
-  mutable table : exp option;  (** block with the methods, if it is the same for all objects *)
-  mutable build : fn option;
+  meths : (string * exp) list;  (** all methods with what they are in the end, inherited ones too *)
+  ivars : string list;  (** instance variables, inherited ones too *)
+  init : fn option;  (** gives the variables of an object their first values *)
+  make : fn option;  (** [new]; a virtual class has none *)
+  plain : bool;  (** no parameters *)
 }
 
 let new_modul prefix = { prefix; vals = Hashtbl.create 50; mods = Hashtbl.create 5; exts = Hashtbl.create 5; classes = Hashtbl.create 5 }
@@ -65,6 +63,9 @@ type st = {
   imods : (string, modval) Hashtbl.t;
   iexts : (string, exp) Hashtbl.t;
   iclasses : (string, cls) Hashtbl.t;
+  smeths : (string, string) Hashtbl.t;  (** methods of the object itself, by identifier *)
+  ameths : (string, exp) Hashtbl.t;  (** methods of an ancestor *)
+  svars : (string, string) Hashtbl.t;  (** instance variables *)
   mutable entries : entry list;
   mutable pending : fn list;
   used : (string, unit) Hashtbl.t;  (** names taken in Blood *)
@@ -264,6 +265,15 @@ let resolve_value st env (p : Path.t) : value =
       | Dyn (e, None) -> Val (Prims.field (member st env `Val q s) e)
       | Fct _ | Later _ -> failwith "value of a functor")
   | _ -> failwith "path of a value"
+
+let resolve_class st env (p : Path.t) : cls =
+  match p with
+  | Path.Pident id -> (try Hashtbl.find st.iclasses (key id) with Not_found -> failwith ("unbound class " ^ key id))
+  | Path.Pdot (q, s) -> (
+      match resolve_module st env q with
+      | Struct m -> ( try Hashtbl.find m.classes s with Not_found -> failwith ("unbound class " ^ Path.name p))
+      | _ -> failwith ("class of an unknown module: " ^ Path.name p))
+  | _ -> failwith "path of a class"
 
 let predef_exns =
   [ "Match_failure"; "Out_of_memory"; "Invalid_argument"; "Failure"; "Not_found"; "Sys_error"; "End_of_file"; "Division_by_zero"; "Stack_overflow"; "Sys_blocked_io"; "Assert_failure"; "Undefined_recursive_module" ]
@@ -649,7 +659,7 @@ let bind ?(name = "t") e k =
       let b = k (mk ~loc:e.loc e.r (Var v)) in
       mk ~loc:b.loc b.r (Let (v, e, b))
 
-let owner_name cx name = if cx.owner = "" then name else cx.owner ^ "_" ^ name
+let owner_name cx name = if cx.owner = "" then Names.ident name else cx.owner ^ "_" ^ name
 
 (* Statement about a [Cases] with only one way through. *)
 let rec tidy r steps =
@@ -657,9 +667,6 @@ let rec tidy r steps =
   | [ Done e ] -> coerce r e
   | Bind (v, a) :: l -> mk r (Let (v, a, tidy r l))
   | _ -> mk r (Cases (coerce_steps r steps))
-
-let object_exp : (st -> cx -> expression -> exp) ref = ref (fun _ _ e -> bug e.exp_loc "object")
-let send_exp : (st -> cx -> Location.t -> expression -> exp list -> exp) ref = ref (fun _ _ loc _ _ -> bug loc "send")
 
 let rec exp st cx e : exp =
   let x = exp0 st cx e in
@@ -764,7 +771,19 @@ and exp0 st cx e : exp =
       call (use let_) [ x; mk V (FnVal f) ]
   | Texp_extension_constructor (_, p) -> resolve_ext st env p
   | Texp_unreachable -> mk ty (Trap "unreachable")
-  | Texp_send _ | Texp_new _ | Texp_instvar _ | Texp_setinstvar _ | Texp_override _ | Texp_object _ -> !object_exp st cx e
+  | Texp_send (o, m) -> send st cx loc env o m []
+  | Texp_new (p, _, _) -> (
+      let c = resolve_class st env p in
+      match c.make with
+      | None -> bug loc "new object of a virtual class"
+      | Some f when c.plain -> direct loc f []
+      | Some f -> f.valued <- true; mk ~loc V (FnVal f))
+  | Texp_instvar (self, p, _) -> mk ~loc V (Ivar (self_of st env self, ivar st p))
+  | Texp_setinstvar (self, p, _, x) ->
+      let x = coerce V (exp st cx x) in
+      mk ~loc U (SetIvar (self_of st env self, ivar st p, x))
+  | Texp_object (s, _) -> object_ st cx loc None s
+  | Texp_override _ -> bug loc "copy of an object"
 
 and mk_block st cx loc tag name l =
   let xs = List.map (exp st cx) l in
@@ -863,7 +882,7 @@ and lets ?scope st cx l (body : unit -> exp) : exp =
               let k = next () in
               mk ~loc:k.loc k.r (Let (v, coerce r e, k))
           | _ ->
-              let x = exp st cx b.vb_expr in
+              let x = match b.vb_expr.exp_desc with Texp_object (s, _) -> object_ st cx b.vb_expr.exp_loc (Some (Ident.name id)) s | _ -> exp st cx b.vb_expr in
               let r = repr_of p.pat_env p.pat_type in
               bind_var st id r x next)
       | None when p.pat_desc = Tpat_any || is_unit_pat p ->
@@ -1041,13 +1060,13 @@ and tuple_params ps body =
   | [ { fp_kind = Tparam_pat p; _ } ], Tfunction_body _ -> arity p
   | _ -> None
 
-(** Fixes how a function is called, before anything that calls it is translated. *)
-and prepare st f _env _ty ps body =
+(** Fixes how a function is called, before anything that calls it is translated. A method takes its object first. *)
+and prepare ?self st f _env _ty ps body =
   ignore st;
   let result = match body with Tfunction_body e -> repr_of e.exp_env e.exp_type | Tfunction_cases { cases = { c_rhs; _ } :: _; _ } -> repr_of c_rhs.exp_env c_rhs.exp_type | _ -> V in
   f.ret <- result;
   match tuple_params ps body with
-  | Some n ->
+  | Some n when self = None ->
       f.tupled <- n;
       let pats = match ps, body with
         | [ { fp_kind = Tparam_pat p; _ } ], _ -> [ p ]
@@ -1062,7 +1081,7 @@ and prepare st f _env _ty ps body =
         var (match name with Some n -> n | None -> "p") r
       in
       f.params <- List.init n part
-  | None ->
+  | _ ->
       let of_pat name p = var name (repr_of p.pat_env p.pat_type) in
       let named id = let n = Ident.name id in if n = "*opt*" then "opt" else if n = "param" then "p" else n in
       let ps' =
@@ -1086,9 +1105,9 @@ and prepare st f _env _ty ps body =
                 [ var (named param) r ])
         | _ -> []
       in
-      f.params <- ps' @ last
+      f.params <- Option.to_list self @ ps' @ last
 
-and fill st cx f ps body =
+and fill ?(self = false) st cx f ps body =
   let result e = coerce f.ret e in
   let cases_steps todo cases partial loc k =
     ignore k;
@@ -1141,7 +1160,7 @@ and fill st cx f ps body =
               Bind (w, value) :: negate (close (p.fp_partial = Total) (fun () -> raise_match_failure p.fp_loc) (steps_of st [] [ row ])))
       | _ -> assert false
     in
-    f.body <- tidy f.ret (go ps f.params)
+    f.body <- tidy f.ret (go ps (if self then List.tl f.params else f.params))
   end
 
 (** A case of a match as a row, or nothing if it cannot be reached. *)
@@ -1306,7 +1325,7 @@ and apply st cx loc e f args =
         let k = generic loc (prim_app st cx loc e.exp_env path p f.exp_type first None) xs in
         List.fold_left (fun k (v, a) -> match v with Some v -> mk ~loc k.r (Let (v, a, k)) | None -> k) k vs
       end
-  | Texp_send _ when List.for_all (function _, Arg _ -> true | _ -> false) args -> !send_exp st cx loc f (List.map (function _, Arg a -> exp st cx a | _ -> assert false) args)
+  | Texp_send (o, m) when List.for_all (function _, Arg _ -> true | _ -> false) args -> send st cx loc e.exp_env o m (List.map (function _, Arg a -> exp st cx a | _ -> assert false) args)
   | _ ->
       let g = exp st cx f in
       match g.d, args with
@@ -1376,7 +1395,8 @@ and prim_app st cx loc env path (p : Primitive.description) fty args whole : exp
   prim_exp st cx loc env path p param_types result_type (xs ()) (List.map (fun e -> Some e) args)
 
 and prim_exp st cx loc env _path (p : Primitive.description) types result xs orig : exp =
-  let name = p.prim_name in
+  (* With more than five arguments there are two functions, one for bytecode. *)
+  let name = if p.prim_arity > 5 && p.prim_native_name <> "" then p.prim_native_name else p.prim_name in
   let typ i = List.nth_opt types i in
   let result_repr = match result with Some t -> repr_of env t | None -> V in
   let compare_kind () =
@@ -1835,7 +1855,7 @@ and items st cx l into (k : unit -> exp) : exp =
           match o.open_expr.mod_desc with
           | Tmod_ident _ -> next ()
           | _ -> with_module st cx "O" o.open_expr (fun mv -> import st env None mv (own_signature env mv o.open_expr) o.open_bound_items; next ()))
-      | Tstr_class l -> List.iter (fun (c, _) -> class_ st cx into c) l; next ()
+      | Tstr_class l -> List.iter (fun (c, _) -> class_ st cx into (fun _ _ -> ()) c) l; next ()
       | Tstr_modtype _ | Tstr_class_type _ | Tstr_attribute _ -> next ()
       | Tstr_recmodule _ -> bug it.str_loc "recursive modules")
 
@@ -1905,7 +1925,145 @@ and add_lines st at l =
 
 (* ---------------------------------------------------------------- classes *)
 
-and class_ st _cx _into (c : class_declaration) = ignore st; bug c.ci_loc "class"
+and self_of st env p = match resolve_value st env p with Val x -> x | _ -> assert false
+
+and ivar st = function
+  | Path.Pident id -> (try Hashtbl.find st.svars (key id) with Not_found -> failwith ("unbound instance variable " ^ key id))
+  | p -> failwith ("path of an instance variable: " ^ Path.name p)
+
+and send st cx loc env o m args =
+  match m with
+  | Tmeth_name n -> mk ~loc V (Send (coerce V (exp st cx o), n, List.map (coerce V) args))
+  | Tmeth_val id ->
+      let n = try Hashtbl.find st.smeths (key id) with Not_found -> bug loc "method of the object itself" in
+      mk ~loc V (Send (coerce V (exp st cx o), n, List.map (coerce V) args))
+  | Tmeth_ancestor (id, self) ->
+      (* It is known which function this is. *)
+      let f = try Hashtbl.find st.ameths (key id) with Not_found -> bug loc "method of an ancestor" in
+      call loc f (self_of st env self :: args)
+
+(** Goes through the fields of a class: its methods, its instance variables, and what a new object [self] has to do.
+    [made] is called with each method that is new. *)
+and class_fields st cx (s : class_structure) (self : exp) made =
+  Types.Meths.iter (fun n id -> Hashtbl.replace st.smeths (key id) n) s.cstr_meths;
+  let meths = ref [] and ivars = ref [] and init = ref [] in
+  (* A method keeps its place when it gets another meaning. *)
+  let add_meth (n, e) = meths := if List.mem_assoc n !meths then List.map (fun (m, x) -> m, if m = n then e else x) !meths else !meths @ [ n, e ] in
+  let add_ivar n = if not (List.mem n !ivars) then ivars := !ivars @ [ n ] in
+  List.iter
+    (fun f ->
+      match f.cf_desc with
+      | Tcf_inherit (_, cl, _, vals, ms) ->
+          let c = parent st cl in
+          List.iter (fun (n, id) -> Option.iter (Hashtbl.replace st.ameths (key id)) (List.assoc_opt n c.meths)) ms;
+          List.iter (fun (n, id) -> Hashtbl.replace st.svars (key id) n) vals;
+          List.iter add_meth c.meths;
+          List.iter add_ivar c.ivars;
+          Option.iter (fun g -> init := direct f.cf_loc g [ self ] :: !init) c.init
+      | Tcf_val (n, _, id, k, _) -> (
+          Hashtbl.replace st.svars (key id) n.txt;
+          add_ivar n.txt;
+          match k with
+          | Tcfk_concrete (_, e) -> init := mk ~loc:f.cf_loc U (SetIvar (self, n.txt, coerce V (exp st cx e))) :: !init
+          | Tcfk_virtual _ -> ())
+      | Tcf_method (n, _, Tcfk_concrete (_, e)) ->
+          let g = method_ st cx n.txt f.cf_loc e in
+          add_meth (n.txt, mk V (FnVal g));
+          made f.cf_loc g
+      | Tcf_method (_, _, Tcfk_virtual _) | Tcf_constraint _ | Tcf_attribute _ -> ()
+      | Tcf_initializer _ -> bug f.cf_loc "initializer")
+    s.cstr_fields;
+  !meths, !ivars, List.rev !init
+
+and parent st cl =
+  match cl.cl_desc with
+  | Tcl_ident (p, _, _) ->
+      let c = resolve_class st cl.cl_env p in
+      if not c.plain then bug cl.cl_loc "a class with parameters is inherited";
+      c
+  | Tcl_constraint (c, _, _, _, _) | Tcl_open (_, c) -> parent st c
+  | _ -> bug cl.cl_loc "this form of a class cannot be inherited"
+
+(** A method is a function that takes the object first. *)
+and method_ st cx name loc e =
+  match e.exp_desc with
+  | Texp_function ([ { fp_kind = Tparam_pat p; _ } ], Tfunction_body b) ->
+      let f = new_fn st cx (fresh_name st cx.prefix (Names.ident name)) loc in
+      let self = var "self" V in
+      List.iter (fun id -> Hashtbl.replace st.ivals (key id) (Val (v_of self))) (pat_bound_idents p);
+      let ps, body = match b.exp_desc with Texp_function (ps, body) -> ps, body | _ -> [], Tfunction_body b in
+      prepare ~self st f e.exp_env e.exp_type ps body;
+      let short = String.sub f.fname (String.length cx.prefix + 1) (String.length f.fname - String.length cx.prefix - 1) in
+      f.valued <- true;
+      f.ftype <- type_text b.exp_env b.exp_type;
+      fill ~self:true st { cx with owner = short } f ps body;
+      finish st f;
+      f
+  | _ -> bug loc "method"
+
+(** Makes an object, and lets it do what it has to do first. *)
+and new_object loc self (meths, ivars, init) =
+  let o = mk ~loc V (Object (mk V (Methods meths), ivars)) in
+  if init = [] then o else mk ~loc V (Let (self, o, List.fold_right seq init (v_of self)))
+
+and object_ st cx loc name (s : class_structure) =
+  let owner = match name with Some n -> owner_name cx (Names.ident n) | None when cx.owner <> "" -> cx.owner | None -> "object" in
+  let cx' = { prefix = cx.prefix ^ "." ^ owner; owner = ""; static = false } in
+  let self = var "self" V in
+  new_object loc self (class_fields st cx' s (v_of self) (fun _ _ -> ()))
+
+and class_ st cx into made (c : class_declaration) =
+  let cx' = { prefix = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt; owner = ""; static = false } in
+  let own name =
+    let f = new_fn st cx' (fresh_name st cx'.prefix name) c.ci_loc in
+    { f with ftype = "" }
+  in
+  (* The parameters of a class are instance variables of its objects. *)
+  let rec open_ cl =
+    match cl.cl_desc with
+    | Tcl_structure s -> [], s
+    | Tcl_constraint (cl, _, _, _, _) | Tcl_open (_, cl) -> open_ cl
+    | Tcl_fun (_, { pat_desc = Tpat_var (id, _, _) | Tpat_alias ({ pat_desc = Tpat_any; _ }, id, _, _, _); pat_env; pat_type; _ }, vals, cl, _) ->
+        let v = var (Ident.name id) (repr_of pat_env pat_type) in
+        let n = Ident.name id ^ "_of_" ^ c.ci_id_name.txt in
+        List.iter (fun (id, _) -> Hashtbl.replace st.svars (key id) n) vals;
+        Hashtbl.replace st.ivals (key id) (Val (if v.vrepr = U then unit_ else v_of v));
+        let l, s = open_ cl in
+        (n, v) :: l, s
+    | _ -> bug cl.cl_loc "this form of a class"
+  in
+  let params, s = open_ c.ci_expr in
+  let self = var "self" V in
+  let meths, ivars, init = class_fields st cx' s (v_of self) made in
+  let init_fn =
+    if init = [] then None
+    else begin
+      let f = own "init" in
+      f.params <- [ self ];
+      f.ret <- U;
+      f.body <- List.fold_right seq init unit_;
+      finish st f;
+      made c.ci_loc f;
+      Some f
+    end
+  in
+  let make =
+    if c.ci_virt = Virtual then None
+    else begin
+      let f = own "new" in
+      let self = var "self" V in
+      let first = List.map (fun (n, v) -> mk U (SetIvar (v_of self, n, coerce V (v_of v)))) params @ match init_fn with Some g -> [ direct c.ci_loc g [ v_of self ] ] | None -> [] in
+      f.params <- List.map snd params;
+      f.ret <- V;
+      f.body <- new_object c.ci_loc self (meths, List.map fst params @ ivars, first);
+      finish st f;
+      made c.ci_loc f;
+      Some f
+    end
+  in
+  let cls = { meths; ivars = List.map fst params @ ivars; init = init_fn; make; plain = params = [] } in
+  Hashtbl.replace st.iclasses (key c.ci_id_class) cls;
+  export into `Class c.ci_id_class (`Class cls)
 
 (* ---------------------------------------------------------------- structures at the toplevel *)
 
@@ -1913,10 +2071,20 @@ let short_of st cx f = ignore st; String.sub f.fname (String.length cx.prefix + 
 
 let new_glob st cx name = { gname = cx.prefix ^ "." ^ toplevel_name st cx.prefix name; gunit = st.src.Load.space; gslot = -1; grepr = V; gused = true }
 
+(** Modules whose calls at the toplevel are left out, and how many there were. *)
+let left_out : (string, int ref) Hashtbl.t = Hashtbl.create 5
+
+let is_left_out it =
+  let rec head p = match p with Path.Pident id -> Ident.name id | Path.Pdot (p, _) -> head p | _ -> "" in
+  let rec calls e = match e.exp_desc with Texp_apply (f, _) -> calls f | Texp_ident (p, _, _) -> Hashtbl.find_opt left_out (head p) | _ -> None in
+  let e = match it.str_desc with Tstr_eval (e, _) -> Some e | Tstr_value (Nonrecursive, [ { vb_pat; vb_expr; _ } ]) when is_unit_pat vb_pat -> Some vb_expr | _ -> None in
+  match Option.bind e calls with Some n -> incr n; true | None -> false
+
 let rec top_items st cx (into : modul) l =
   let some = Some into in
   List.iter
     (fun it ->
+      if not (is_left_out it) then
       let env = it.str_env in
       let at = it.str_loc in
       match it.str_desc with
@@ -1941,7 +2109,19 @@ let rec top_items st cx (into : modul) l =
           | _ ->
               let mv = top_module st cx "O" o.open_expr in
               import st env None mv (own_signature env mv o.open_expr) o.open_bound_items)
-      | Tstr_class l -> List.iter (fun (c, _) -> class_ st cx some c) l
+      | Tstr_class l ->
+          List.iter
+            (fun ((c : class_declaration), _) ->
+              (* The head of the class, up to its first method, is shown as it is. *)
+              let rec fields cl = match cl.cl_desc with Tcl_structure s -> s.cstr_fields | Tcl_constraint (cl, _, _, _, _) | Tcl_open (_, cl) | Tcl_fun (_, _, _, cl, _) -> fields cl | _ -> [] in
+              let first = List.find_opt (fun f -> match f.cf_desc with Tcf_method (_, _, Tcfk_concrete _) -> true | _ -> false) (fields c.ci_expr) in
+              add st { c.ci_loc with loc_end = (match first with Some f -> f.cf_loc.loc_start | None -> c.ci_loc.loc_end) } (Lines []);
+              class_ st cx some
+                (fun loc f ->
+                  st.pending <- List.filter (fun g -> g != f) st.pending;
+                  add st (if f.fname = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt ^ ".new" || f.fname = cx.prefix ^ "." ^ Names.ident c.ci_id_name.txt ^ ".init" then Location.none else loc) (Function f))
+                c)
+            l
       | Tstr_recmodule _ -> bug at "recursive modules")
     l
 
@@ -2087,14 +2267,14 @@ and scan st prefix l =
 
 (* ---------------------------------------------------------------- compilation units *)
 
-let new_state src = { src; ivals = Hashtbl.create 500; imods = Hashtbl.create 50; iexts = Hashtbl.create 50; iclasses = Hashtbl.create 10; entries = []; pending = []; used = Hashtbl.create 500; later = Hashtbl.create 200 }
+let new_state src = { src; ivals = Hashtbl.create 500; imods = Hashtbl.create 50; iexts = Hashtbl.create 50; iclasses = Hashtbl.create 10; smeths = Hashtbl.create 10; ameths = Hashtbl.create 10; svars = Hashtbl.create 10; entries = []; pending = []; used = Hashtbl.create 500; later = Hashtbl.create 200 }
 
 let unit_ (src : Load.source) : entry list =
   let st = new_state src in
   let m = new_modul src.short in
   Hashtbl.replace units src.uname m;
   let cx = { prefix = src.short; owner = ""; static = true } in
-  (match src.cmt.Cmt_format.cmt_annots with
+  (match src.tree with
   | Cmt_format.Implementation s ->
       scan st src.short s.str_items;
       top_items st cx m s.str_items

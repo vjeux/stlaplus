@@ -1,0 +1,373 @@
+namespace tlapm
+
+// Translated from src/util/deque.ml
+
+// * deque.ml --- Persistent functional double-ended queues
+// *
+// *
+// * Copyright (C) 2008-2019  INRIA and Microsoft Corporation
+
+// type 'a dq = { front : 'a list ; flen : int ;
+// rear : 'a list  ; rlen : int }
+pub const Deque.dq.front: u64 = 0
+pub const Deque.flen: u64 = 1
+pub const Deque.dq.rear: u64 = 2
+pub const Deque.rlen: u64 = 3
+
+pub const Deque.empty: V = V { v: 73030 }
+// lit(73030, "(0, 0, 0, 0)")
+
+// size : 'a dq -> int
+@overflow(wrap) pub fn Deque.size(q: V, vm: VM) -> i64 {
+    i63(vm.f(q, Deque.flen).i() + vm.f(q, Deque.rlen).i())
+}
+
+// cons : 'a -> 'a dq -> 'a dq
+@overflow(wrap) pub fn Deque.cons(x: V, q: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    vm.tuple4(vm.cons(x, vm.f(q, Deque.dq.front), sp + 1), V.int(i63(vm.f(q, Deque.flen).i() + 1)), vm.f(q, Deque.dq.rear), vm.f(q, Deque.rlen), sp + 1)
+}
+
+// snoc : 'a dq -> 'a -> 'a dq
+@overflow(wrap) pub fn Deque.snoc(q: V, x: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    vm.tuple4(vm.f(q, Deque.dq.front), vm.f(q, Deque.flen), vm.cons(x, vm.f(q, Deque.dq.rear), sp + 1), V.int(i63(vm.f(q, Deque.rlen).i() + 1)), sp + 1)
+}
+
+// front : 'a dq -> ('a * 'a dq) option
+@overflow(wrap) pub fn Deque.front(q: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, q)
+    let front = vm.f(q, Deque.dq.front)
+    if front != NIL {
+        let h = vm.f(front, 0).keep(vm, sp + 1)
+        let front = vm.f(front, 1)
+        return vm.some(vm.tuple2(h, vm.tuple4(front, V.int(i63(vm.f(q, Deque.flen).i() - 1)), vm.f(q, Deque.dq.rear), vm.f(q, Deque.rlen), sp + 2), sp + 2), sp + 2)
+    }
+    let rear = vm.f(q, Deque.dq.rear)
+    if rear == NIL { return NONE }
+    let front = List.rev(vm.f(q, Deque.dq.rear), vm, sp + 1).keep(vm, sp + 1)
+    let t1 = vm.tuple4(List.tl(front, vm, sp + 2)?, V.int(i63(vm.f(q, Deque.rlen).i() - 1)), NIL, V.int(0), sp + 2).keep(vm, sp + 2)
+    vm.some(vm.tuple2(List.hd(front, vm, sp + 3)?, t1, sp + 3), sp + 3)
+}
+
+// rear : 'a dq -> ('a dq * 'a) option
+@overflow(wrap) pub fn Deque.rear(q: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, q)
+    let rear = vm.f(q, Deque.dq.rear)
+    if rear != NIL {
+        let t = vm.f(rear, 0).keep(vm, sp + 1)
+        let rear = vm.f(rear, 1)
+        return vm.some(vm.tuple2(vm.tuple4(vm.f(q, Deque.dq.front), vm.f(q, Deque.flen), rear, V.int(i63(vm.f(q, Deque.rlen).i() - 1)), sp + 2), t, sp + 2), sp + 2)
+    }
+    let front = vm.f(q, Deque.dq.front)
+    if front == NIL { return NONE }
+    let rear = List.rev(vm.f(q, Deque.dq.front), vm, sp + 1).keep(vm, sp + 1)
+    let t1 = List.hd(rear, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.some(vm.tuple2(vm.tuple4(NIL, V.int(0), List.tl(rear, vm, sp + 3)?, V.int(i63(vm.f(q, Deque.flen).i() - 1)), sp + 3), t1, sp + 3), sp + 3)
+}
+
+// rev : 'a dq -> 'a dq
+pub fn Deque.rev(q: V, vm: VM, sp: u64) -> V {
+    vm.tuple4(vm.f(q, Deque.dq.rear), vm.f(q, Deque.rlen), vm.f(q, Deque.dq.front), vm.f(q, Deque.flen), sp)
+}
+
+// of_list : 'a list -> 'a dq
+pub fn Deque.of_list(l: V, vm: VM, sp: u64) -> V {
+    vm.tuple4(l, V.int(List.length(l, vm)), NIL, V.int(0), sp)
+}
+
+// null : 'a dq -> bool
+pub fn Deque.null(q: V, vm: VM) -> bool {
+    size(q, vm) == 0
+}
+
+pub fn Deque.append_rl_spin(rear: V, p: V, r: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, r)
+    loop (rear: V = rear, p: V = p) {
+        if p == NIL { return Stdlib.op_at(vm.f(r, Deque.dq.rear), rear, vm, sp + 1) } else {
+            let x = vm.f(p, 0)
+            let rfront = vm.f(p, 1).keep(vm, sp + 1)
+            continue(vm.cons(x, rear, sp + 2), rfront)
+        }
+    }
+}
+// append_rl : 'a dq -> 'a dq -> 'a dq
+@overflow(wrap) pub fn Deque.append_rl(q: V, r: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    vm.root(sp + 1, r)
+    vm.tuple4(vm.f(q, Deque.dq.front), vm.f(q, Deque.flen), append_rl_spin(vm.f(q, Deque.dq.rear), vm.f(r, Deque.dq.front), r, vm, sp + 2), V.int(i63(vm.f(q, Deque.rlen).i() + size(r, vm))), sp + 2)
+}
+
+pub fn Deque.append_lr_spin(front: V, p: V, q: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    loop (front: V = front, p: V = p) {
+        if p == NIL { return Stdlib.op_at(vm.f(q, Deque.dq.front), front, vm, sp + 1) } else {
+            let x = vm.f(p, 0)
+            let qrear = vm.f(p, 1).keep(vm, sp + 1)
+            continue(vm.cons(x, front, sp + 2), qrear)
+        }
+    }
+}
+// append_lr : 'a dq -> 'a dq -> 'a dq
+@overflow(wrap) pub fn Deque.append_lr(q: V, r: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    vm.root(sp + 1, r)
+    vm.tuple4(append_lr_spin(vm.f(r, Deque.dq.front), vm.f(q, Deque.dq.rear), q, vm, sp + 2), V.int(i63(vm.f(r, Deque.flen).i() + size(q, vm))), vm.f(r, Deque.dq.rear), vm.f(r, Deque.rlen), sp + 2)
+}
+
+// append : 'a dq -> 'a dq -> 'a dq
+pub fn Deque.append(q: V, r: V, vm: VM, sp: u64) -> V {
+    if size(q, vm) > size(r, vm) { append_rl(q, r, vm, sp) } else { append_lr(q, r, vm, sp) }
+}
+
+pub fn Deque.append_list_spin(rear: V, p: V, vm: VM, sp: u64) -> V {
+    loop (rear: V = rear, p: V = p) {
+        if p == NIL { return rear } else {
+            let x = vm.f(p, 0)
+            let l = vm.f(p, 1).keep(vm, sp)
+            continue(vm.cons(x, rear, sp + 1), l)
+        }
+    }
+}
+// append_list : 'a dq -> 'a list -> 'a dq
+@overflow(wrap) pub fn Deque.append_list(q: V, l: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    let n: i64 = List.length(l, vm)
+    vm.tuple4(vm.f(q, Deque.dq.front), vm.f(q, Deque.flen), append_list_spin(vm.f(q, Deque.dq.rear), l, vm, sp + 1), V.int(i63(vm.f(q, Deque.rlen).i() + n)), sp + 1)
+}
+
+// prepend_list : 'a list -> 'a dq -> 'a dq
+@overflow(wrap) pub fn Deque.prepend_list(l: V, q: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, q)
+    let n: i64 = List.length(l, vm)
+    vm.tuple4(Stdlib.op_at(l, vm.f(q, Deque.dq.front), vm, sp + 1), V.int(i63(vm.f(q, Deque.flen).i() + n)), vm.f(q, Deque.dq.rear), vm.f(q, Deque.rlen), sp + 1)
+}
+
+pub fn Deque.nth_git(q: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (q: V = q, n: i64 = n) {
+        let x = front(q, vm, sp)?
+        if x != NONE {
+            let x1 = vm.f(vm.f(x, 0), 0)
+            let q = vm.f(vm.f(x, 0), 1)
+            if n == 0 { return vm.some(x1, sp) } else { continue(q, i63(n - 1)) }
+        } else { return Stdlib.failwith(lit(73040, "Deque.nth: internal error"), vm, sp)? }
+    }
+}
+// nth : ?backwards:bool -> 'a dq -> int -> 'a option
+pub fn Deque.nth(backwards_opt: V, q: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (backwards_opt: V = backwards_opt, q: V = q) {
+        let backwards = if backwards_opt == NONE { false } else { vm.f(backwards_opt, 0).b() }
+        // Return item `n` from `q`.
+        //
+        // Define `m == (size q) - 1`.
+        //
+        // Indexing starts from 0, thus `q` contains
+        // elements indexed with:
+        //
+        //   0, 1, ..., m
+        //
+        // If `backwards=true`, then count from the end,
+        // so the indexing becomes:
+        //
+        //   m, m - 1, ..., 0
+        if backwards { continue(NONE, rev(q, vm, sp)) } else if n >= size(q, vm) { return NONE } else { return nth_git(q, n, vm, sp)? }
+    }
+}
+
+pub fn Deque.first_n_f(q: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if n <= size(q, vm) {} else { fail raise(vm.tuple2(Assert_failure, lit(73058, "(\"src/util/deque.ml\", 131, 8)"), sp)) }
+    if n >= 0 {} else { fail raise(vm.tuple2(Assert_failure, lit(73066, "(\"src/util/deque.ml\", 132, 8)"), sp)) }
+    if n == 0 { return empty }
+    let x = front(q, vm, sp)?
+    if x == NONE { fail raise(vm.tuple2(Assert_failure, lit(73074, "(\"src/util/deque.ml\", 136, 22)"), sp)) } else {
+        let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp)
+        let q = vm.f(vm.f(x, 0), 1)
+        let r = first_n_f(q, i63(n - 1), vm, sp + 1)?
+        cons(x1, r, vm, sp + 1)
+    }
+}
+// first_n : 'a dq -> int -> 'a dq
+@overflow(wrap) pub fn Deque.first_n(q: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, q)
+    // Return the first `n` elements of the queue `q`.
+    if n < 0 {
+        let _ = Stdlib.failwith(vm.apply1(Printf.sprintf(lit(73126, "(11(\"Deque.first_n:  n = \", 4(0, 0, 0, 11(\" < 0\", 0))), \"..."), vm, sp + 1)?, V.int(n), sp + 1)?, vm, sp + 1)?
+    }
+    if n > size(q, vm) {
+        let t1 = {
+            let t: i64 = size(q, vm)
+            vm.apply2(Printf.sprintf(lit(73182, "(11(\"Deque.first_n:  n = \", 4(0, 0, 0, 11(\" > size q = \",..."), vm, sp + 1)?, V.int(n), V.int(t), sp + 1)?
+        }
+        let _ = Stdlib.failwith(t1, vm, sp + 1)?
+    }
+    // TODO: move this unit test
+    // assert ((size (f empty 0)) == 0);
+    first_n_f(q, n, vm, sp + 1)?
+}
+
+@overflow(wrap) pub fn Deque.map_go(n: i64, q: V, r: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (n: i64 = n, q: V = q, r: V = r) {
+        vm.root(sp + 1, r)
+        let x = front(q, vm, sp + 2)?
+        if x == NONE { return r } else {
+            let x1 = vm.f(vm.f(x, 0), 0)
+            let q = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+            continue(i63(n + 1), q, snoc(r, vm.apply2(f, V.int(n), x1, sp + 3)?, vm, sp + 3))
+        }
+    }
+}
+// map : (int -> 'a -> 'b) -> 'a dq -> 'b dq
+pub fn Deque.map(f: V, q: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    map_go(0, q, empty, f, vm, sp)?
+}
+
+@overflow(wrap) pub fn Deque.iter_go(n: i64, q: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (n: i64 = n, q: V = q) {
+        let x = front(q, vm, sp + 1)?
+        if x == NONE { return } else {
+            let x1 = vm.f(vm.f(x, 0), 0)
+            let q = vm.f(vm.f(x, 0), 1).keep(vm, sp + 1)
+            let _ = vm.apply2(f, V.int(n), x1, sp + 2)?
+            continue(i63(n + 1), q)
+        }
+    }
+}
+// iter : (int -> 'a -> unit) -> 'a dq -> unit
+pub fn Deque.iter(f: V, q: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    iter_go(0, q, f, vm, sp)?
+}
+
+// fold_left : ('a -> 'b -> 'a) -> 'a -> 'b dq -> 'a
+@overflow(wrap) pub fn Deque.fold_left(fn_: V, acc: V, q: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    loop (acc: V = acc, q: V = q) {
+        vm.root(sp + 1, acc)
+        let x = front(q, vm, sp + 2)?
+        if x == NONE { return acc } else {
+            let f = vm.f(vm.f(x, 0), 0)
+            let q = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+            continue(vm.apply2(fn_, acc, f, sp + 3)?, q)
+        }
+    }
+}
+
+// fold_right : ('a -> 'b -> 'b) -> 'a dq -> 'b -> 'b
+@overflow(wrap) pub fn Deque.fold_right(fn_: V, q: V, acc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    loop (q: V = q, acc: V = acc) {
+        vm.root(sp + 1, acc)
+        let x = rear(q, vm, sp + 2)?
+        if x == NONE { return acc } else {
+            let q = vm.f(vm.f(x, 0), 0).keep(vm, sp + 2)
+            let r = vm.f(vm.f(x, 0), 1)
+            continue(q, vm.apply2(fn_, r, acc, sp + 3)?)
+        }
+    }
+}
+
+@overflow(wrap) pub fn Deque.to_list_go(l: V, q: V, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (l: V = l, q: V = q) {
+        vm.root(sp, l)
+        let x = rear(q, vm, sp + 1)?
+        if x == NONE { return l } else {
+            let q = vm.f(vm.f(x, 0), 0).keep(vm, sp + 1)
+            let x = vm.f(vm.f(x, 0), 1)
+            continue(vm.cons(x, l, sp + 2), q)
+        }
+    }
+}
+// to_list : 'a dq -> 'a list
+pub fn Deque.to_list(q: V, vm: VM, sp: u64) -> V fails { Ex } {
+    to_list_go(NIL, q, vm, sp)?
+}
+
+@overflow(wrap) pub fn Deque.find_spin(k: i64, f: V, r: V, test_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, test_)
+    loop (k: i64 = k, f: V = f, r: V = r) {
+        vm.root(sp + 1, r)
+        if f == NIL {
+            if r == NIL { return NONE }
+            continue(k, List.rev(r, vm, sp + 2), NIL)
+        } else {
+            let x = vm.f(f, 0).keep(vm, sp + 2)
+            let f = vm.f(f, 1).keep(vm, sp + 3)
+            if vm.apply1(test_, x, sp + 4)?.b() { return vm.some(vm.tuple2(V.int(k), x, sp + 4), sp + 4) } else { continue(i63(k + 1), f, r) }
+        }
+    }
+}
+// find : ?backwards:bool -> 'a dq -> ('a -> bool) -> (int * 'a) option
+pub fn Deque.find(backwards_opt: V, q: V, test_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let backwards = if backwards_opt == NONE { false } else { vm.f(backwards_opt, 0).b() }
+    if backwards { find_spin(0, vm.f(q, Deque.dq.rear), vm.f(q, Deque.dq.front), test_, vm, sp)? } else { find_spin(0, vm.f(q, Deque.dq.front), vm.f(q, Deque.dq.rear), test_, vm, sp)? }
+}
+
+@overflow(wrap) pub fn Deque.alter_spin(k: i64, q: V, alt_fn: V, n: i64, newq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, alt_fn)
+    vm.root(sp + 1, newq)
+    loop (k: i64 = k, q: V = q) {
+        let x = front(q, vm, sp + 2)?
+        if x == NONE { return Stdlib.invalid_arg(lit(73188, "alter"), vm, sp + 2)? } else {
+            let x1 = vm.f(vm.f(x, 0), 0)
+            let q = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+            if k == n {
+                let t1 = cons(vm.apply1(alt_fn, x1, sp + 3)?, q, vm, sp + 3)
+                return append(vm.f(newq, 0), t1, vm, sp + 3)
+            } else {
+                vm.set(newq, 0, snoc(vm.f(newq, 0), x1, vm, sp + 3))
+                continue(i63(k + 1), q)
+            }
+        }
+    }
+}
+// alter : ?backwards:bool -> 'a dq -> int -> ('a -> 'a) -> 'a dq
+@overflow(wrap) pub fn Deque.alter(backwards_opt: V, q: V, n: i64, alt_fn: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, q)
+    vm.root(sp + 1, alt_fn)
+    let backwards = if backwards_opt == NONE { false } else { vm.f(backwards_opt, 0).b() }
+    let n: i64 = if backwards { i63(size(q, vm) - n - 1) } else { n }
+    let newq = vm.new_ref(empty, sp + 2)
+    alter_spin(0, q, alt_fn, n, newq, vm, sp + 2)?
+}
+
+// Compare deques `q1` and `q2`, using `cmp` to compare their elements.
+@overflow(wrap) pub fn Deque.equal_diff(l1: V, l2: V, cmp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    loop (l1: V = l1, l2: V = l2) {
+        vm.root(sp + 1, l1)
+        vm.root(sp + 2, l2)
+        if l1 != NIL {
+            if l2 != NIL {
+                let x1 = vm.f(l1, 0)
+                let ll1 = vm.f(l1, 1).keep(vm, sp + 3)
+                let x2 = vm.f(l2, 0)
+                let ll2 = vm.f(l2, 1).keep(vm, sp + 4)
+                if vm.apply2(cmp, x1, x2, sp + 5)?.b() { continue(ll1, ll2) }
+            }
+        } else if l1 == NIL { return vm.some(l2, sp + 3) }
+        if l2 == NIL { return vm.some(l1, sp + 3) }
+        return NONE
+    }
+}
+// equal : ('a -> 'a -> bool) -> 'a dq -> 'a dq -> bool
+@overflow(wrap) pub fn Deque.equal(cmp: V, q1: V, q2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    vm.root(sp + 1, q1)
+    vm.root(sp + 2, q2)
+    let t1 = if i63(vm.f(q1, Deque.flen).i() + vm.f(q1, Deque.rlen).i()) == i63(vm.f(q2, Deque.flen).i() + vm.f(q2, Deque.rlen).i()) {
+        let f = equal_diff(vm.f(q1, Deque.dq.front), vm.f(q2, Deque.dq.front), cmp, vm, sp + 3)?.keep(vm, sp + 3)
+        let r = equal_diff(vm.f(q1, Deque.dq.rear), vm.f(q2, Deque.dq.rear), cmp, vm, sp + 4)?
+        loop {
+            if f != NONE {
+                if r != NONE {
+                    let lf = vm.f(f, 0).keep(vm, sp + 4)
+                    let lr = vm.f(r, 0)
+                    break List.for_all2(cmp, lf, List.rev(lr, vm, sp + 5), vm, sp + 5)?
+                }
+            }
+            break false
+        }
+    } else { false }
+    t1
+}

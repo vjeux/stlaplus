@@ -118,6 +118,10 @@ and desc =
   | Test of exp * label list  (** whether a value has one of these constructors *)
   | Conv of exp  (** changes the representation *)
   | SetGlob of glob * exp
+  | Methods of (string * exp) list  (** the block with the methods of a class, by name *)
+  | Object of exp * string list  (** a new object: its methods, its instance variables *)
+  | Ivar of exp * string
+  | SetIvar of exp * string * exp
   | Trap of string  (** cannot happen *)
 
 and step =
@@ -184,4 +188,50 @@ and coerce_steps r l =
       | Attempt (v, e, x, l) -> Attempt (v, e, x, coerce_steps r l)
       | Bind _ as b -> b
       | Done e -> Done (coerce r e))
+    l
+
+(** Rebuilds a tree from its leaves up. *)
+let rec map f e =
+  let g = map f in
+  let d =
+    match e.d with
+    | (Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ | Named _) as d -> d
+    | Call (x, l) -> Call (x, List.map g l)
+    | Op (o, l) -> Op (o, List.map g l)
+    | Block (t, n, l) -> Block (t, n, List.map g l)
+    | Apply (a, l) -> Apply (g a, List.map g l)
+    | Send (a, n, l) -> Send (g a, n, List.map g l)
+    | List (l, a) -> List (List.map g l, g a)
+    | Let (v, a, b) -> Let (v, g a, g b)
+    | Seq (a, b) -> Seq (g a, g b)
+    | And (a, b) -> And (g a, g b)
+    | Or (a, b) -> Or (g a, g b)
+    | While (a, b) -> While (g a, g b)
+    | Try (a, v, b) -> Try (g a, v, g b)
+    | LetFun (l, a) -> LetFun (l, g a)
+    | Assign (v, a) -> Assign (v, g a)
+    | Raise a -> Raise (g a)
+    | Conv a -> Conv (g a)
+    | SetGlob (x, a) -> SetGlob (x, g a)
+    | Test (a, l) -> Test (g a, l)
+    | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, g a) l, g b)
+    | If (a, b, c) -> If (g a, g b, g c)
+    | For (v, a, b, u, c) -> For (v, g a, g b, u, g c)
+    | Cases l -> Cases (map_steps f l)
+    | Methods l -> Methods (List.map (fun (n, a) -> n, g a) l)
+    | Object (a, l) -> Object (g a, l)
+    | Ivar (a, n) -> Ivar (g a, n)
+    | SetIvar (a, n, b) -> SetIvar (g a, n, g b)
+  in
+  f { e with d; ef = None }
+
+and map_steps f l =
+  let g = map f in
+  List.map
+    (function
+      | When (c, l) -> When (g c, map_steps f l)
+      | Switch (e, arms, k) -> Switch (g e, List.map (fun (ls, l) -> ls, map_steps f l) arms, k)
+      | Attempt (v, e, x, l) -> Attempt (v, g e, x, map_steps f l)
+      | Bind (v, a) -> Bind (v, g a)
+      | Done e -> Done (g e))
     l

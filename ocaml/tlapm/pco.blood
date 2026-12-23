@@ -1,0 +1,1005 @@
+namespace tlapm
+
+// Translated from src/pars/pco.ml
+
+// Parser combinators (based on lazy lists).
+//
+// Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// Parsers implementation
+// Functor arguments, reexported
+// * type tokus = (Tok.token * Tok.token) option
+// * val locus : ?last:Tok.token -> tokus -> Loc.locus
+// The type [('s, 'a) prs] represents parsers with internal (user)
+// state of type ['s] returning results of type ['a]
+// Run the given parser on the given token stream, returning a
+// possible parsed value. On success, the input contains the
+// unparsed suffix. On failure, the input is left untouched.
+// {2 Primitive parsers}
+// [return a] immediately succeeds with [a], consuming no input
+// {2 State operations}
+// {2 Delay}
+// val ( @@ ) : ('a -> ('s, 'b) prs) -> 'a -> ('s, 'b) prs
+// {2 Primitive combinators}
+// {2 Derived combinators}
+// {2 Infinite lookahead parsers}
+// {2 Alternation}
+// {2 Sequence parsers}
+// {2 Kleene star}
+// {2 Token parsers}
+// val peek : ('s, Tok.token option) prs
+// {2 Precedence resolution}
+// {2 Lifts}
+// type 's pstate = {
+//   (* input *)
+//   mutable source : token LL.t ;
+//
+//   (* last read token *)
+//   mutable lastpos : Loc.locus ;
+//
+//   (* user state *)
+//   mutable ustate : 's ;
+// }
+pub const Pco.Make.source: u64 = 0
+pub const Pco.Make.lastpos: u64 = 1
+pub const Pco.Make.ustate: u64 = 2
+
+// kind of failure
+// type kind =
+// | Unexpected of string
+//     (** encountered an unexpected token *)
+// | Message of string
+//     (** failed with user-provided reason *)
+// | Internal of string
+pub const Pco.Make.Unexpected: u64 = 0
+pub const Pco.Make.Message: u64 = 2
+pub const Pco.Make.Internal: u64 = 4
+
+// failed with internal reason
+// severity of failure
+// type severity =
+// | Backtrack
+//     (** normal failure attempting inapplicable rule *)
+// | Abort
+pub const Pco.Make.Backtrack: u64 = 1
+pub const Pco.Make.Abort: u64 = 3
+
+// partially applied rule giving unambiguous failure
+// result of parsing
+// type 'a result =
+// | Parsed of 'a
+// | Failed of kind * severity * string option
+pub const Pco.Make.Parsed: u64 = 0
+pub const Pco.Make.Failed: u64 = 2
+
+// type ('s, 'a) reply = {
+//   res : 'a result ;
+//   loc : Loc.locus ;
+// }
+pub const Pco.Make.res: u64 = 0
+pub const Pco.Make.loc: u64 = 1
+
+// type ('s, 'a) prs = Prs of ('s pstate -> ('s, 'a) reply)
+pub const Pco.Make.Prs: u64 = 0
+
+// type ('s, 'a) prs = (\* Prs of *\) 's pstate -> ('s, 'a) reply
+// running a parser
+// primitive parsers
+// pst.lastpos <- { loc with Loc.start = loc.Loc.stop } ;
+// state
+// delay
+// primitive combinators
+// explanations
+// * if sev = Backtrack then
+// *   ignore (exec (debug "abort!") pst) ;
+// alternation
+// sequence parsers
+// Kleene star
+// let rec aps = lazy (attempt (ap <::> use aps) <|> succeed []) in
+// * let star ap =
+// *   fix (fun st -> attempt (ap <::> st) <|> succeed [])
+// token parsers
+// * let peek = Prs begin
+// *   fun pst ->
+// *     match LL.expose pst.source with
+// *       | LL.Cons (t, src) ->
+// *           let tloc = Tok.locus t in
+// *             pst.lastpos <- { tloc with Loc.start = tloc.Loc.stop } ;
+// *             { res = Parsed (Some t) ;
+// *               loc = pst.lastpos }
+// *       | LL.Nil ->
+// *           { res = Parsed None ;
+// *             loc = pst.lastpos }
+// * end
+// has to be written this way because of the value restriction
+// lifts
+// type assoc = Left | Right | Non
+pub const Pco.Make.Left: u64 = 1
+pub const Pco.Make.Right: u64 = 3
+pub const Pco.Make.Non: u64 = 5
+
+// type 'a item =
+//   | Atm of 'a
+//   | Opr of prec * string * 'a opr
+//
+// and 'a opr =
+//   | Prefix of (Loc.locus -> 'a -> 'a)
+//   | Postfix of (Loc.locus -> 'a -> 'a)
+//   | Infix of assoc * (Loc.locus -> 'a -> 'a -> 'a)
+pub const Pco.Make.Atm: u64 = 0
+pub const Pco.Make.Opr: u64 = 2
+pub const Pco.Make.Prefix: u64 = 0
+pub const Pco.Make.Postfix: u64 = 2
+pub const Pco.Make.Infix: u64 = 4
+pub fn Pco.Make.fuse(aloc: V, bloc: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.equal(aloc, Loc.unknown)? || vm.equal(vm.f(aloc, Loc.start), vm.f(aloc, Loc.stop))? { bloc } else if vm.equal(bloc, Loc.unknown)? || vm.equal(vm.f(bloc, Loc.start), vm.f(bloc, Loc.stop))? { aloc } else { Loc.merge(aloc, bloc, vm, sp)? }
+}
+pub fn Pco.Make.exec(p: V, pst: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let ap = vm.f(p, 0)
+    vm.apply1(ap, pst, sp)?
+}
+@overflow(wrap) pub fn Pco.Make.execute(ap: V, pst: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    let rep = exec(ap, pst, vm, sp + 1)?
+    let res = vm.f(rep, Pco.Make.res)
+    if vm.con(res) == Pco.Make.Parsed {
+        let a = vm.f(res, 0)
+        vm.some(a, sp + 1)
+    } else {
+        let fk = vm.f(res, 0).keep(vm, sp + 1)
+        let err = Error.error(vm.f(pst, Pco.Make.lastpos), vm, sp + 2)
+        let err = match vm.con(fk) {
+            Pco.Make.Unexpected => {
+                let un = vm.f(fk, 0)
+                Error.err_set_unexpected(un, err, vm, sp + 2)
+            }
+            Pco.Make.Message => {
+                let msg = vm.f(fk, 0)
+                Error.err_add_message(msg, err, vm, sp + 2)
+            }
+            _ => {
+                let msg = vm.f(fk, 0)
+                Error.err_add_internal(msg, err, vm, sp + 2)
+            } // Pco.Make.Internal
+        }
+        Error.print_error(lit(79544, "(1)"), Stdlib.stderr(vm), err, vm, sp + 2)?
+        NONE
+    }
+}
+@overflow(wrap) pub fn Pco.Make.run(ap: V, init: V, source: V, tok_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ap)
+    vm.root(sp + 1, init)
+    vm.root(sp + 2, source)
+    vm.root(sp + 3, tok_)
+    let t1 = {
+        let x = LazyList.expose(source, vm, sp + 4)?
+        if x.v == LazyList.Nil { Stdlib.failwith(lit(79548, "No tokens in file"), vm, sp + 4)? } else {
+            let t = vm.f(x, 0)
+            let loc = vm.apply1(vm.f(tok_, 2), t, sp + 4)?
+            vm.tuple3(vm.f(loc, Loc.stop), vm.f(loc, Loc.stop), vm.f(loc, Loc.file), sp + 4)
+        }
+    }
+    let pst = vm.tuple3(source, t1, init, sp + 4)
+    execute(ap, pst, vm, sp + 4)?
+}
+@overflow(wrap) pub fn Pco.Make.return__fun(pst: V, a: V, loc: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, loc)
+    vm.tuple2(vm.new1(Pco.Make.Parsed, a, sp + 1), loc, sp + 1)
+}
+pub fn Pco.Make.return_(a: V, loc: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(257025, "return__fun", [a, loc], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.succeed_fun(pst: V, a: V, vm: VM, sp: u64) -> V {
+    let t1 = vm.f(pst, Pco.Make.lastpos).keep(vm, sp)
+    vm.tuple2(vm.new1(Pco.Make.Parsed, a, sp + 1), t1, sp + 1)
+}
+pub fn Pco.Make.succeed(a: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(257537, "succeed_fun", [a], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.fail__fun(pst: V, msg: V, vm: VM, sp: u64) -> V {
+    let t1 = vm.f(pst, Pco.Make.lastpos).keep(vm, sp)
+    vm.tuple2(vm.new3(Pco.Make.Failed, vm.new1(Pco.Make.Message, msg, sp + 1), V.con(Pco.Make.Backtrack), NONE, sp + 1), t1, sp + 1)
+}
+pub fn Pco.Make.fail_(msg: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(258049, "fail__fun", [msg], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.internal_fun(pst: V, msg: V, vm: VM, sp: u64) -> V {
+    let t1 = vm.f(pst, Pco.Make.lastpos).keep(vm, sp)
+    vm.tuple2(vm.new3(Pco.Make.Failed, vm.new1(Pco.Make.Internal, msg, sp + 1), V.con(Pco.Make.Backtrack), NONE, sp + 1), t1, sp + 1)
+}
+pub fn Pco.Make.internal(msg: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(258561, "internal_fun", [msg], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.debug_fun(pst: V, tok_: V, msg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, tok_)
+    vm.root(sp + 2, msg)
+    let err = Error.error(vm.f(pst, Pco.Make.lastpos), vm, sp + 3).keep(vm, sp + 3)
+    let t1 = {
+        let t = {
+            let x = LazyList.expose(vm.f(pst, Pco.Make.source), vm, sp + 4)?
+            if x.v == LazyList.Nil { lit(79556, "EOF") } else {
+                let t = vm.f(x, 0)
+                vm.apply1(vm.f(tok_, 1), t, sp + 4)?
+            }
+        }
+        vm.root(sp + 4, t)
+        vm.apply1(Printf.sprintf(lit(79592, "(11(\"[debug] following token is \", 2(0, 0)), \"[debug] fol..."), vm, sp + 5)?, t, sp + 5)?
+    }
+    let err = Error.err_add_message(t1, err, vm, sp + 4).keep(vm, sp + 4)
+    let err = Error.err_add_message(vm.apply1(Printf.sprintf(lit(79616, "(11(\"[debug] \", 2(0, 0)), \"[debug] %s\")"), vm, sp + 5)?, msg, sp + 5)?, err, vm, sp + 5)
+    Error.print_error(NONE, Stdlib.stderr(vm), err, vm, sp + 5)?
+    exec(succeed(V.int(0), vm, sp + 5), pst, vm, sp + 5)?
+}
+pub fn Pco.Make.debug(msg: V, tok_: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(259073, "debug_fun", [tok_, msg], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.report_fun_yell(what: V, pst: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, what)
+    let err = Error.error(vm.f(pst, Pco.Make.lastpos), vm, sp + 1).keep(vm, sp + 1)
+    let err = Error.err_add_message(vm.apply1(Printf.sprintf(lit(79616, "(11(\"[debug] \", 2(0, 0)), \"[debug] %s\")"), vm, sp + 2)?, what, sp + 2)?, err, vm, sp + 2)
+    Error.print_error(NONE, Stdlib.stderr(vm), err, vm, sp + 2)?
+}
+@overflow(wrap) pub fn Pco.Make.report_fun(pst: V, msg: V, ap: V, verb: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, msg)
+    vm.root(sp + 2, ap)
+    if verb > 3 { report_fun_yell(vm.concat(msg, lit(79622, " start"), sp + 3), pst, vm, sp + 3)? }
+    let rep = exec(ap, pst, vm, sp + 3)?.keep(vm, sp + 3)
+    if verb > 2 { report_fun_yell(vm.concat(msg, lit(79626, " end"), sp + 4), pst, vm, sp + 4)? }
+    {
+        let res = vm.f(rep, Pco.Make.res)
+        if vm.con(res) == Pco.Make.Parsed { if verb > 2 { report_fun_yell(vm.concat(msg, lit(79630, " success"), sp + 4), pst, vm, sp + 4)? } } else {
+            let x = vm.f(res, 1)
+            if x.v == Pco.Make.Backtrack { if verb > 1 { report_fun_yell(vm.concat(msg, lit(79636, " backtrack"), sp + 4), pst, vm, sp + 4)? } } else { report_fun_yell(vm.concat(msg, lit(79642, " ABORT"), sp + 4), pst, vm, sp + 4)? }
+        }
+    }
+    rep
+}
+pub fn Pco.Make.report(verb_opt: V, msg: V, ap: V, vm: VM, sp: u64) -> V {
+    let verb: i64 = if verb_opt == NONE { 1 } else { vm.f(verb_opt, 0).i() }
+    vm.new1(Pco.Make.Prs, vm.closure(259329, "report_fun", [msg, ap, V.int(verb)], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.fun_(pst: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    exec(succeed(vm.f(pst, Pco.Make.ustate), vm, sp + 1), pst, vm, sp + 1)?
+}
+@overflow(wrap) pub fn Pco.Make.morph_fun(pst: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.set(pst, Pco.Make.ustate, vm.apply1(f, vm.f(pst, Pco.Make.ustate), sp + 1)?)
+    exec(succeed(V.int(0), vm, sp + 1), pst, vm, sp + 1)?
+}
+pub fn Pco.Make.morph(f: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(260097, "morph_fun", [f], sp), sp)
+}
+pub fn Pco.Make.put_fun(p: V, s: V) -> V {
+    s
+}
+pub fn Pco.Make.put(s: V, vm: VM, sp: u64) -> V {
+    morph(vm.closure(260609, "put_fun", [s], sp), vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.using_fun(pst: V, s: V, ap: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    let oldst = vm.f(pst, Pco.Make.ustate).keep(vm, sp + 1)
+    vm.set(pst, Pco.Make.ustate, s)
+    let rep = exec(ap, pst, vm, sp + 2)?
+    vm.set(pst, Pco.Make.ustate, oldst)
+    rep
+}
+pub fn Pco.Make.using(s: V, ap: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(260865, "using_fun", [s, ap], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.use_fun(pst: V, apf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    exec(if vm.forced(apf) { vm.forced_value(apf) } else { CamlinternalLazy.force_lazy_block(apf, vm, sp + 1)? }, pst, vm, sp + 1)?
+}
+pub fn Pco.Make.use(apf: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(261377, "use_fun", [apf], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.thunk_fun(pst: V, apf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    exec(vm.apply1(apf, V.int(0), sp + 1)?, pst, vm, sp + 1)?
+}
+pub fn Pco.Make.thunk(apf: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(261889, "thunk_fun", [apf], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.op_gt_gt_plus_fun(pst: V, ap: V, bpf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, bpf)
+    let arep = exec(ap, pst, vm, sp + 2)?.keep(vm, sp + 2)
+    let res = vm.f(arep, Pco.Make.res)
+    if vm.con(res) == Pco.Make.Parsed {
+        let a = vm.f(res, 0)
+        exec(vm.apply2(bpf, a, vm.f(arep, Pco.Make.loc), sp + 3)?, pst, vm, sp + 3)?
+    } else {
+        let fk = vm.f(res, 0)
+        let sev = vm.f(res, 1)
+        let fn_ = vm.f(res, 2)
+        vm.tuple2(vm.new3(Pco.Make.Failed, fk, sev, fn_, sp + 3), vm.f(arep, Pco.Make.loc), sp + 3)
+    }
+}
+pub fn Pco.Make.op_gt_gt_plus(ap: V, bpf: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(262145, "op_gt_gt_plus_fun", [ap, bpf], sp), sp)
+}
+pub fn Pco.Make.op_gt_gt_eq_fun(a: V, p: V, bpf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(bpf, a, sp)?
+}
+@overflow(wrap) pub fn Pco.Make.op_gt_gt_eq(ap: V, bpf: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_plus(ap, vm.closure(132610, "op_gt_gt_eq_fun", [bpf], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_bar_gt_fun(pst: V, ap: V, bp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, bp)
+    let arep = exec(ap, pst, vm, sp + 2)?
+    let res = vm.f(arep, Pco.Make.res)
+    if vm.con(res) == Pco.Make.Failed {
+        let x = vm.f(res, 1)
+        if x.v == Pco.Make.Backtrack { return exec(bp, pst, vm, sp + 2)? }
+    }
+    arep
+}
+pub fn Pco.Make.op_lt_bar_gt(ap: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(262401, "op_lt_bar_gt_fun", [ap, bp], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_star_gt_fun_fun(b: V, bloc: V, a: V, aloc: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, b)
+    vm.root(sp + 1, a)
+    let t1 = fuse(aloc, bloc, vm, sp + 2)?.keep(vm, sp + 2)
+    return_(vm.tuple2(a, b, sp + 3), t1, vm, sp + 3)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_star_gt_fun(a: V, aloc: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bp)
+    op_gt_gt_plus(bp, vm.closure(133634, "op_lt_star_gt_fun_fun", [a, aloc], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_star_gt(ap: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_plus(ap, vm.closure(133378, "op_lt_star_gt_fun", [bp], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.commit_fun(pst: V, ap: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let rep = exec(ap, pst, vm, sp)?.keep(vm, sp)
+    let res = vm.f(rep, Pco.Make.res)
+    if vm.con(res) == Pco.Make.Failed {
+        let fk = vm.f(res, 0)
+        let msg = vm.f(res, 2)
+        return vm.tuple2(vm.new3(Pco.Make.Failed, fk, V.con(Pco.Make.Abort), msg, sp + 1), vm.f(rep, Pco.Make.loc), sp + 1)
+    }
+    rep
+}
+pub fn Pco.Make.commit(ap: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(262913, "commit_fun", [ap], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_star_star_gt(ap: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_lt_star_gt(ap, commit(bp, vm, sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.explain_fun(pst: V, name: V, ap: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name)
+    let arep = exec(ap, pst, vm, sp + 1)?.keep(vm, sp + 1)
+    let res = vm.f(arep, Pco.Make.res)
+    if vm.con(res) == Pco.Make.Failed {
+        let x = vm.f(res, 2)
+        if x == NONE {
+            let fk = vm.f(res, 0).keep(vm, sp + 2)
+            let sev = vm.f(res, 1).keep(vm, sp + 3)
+            return vm.tuple2(vm.new3(Pco.Make.Failed, fk, sev, vm.some(name, sp + 4), sp + 4), vm.f(arep, Pco.Make.loc), sp + 4)
+        }
+    }
+    arep
+}
+pub fn Pco.Make.explain(name: V, ap: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(263169, "explain_fun", [name, ap], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_dollar_gt_fun(a: V, loc: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, loc)
+    return_(vm.apply1(f, a, sp + 1)?, loc, vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_dollar_gt(ap: V, f: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_plus(ap, vm.closure(134658, "op_lt_dollar_gt_fun", [f], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.op_gt_gt_gt_snd(a1: V, vm: VM) -> V {
+    vm.f(a1, 1)
+}
+pub fn Pco.Make.op_gt_gt_gt(ap: V, bp: V, vm: VM, sp: u64) -> V {
+    op_lt_dollar_gt(op_lt_star_gt(ap, bp, vm, sp), fun(79646, "Pco.Make.op_gt_gt_gt_snd"), vm, sp)
+}
+pub fn Pco.Make.op_gt_star_gt_snd(a1: V, vm: VM) -> V {
+    vm.f(a1, 1)
+}
+@overflow(wrap) pub fn Pco.Make.op_gt_star_gt(ap: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_lt_dollar_gt(op_lt_star_gt(ap, commit(bp, vm, sp + 1), vm, sp + 1), fun(79650, "Pco.Make.op_gt_star_gt_snd"), vm, sp + 1)
+}
+pub fn Pco.Make.op_lt_lt_lt_fst(a1: V, vm: VM) -> V {
+    vm.f(a1, 0)
+}
+pub fn Pco.Make.op_lt_lt_lt(ap: V, bp: V, vm: VM, sp: u64) -> V {
+    op_lt_dollar_gt(op_lt_star_gt(ap, bp, vm, sp), fun(79654, "Pco.Make.op_lt_lt_lt_fst"), vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_bang_gt(ap: V, x: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_gt(ap, succeed(x, vm, sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.op_lt_colon_colon_gt_fun(a: V, l: V, vm: VM, sp: u64) -> V {
+    vm.cons(a, l, sp)
+}
+pub fn Pco.Make.op_lt_colon_colon_gt(ap: V, lp: V, vm: VM, sp: u64) -> V {
+    op_lt_dollar_gt(op_lt_star_gt(ap, lp, vm, sp), fun(79658, "Pco.Make.op_lt_colon_colon_gt_fun"), vm, sp)
+}
+pub fn Pco.Make.op_lt_at_gt_fun(al: V, bl: V, vm: VM, sp: u64) -> V {
+    Stdlib.op_at(al, bl, vm, sp)
+}
+pub fn Pco.Make.op_lt_at_gt(alp: V, blp: V, vm: VM, sp: u64) -> V {
+    op_lt_dollar_gt(op_lt_star_gt(alp, blp, vm, sp), fun(79662, "Pco.Make.op_lt_at_gt_fun"), vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.withloc_fun(pst: V, ap: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let rep = exec(ap, pst, vm, sp)?.keep(vm, sp)
+    let t1 = {
+        let res = vm.f(rep, Pco.Make.res)
+        if vm.con(res) == Pco.Make.Parsed {
+            let a = vm.f(res, 0)
+            vm.new1(Pco.Make.Parsed, vm.tuple2(a, vm.f(rep, Pco.Make.loc), sp + 1), sp + 1)
+        } else {
+            let fk = vm.f(res, 0)
+            let sev = vm.f(res, 1)
+            let msg = vm.f(res, 2)
+            vm.new3(Pco.Make.Failed, fk, sev, msg, sp + 1)
+        }
+    }
+    vm.tuple2(t1, vm.f(rep, Pco.Make.loc), sp + 1)
+}
+pub fn Pco.Make.withloc(ap: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(264961, "withloc_fun", [ap], sp), sp)
+}
+pub fn Pco.Make.save(pst: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(vm.f(pst, Pco.Make.source), vm.f(pst, Pco.Make.lastpos), vm.f(pst, Pco.Make.ustate), sp)
+}
+pub fn Pco.Make.restore(p: V, pst: V, vm: VM) {
+    let s = vm.f(p, 0)
+    let l = vm.f(p, 1)
+    let u = vm.f(p, 2)
+    vm.set(pst, Pco.Make.source, s)
+    vm.set(pst, Pco.Make.lastpos, l)
+    vm.set(pst, Pco.Make.ustate, u)
+}
+@overflow(wrap) pub fn Pco.Make.lookahead_fun(pst: V, ap: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, ap)
+    let locus = save(pst, vm, sp + 2).keep(vm, sp + 2)
+    let rep = exec(ap, pst, vm, sp + 3)?
+    restore(locus, pst, vm)
+    rep
+}
+pub fn Pco.Make.lookahead(ap: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(265729, "lookahead_fun", [ap], sp), sp)
+}
+pub fn Pco.Make.enabled_fun(p: V, vm: VM, sp: u64) -> V {
+    succeed(V.int(0), vm, sp)
+}
+pub fn Pco.Make.enabled(ap: V, vm: VM, sp: u64) -> V {
+    op_gt_gt_eq(lookahead(ap, vm, sp), fun(79666, "Pco.Make.enabled_fun"), vm, sp)
+}
+pub fn Pco.Make.disabled_fun(p: V, vm: VM, sp: u64) -> V {
+    fail_(lit(79670, "not disabled"), vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.disabled(ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    let t1 = succeed(V.int(0), vm, sp + 1).keep(vm, sp + 1)
+    op_lt_bar_gt(op_gt_gt_eq(lookahead(ap, vm, sp + 2), fun(79676, "Pco.Make.disabled_fun"), vm, sp + 2), t1, vm, sp + 2)
+}
+@overflow(wrap) pub fn Pco.Make.attempt_fun(pst: V, ap: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, ap)
+    let memo = save(pst, vm, sp + 2).keep(vm, sp + 2)
+    let arep = exec(ap, pst, vm, sp + 3)?
+    let res = vm.f(arep, Pco.Make.res)
+    if vm.con(res) == Pco.Make.Failed {
+        restore(memo, pst, vm)
+        return arep
+    }
+    arep
+}
+pub fn Pco.Make.attempt(ap: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(267265, "attempt_fun", [ap], sp), sp)
+}
+pub fn Pco.Make.optional_fun(n: V, vm: VM, sp: u64) -> V {
+    vm.some(n, sp)
+}
+@overflow(wrap) pub fn Pco.Make.optional(ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    let t1 = succeed(NONE, vm, sp + 1).keep(vm, sp + 1)
+    op_lt_bar_gt(op_lt_dollar_gt(attempt(ap, vm, sp + 2), fun(79680, "Pco.Make.optional_fun"), vm, sp + 2), t1, vm, sp + 2)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_quest_gt_fun(a: V, loc: V, g: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, a)
+    vm.root(sp + 1, loc)
+    if vm.apply1(g, a, sp + 2)?.b() { return_(a, loc, vm, sp + 2) } else { internal(lit(79684, "<?>"), vm, sp + 2) }
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_quest_gt(ap: V, g: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    attempt(op_gt_gt_plus(ap, vm.closure(136962, "op_lt_quest_gt_fun", [g], sp + 1), vm, sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_dollar_quest_gt_fun(a: V, loc: V, g: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, loc)
+    let x = vm.apply1(g, a, sp + 1)?
+    if x != NONE {
+        let b = vm.f(x, 0)
+        return_(b, loc, vm, sp + 1)
+    } else { internal(lit(79684, "<?>"), vm, sp + 1) }
+}
+@overflow(wrap) pub fn Pco.Make.op_lt_dollar_quest_gt(ap: V, g: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    attempt(op_gt_gt_plus(ap, vm.closure(137474, "op_lt_dollar_quest_gt_fun", [g], sp + 1), vm, sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.choice(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if p == NIL { Stdlib.invalid_arg(lit(79688, "null alternative"), vm, sp)? } else {
+        let aps = vm.f(p, 1)
+        if aps == NIL {
+            let ap = vm.f(p, 0)
+            return ap
+        }
+        let ap = vm.f(p, 0).keep(vm, sp)
+        op_lt_bar_gt(ap, choice(aps, vm, sp + 1)?, vm, sp + 1)
+    }
+}
+pub fn Pco.Make.alt(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if p == NIL { Stdlib.invalid_arg(lit(79688, "null alternative"), vm, sp)? } else {
+        let aps = vm.f(p, 1)
+        if aps == NIL {
+            let ap = vm.f(p, 0)
+            return ap
+        }
+        let ap = vm.f(p, 0).keep(vm, sp)
+        let t1 = alt(aps, vm, sp + 1)?.keep(vm, sp + 1)
+        op_lt_bar_gt(attempt(ap, vm, sp + 2), t1, vm, sp + 2)
+    }
+}
+pub fn Pco.Make.seq(p: V, vm: VM, sp: u64) -> V {
+    if p == NIL { succeed(NIL, vm, sp) } else {
+        let ap = vm.f(p, 0).keep(vm, sp)
+        let aps = vm.f(p, 1)
+        op_lt_colon_colon_gt(ap, seq(aps, vm, sp + 1), vm, sp + 1)
+    }
+}
+@overflow(wrap) pub fn Pco.Make.ix_run(n: i64, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    let t1 = succeed(NIL, vm, sp + 1).keep(vm, sp + 1)
+    let t2 = ix_run(i63(n + 1), f, vm, sp + 2)?.keep(vm, sp + 2)
+    op_lt_bar_gt(op_lt_colon_colon_gt(vm.apply1(f, V.int(n), sp + 3)?, t2, vm, sp + 3), t1, vm, sp + 3)
+}
+pub fn Pco.Make.ix(f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    ix_run(0, f, vm, sp)?
+}
+pub fn Pco.Make.star_lazy_fun(x: V, vm: VM, sp: u64) -> V {
+    vm.cons(x, NIL, sp)
+}
+@overflow(wrap) pub fn Pco.Make.star_lazy(ap: V, aps: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, ap)
+    vm.root(sp + 1, aps)
+    let t1 = succeed(NIL, vm, sp + 2).keep(vm, sp + 2)
+    let t2 = op_lt_dollar_gt(ap, fun(79696, "Pco.Make.star_lazy_fun"), vm, sp + 3).keep(vm, sp + 3)
+    alt(vm.list([op_lt_colon_colon_gt(ap, use(aps, vm, sp + 4), vm, sp + 4), t2, t1], NIL, sp + 4), vm, sp + 4)?
+}
+@overflow(wrap) pub fn Pco.Make.star(ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    let aps = vm.dummy(1, sp + 1).keep(vm, sp + 1)
+    vm.update(aps, vm.lazy_(vm.closure(269313, "star_lazy", [ap, aps], sp + 2), sp + 2))
+    use(aps, vm, sp + 2)
+}
+@overflow(wrap) pub fn Pco.Make.star1(ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_lt_colon_colon_gt(ap, star(ap, vm, sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.sep1(sp_: V, ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_lt_colon_colon_gt(ap, star(op_gt_gt_gt(sp_, ap, vm, sp + 1), vm, sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.sep(sp_: V, ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, sp_)
+    vm.root(sp + 1, ap)
+    let t1 = succeed(NIL, vm, sp + 2).keep(vm, sp + 2)
+    op_lt_bar_gt(sep1(sp_, ap, vm, sp + 3), t1, vm, sp + 3)
+}
+@overflow(wrap) pub fn Pco.Make.scan_fun(pst: V, tok_: V, check: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    vm.root(sp + 1, tok_)
+    vm.root(sp + 2, check)
+    let x = LazyList.expose(vm.f(pst, Pco.Make.source), vm, sp + 3)?
+    if vm.con(x) == LazyList.Cons {
+        let t = vm.f(x, 0).keep(vm, sp + 3)
+        let src = vm.f(x, 1).keep(vm, sp + 4)
+        let tloc = vm.apply1(vm.f(tok_, 2), t, sp + 5)?.keep(vm, sp + 5)
+        let x = vm.apply1(check, t, sp + 6)?
+        if x != NONE {
+            let a = vm.f(x, 0).keep(vm, sp + 6)
+            vm.set(pst, Pco.Make.source, src)
+            vm.set(pst, Pco.Make.lastpos, vm.tuple3(vm.f(tloc, Loc.stop), vm.f(tloc, Loc.stop), vm.f(tloc, Loc.file), sp + 7))
+            vm.tuple2(vm.new1(Pco.Make.Parsed, a, sp + 7), tloc, sp + 7)
+        } else {
+            vm.tuple2(vm.new3(Pco.Make.Failed, vm.new1(Pco.Make.Unexpected, vm.apply1(vm.f(tok_, 1), t, sp + 6)?, sp + 6), V.con(Pco.Make.Backtrack), NONE, sp + 6), tloc, sp + 6)
+        }
+    } else { vm.tuple2(lit(79704, "1((\"EOF\"), 0, 0)"), vm.f(pst, Pco.Make.lastpos), sp + 3) }
+}
+pub fn Pco.Make.scan(check: V, tok_: V, vm: VM, sp: u64) -> V {
+    vm.new1(Pco.Make.Prs, vm.closure(270337, "scan_fun", [tok_, check], sp), sp)
+}
+@overflow(wrap) pub fn Pco.Make.satisfy_fun(t: V, tf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    if vm.apply1(tf, t, sp + 1)?.b() { vm.some(t, sp + 1) } else { NONE }
+}
+@overflow(wrap) pub fn Pco.Make.satisfy(tf: V, tok_: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, tok_)
+    scan(vm.closure(270849, "satisfy_fun", [tf], sp + 1), tok_, vm, sp + 1)
+}
+pub fn Pco.Make.fun_2_fun(p: V) -> bool {
+    true
+}
+@overflow(wrap) pub fn Pco.Make.fun_2(pst: V, tok_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, pst)
+    exec(satisfy(fun(79712, "Pco.Make.fun_2_fun"), tok_, vm, sp + 1), pst, vm, sp + 1)?
+}
+pub fn Pco.Make.literal_fun(t: V, c: V, vm: VM) -> bool fails { Ex } {
+    vm.equal(c, t)?
+}
+@overflow(wrap) pub fn Pco.Make.literal(c: V, tok_: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, tok_)
+    op_lt_bang_gt(satisfy(vm.closure(271873, "literal_fun", [c], sp + 1), tok_, vm, sp + 1), V.int(0), vm, sp + 1)
+}
+pub fn Pco.Make.string(cs: V, literal: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    op_lt_bang_gt(seq(List.map(literal, cs, vm, sp)?, vm, sp), V.int(0), vm, sp)
+}
+pub fn Pco.Make.lift1_fun(a: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    succeed(vm.apply1(f, a, sp)?, vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.lift1(f: V, ap: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_eq(ap, vm.closure(272385, "lift1_fun", [f], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.lift2_fun_fun(b: V, f: V, a: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    succeed(vm.apply2(f, a, b, sp)?, vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.lift2_fun(a: V, f: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bp)
+    op_gt_gt_eq(bp, vm.closure(272897, "lift2_fun_fun", [f, a], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift2(f: V, ap: V, bp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_eq(ap, vm.closure(272641, "lift2_fun", [f, bp], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.lift3_fun_fun_fun(c: V, f: V, a: V, b: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    succeed(vm.apply3(f, a, b, c, sp)?, vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.lift3_fun_fun(b: V, f: V, cp: V, a: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, cp)
+    op_gt_gt_eq(cp, vm.closure(273665, "lift3_fun_fun_fun", [f, a, b], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift3_fun(a: V, f: V, bp: V, cp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bp)
+    op_gt_gt_eq(bp, vm.closure(273409, "lift3_fun_fun", [f, cp, a], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift3(f: V, ap: V, bp: V, cp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_eq(ap, vm.closure(273153, "lift3_fun", [f, bp, cp], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.lift4_fun_fun_fun_fun(d: V, f: V, a: V, b: V, c: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    succeed(vm.apply4(f, a, b, c, d, sp)?, vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.lift4_fun_fun_fun(c: V, f: V, dp: V, a: V, b: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, dp)
+    op_gt_gt_eq(dp, vm.closure(274689, "lift4_fun_fun_fun_fun", [f, a, b, c], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift4_fun_fun(b: V, f: V, cp: V, dp: V, a: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, cp)
+    op_gt_gt_eq(cp, vm.closure(274433, "lift4_fun_fun_fun", [f, dp, a, b], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift4_fun(a: V, f: V, bp: V, cp: V, dp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bp)
+    op_gt_gt_eq(bp, vm.closure(274177, "lift4_fun_fun", [f, cp, dp, a], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift4(f: V, ap: V, bp: V, cp: V, dp: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_eq(ap, vm.closure(273921, "lift4_fun", [f, bp, cp, dp], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.lift5_fun_fun_fun_fun_fun(e: V, f: V, a: V, b: V, c: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    succeed(vm.apply5(f, a, b, c, d, e, sp)?, vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.lift5_fun_fun_fun_fun(d: V, f: V, ep: V, a: V, b: V, c: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ep)
+    op_gt_gt_eq(ep, vm.closure(275969, "lift5_fun_fun_fun_fun_fun", [f, a, b, c, d], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift5_fun_fun_fun(c: V, f: V, dp: V, ep: V, a: V, b: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, dp)
+    op_gt_gt_eq(dp, vm.closure(275713, "lift5_fun_fun_fun_fun", [f, ep, a, b, c], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift5_fun_fun(b: V, f: V, cp: V, dp: V, ep: V, a: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, cp)
+    op_gt_gt_eq(cp, vm.closure(275457, "lift5_fun_fun_fun", [f, dp, ep, a, b], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift5_fun(a: V, f: V, bp: V, cp: V, dp: V, ep: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bp)
+    op_gt_gt_eq(bp, vm.closure(275201, "lift5_fun_fun", [f, cp, dp, ep, a], sp + 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn Pco.Make.lift5(f: V, ap: V, bp: V, cp: V, dp: V, ep: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ap)
+    op_gt_gt_eq(ap, vm.closure(274945, "lift5_fun", [f, bp, cp, dp, ep], sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.resolve_next_lazy(tok_: V, any_: V, reduce_one_exn_: V, stack: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    resolve_finish(stack, tok_, any_, reduce_one_exn_, vm, sp)?
+}
+@overflow(wrap) pub fn Pco.Make.resolve_next(stack: V, startp: bool, tok_: V, any_: V, item_prs: V, reduce_one_exn_: V, decide_fork: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, stack)
+    vm.root(sp + 1, item_prs)
+    vm.root(sp + 2, decide_fork)
+    let t1 = use(vm.lazy_(vm.closure(276481, "resolve_next_lazy", [tok_, any_, reduce_one_exn_, stack], sp + 3), sp + 3), vm, sp + 3).keep(vm, sp + 3)
+    let t2 = vm.partial(decide_fork, [stack], sp + 4).keep(vm, sp + 4)
+    op_lt_bar_gt(attempt(op_gt_gt_plus(vm.apply1(item_prs, V.bool(startp), sp + 5)?, t2, vm, sp + 5), vm, sp + 5), t1, vm, sp + 5)
+}
+@overflow(wrap) pub fn Pco.Make.resolve_decide_fork_fun(item: V, tok_: V, prec_: V, any_: V, item_prs: V, reduce_one_exn_: V, ambiguous_exn_: V, decide_fork: V, stack: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, tok_)
+    vm.root(sp + 1, prec_)
+    vm.root(sp + 2, any_)
+    vm.root(sp + 3, item_prs)
+    vm.root(sp + 4, reduce_one_exn_)
+    vm.root(sp + 5, ambiguous_exn_)
+    vm.root(sp + 6, decide_fork)
+    vm.root(sp + 7, stack)
+    resolve_decide(stack, vm.tuple2(item, loc, sp + 8), tok_, prec_, any_, item_prs, reduce_one_exn_, ambiguous_exn_, decide_fork, vm, sp + 8)?
+}
+@overflow(wrap) pub fn Pco.Make.resolve_decide_fork(stack: V, items: V, loc: V, tok_: V, prec_: V, any_: V, item_prs: V, reduce_one_exn_: V, ambiguous_exn_: V, decide_fork: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, stack)
+    vm.root(sp + 1, items)
+    vm.root(sp + 2, tok_)
+    vm.root(sp + 3, prec_)
+    vm.root(sp + 4, any_)
+    vm.root(sp + 5, item_prs)
+    vm.root(sp + 6, reduce_one_exn_)
+    vm.root(sp + 7, ambiguous_exn_)
+    vm.root(sp + 8, decide_fork)
+    if items != NIL {
+        let x = vm.f(items, 1)
+        if x == NIL {
+            let item = vm.f(items, 0)
+            return resolve_decide(stack, vm.tuple2(item, loc, sp + 9), tok_, prec_, any_, item_prs, reduce_one_exn_, ambiguous_exn_, decide_fork, vm, sp + 9)?
+        }
+    }
+    choice(List.map(vm.closure(276737, "resolve_decide_fork_fun", [tok_, prec_, any_, item_prs, reduce_one_exn_, ambiguous_exn_, decide_fork, stack, loc], sp + 9), items, vm, sp + 9)?, vm, sp + 9)?
+}
+@overflow(wrap) pub fn Pco.Make.resolve_decide_normalize(stack: V, prec_: V, reduce_one_exn_: V, ambiguous_exn_: V, oprec: V, name: V, oass: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prec_)
+    vm.root(sp + 1, reduce_one_exn_)
+    vm.root(sp + 2, ambiguous_exn_)
+    vm.root(sp + 3, oprec)
+    vm.root(sp + 4, name)
+    vm.root(sp + 5, oass)
+    loop (stack: V = stack) {
+        vm.root(sp + 6, stack)
+        if stack != NIL {
+            let x = vm.f(vm.f(stack, 0), 0)
+            if vm.con(x) == Pco.Make.Atm {
+                let x = vm.f(stack, 1)
+                if x != NIL {
+                    let x = vm.f(vm.f(x, 0), 0).keep(vm, sp + 7)
+                    if vm.con(x) == Pco.Make.Opr {
+                        let pprec = vm.f(x, 0)
+                        if vm.apply2(vm.f(prec_, 0), oprec, pprec, sp + 8)?.b() { continue(resolve_reduce_one(stack, reduce_one_exn_, vm, sp + 8)?) }
+                        let x1 = vm.f(x, 2)
+                        if vm.con(x1) == Pco.Make.Infix {
+                            let pname = vm.f(x, 1)
+                            if oass != V.con(Pco.Make.Non) && vm.str_equal(pname, name) {
+                                if oass == V.con(Pco.Make.Left) { return resolve_reduce_one(stack, reduce_one_exn_, vm, sp + 8)? } else { return stack }
+                            }
+                        }
+                        let pprec = vm.f(x, 0)
+                        let pname = vm.f(x, 1).keep(vm, sp + 8)
+                        if vm.apply2(vm.f(prec_, 1), oprec, pprec, sp + 9)?.b() { fail raise(vm.tuple3(ambiguous_exn_, pname, name, sp + 9)) }
+                    }
+                }
+            }
+        }
+        return stack
+    }
+}
+@overflow(wrap) pub fn Pco.Make.resolve_decide_normalize2(stack: V, prec_: V, reduce_one_exn_: V, ambiguous_exn_: V, oprec: V, name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prec_)
+    vm.root(sp + 1, reduce_one_exn_)
+    vm.root(sp + 2, ambiguous_exn_)
+    vm.root(sp + 3, oprec)
+    vm.root(sp + 4, name)
+    loop (stack: V = stack) {
+        vm.root(sp + 5, stack)
+        if stack != NIL {
+            let x = vm.f(vm.f(stack, 0), 0)
+            if vm.con(x) == Pco.Make.Atm {
+                let x = vm.f(stack, 1)
+                if x != NIL {
+                    let x = vm.f(vm.f(x, 0), 0).keep(vm, sp + 6)
+                    if vm.con(x) == Pco.Make.Opr {
+                        let pprec = vm.f(x, 0)
+                        if vm.apply2(vm.f(prec_, 0), oprec, pprec, sp + 7)?.b() { continue(resolve_reduce_one(stack, reduce_one_exn_, vm, sp + 7)?) }
+                        let pprec = vm.f(x, 0)
+                        let pname = vm.f(x, 1).keep(vm, sp + 7)
+                        if vm.apply2(vm.f(prec_, 1), oprec, pprec, sp + 8)?.b() { fail raise(vm.tuple3(ambiguous_exn_, pname, name, sp + 8)) }
+                    }
+                }
+            }
+        }
+        return stack
+    }
+}
+@overflow(wrap) pub fn Pco.Make.resolve_decide(stack: V, p: V, tok_: V, prec_: V, any_: V, item_prs: V, reduce_one_exn_: V, ambiguous_exn_: V, decide_fork: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, stack)
+    vm.root(sp + 1, tok_)
+    vm.root(sp + 2, any_)
+    vm.root(sp + 3, item_prs)
+    vm.root(sp + 4, reduce_one_exn_)
+    vm.root(sp + 5, ambiguous_exn_)
+    vm.root(sp + 6, decide_fork)
+    let item = vm.f(p, 0).keep(vm, sp + 7)
+    let loc = vm.f(p, 1).keep(vm, sp + 8)
+    try {
+        if vm.con(item) == Pco.Make.Atm || vm.con(item) == Pco.Make.Opr && vm.con(vm.f(item, 2)) == Pco.Make.Prefix {
+            if stack != NIL {
+                let x = vm.f(vm.f(stack, 0), 0)
+                if vm.con(x) == Pco.Make.Atm { return fail_(lit(79716, "missing operator"), vm, sp + 9) }
+            }
+            let t1 = loop {
+                if vm.con(item) == Pco.Make.Atm { break false }
+                // cannot start exp following atom
+                break true
+            }
+            return commit(resolve_next(vm.cons(vm.tuple2(item, loc, sp + 9), stack, sp + 9), t1, tok_, any_, item_prs, reduce_one_exn_, decide_fork, vm, sp + 9)?, vm, sp + 9)
+        }
+        let x = vm.f(item, 2)
+        if vm.con(x) == Pco.Make.Infix {
+            let oprec = vm.f(item, 0)
+            let name = vm.f(item, 1)
+            let oass = vm.f(x, 0)
+            // can start exp following prefix
+            let stack = resolve_decide_normalize(stack, prec_, reduce_one_exn_, ambiguous_exn_, oprec, name, oass, vm, sp + 9)?.keep(vm, sp + 9)
+            if stack != NIL {
+                let x = vm.f(vm.f(stack, 0), 0)
+                if vm.con(x) == Pco.Make.Atm {
+                    return commit(resolve_next(vm.cons(vm.tuple2(item, loc, sp + 10), stack, sp + 10), true, tok_, any_, item_prs, reduce_one_exn_, decide_fork, vm, sp + 10)?, vm, sp + 10)
+                }
+                fail_(lit(79716, "missing operator"), vm, sp + 10)
+            } else { fail_(lit(79724, "insufficient arguments"), vm, sp + 10) }
+        } else {
+            let oprec = vm.f(item, 0)
+            let name = vm.f(item, 1)
+            let stack = resolve_decide_normalize2(stack, prec_, reduce_one_exn_, ambiguous_exn_, oprec, name, vm, sp + 9)?.keep(vm, sp + 9)
+            if stack != NIL {
+                let x = vm.f(vm.f(stack, 0), 0)
+                if vm.con(x) == Pco.Make.Atm {
+                    return commit(resolve_next(resolve_reduce_one(vm.cons(vm.tuple2(item, loc, sp + 10), stack, sp + 10), reduce_one_exn_, vm, sp + 10)?, false, tok_, any_, item_prs, reduce_one_exn_, decide_fork, vm, sp + 10)?, vm, sp + 10)
+                }
+                fail_(lit(79716, "missing operator"), vm, sp + 10)
+            } else { fail_(lit(79724, "insufficient arguments"), vm, sp + 10) }
+        }
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == ambiguous_exn_ {
+                let pname = vm.f(exn, 1)
+                let name = vm.f(exn, 2)
+                resolve_ambiguous(pname, name, vm, sp + 9)
+            } else { fail raise(exn) }
+        }
+    }
+}
+@overflow(wrap) pub fn Pco.Make.resolve_ambiguous(pname: V, name: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, pname)
+    commit(fail_(vm.concat(lit(79750, "ambiguous expression: operators "), vm.concat(pname, vm.concat(lit(79746, " and "), vm.concat(name, lit(79732, " have conflicting precedence; use parentheses"), sp + 1), sp + 1), sp + 1), sp + 1), vm, sp + 1), vm, sp + 1)
+}
+pub fn Pco.Make.resolve_reduce_one(p: V, reduce_one_exn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p != NIL {
+        let x = vm.f(vm.f(p, 0), 0)
+        if vm.con(x) == Pco.Make.Opr {
+            let x = vm.f(x, 2)
+            if vm.con(x) == Pco.Make.Postfix {
+                let x1 = vm.f(p, 1)
+                if x1 != NIL {
+                    let x2 = vm.f(vm.f(x1, 0), 0)
+                    if vm.con(x2) == Pco.Make.Atm {
+                        let oloc = vm.f(vm.f(p, 0), 1).keep(vm, sp)
+                        let px = vm.f(x, 0).keep(vm, sp + 1)
+                        let aloc = vm.f(vm.f(x1, 0), 1)
+                        let stack = vm.f(x1, 1).keep(vm, sp + 2)
+                        let a = vm.f(x2, 0).keep(vm, sp + 3)
+                        let t1 = fuse(aloc, oloc, vm, sp + 4)?.keep(vm, sp + 4)
+                        return vm.cons(vm.tuple2(vm.new1(Pco.Make.Atm, vm.apply2(px, oloc, a, sp + 5)?, sp + 5), t1, sp + 5), stack, sp + 5)
+                    }
+                }
+            }
+        } else {
+            let x1 = vm.f(p, 1)
+            if x1 != NIL {
+                let x2 = vm.f(vm.f(x1, 0), 0)
+                if vm.con(x2) == Pco.Make.Opr {
+                    let x2 = vm.f(x2, 2)
+                    if vm.con(x2) == Pco.Make.Infix {
+                        let x3 = vm.f(x1, 1)
+                        if x3 != NIL {
+                            let x4 = vm.f(vm.f(x3, 0), 0)
+                            if vm.con(x4) == Pco.Make.Atm {
+                                let bloc = vm.f(vm.f(p, 0), 1)
+                                let b = vm.f(x, 0).keep(vm, sp)
+                                let oloc = vm.f(vm.f(x1, 0), 1).keep(vm, sp + 1)
+                                let ix = vm.f(x2, 1).keep(vm, sp + 2)
+                                let aloc = vm.f(vm.f(x3, 0), 1).keep(vm, sp + 3)
+                                let stack = vm.f(x3, 1).keep(vm, sp + 4)
+                                let a = vm.f(x4, 0).keep(vm, sp + 5)
+                                let t1 = fuse(aloc, fuse(oloc, bloc, vm, sp + 6)?, vm, sp + 6)?.keep(vm, sp + 6)
+                                return vm.cons(vm.tuple2(vm.new1(Pco.Make.Atm, vm.apply3(ix, oloc, a, b, sp + 7)?, sp + 7), t1, sp + 7), stack, sp + 7)
+                            }
+                        }
+                    } else if vm.con(x2) == Pco.Make.Prefix {
+                        let aloc = vm.f(vm.f(p, 0), 1)
+                        let a = vm.f(x, 0).keep(vm, sp)
+                        let oloc = vm.f(vm.f(x1, 0), 1).keep(vm, sp + 1)
+                        let stack = vm.f(x1, 1).keep(vm, sp + 2)
+                        let px = vm.f(x2, 0).keep(vm, sp + 3)
+                        let t1 = fuse(oloc, aloc, vm, sp + 4)?.keep(vm, sp + 4)
+                        return vm.cons(vm.tuple2(vm.new1(Pco.Make.Atm, vm.apply2(px, oloc, a, sp + 5)?, sp + 5), t1, sp + 5), stack, sp + 5)
+                    }
+                }
+            }
+        }
+    }
+    fail raise(reduce_one_exn_)
+}
+pub fn Pco.Make.resolve_finish_fun(t: V, tok_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    fail_(vm.concat(lit(79766, "required expressions(s) missing before '"), vm.concat(vm.apply1(vm.f(tok_, 1), t, sp)?, lit(79762, "'"), sp), sp), vm, sp)
+}
+@overflow(wrap) pub fn Pco.Make.resolve_finish(stack: V, tok_: V, any_: V, reduce_one_exn_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, tok_)
+    vm.root(sp + 1, any_)
+    vm.root(sp + 2, reduce_one_exn_)
+    if stack != NIL {
+        let x = vm.f(vm.f(stack, 0), 0)
+        if vm.con(x) == Pco.Make.Atm {
+            let x1 = vm.f(stack, 1)
+            if x1 == NIL {
+                let loc = vm.f(vm.f(stack, 0), 1)
+                let a = vm.f(x, 0)
+                return return_(a, loc, vm, sp + 3)
+            }
+        }
+    } else if stack == NIL {
+        let t1 = vm.closure(276993, "resolve_finish_fun", [tok_], sp + 3).keep(vm, sp + 3)
+        return op_gt_gt_eq(lookahead(any_, vm, sp + 4), t1, vm, sp + 4)
+    }
+    try {
+        resolve_finish(resolve_reduce_one(stack, reduce_one_exn_, vm, sp + 3)?, tok_, any_, reduce_one_exn_, vm, sp + 3)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == reduce_one_exn_ { fail_(lit(79780, "incomplete expression"), vm, sp + 3) } else { fail raise(exn) }
+        }
+    }
+}
+@overflow(wrap) pub fn Pco.Make.resolve(item_prs: V, tok_: V, prec_: V, any_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, item_prs)
+    vm.root(sp + 1, tok_)
+    vm.root(sp + 2, prec_)
+    vm.root(sp + 3, any_)
+    let reduce_one_exn_ = vm.extension(lit(79788, "Tlapm_lib__Pco.Make.Reduce_one_exn"), sp + 4).keep(vm, sp + 4)
+    let ambiguous_exn_ = vm.extension(lit(79800, "Tlapm_lib__Pco.Make.Ambiguous_exn"), sp + 5)
+    let decide_fork = vm.closure(39427, "resolve_decide_fork", [tok_, prec_, any_, item_prs, reduce_one_exn_, ambiguous_exn_, UNIT], sp + 5)
+    vm.patch(decide_fork, 7, decide_fork)
+    resolve_next(NIL, true, tok_, any_, item_prs, reduce_one_exn_, decide_fork, vm, sp + 5)?
+}
+@overflow(wrap) pub fn Pco.Make(tok_: V, prec_: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, tok_)
+    vm.root(sp + 1, prec_)
+    let run = vm.closure(38659, "run", [tok_], sp + 2).keep(vm, sp + 2)
+    let debug = vm.closure(258817, "debug", [tok_], sp + 3).keep(vm, sp + 3)
+    let get = vm.new1(Pco.Make.Prs, fun(79812, "Pco.Make.fun_"), sp + 4).keep(vm, sp + 4)
+    let scan = vm.closure(270081, "scan", [tok_], sp + 5).keep(vm, sp + 5)
+    let satisfy = vm.closure(270593, "satisfy", [tok_], sp + 6).keep(vm, sp + 6)
+    let any_ = vm.new1(Pco.Make.Prs, vm.closure(271105, "fun_2", [tok_], sp + 7), sp + 7).keep(vm, sp + 7)
+    let literal = vm.closure(271617, "literal", [tok_], sp + 8).keep(vm, sp + 8)
+    let string = vm.closure(272129, "string", [literal], sp + 9).keep(vm, sp + 9)
+    let resolve = vm.closure(276225, "resolve", [tok_, prec_, any_], sp + 10)
+    vm.new(0, [tok_, prec_, vm.f(tok_, 0), vm.f(tok_, 1), vm.f(tok_, 2), vm.f(tok_, 3), vm.f(tok_, 4), fun(79816, "Pco.Make.fuse"), fun(79820, "Pco.Make.exec"), fun(79824, "Pco.Make.execute"), run, fun(79828, "Pco.Make.return_"), fun(79832, "Pco.Make.succeed"), fun(79836, "Pco.Make.fail_"), fun(79840, "Pco.Make.internal"), debug, fun(79844, "Pco.Make.report"), get, fun(79848, "Pco.Make.morph"), fun(79852, "Pco.Make.put"), fun(79856, "Pco.Make.using"), fun(79860, "Pco.Make.use"), fun(79864, "Pco.Make.thunk"), fun(79868, "Pco.Make.op_gt_gt_plus"), fun(79872, "Pco.Make.op_gt_gt_eq"), fun(79876, "Pco.Make.op_lt_bar_gt"), fun(79880, "Pco.Make.op_lt_star_gt"), fun(79884, "Pco.Make.commit"), fun(79888, "Pco.Make.op_lt_star_star_gt"), fun(79892, "Pco.Make.explain"), fun(79896, "Pco.Make.op_lt_dollar_gt"), fun(79900, "Pco.Make.op_gt_gt_gt"), fun(79904, "Pco.Make.op_gt_star_gt"), fun(79908, "Pco.Make.op_lt_lt_lt"), fun(79912, "Pco.Make.op_lt_bang_gt"), fun(79916, "Pco.Make.op_lt_colon_colon_gt"), fun(79920, "Pco.Make.op_lt_at_gt"), fun(79924, "Pco.Make.withloc"), fun(79928, "Pco.Make.save"), fun(79932, "Pco.Make.restore"), fun(79936, "Pco.Make.lookahead"), fun(79940, "Pco.Make.enabled"), fun(79944, "Pco.Make.disabled"), fun(79948, "Pco.Make.attempt"), fun(79952, "Pco.Make.optional"), fun(79956, "Pco.Make.op_lt_quest_gt"), fun(79960, "Pco.Make.op_lt_dollar_quest_gt"), fun(79964, "Pco.Make.choice"), fun(79968, "Pco.Make.alt"), fun(79972, "Pco.Make.seq"), fun(79976, "Pco.Make.ix"), fun(79980, "Pco.Make.star"), fun(79984, "Pco.Make.star1"), fun(79988, "Pco.Make.sep1"), fun(79992, "Pco.Make.sep"), scan, satisfy, any_, literal, string, fun(79996, "Pco.Make.lift1"), fun(80000, "Pco.Make.lift2"), fun(80004, "Pco.Make.lift3"), fun(80008, "Pco.Make.lift4"), fun(80012, "Pco.Make.lift5"), vm.f(prec_, 0), vm.f(prec_, 1), resolve], sp + 10)
+}

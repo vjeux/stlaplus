@@ -6,10 +6,16 @@ The TLA+ proof manager and the programs it comes with are written in OCaml. This
 |---|---|---|
 | `translate` | `ptl_to_trp`, which turns temporal formulas into the input of LS4 | `translate` in tlapm |
 | `zenon` | the prover Zenon | `zenon` in tlapm |
-| `stdlib` | the part of OCaml's standard library that they use | OCaml 5.5.2 |
-| `cmdliner` | the command line | cmdliner 2.1.2 |
+| `tlapm` | the proof manager itself | `src` in tlapm |
+| `stdlib` | the part of OCaml's standard library, of its libraries `unix` and `str` that they use | OCaml 5.5.2 |
+| `cmdliner` | the command line of `translate` | cmdliner 2.1.2 |
+| `xmlm`, `base32`, `camlzip`, `deriving` | small libraries: XML, base 32, zip files, printing of types | xmlm 1.4.0, base32 1.0.0, camlzip 1.14, ppx_deriving 6.2.0 |
+| `own` | two modules that dune makes when it builds tlapm, written by hand | |
 
-tlapm itself and its language server follow.
+The language server follows.
+
+The proof manager starts the provers as separate programs with the same command lines as the original, and looks for its
+library and for them in `../lib/tlapm/stdlib` and `../lib/tlapm/backends` beside its own directory.
 
 There is one Blood file for each `.ml` file, with the same names, the same order and the comments. They are made by the
 translator in `translator`, which is written in OCaml: it reads the typed trees that the OCaml compiler writes (`.cmt`

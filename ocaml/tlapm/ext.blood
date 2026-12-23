@@ -1,0 +1,350 @@
+namespace tlapm
+
+// Translated from src/util/ext.ml
+
+// * ext.ml --- extensions to standard libraries
+// *
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// iter : ('a -> unit) -> 'a option -> unit
+pub fn Ext.Option.iter(fn_: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if p != NONE {
+        let x = vm.f(p, 0)
+        let _ = vm.apply1(fn_, x, sp)?
+    } else {}
+}
+
+// fold : ('b -> 'a -> 'b) -> 'b -> 'a option -> 'b
+pub fn Ext.Option.fold(fn_: V, x: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p != NONE {
+        let y = vm.f(p, 0)
+        vm.apply2(fn_, x, y, sp)?
+    } else { x }
+}
+
+// map : ('a -> 'b) -> 'a option -> 'b option
+pub fn Ext.Option.map(fn_: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p != NONE {
+        let x = vm.f(p, 0)
+        vm.some(vm.apply1(fn_, x, sp)?, sp)
+    } else { NONE }
+}
+
+// default_ : 'a -> 'a option -> 'a
+pub fn Ext.Option.default_(x: V, p: V, vm: VM) -> V {
+    if p != NONE {
+        let y = vm.f(p, 0)
+        y
+    } else { x }
+}
+
+// is_none : 'a option -> bool
+pub fn Ext.Option.is_none(p: V) -> bool {
+    if p == NONE { return true }
+    false
+}
+
+// is_some : 'a option -> bool
+pub fn Ext.Option.is_some(p: V, vm: VM) -> bool {
+    if p != NONE { return true }
+    false
+}
+
+pub fn Ext.Option.No_value_init(vm: VM) {
+    vm.define(Ext.Option.No_value)
+}
+pub const Ext.Option.No_value: V = V { v: 72758 }
+
+// get : 'a option -> 'a
+pub fn Ext.Option.get(p: V, vm: VM) -> V fails { Ex } {
+    if p != NONE {
+        let x = vm.f(p, 0)
+        return x
+    }
+    fail raise(No_value)
+}
+
+// * The functions in this module are tail recursive.  This is
+// * needed because the lists that occur at runtime can get very large.
+// map : ('a -> 'b) -> 'a list -> 'b list
+pub fn Ext.List.map(fn_: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.rev(List.rev_map(fn_, xs, vm, sp)?, vm, sp)
+}
+
+// rev_mapi : (int -> 'a -> 'b) -> 'a t -> int -> 'b t -> 'b t
+@overflow(wrap) pub fn Ext.List.rev_mapi(fn_: V, xs: V, i: i64, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    loop (xs: V = xs, i: i64 = i, accu: V = accu) {
+        vm.root(sp + 1, accu)
+        if xs == NIL { return accu } else {
+            let x = vm.f(xs, 0)
+            let xs = vm.f(xs, 1).keep(vm, sp + 2)
+            continue(xs, i63(i + 1), vm.cons(vm.apply2(fn_, V.int(i), x, sp + 3)?, accu, sp + 3))
+        }
+    }
+}
+
+// mapi : (int -> 'a -> 'b) -> 'a t -> 'b list
+pub fn Ext.List.mapi(fn_: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.rev(rev_mapi(fn_, xs, 0, NIL, vm, sp)?, vm, sp)
+}
+
+// rev_filter_map : ('a -> 'b option) -> 'a t -> 'b t -> 'b t
+@overflow(wrap) pub fn Ext.List.rev_filter_map(fn_: V, xs: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    loop (xs: V = xs, accu: V = accu) {
+        vm.root(sp + 1, accu)
+        if xs == NIL { return accu } else {
+            let x = vm.f(xs, 0)
+            let xs = vm.f(xs, 1).keep(vm, sp + 2)
+            let x = vm.apply1(fn_, x, sp + 3)?
+            if x == NONE { continue(xs, accu) } else {
+                let y = vm.f(x, 0)
+                continue(xs, vm.cons(y, accu, sp + 3))
+            }
+        }
+    }
+}
+
+// filter_map : ('a -> 'b option) -> 'a t -> 'b list
+pub fn Ext.List.filter_map(fn_: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.rev(rev_filter_map(fn_, xs, NIL, vm, sp)?, vm, sp)
+}
+
+pub fn Ext.List.iteri_loop_(n: i64, p: V, fn_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fn_)
+    loop (n: i64 = n, p: V = p) {
+        if p == NIL { return } else {
+            let x = vm.f(p, 0)
+            let xs = vm.f(p, 1).keep(vm, sp + 1)
+            let _ = vm.apply2(fn_, V.int(n), x, sp + 2)?
+            continue(i63(n + 1), xs)
+        }
+    }
+}
+// iteri : (int -> 'a -> unit) -> 'a list -> unit
+pub fn Ext.List.iteri(fn_: V, xs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    iteri_loop_(0, xs, fn_, vm, sp)?
+}
+
+@overflow(wrap) pub fn Ext.List.find_exc_scan(p: V, sel: V, ex: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sel)
+    vm.root(sp + 1, ex)
+    loop (p: V = p) {
+        if p == NIL { fail raise(ex) } else {
+            let x = vm.f(p, 0).keep(vm, sp + 2)
+            let xs = vm.f(p, 1).keep(vm, sp + 3)
+            if vm.apply1(sel, x, sp + 4)?.b() { return x } else { continue(xs) }
+        }
+    }
+}
+// find_exc : ('a -> bool) -> exn -> 'a list -> 'a
+pub fn Ext.List.find_exc(sel: V, ex: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    find_exc_scan(xs, sel, ex, vm, sp)?
+}
+
+// rev_init : int -> int -> (int -> 'a) -> 'a t -> 'a t
+@overflow(wrap) pub fn Ext.List.rev_init(k: i64, n: i64, f: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    loop (k: i64 = k, accu: V = accu) {
+        vm.root(sp + 1, accu)
+        if k >= n { return accu } else { continue(i63(k + 1), vm.cons(vm.apply1(f, V.int(k), sp + 2)?, accu, sp + 2)) }
+    }
+}
+
+// init : int -> (int -> 'a) -> 'a list
+pub fn Ext.List.init(n: i64, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.rev(rev_init(0, n, f, NIL, vm, sp)?, vm, sp)
+}
+
+// rev_unique : ('a -> 'a -> bool) -> 'a t -> 'a t -> 'a t
+@overflow(wrap) pub fn Ext.List.rev_unique(cmp: V, xs: V, accu: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cmp)
+    loop (xs: V = xs, accu: V = accu) {
+        vm.root(sp + 1, accu)
+        if xs == NIL { return accu } else {
+            let x = vm.f(xs, 0).keep(vm, sp + 2)
+            let xs = vm.f(xs, 1).keep(vm, sp + 3)
+            if List.exists(vm.apply1(cmp, x, sp + 4)?, accu, vm, sp + 4)? { continue(xs, accu) } else { continue(xs, vm.cons(x, accu, sp + 4)) }
+        }
+    }
+}
+
+pub fn Ext.List.unique_op_eq(a1: V, a2: V, vm: VM) -> bool fails { Ex } {
+    vm.equal(a1, a2)?
+}
+// unique : ?cmp:('a -> 'a -> bool) -> 'a t -> 'a list
+pub fn Ext.List.unique(cmp_opt: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let cmp = if cmp_opt == NONE { fun(72764, "Ext.List.unique_op_eq") } else { vm.f(cmp_opt, 0) }
+    List.rev(rev_unique(cmp, xs, NIL, vm, sp)?, vm, sp)
+}
+
+pub fn Ext.List.sort_compare(a1: V, a2: V, vm: VM) -> i64 fails { Ex } {
+    vm.compare(a1, a2)?
+}
+// sort : ?cmp:('a -> 'a -> int) -> 'a list -> 'a list
+pub fn Ext.List.sort(cmp_opt: V, vm: VM, sp: u64) -> V {
+    let cmp = if cmp_opt == NONE { fun(72768, "Ext.List.sort_compare") } else { vm.f(cmp_opt, 0) }
+    vm.partial(fun(72772, "List.stable_sort"), [cmp], sp)
+}
+
+pub fn Ext.List.Invalid_index_init(vm: VM) {
+    vm.define(Ext.List.Invalid_index)
+}
+pub const Ext.List.Invalid_index: V = V { v: 72788 }
+
+pub fn Ext.List.split_nth_loop_(n: i64, xs: V, accu: V, vm: VM, sp: u64) -> V fails { Ex } {
+    loop (n: i64 = n, xs: V = xs, accu: V = accu) {
+        vm.root(sp, xs)
+        if n == 0 { return vm.tuple2(List.rev(accu, vm, sp + 1), xs, sp + 1) }
+        if xs == NIL { fail raise(Invalid_index) } else {
+            let x = vm.f(xs, 0)
+            let xs = vm.f(xs, 1).keep(vm, sp + 1)
+            continue(i63(n - 1), xs, vm.cons(x, accu, sp + 2))
+        }
+    }
+}
+// split_nth : int -> 'a t -> 'a list * 'a t
+pub fn Ext.List.split_nth(n: i64, xs: V, vm: VM, sp: u64) -> V fails { Ex } {
+    split_nth_loop_(n, xs, NIL, vm, sp)?
+}
+
+pub fn Ext.Std.unique_fun(count: V, vm: VM) -> i64 {
+    vm.incr(count, 1)
+    vm.f(count, 0).i()
+}
+pub fn Ext.Std.unique_init(vm: VM, sp: u64) {
+    let t1 = {
+        let count = vm.new_ref(V.int(0), sp)
+        vm.closure(233217, "unique_fun", [count], sp)
+    }
+    vm.set_global(315, t1)
+}
+@inline(always) pub fn Ext.Std.unique(vm: VM) -> V { vm.global(315) }
+
+// finally : (unit -> unit) -> ('a -> 'b) -> 'a -> 'b
+@overflow(wrap) pub fn Ext.Std.finally(cleanup: V, fn_: V, x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cleanup)
+    try {
+        let y = vm.apply1(fn_, x, sp + 1)?.keep(vm, sp + 1)
+        let _ = vm.apply1(cleanup, V.int(0), sp + 2)?
+        y
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            let ex = exn.keep(vm, sp + 1)
+            let _ = vm.apply1(cleanup, V.int(0), sp + 2)?
+            fail raise(ex)
+        }
+    }
+}
+
+@overflow(wrap) pub fn Ext.Std.input_all_loop_(ch: V, buf_: V, str_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ch)
+    vm.root(sp + 1, buf_)
+    vm.root(sp + 2, str_)
+    loop () {
+        let hmany: i64 = Stdlib.input(ch, str_, 0, 64, vm, sp + 3)?
+        if hmany > 0 {
+            Buffer.add_subbytes(buf_, str_, 0, hmany, vm, sp + 3)?
+            continue()
+        } else { return }
+    }
+}
+// input_all : ?bsize:int -> in_channel -> string
+@overflow(wrap) pub fn Ext.Std.input_all(bsize_opt: V, ch: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ch)
+    let bsize: i64 = if bsize_opt == NONE { 19 } else { vm.f(bsize_opt, 0).i() }
+    let buf_ = Buffer.create(bsize, vm, sp + 1)?.keep(vm, sp + 1)
+    let str_ = caml_create_bytes(64, vm, sp + 2)?
+    input_all_loop_(ch, buf_, str_, vm, sp + 2)?
+    Buffer.contents(buf_, vm, sp + 2)?
+}
+
+pub fn Ext.Std.input_file_stat(a1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    caml_unix_stat(a1, vm, sp)?
+}
+pub fn Ext.Std.input_file_fun_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+pub fn Ext.Std.input_file_fun(ch: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    input_file_fun_close_in(ch, vm, sp)?
+}
+// input_file : ?bin:bool -> string -> string
+@overflow(wrap) pub fn Ext.Std.input_file(bin_opt: V, fname: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fname)
+    let bin = if bin_opt == NONE { false } else { vm.f(bin_opt, 0).b() }
+    let fsize: i64 = vm.f(input_file_stat(fname, vm, sp + 1)?, Unix.LargeFile.st_size).i()
+    let ch = (if bin { Stdlib.open_in_bin(fname, vm, sp + 1)? } else { Stdlib.open_in(fname, vm, sp + 1)? }).keep(vm, sp + 1)
+    let t1 = vm.partial(fun(72794, "Ext.Std.input_all"), [vm.some(V.int(fsize), sp + 2)], sp + 2).keep(vm, sp + 2)
+    finally(vm.closure(233473, "input_file_fun", [ch], sp + 3), t1, ch, vm, sp + 3)?
+}
+
+// input_list : in_channel -> string list
+@overflow(wrap) pub fn Ext.Std.input_list(ch: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ch)
+    let accu = NIL.keep(vm, sp + 1)
+    try {
+        while true {
+            let t1 = accu.keep(vm, sp + 2)
+            accu = vm.cons(Stdlib.input_line(ch, vm, sp + 3)?, t1, sp + 3).keep(vm, sp + 1)
+        }
+        fail raise(vm.tuple2(Assert_failure, lit(72804, "(\"src/util/ext.ml\", 164, 10)"), sp + 2))
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == End_of_file { List.rev(accu, vm, sp + 2) } else { fail raise(exn) }
+        }
+    }
+}
+
+// identity : 'a -> 'a
+pub fn Ext.Std.identity(x: V) -> V {
+    x
+}
+
+// string_contains : string -> string -> bool
+@overflow(wrap) pub fn Ext.string_contains(s1: V, s2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, s1)
+    let re = Str.regexp_string(s2, vm, sp + 1)?
+    try {
+        let _ = Str.search_forward(re, s1, 0, vm, sp + 1)?
+        true
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { false } else { fail raise(exn) }
+        }
+    }
+}
+
+// is_prefix : string -> string -> bool
+@overflow(wrap) pub fn Ext.is_prefix(pref: V, txt: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, pref)
+    vm.len(txt) >= vm.len(pref) && vm.str_equal(String.sub(txt, 0, vm.len(pref), vm, sp + 1)?, pref)
+}
+
+@overflow(wrap) pub fn Ext.split_spin(base: i64, cur: i64, accu: V, s: V, c: i64, len: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    loop (base: i64 = base, cur: i64 = cur, accu: V = accu) {
+        vm.root(sp + 1, accu)
+        if cur >= len {
+            return List.rev(vm.cons(String.sub(s, base, i63(cur - base), vm, sp + 2)?, accu, sp + 2), vm, sp + 2)
+        } else if vm.char_at(s, cur)? == c {
+            continue(i63(cur + 1), i63(cur + 1), vm.cons(String.sub(s, base, i63(cur - base), vm, sp + 2)?, accu, sp + 2))
+        } else { continue(base, i63(cur + 1), accu) }
+    }
+}
+// split : string -> char -> string list
+pub fn Ext.split(s: V, c: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let len: i64 = vm.len(s)
+    split_spin(0, 0, NIL, s, c, len, vm, sp)?
+}
+
+// What runs when the program starts, in order.
+pub fn Ext.start(vm: VM, sp: u64) {
+    Ext.Option.No_value_init(vm)
+    Ext.List.Invalid_index_init(vm)
+    Ext.Std.unique_init(vm, sp)
+}

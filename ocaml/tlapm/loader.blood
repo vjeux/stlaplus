@@ -1,0 +1,259 @@
+namespace tlapm
+
+// Translated from src/loader.ml
+
+pub fn Loader.StrMap_init(vm: VM, sp: u64) {
+    vm.set_global(695, Map.Make(vm.tuple1(fun(12148, "String.compare"), sp), vm, sp))
+}
+@inline(always) pub fn Loader.StrMap(vm: VM) -> V { vm.global(695) }
+
+// type zip_path = {
+//   zip_file : Zip.in_file Lazy.t;  (** The jar/zip file. *)
+//   entry_path : string -> string;
+//       (** Function to obtain a path of a module within the zip file. *)
+// }
+pub const Loader.zip_file: u64 = 0
+pub const Loader.entry_path: u64 = 1
+
+// type t = {
+//   zips : zip_path list;  (** All the zip files specified as paths. *)
+//   dirs : string list;  (** All the folders specified as paths. *)
+//   mods : string StrMap.t;
+//       (** Maps mod_name to file_content.
+//           A list of files specified explicitly. *)
+// }
+pub const Loader.zips: u64 = 0
+pub const Loader.dirs: u64 = 1
+pub const Loader.mods: u64 = 2
+
+// drop_prefix : string list -> string -> string option
+pub fn Loader.drop_prefix(prefixes: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (prefixes: V = prefixes) {
+        if prefixes == NIL { return NONE } else {
+            let prefix = vm.f(prefixes, 0)
+            let prefixes = vm.f(prefixes, 1)
+            let x = String.starts_with(prefix, path, vm)
+            if x {
+                let p_len: i64 = vm.len(prefix)
+                let path = String.sub(path, p_len, vm.len(path) - p_len, vm, sp)?
+                return vm.some(path, sp)
+            } else { continue(prefixes) }
+        }
+    }
+}
+
+// drop_prefix_if_any : string list -> string -> string
+@overflow(wrap) pub fn Loader.drop_prefix_if_any(prefixes: V, path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    Option.value(drop_prefix(prefixes, path, vm, sp + 1)?, path, vm)
+}
+
+pub fn Loader.make_partition_fun(p: V) -> V {
+    p
+}
+pub fn Loader.make_partition_fun2(m: V, entry_part: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    String.concat(lit(173108, "/"), vm.list([entry_part, m], NIL, sp), vm, sp)?
+}
+pub fn Loader.make_partition_fun3(m: V) -> V {
+    m
+}
+pub fn Loader.make_partition_lazy(zip_path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Zip.open_in(zip_path, vm, sp)?
+}
+@overflow(wrap) pub fn Loader.make_partition(path: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, path)
+    let zips = vm.f(p, 0).keep(vm, sp + 1)
+    let dirs = vm.f(p, 1).keep(vm, sp + 2)
+    let x = drop_prefix(lit(173126, "[\"jar:\"; \"zip:\"]"), path, vm, sp + 3)?
+    if x != NONE {
+        let path = vm.f(x, 0).keep(vm, sp + 3)
+        let t = {
+            let x = String.split_on_char('!', path, vm, sp + 4)?
+            loop {
+                if x != NIL {
+                    let x1 = vm.f(x, 1)
+                    if x1 == NIL {
+                        let path = vm.f(x, 0)
+                        break vm.tuple2(path, fun(173132, "Loader.make_partition_fun"), sp + 4)
+                    } else {
+                        let x2 = vm.f(x1, 1)
+                        if x2 == NIL {
+                            let file_part = vm.f(x, 0)
+                            let entry_part = vm.f(x1, 0).keep(vm, sp + 4)
+                            let file_part = drop_prefix_if_any(lit(173140, "[\"file:\"]"), file_part, vm, sp + 5)?.keep(vm, sp + 5)
+                            let entry_part = drop_prefix_if_any(lit(173146, "[\"/\"]"), entry_part, vm, sp + 6)?
+                            if vm.is(entry_part, "") { break vm.tuple2(file_part, fun(173152, "Loader.make_partition_fun3"), sp + 6) } else { break vm.tuple2(file_part, vm.closure(534785, "make_partition_fun2", [entry_part], sp + 6), sp + 6) }
+                        }
+                    }
+                }
+                break Stdlib.failwith(vm.apply1(Format.sprintf(lit(173188, "(11(\"unexpected path format: \", 2(0, 0)), \"unexpected pat..."), vm, sp + 4)?, path, sp + 4)?, vm, sp + 4)?
+            }
+        }
+        let zip_path = vm.f(t, 0)
+        let entry_path = vm.f(t, 1).keep(vm, sp + 4)
+        let zip_file = vm.lazy_(vm.closure(535297, "make_partition_lazy", [zip_path], sp + 5), sp + 5)
+        let zip_path = vm.tuple2(zip_file, entry_path, sp + 5)
+        vm.tuple2(vm.cons(zip_path, zips, sp + 5), dirs, sp + 5)
+    } else { vm.tuple2(zips, vm.cons(path, dirs, sp + 3), sp + 3) }
+}
+// make : string list -> t
+pub fn Loader.make(paths: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = List.fold_right(fun(173194, "Loader.make_partition"), paths, lit(173198, "[0]"), vm, sp)?
+    let zips = vm.f(t, 0)
+    let dirs = vm.f(t, 1)
+    vm.tuple3(zips, dirs, vm.f(StrMap(vm), 4), sp)
+}
+
+pub fn Loader.close_fun(zip_path: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = Lazy.is_val(vm.f(zip_path, Loader.zip_file), vm)
+    if x {
+        let t1 = {
+            let l = vm.f(zip_path, Loader.zip_file)
+            if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp)? }
+        }
+        Zip.close_in(t1, vm, sp)?
+    } else {}
+}
+// close : t -> t
+@overflow(wrap) pub fn Loader.close(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    List.iter(fun(173204, "Loader.close_fun"), vm.f(t, Loader.zips), vm, sp + 1)?
+    vm.tuple3(NIL, vm.f(t, Loader.dirs), vm.f(t, Loader.mods), sp + 1)
+}
+
+// with_dir : t -> string -> t
+pub fn Loader.with_dir(t: V, dir_name: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, t)
+    let x = List.mem(dir_name, vm.f(t, Loader.dirs), vm)?
+    if x { t } else {
+        vm.tuple3(vm.f(t, Loader.zips), vm.cons(dir_name, vm.f(t, Loader.dirs), sp + 1), vm.f(t, Loader.mods), sp + 1)
+    }
+}
+
+// with_module : t -> StrMap.key -> string -> t
+@overflow(wrap) pub fn Loader.with_module(t: V, mod_name: V, content: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let mods = vm.apply3(vm.f(StrMap(vm), 7), mod_name, content, vm.f(t, Loader.mods), sp + 1)?
+    vm.tuple3(vm.f(t, Loader.zips), vm.f(t, Loader.dirs), mods, sp + 1)
+}
+
+@overflow(wrap) pub fn Loader.load_from_zips_check(zip: V, mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, zip)
+    vm.root(sp + 1, mod_name)
+    let zip_file = {
+        let l = vm.f(zip, Loader.zip_file)
+        if vm.forced(l) { vm.forced_value(l) } else { CamlinternalLazy.force_lazy_block(l, vm, sp + 2)? }
+    }
+    vm.root(sp + 2, zip_file)
+    let zip_entry = try {
+        Zip.find_entry(zip_file, vm.apply1(vm.f(zip, Loader.entry_path), mod_name, sp + 3)?, vm, sp + 3)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { return NONE }
+            fail raise(exn)
+        }
+    }
+    vm.some(Zip.read_entry(zip_file, zip_entry, vm, sp + 3)?, sp + 3)
+}
+// load_from_zips : t -> string -> string option
+@overflow(wrap) pub fn Loader.load_from_zips(t: V, mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let check = vm.closure(535809, "load_from_zips_check", [mod_name], sp + 1)
+    List.find_map(check, vm.f(t, Loader.zips), vm, sp + 1)?
+}
+
+pub fn Loader.load_from_dirs_try_read_file_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+@overflow(wrap) pub fn Loader.load_from_dirs_try_read_file(path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    try {
+        let ic = Stdlib.open_in(path, vm, sp)?.keep(vm, sp)
+        let content = In_channel.input_all(ic, vm, sp + 1)?.keep(vm, sp + 1)
+        load_from_dirs_try_read_file_close_in(ic, vm, sp + 2)?
+        vm.some(content, sp + 2)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Sys_error { NONE } else { fail raise(exn) }
+        }
+    }
+}
+pub fn Loader.load_from_dirs_check(dir: V, mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let path = Filename.concat(dir, mod_name, vm, sp)?
+    let x = caml_sys_file_exists(path, vm)
+    if x { load_from_dirs_try_read_file(path, vm, sp)? } else { NONE }
+}
+// load_from_dirs : t -> string -> string option
+@overflow(wrap) pub fn Loader.load_from_dirs(t: V, mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, mod_name)
+    let check = vm.closure(536065, "load_from_dirs_check", [mod_name], sp + 2)
+    let x = List.find_map(check, vm.f(t, Loader.dirs), vm, sp + 2)?
+    if x == NONE { load_from_zips(t, mod_name, vm, sp + 2)? } else {
+        let content = vm.f(x, 0)
+        vm.some(content, sp + 2)
+    }
+}
+
+// load_from_mods : t -> StrMap.key -> string option
+@overflow(wrap) pub fn Loader.load_from_mods(t: V, mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, mod_name)
+    let x = vm.apply2(vm.f(StrMap(vm), 17), mod_name, vm.f(t, Loader.mods), sp + 2)?
+    if x == NONE { load_from_dirs(t, mod_name, vm, sp + 2)? } else {
+        let content = vm.f(x, 0)
+        vm.some(content, sp + 2)
+    }
+}
+
+// load : t -> StrMap.key -> string option
+pub fn Loader.load(t: V, mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    load_from_mods(t, mod_name, vm, sp)?
+}
+
+pub fn Loader.Global.loader_init(vm: VM, sp: u64) {
+    vm.set_global(696, vm.new_ref(NONE, sp))
+}
+@inline(always) pub fn Loader.Global.loader(vm: VM) -> V { vm.global(696) }
+
+// close : unit -> unit
+pub fn Loader.Global.close(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let x = vm.f(loader(vm), 0)
+    if x == NONE {} else {
+        let l = vm.f(x, 0)
+        vm.set(loader(vm), 0, vm.some(Loader.close(l, vm, sp)?, sp))
+    }
+}
+
+// reset : unit -> unit
+pub fn Loader.Global.reset(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    close(vm, sp)?
+    vm.set(loader(vm), 0, NONE)
+}
+
+// setup : string list -> unit
+@overflow(wrap) pub fn Loader.Global.setup(paths: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, paths)
+    close(vm, sp + 1)?
+    vm.set(loader(vm), 0, vm.some(Loader.make(paths, vm, sp + 1)?, sp + 1))
+}
+
+// add_module : StrMap.key -> string -> unit
+@overflow(wrap) pub fn Loader.Global.add_module(mod_name: V, content: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, mod_name)
+    vm.root(sp + 1, content)
+    vm.set(loader(vm), 0, vm.some(Loader.with_module(Option.get(vm.f(loader(vm), 0), vm, sp + 2)?, mod_name, content, vm, sp + 2)?, sp + 2))
+}
+
+// load : StrMap.key -> string option
+@overflow(wrap) pub fn Loader.Global.load(mod_name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mod_name)
+    Loader.load(Option.get(vm.f(loader(vm), 0), vm, sp + 1)?, mod_name, vm, sp + 1)?
+}
+
+// What runs when the program starts, in order.
+pub fn Loader.start(vm: VM, sp: u64) {
+    Loader.StrMap_init(vm, sp)
+    Loader.Global.loader_init(vm, sp)
+}

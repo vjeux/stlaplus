@@ -157,7 +157,7 @@ let read_runtime file =
        if i >= 0 && String.length l > 0 && l.[0] <> ' ' && l.[0] <> '/' then begin
          let j = String.index_from l (i + 7) '(' in
          let name = String.sub l (i + 7) (j - i - 7) in
-         if List.exists (starts name) [ "caml_"; "unix_"; "re_" ] then begin
+         if List.exists (starts name) [ "caml_"; "camlzip_"; "re_"; "sysconf_" ] then begin
            let k = String.index_from l j ')' in
            let ps = String.split_on_char ',' (String.sub l (j + 1) (k - j - 1)) |> List.map String.trim |> List.filter (( <> ) "") in
            let ps = List.map (fun p -> match String.index_opt p ':' with Some c -> String.trim (String.sub p 0 c), String.sub p (c + 1) (String.length p - c - 1) | None -> failwith (file ^ ": " ^ l)) ps in

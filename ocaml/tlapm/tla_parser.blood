@@ -1,0 +1,629 @@
+namespace tlapm
+
+// Translated from src/tla_parser.ml
+
+// * parser.ml --- TLA+ parser
+// *
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// TLA+ parsing setup. The actual parsers are distributed in the
+// following individual modules: {ul
+// {- {!Expr.Parser}}
+// {- {!Proof.Parser}}
+// {- {!Module.Parser}}}
+// TLA+ tokens
+// type token_ =
+//   | BOF                               (* beginning of file *)
+//   | ID of string                      (* identifiers *)
+//   | OP of string                      (* operators *)
+//   | KWD of string                     (* keywords *)
+//   | NUM of string * string            (* numbers *)
+//   | STR of string                     (* strings *)
+//   | PUNCT of string                   (* misc. punctuation *)
+//   | ST of [`Star | `Plus | `Num of int] * string * int
+//                                       (* step token *)
+//
+// and token = { form : token_ ;
+//               mutable rep : string ;
+//               loc  : Loc.locus }
+pub const Tla_parser.Token.BOF: u64 = 1
+pub const Tla_parser.Token.ID: u64 = 0
+pub const Tla_parser.Token.OP: u64 = 2
+pub const Tla_parser.Token.KWD: u64 = 4
+pub const Tla_parser.Token.NUM: u64 = 6
+pub const Tla_parser.Token.STR: u64 = 8
+pub const Tla_parser.Token.PUNCT: u64 = 10
+pub const Tla_parser.Token.ST: u64 = 12
+pub const Tla_parser.Token.form: u64 = 0
+pub const Tla_parser.Token.token.rep: u64 = 1
+pub const Tla_parser.Token.loc: u64 = 2
+
+// locus : token -> Tlapm_lib__.Loc.locus
+pub fn Tla_parser.Token.locus(t: V, vm: VM) -> V {
+    vm.f(t, Tla_parser.Token.loc)
+}
+
+// bof : Tlapm_lib__.Loc.locus -> token
+pub fn Tla_parser.Token.bof(loc: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(V.con(Tla_parser.Token.BOF), lit(85212, "start of file"), loc, sp)
+}
+
+// rep : token -> string
+pub fn Tla_parser.Token.rep(t: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    let rep = vm.f(t, Tla_parser.Token.token.rep)
+    if vm.is(rep, "") {
+        let trep = {
+            let form = vm.f(t, Tla_parser.Token.form)
+            match vm.con(form) {
+                Tla_parser.Token.BOF => { lit(85212, "start of file") }
+                Tla_parser.Token.ID => {
+                    let x = vm.f(form, 0)
+                    vm.concat(lit(85218, "identifier "), x, sp + 1)
+                }
+                Tla_parser.Token.KWD => {
+                    let x = vm.f(form, 0)
+                    vm.concat(lit(85224, "keyword "), x, sp + 1)
+                }
+                Tla_parser.Token.OP => {
+                    let x = vm.f(form, 0)
+                    vm.concat(lit(85230, "operator "), x, sp + 1)
+                }
+                Tla_parser.Token.PUNCT => {
+                    let x = vm.f(form, 0)
+                    x
+                }
+                Tla_parser.Token.NUM => {
+                    let n = vm.f(form, 1)
+                    if vm.is(n, "") {
+                        let m = vm.f(form, 0)
+                        m
+                    } else {
+                        let m = vm.f(form, 0).keep(vm, sp + 1)
+                        vm.concat(m, vm.concat(lit(85236, "."), n, sp + 2), sp + 2)
+                    }
+                }
+                Tla_parser.Token.STR => {
+                    let s = vm.f(form, 0)
+                    vm.concat(lit(85240, "\""), vm.concat(s, lit(85240, "\""), sp + 1), sp + 1)
+                }
+                _ => {
+                    let x = vm.f(form, 0)
+                    match vm.variant(x) {
+                        Q.Star => {
+                            let sl = vm.f(form, 1).keep(vm, sp + 1)
+                            let ds: i64 = vm.f(form, 2).i()
+                            vm.concat(lit(85244, "<*>"), vm.concat(sl, String.make(ds, '.', vm, sp + 2)?, sp + 2), sp + 2)
+                        }
+                        Q.Plus => {
+                            let sl = vm.f(form, 1).keep(vm, sp + 1)
+                            let ds: i64 = vm.f(form, 2).i()
+                            vm.concat(lit(85248, "<+>"), vm.concat(sl, String.make(ds, '.', vm, sp + 2)?, sp + 2), sp + 2)
+                        }
+                        _ => {
+                            let sl = vm.f(form, 1).keep(vm, sp + 1)
+                            let ds: i64 = vm.f(form, 2).i()
+                            let m: i64 = vm.f(x, 1).i()
+                            let t1 = vm.concat(lit(85252, ">"), vm.concat(sl, String.make(ds, '.', vm, sp + 2)?, sp + 2), sp + 2).keep(vm, sp + 2)
+                            vm.concat(lit(85256, "<"), vm.concat(Stdlib.string_of_int(m, vm, sp + 3), t1, sp + 3), sp + 3)
+                        } // Q.Num
+                    }
+                } // Tla_parser.Token.ST
+            }
+        }
+        vm.set(t, Tla_parser.Token.token.rep, trep)
+        trep
+    } else { rep }
+}
+
+// eq : token -> token -> bool
+pub fn Tla_parser.Token.eq(s: V, t: V, vm: VM) -> bool fails { Ex } {
+    vm.equal(vm.f(s, Tla_parser.Token.form), vm.f(t, Tla_parser.Token.form))?
+}
+
+// pp_print_token : Format.formatter -> token -> unit
+@overflow(wrap) pub fn Tla_parser.Token.pp_print_token(ff: V, t: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    Format.pp_print_string(ff, rep(t, vm, sp + 1)?, vm, sp + 1)?
+}
+
+// TLA+ precedence
+// A precedence is a range of values. Invariant: the first
+// component must be less than or equal to the second component.
+// type prec = int * int
+
+// Check that the first precedence range is completely below the
+// second range.
+// below : 'a * 'b -> 'b * 'c -> bool
+pub fn Tla_parser.Prec.below(p: V, p1: V, vm: VM) -> bool fails { Ex } {
+    let b = vm.f(p, 1)
+    let c = vm.f(p1, 0)
+    vm.less(b, c)?
+}
+
+// Check if the two given precedence ranges overlap.
+// conflict : 'a * 'a -> 'a * 'a -> bool
+pub fn Tla_parser.Prec.conflict(p: V, p1: V, vm: VM) -> bool fails { Ex } {
+    let a = vm.f(p, 0)
+    let b = vm.f(p, 1)
+    let c = vm.f(p1, 0)
+    let d = vm.f(p1, 1)
+    vm.less_equal(a, c)? && vm.less_equal(c, b)? || vm.less_equal(c, a)? && vm.less_equal(a, d)?
+}
+
+pub fn Tla_parser.Fu_init(vm: VM, sp: u64) {
+    vm.set_global(415, Fmtutil.Minimal(vm.tuple2(fun(85260, "Tla_parser.Prec.below"), fun(85264, "Tla_parser.Prec.conflict"), sp), vm, sp))
+}
+@inline(always) pub fn Tla_parser.Fu(vm: VM) -> V { vm.global(415) }
+
+@overflow(wrap) pub fn Tla_parser.P_init(vm: VM, sp: u64) {
+    let t1 = vm.tuple2(fun(85260, "Tla_parser.Prec.below"), fun(85264, "Tla_parser.Prec.conflict"), sp).keep(vm, sp)
+    vm.set_global(416, Pco.Make(vm.tuple5(fun(85268, "Tla_parser.Token.bof"), fun(85272, "Tla_parser.Token.rep"), fun(85276, "Tla_parser.Token.locus"), fun(85280, "Tla_parser.Token.eq"), fun(85284, "Tla_parser.Token.pp_print_token"), sp + 1), t1, vm, sp + 1))
+}
+@inline(always) pub fn Tla_parser.P(vm: VM) -> V { vm.global(416) }
+
+// The [pcx] is the state carried by the parsers. The [ledge] field
+// contains the left edge of the active rectangle of input.
+// type pcx = {
+//   ledge : int ;
+//   clean : bool ;
+// }
+pub const Tla_parser.ledge: u64 = 0
+pub const Tla_parser.clean: u64 = 1
+
+pub const Tla_parser.init: V = V { v: 85288 }
+// lit(85288, "(-1, 1)")
+
+// type 'a prs = (pcx, 'a) P.prs
+
+// type 'a lprs = 'a prs Lazy.t
+
+@overflow(wrap) pub fn Tla_parser.locate_fun(a: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, loc)
+    Util.set_locus(Property.noprops(a, vm, sp + 1), loc, vm, sp + 1)?
+}
+// locate : ('a, 'b) P.prs -> ('a, 'b Tlapm_lib__.Property.wrapped) P.prs
+pub fn Tla_parser.locate(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 30), vm.apply1(vm.f(P(vm), 37), p, sp)?, fun(85294, "Tla_parser.locate_fun"), sp)?
+}
+
+@overflow(wrap) pub fn Tla_parser.scan_fun_fun(t: V, ts: V, px: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, t)
+    vm.root(sp + 1, ts)
+    vm.root(sp + 2, px)
+    if vm.f(px, Tla_parser.ledge).i() <= Loc.column(vm.f(vm.f(t, Tla_parser.Token.loc), Loc.start), vm, sp + 3)? { vm.apply1(ts, vm.f(t, Tla_parser.Token.form), sp + 3)? } else { NONE }
+}
+pub fn Tla_parser.scan_fun(px: V, ts: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.f(P(vm), 55), vm.closure(281857, "scan_fun_fun", [ts, px], sp), sp)?
+}
+// scan : (Token.token_ -> 'a option) -> (pcx, 'a) P.prs
+pub fn Tla_parser.scan(ts: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 24), vm.f(P(vm), 17), vm.closure(281601, "scan_fun", [ts], sp), sp)?
+}
+
+pub fn Tla_parser.punct_fun(p: V, p1: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.PUNCT {
+        let q = vm.f(p, 0)
+        if vm.str_equal(q, p1) { return vm.some(p1, sp) }
+    }
+    NONE
+}
+// punct : string -> (pcx, string) P.prs
+pub fn Tla_parser.punct(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    scan(vm.closure(282113, "punct_fun", [p], sp), vm, sp)?
+}
+
+pub fn Tla_parser.kwd_fun(tok: V, k: V, vm: VM, sp: u64) -> V {
+    if vm.con(tok) == Tla_parser.Token.KWD {
+        let j = vm.f(tok, 0)
+        if vm.str_equal(j, k) { return vm.some(k, sp) }
+    }
+    NONE
+}
+// kwd : string -> (pcx, string) P.prs
+pub fn Tla_parser.kwd(k: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    scan(vm.closure(282369, "kwd_fun", [k], sp), vm, sp)?
+}
+
+pub fn Tla_parser.anyinfix_fun_loop_(p: V, vm: VM, sp: u64) -> V {
+    loop (p: V = p) {
+        if p == NIL { return NONE } else {
+            let fix = vm.f(vm.f(p, 0), Optable.fix)
+            if vm.con(fix) == Optable.Infix {
+                let top = vm.f(p, 0)
+                return vm.some(vm.f(top, Optable.name), sp)
+            }
+            let tops = vm.f(p, 1)
+            continue(tops)
+        }
+    }
+}
+pub fn Tla_parser.anyinfix_fun(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(p) == Tla_parser.Token.OP {
+        let p = vm.f(p, 0)
+        return anyinfix_fun_loop_(Hashtbl.find_all(Optable.optable(vm), p, vm, sp)?, vm, sp)
+    }
+    NONE
+}
+pub fn Tla_parser.anyinfix_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(417, scan(fun(85298, "Tla_parser.anyinfix_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.anyinfix(vm: VM) -> V { vm.global(417) }
+
+pub fn Tla_parser.infix_fun(p: V, o: V, vm: VM) -> bool {
+    vm.str_equal(o, p)
+}
+// infix : string -> (pcx, string) P.prs
+pub fn Tla_parser.infix(o: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 45), anyinfix(vm), vm.closure(282881, "infix_fun", [o], sp), sp)?
+}
+
+pub fn Tla_parser.anyprefix_fun_loop_(p: V, vm: VM, sp: u64) -> V {
+    loop (p: V = p) {
+        if p == NIL { return NONE } else {
+            let fix = vm.f(vm.f(p, 0), Optable.fix)
+            if fix.v == Optable.Prefix {
+                let top = vm.f(p, 0)
+                return vm.some(vm.f(top, Optable.name), sp)
+            }
+            let tops = vm.f(p, 1)
+            continue(tops)
+        }
+    }
+}
+pub fn Tla_parser.anyprefix_fun(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(p) == Tla_parser.Token.OP {
+        let p = vm.f(p, 0)
+        return anyprefix_fun_loop_(Hashtbl.find_all(Optable.optable(vm), p, vm, sp)?, vm, sp)
+    }
+    NONE
+}
+pub fn Tla_parser.anyprefix_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(418, scan(fun(85302, "Tla_parser.anyprefix_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.anyprefix(vm: VM) -> V { vm.global(418) }
+
+pub fn Tla_parser.prefix_fun(p: V, o: V, vm: VM) -> bool {
+    vm.str_equal(o, p)
+}
+// prefix : string -> (pcx, string) P.prs
+pub fn Tla_parser.prefix(o: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 45), anyprefix(vm), vm.closure(283393, "prefix_fun", [o], sp), sp)?
+}
+
+pub fn Tla_parser.anypostfix_fun_loop_(p: V, vm: VM, sp: u64) -> V {
+    loop (p: V = p) {
+        if p == NIL { return NONE } else {
+            let fix = vm.f(vm.f(p, 0), Optable.fix)
+            if fix.v == Optable.Postfix {
+                let top = vm.f(p, 0)
+                return vm.some(vm.f(top, Optable.name), sp)
+            }
+            let tops = vm.f(p, 1)
+            continue(tops)
+        }
+    }
+}
+pub fn Tla_parser.anypostfix_fun(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(p) == Tla_parser.Token.OP {
+        let p = vm.f(p, 0)
+        return anypostfix_fun_loop_(Hashtbl.find_all(Optable.optable(vm), p, vm, sp)?, vm, sp)
+    }
+    NONE
+}
+pub fn Tla_parser.anypostfix_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(419, scan(fun(85306, "Tla_parser.anypostfix_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.anypostfix(vm: VM) -> V { vm.global(419) }
+
+pub fn Tla_parser.anyop_fun(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(p) == Tla_parser.Token.OP {
+        let o = vm.f(p, 0)
+        let op = Hashtbl.find(Optable.optable(vm), o, vm, sp)?
+        return vm.some(vm.f(op, Optable.name), sp)
+    }
+    NONE
+}
+pub fn Tla_parser.anyop_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(420, scan(fun(85310, "Tla_parser.anyop_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.anyop(vm: VM) -> V { vm.global(420) }
+
+pub fn Tla_parser.anyident_fun(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.ID {
+        let i = vm.f(p, 0)
+        return vm.some(i, sp)
+    }
+    NONE
+}
+pub fn Tla_parser.anyident_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(421, scan(fun(85314, "Tla_parser.anyident_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.anyident(vm: VM) -> V { vm.global(421) }
+
+pub fn Tla_parser.ident_fun(j: V, i: V, vm: VM) -> bool {
+    vm.str_equal(i, j)
+}
+// ident : string -> (pcx, string) P.prs
+pub fn Tla_parser.ident(i: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 45), anyident(vm), vm.closure(284417, "ident_fun", [i], sp), sp)?
+}
+
+pub fn Tla_parser.anyname_fun(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.ID || vm.con(p) == Tla_parser.Token.KWD {
+        let nm = vm.f(p, 0)
+        vm.some(nm, sp)
+    } else { NONE }
+}
+pub fn Tla_parser.anyname_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(422, scan(fun(85318, "Tla_parser.anyname_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.anyname(vm: VM) -> V { vm.global(422) }
+
+pub fn Tla_parser.number_fun(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.NUM {
+        let m = vm.f(p, 0)
+        let n = vm.f(p, 1)
+        return vm.some(vm.tuple2(m, n, sp), sp)
+    }
+    NONE
+}
+pub fn Tla_parser.number_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(423, scan(fun(85322, "Tla_parser.number_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.number(vm: VM) -> V { vm.global(423) }
+
+pub fn Tla_parser.nat_fun(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(p) == Tla_parser.Token.NUM {
+        let x = vm.f(p, 1)
+        if vm.is(x, "") {
+            let m = vm.f(p, 0)
+            return vm.some(V.int(caml_int_of_string(m, vm, sp)?), sp)
+        }
+    }
+    NONE
+}
+pub fn Tla_parser.nat_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(424, scan(fun(85326, "Tla_parser.nat_fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.nat(vm: VM) -> V { vm.global(424) }
+
+pub fn Tla_parser.str__fun(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.STR {
+        let s = vm.f(p, 0)
+        return vm.some(s, sp)
+    }
+    NONE
+}
+pub fn Tla_parser.str__init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(425, scan(fun(85330, "Tla_parser.str__fun"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.str_(vm: VM) -> V { vm.global(425) }
+
+pub fn Tla_parser.comma_symbol_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(426, punct(lit(85334, ","), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.comma_symbol(vm: VM) -> V { vm.global(426) }
+
+pub fn Tla_parser.hint_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(427, locate(anyident(vm), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.hint(vm: VM) -> V { vm.global(427) }
+
+// comma : (pcx, 'a) P.prs -> (pcx, 'a list) P.prs
+pub fn Tla_parser.comma(element: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 54), comma_symbol(vm), element, sp)?
+}
+
+// comma1 : (pcx, 'a) P.prs -> (pcx, 'a list) P.prs
+pub fn Tla_parser.comma1(element: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(P(vm), 53), comma_symbol(vm), element, sp)?
+}
+
+// Numeral `1` omitted because
+// there are no empty sequences of names.
+pub fn Tla_parser.names_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(428, comma1(hint(vm), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.names(vm: VM) -> V { vm.global(428) }
+
+pub fn Tla_parser.underscore_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(429, punct(lit(85338, "_"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.underscore(vm: VM) -> V { vm.global(429) }
+
+pub fn Tla_parser.begin_tuple_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(430, punct(lit(85342, "<<"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.begin_tuple(vm: VM) -> V { vm.global(430) }
+
+pub fn Tla_parser.end_tuple_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(431, punct(lit(85346, ">>"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.end_tuple(vm: VM) -> V { vm.global(431) }
+
+pub fn Tla_parser.colon_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(432, punct(lit(85350, ":"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.colon(vm: VM) -> V { vm.global(432) }
+
+pub fn Tla_parser.mapsto_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(433, punct(lit(85354, "|->"), vm, sp)?)
+}
+@inline(always) pub fn Tla_parser.mapsto(vm: VM) -> V { vm.global(433) }
+
+// delimit : string -> (pcx, 'a) P.prs -> string -> (pcx, 'a) P.prs
+@overflow(wrap) pub fn Tla_parser.delimit(left: V, x: V, right: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, x)
+    vm.root(sp + 1, right)
+    let start = punct(left, vm, sp + 2)?.keep(vm, sp + 2)
+    let close = punct(right, vm, sp + 3)?.keep(vm, sp + 3)
+    vm.apply2(vm.f(P(vm), 33), vm.apply2(vm.f(P(vm), 31), start, x, sp + 4)?, close, sp + 4)?
+}
+
+// paren : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.paren(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85358, "("), x, lit(85362, ")"), vm, sp)?
+}
+
+// brace : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.brace(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85366, "{"), x, lit(85370, "}"), vm, sp)?
+}
+
+// bracket : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.bracket(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85374, "["), x, lit(85378, "]"), vm, sp)?
+}
+
+// bracket_sub : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.bracket_sub(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85374, "["), x, lit(85382, "]_"), vm, sp)?
+}
+
+// angle : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.angle(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85342, "<<"), x, lit(85346, ">>"), vm, sp)?
+}
+
+// angle_sub : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.angle_sub(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85342, "<<"), x, lit(85386, ">>_"), vm, sp)?
+}
+
+// pragma : (pcx, 'a) P.prs -> (pcx, 'a) P.prs
+pub fn Tla_parser.pragma(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    delimit(lit(85390, "(*{"), p, lit(85394, "}*)"), vm, sp)?
+}
+
+// ***************************************************************
+// Function: [pickle : string -> string]
+//
+// Transcode a TLA+ identifier into an identifier suitable for all the
+// back-end provers.
+//
+// The result must match [a-zA-Z]([a-zA-Z0-9_]*[a-zA-Z])?
+// There are a number of keywords that must be avoided:
+// Isabelle keywords, Isabelle/TLA+ identifiers, some keywords of the SMT
+// provers.
+// The [pickle] function must be injective, and its range must not include
+// any identifier starting with "str_", "prm_", or any three letters
+// followed by an underscore.
+//
+// Algorithm:
+// - if the identifier has no special characters, starts and ends with a
+//   letter, and is not one of the keywords, leave it alone.
+// - otherwise:
+//   + first replace every character not in [a-zA-Z0-9] with a 4-letter
+//     name followed by an underscore
+//   + then prepend "a_" and append "a"
+// charname : char -> string option
+pub fn Tla_parser.charname(c: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    if c == '!' { return lit(85402, "(\"excl_\")") } else if c == '#' { return lit(85410, "(\"hash_\")") } else if c == '$' { return lit(85418, "(\"doll_\")") } else if c == '%' { return lit(85426, "(\"perc_\")") } else if c == '&' { return lit(85434, "(\"ampe_\")") } else if c == '\'' { return lit(85442, "(\"quot_\")") } else if c == '(' { return lit(85450, "(\"lpar_\")") } else if c == ')' { return lit(85458, "(\"rpar_\")") } else if c == '*' { return lit(85466, "(\"star_\")") } else if c == '+' { return lit(85474, "(\"plus_\")") } else if c == '-' { return lit(85482, "(\"dash_\")") } else if c == '.' { return lit(85490, "(\"peri_\")") } else if c == '/' { return lit(85498, "(\"slas_\")") } else if c == ':' { return lit(85506, "(\"colo_\")") } else if c == '<' { return lit(85514, "(\"less_\")") } else if c == '=' { return lit(85522, "(\"equa_\")") } else if c == '>' { return lit(85530, "(\"more_\")") } else if c == '?' { return lit(85538, "(\"ques_\")") } else if c == '@' { return lit(85546, "(\"atsi_\")") } else if c == '[' { return lit(85554, "(\"lbrk_\")") } else if c == '\\' { return lit(85562, "(\"bksl_\")") } else if c == ']' { return lit(85570, "(\"rbrk_\")") } else if c == '^' { return lit(85578, "(\"care_\")") } else if c == '_' { return lit(85586, "(\"unde_\")") } else if c == '|' { return lit(85594, "(\"vert_\")") } else if c == '~' { return lit(85602, "(\"tild_\")") } else if c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return NONE }
+    fail raise(vm.tuple2(Assert_failure, lit(85614, "(\"src/tla_parser.ml\", 295, 9)"), sp))
+}
+
+// has_special_chars : string -> bool
+@overflow(wrap) pub fn Tla_parser.has_special_chars(s: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    vm.root(sp, s)
+    try {
+        for i in 0..=vm.len(s) - 1 {
+            if charname(vm.char_at(s, i)?, vm, sp + 1)? != NONE { fail raise(Stdlib.Exit) }
+        }
+        false
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Stdlib.Exit { true } else { fail raise(exn) }
+        }
+    }
+}
+
+pub const Tla_parser.isabelle_tlaplus_keys: V = V { v: 87300 }
+// lit(87300, "[\"All\"; \"Append\"; \"Bijections\"; \"Case\"; \"CaseArm\"; \"CaseO...")
+
+// Isabelle/TLA+ types and definitions -- see tools/all_defs.sml
+// "BOOLEAN";
+// "DOMAIN";
+// "FALSE";
+// "SUBSET";
+// "TRUE";
+// "UNION";
+// FIXME this list is obviously incomplete
+pub const Tla_parser.other_keys: V = V { v: 87330 }
+// lit(87330, "[\"O\"; \"max\"; \"status\"]")
+
+// "apparently illegal" [Kaustuv, commit 16156]
+// reserved word in Z3 v4.0
+// keyword in Spass
+pub fn Tla_parser.SS_init(vm: VM, sp: u64) {
+    vm.set_global(434, Set.Make(vm.tuple1(fun(12148, "String.compare"), sp), vm, sp))
+}
+@inline(always) pub fn Tla_parser.SS(vm: VM) -> V { vm.global(434) }
+
+pub fn Tla_parser.forbidden_f(set: V, str_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(SS(vm), 3), str_, set, sp)?
+}
+pub fn Tla_parser.forbidden_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let res = List.fold_left(fun(87336, "Tla_parser.forbidden_f"), vm.f(SS(vm), 16), isabelle_tlaplus_keys, vm, sp)?
+        let res = List.fold_left(fun(87336, "Tla_parser.forbidden_f"), res, Isabelle_keywords.v, vm, sp)?
+        List.fold_left(fun(87336, "Tla_parser.forbidden_f"), res, other_keys, vm, sp)?
+    }
+    vm.set_global(435, t1)
+}
+@inline(always) pub fn Tla_parser.forbidden(vm: VM) -> V { vm.global(435) }
+
+// is_nonletter : char -> bool
+pub fn Tla_parser.is_nonletter(c: i64) -> bool {
+    if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return false }
+    true
+}
+
+// pickle : SS.elt -> SS.elt
+@overflow(wrap) pub fn Tla_parser.pickle(id: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, id)
+    // uncomment this to detect double-pickling
+    // It cannot go into production code because it also breaks when some user
+    // identifier begins with "a_".
+    // assert (String.length id < 2 || id.[0] <> 'a' || id.[1] <> '_');
+    if is_nonletter(vm.char_at(id, 0)?) || (is_nonletter(vm.char_at(id, vm.len(id) - 1)?) || (has_special_chars(id, vm, sp + 1)? || vm.apply2(vm.f(SS(vm), 19), id, forbidden(vm), sp + 1)?.b())) {
+        let b = Buffer.create(20, vm, sp + 1)?.keep(vm, sp + 1)
+        for i in 0..=vm.len(id) - 1 {
+            {
+                let x = charname(vm.char_at(id, i)?, vm, sp + 2)?.keep(vm, sp + 2)
+                if x != NONE {
+                    let s = vm.f(x, 0).keep(vm, sp + 3)
+                    Buffer.add_string(b, s, vm, sp + 4)?
+                } else { Buffer.add_char(b, vm.char_at(id, i)?, vm, sp + 3)? }
+            }
+        }
+        vm.concat(lit(87344, "a_"), vm.concat(Buffer.contents(b, vm, sp + 2)?, lit(87340, "a"), sp + 2), sp + 2)
+    } else { id }
+}
+
+// What runs when the program starts, in order.
+pub fn Tla_parser.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Tla_parser.Fu_init(vm, sp)
+    Tla_parser.P_init(vm, sp)
+    Tla_parser.anyinfix_init(vm, sp)?
+    Tla_parser.anyprefix_init(vm, sp)?
+    Tla_parser.anypostfix_init(vm, sp)?
+    Tla_parser.anyop_init(vm, sp)?
+    Tla_parser.anyident_init(vm, sp)?
+    Tla_parser.anyname_init(vm, sp)?
+    Tla_parser.number_init(vm, sp)?
+    Tla_parser.nat_init(vm, sp)?
+    Tla_parser.str__init(vm, sp)?
+    Tla_parser.comma_symbol_init(vm, sp)?
+    Tla_parser.hint_init(vm, sp)?
+    Tla_parser.names_init(vm, sp)?
+    Tla_parser.underscore_init(vm, sp)?
+    Tla_parser.begin_tuple_init(vm, sp)?
+    Tla_parser.end_tuple_init(vm, sp)?
+    Tla_parser.colon_init(vm, sp)?
+    Tla_parser.mapsto_init(vm, sp)?
+    Tla_parser.SS_init(vm, sp)
+    Tla_parser.forbidden_init(vm, sp)?
+}

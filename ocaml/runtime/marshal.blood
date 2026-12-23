@@ -1,0 +1,537 @@
+// Structured output and input. Translated from runtime/extern.c and runtime/intern.c of OCaml 5.5.2 (Copyright 1996 Institut
+// National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception, see LICENSE in this
+// directory). What one writes the other can read, byte for byte. Functions cannot be written.
+
+pub const MAGIC_SMALL: u64 = 0x8495a6be
+pub const MAGIC_BIG: u64 = 0x8495a6bf
+pub const MAGIC_COMPRESSED: u64 = 0x8495a6bd
+
+const PREFIX_SMALL_BLOCK: u64 = 0x80
+const PREFIX_SMALL_INT: u64 = 0x40
+const PREFIX_SMALL_STRING: u64 = 0x20
+const CODE_INT8: u64 = 0x0
+const CODE_INT16: u64 = 0x1
+const CODE_INT32: u64 = 0x2
+const CODE_INT64: u64 = 0x3
+const CODE_SHARED8: u64 = 0x4
+const CODE_SHARED16: u64 = 0x5
+const CODE_SHARED32: u64 = 0x6
+const CODE_SHARED64: u64 = 0x14
+const CODE_BLOCK32: u64 = 0x8
+const CODE_BLOCK64: u64 = 0x13
+const CODE_STRING8: u64 = 0x9
+const CODE_STRING32: u64 = 0xa
+const CODE_STRING64: u64 = 0x15
+const CODE_DOUBLE_BIG: u64 = 0xb
+const CODE_DOUBLE_LITTLE: u64 = 0xc
+const CODE_DOUBLE_ARRAY8_BIG: u64 = 0xd
+const CODE_DOUBLE_ARRAY8_LITTLE: u64 = 0xe
+const CODE_DOUBLE_ARRAY32_BIG: u64 = 0xf
+const CODE_DOUBLE_ARRAY32_LITTLE: u64 = 0x7
+const CODE_DOUBLE_ARRAY64_BIG: u64 = 0x16
+const CODE_DOUBLE_ARRAY64_LITTLE: u64 = 0x17
+const CODE_CODEPOINTER: u64 = 0x10
+const CODE_INFIXPOINTER: u64 = 0x11
+const OLD_CODE_CUSTOM: u64 = 0x12
+const CODE_CUSTOM_LEN: u64 = 0x18
+const CODE_CUSTOM_FIXED: u64 = 0x19
+
+// Flags affecting marshaling
+/// Flag to ignore sharing
+const NO_SHARING: u64 = 1
+/// Flag to allow marshaling code pointers
+const CLOSURES: u64 = 2
+/// Flag to ensure that output can safely be read back on a 32-bit platform
+const COMPAT_32: u64 = 4
+
+// ---------------------------------------------------------------- output
+
+struct Extern {
+    flags: u64
+    /// The bytes written so far.
+    b: Vec<u8>
+    /// Hash table of the objects that were written: open addressing, linear probing. 0 marks a free entry.
+    seen: Vec<u64>
+    place: Vec<u64>
+    shift: u64
+    /// Number of objects emitted so far
+    count: u64
+    /// Size in words of 32-bit block for struct.
+    size_32: u64
+    /// Size in words of 64-bit block for struct.
+    size_64: u64
+}
+
+fn Extern.byte(mut s: Extern, c: u64) { s.b.push((c & 255).to_u8()) }
+/// The last `n` bytes of a number, big-endian.
+@overflow(wrap) fn Extern.big(mut s: Extern, x: u64, n: u64) { let i = n; while i > 0 { i -= 1; s.byte(x >> (i * 8)) } }
+fn Extern.code(mut s: Extern, code: u64, x: u64, n: u64) { s.byte(code); s.big(x, n) }
+
+/// Marshaling integers
+@overflow(wrap) fn Extern.int(mut s: Extern, n: i64) {
+    let x = n.to_u64()
+    if n >= 0 && n < 0x40 { s.byte(PREFIX_SMALL_INT + x) }
+    else if n >= -128 && n < 128 { s.code(CODE_INT8, x, 1) }
+    else if n >= -32768 && n < 32768 { s.code(CODE_INT16, x, 2) }
+    else if n < -1073741824 || n >= 1073741824 { s.code(CODE_INT64, x, 8) }
+    else { s.code(CODE_INT32, x, 4) }
+}
+/// Marshaling block headers
+@overflow(wrap) fn Extern.block(mut s: Extern, size: u64, tag: u64) {
+    if tag < 16 && size < 8 { s.byte(PREFIX_SMALL_BLOCK + tag + (size << 4)); return }
+    // The two bits for the collector say that it is not to look at the block.
+    let h = (size << 10) | 0x300 | tag
+    if h < 0x100000000 { s.code(CODE_BLOCK32, h, 4) } else { s.code(CODE_BLOCK64, h, 8) }
+}
+
+@inline(always) @overflow(wrap) fn position_hash(x: u64, shift: u64) -> u64 { (x * 11400714819323198486) >> shift }
+/// The entry for an object, or the free one where it belongs.
+@overflow(wrap) fn Extern.find(s: Extern, x: u64) -> u64 {
+    let mask = s.seen.len() - 1
+    let h = position_hash(x, s.shift)
+    while s.seen[h] != 0 && s.seen[h] != x { h = (h + 1) & mask }
+    h
+}
+@overflow(wrap) fn Extern.record(mut s: Extern, x: u64) {
+    if (s.flags & NO_SHARING) != 0 { return }
+    let h = s.find(x)
+    s.seen[h] = x
+    s.place[h] = s.count
+    s.count += 1
+    if s.count * 3 < s.seen.len() * 2 { return }
+    // The table grows by a factor of eight.
+    let old = s.seen.clone()
+    let old_place = s.place.clone()
+    s.seen = zeros(old.len() * 8)
+    s.place = zeros(old.len() * 8)
+    s.shift -= 3
+    let i: u64 = 0
+    while i < old.len() { if old[i] != 0 { let k = s.find(old[i]); s.seen[k] = old[i]; s.place[k] = old_place[i] }; i += 1 }
+}
+
+/// Marshal the given value in the output buffer
+@overflow(wrap) fn VM.extern_rec(vm: VM, mut s: Extern, start: V, sp: u64) fails { Ex } {
+    // Fields that are still to be written: where they are, and how many.
+    let at: Vec<u64> = Vec.new()
+    let left: Vec<u64> = Vec.new()
+    let v = start
+    loop {
+        if v.is_int() {
+            let n = v.i()
+            if (s.flags & COMPAT_32) != 0 && (n < -1073741824 || n >= 1073741824) { fail vm.failwith("output_value: integer cannot be read back on 32-bit platform", sp) }
+            s.int(n)
+        } else {
+            let tag = vm.tag(v)
+            let size = vm.words(v)
+            if tag == TAG_FORWARD {
+                let f = vm.f(v, 0)
+                let t = if f.is_int() { 0 } else { vm.tag(f) }
+                // Do not short-circuit the pointer in some cases.
+                if f.is_int() || !(t == TAG_FORWARD || t == TAG_LAZY || t == TAG_FORCING || t == TAG_DOUBLE) { v = f; continue }
+            }
+            let known: u64 = 0
+            if size != 0 && (s.flags & NO_SHARING) == 0 { let h = s.find(v.v); if s.seen[h] != 0 { known = s.count - s.place[h] } }
+            if size == 0 {
+                // Atoms are treated specially for two reasons: they are not allocated in the externed block, and they are
+                // automatically shared.
+                s.block(0, tag)
+            } else if known != 0 {
+                if known < 0x100 { s.code(CODE_SHARED8, known, 1) }
+                else if known < 0x10000 { s.code(CODE_SHARED16, known, 2) }
+                else if known >= 0x100000000 { s.code(CODE_SHARED64, known, 8) }
+                else { s.code(CODE_SHARED32, known, 4) }
+            } else if tag == TAG_STRING {
+                let len = vm.bytes(v)
+                if len > 0xfffffb && (s.flags & COMPAT_32) != 0 { fail vm.failwith("output_value: string cannot be read back on 32-bit platform", sp) }
+                if len < 0x20 { s.byte(PREFIX_SMALL_STRING + len) }
+                else if len < 0x100 { s.code(CODE_STRING8, len, 1) }
+                else if len < 0x100000000 { s.code(CODE_STRING32, len, 4) }
+                else { s.code(CODE_STRING64, len, 8) }
+                for c in vm.text(v, 0, len) { s.b.push(c) }
+                s.size_32 += 1 + (len + 4) / 4
+                s.size_64 += 1 + (len + 8) / 8
+                s.record(v.v)
+            } else if tag == TAG_DOUBLE {
+                s.byte(CODE_DOUBLE_LITTLE)
+                s.big(std.u64.swap_bytes(vm.f(v, 0).v), 8)
+                s.size_32 += 3
+                s.size_64 += 2
+                s.record(v.v)
+            } else if tag == TAG_DOUBLE_ARRAY {
+                if size > 0x1fffff && (s.flags & COMPAT_32) != 0 { fail vm.failwith("output_value: float array cannot be read back on 32-bit platform", sp) }
+                if size < 0x100 { s.code(CODE_DOUBLE_ARRAY8_LITTLE, size, 1) }
+                else if size < 0x100000000 { s.code(CODE_DOUBLE_ARRAY32_LITTLE, size, 4) }
+                else { s.code(CODE_DOUBLE_ARRAY64_LITTLE, size, 8) }
+                let i: u64 = 0
+                while i < size { s.big(std.u64.swap_bytes(vm.f(v, i).v), 8); i += 1 }
+                s.size_32 += 1 + size * 2
+                s.size_64 += 1 + size
+                s.record(v.v)
+            } else if tag == TAG_ABSTRACT { fail vm.invalid_arg("output_value: abstract value (Abstract)", sp) }
+            else if tag == TAG_CUSTOM {
+                let kind = vm.f(v, 0).i()
+                let n = v.j(vm)
+                let small: u64 = 0
+                let big: u64 = 0
+                if kind == KIND_INT32 {
+                    s.custom("_i")
+                    s.big(n.to_u64(), 4)
+                    small = 4
+                    big = 4
+                } else if kind == KIND_INT64 {
+                    s.custom("_j")
+                    s.big(n.to_u64(), 8)
+                    small = 8
+                    big = 8
+                } else if kind == KIND_NATIVEINT {
+                    s.custom("_n")
+                    if n >= -2147483648 && n <= 2147483647 { s.byte(1); s.big(n.to_u64(), 4) } else { s.byte(2); s.big(n.to_u64(), 8) }
+                    small = 4
+                    big = 8
+                } else { fail vm.invalid_arg("output_value: abstract value (Custom)", sp) }
+                s.size_32 += 2 + ((small + 3) >> 2)
+                s.size_64 += 2 + ((big + 7) >> 3)
+                s.record(v.v)
+            } else if tag == TAG_CLOSURE {
+                if (s.flags & CLOSURES) != 0 { let _ = V.trap("this port cannot write functions with Marshal") }
+                fail vm.invalid_arg("output_value: functional value", sp)
+            } else if tag == TAG_CONT { fail vm.invalid_arg("output_value: continuation value", sp) }
+            else {
+                if size > 0x3fffff && (s.flags & COMPAT_32) != 0 && !(tag < 16 && size < 8) { fail vm.failwith("output_value: array cannot be read back on 32-bit platform", sp) }
+                s.block(size, tag)
+                s.size_32 += 1 + size
+                s.size_64 += 1 + size
+                s.record(v.v)
+                // Remember that we still have to serialize fields 1 ... size - 1
+                if size > 1 { at.push(v.at() + 1); left.push(size - 1) }
+                // Continue serialization with the first field
+                v = vm.f(v, 0)
+                continue
+            }
+        }
+        // Pop one more item to marshal, if any
+        let k = at.len()
+        if k == 0 { return }
+        v = V { v: vm.ld(at[k - 1]) }
+        at[k - 1] += 1
+        left[k - 1] -= 1
+        if left[k - 1] == 0 { at.truncate(k - 1); left.truncate(k - 1) }
+    }
+}
+fn Extern.custom(mut s: Extern, name: str) { s.byte(CODE_CUSTOM_FIXED); let b: [u8] = name; for c in b { s.b.push(c) }; s.byte(0) }
+
+/// The bytes for a value, with their header.
+@overflow(wrap) fn VM.extern_value(vm: VM, v: V, flags: V, sp: u64) -> Vec<u8> fails { Ex } {
+    let f: u64 = 0
+    let l = flags
+    while !l.is_int() { f = f | (1u64 << vm.f(l, 0).i().to_u64()); l = vm.f(l, 1) }
+    let s = Extern { flags: f, b: Vec.new(), seen: zeros(256), place: zeros(256), shift: 56, count: 0, size_32: 0, size_64: 0 }
+    vm.extern_rec(mut s, v, sp)?
+    let n = s.b.len()
+    let h = Extern { flags: 0, b: Vec.with_capacity(n + 32), seen: Vec.new(), place: Vec.new(), shift: 0, count: 0, size_32: 0, size_64: 0 }
+    if n >= 0x100000000 || s.size_32 >= 0x100000000 || s.size_64 >= 0x100000000 {
+        // The object is too big for the small header format. Fail if we are in compat32 mode, or use big header.
+        if (f & COMPAT_32) != 0 { fail vm.failwith("output_value: object too big to be read back on 32-bit platform", sp) }
+        h.big(MAGIC_BIG, 4)
+        h.big(0, 4)
+        h.big(n, 8)
+        h.big(s.count, 8)
+        h.big(s.size_64, 8)
+    } else {
+        h.big(MAGIC_SMALL, 4)
+        h.big(n, 4)
+        h.big(s.count, 4)
+        h.big(s.size_32, 4)
+        h.big(s.size_64, 4)
+    }
+    for c in s.b { h.b.push(c) }
+    h.b
+}
+pub fn caml_output_value(ch: V, v: V, flags: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ch)
+    let b = vm.extern_value(v, flags, sp + 1)?
+    vm.put_block(ch, b, sp + 1)?
+    vm.flush_if_unbuffered(ch, sp + 1)?
+}
+pub fn caml_output_value_to_bytes(v: V, flags: V, vm: VM, sp: u64) -> V fails { Ex } { vm.string(vm.extern_value(v, flags, sp)?, sp) }
+pub fn caml_output_value_to_string(v: V, flags: V, vm: VM, sp: u64) -> V fails { Ex } { vm.string(vm.extern_value(v, flags, sp)?, sp) }
+pub fn caml_output_value_to_buffer(buf: V, ofs: i64, len: i64, v: V, flags: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let b = vm.extern_value(v, flags, sp)?
+    if b.len().to_i64() > len { fail vm.failwith("Marshal.to_buffer: buffer overflow", sp) }
+    vm.fill_bytes(buf, ofs.to_u64(), b)
+    b.len().to_i64()
+}
+
+// ---------------------------------------------------------------- input
+
+struct Intern {
+    b: Vec<u8>
+    at: u64
+    end: u64
+    /// The objects already seen. They do not move, and the value that is being built refers to them.
+    objects: Vec<u64>
+    /// How many objects are expected (from the header)
+    most: u64
+}
+
+/// An unsigned number of `n` bytes, big-endian.
+@overflow(wrap) fn VM.intern_read(vm: VM, mut s: Intern, n: u64, sp: u64) -> u64 fails { Ex } {
+    if n > s.end - s.at { fail vm.failwith("input_value: invalid read", sp) }
+    let r: u64 = 0
+    let i: u64 = 0
+    while i < n { r = (r << 8) | s.b[s.at + i].to_u64(); i += 1 }
+    s.at += n
+    r
+}
+fn VM.intern_fail(vm: VM, name: str, text: str, sp: u64) -> Ex { vm.failwith("$name: $text", sp) }
+fn VM.intern_record(vm: VM, mut s: Intern, v: V, sp: u64) fails { Ex } {
+    if s.most == 0 { return }
+    if s.objects.len() >= s.most { fail vm.failwith("input_value: too many objects", sp) }
+    s.objects.push(v.v)
+}
+/// Reads a value. Everything that was read already hangs below `holder`, where the collector sees it.
+@overflow(wrap) fn VM.intern_rec(vm: VM, mut s: Intern, name: str, sp0: u64) -> V fails { Ex } {
+    let holder = vm.tuple1(UNIT, sp0).keep(vm, sp0)
+    let sp = sp0 + 1
+    // What is left to do: `what` 0 reads fields of `block` from `index` on, 1 gives an object a new number.
+    let what: Vec<u64> = Vec.new()
+    let block: Vec<u64> = Vec.new()
+    let index: Vec<u64> = Vec.new()
+    let left: Vec<u64> = Vec.new()
+    what.push(0)
+    block.push(holder.v)
+    index.push(0)
+    left.push(1)
+    while what.len() > 0 {
+        let k = what.len() - 1
+        let owner = V { v: block[k] }
+        if what[k] == 1 {
+            // Refresh the object ID, but do not do it for predefined exception slots
+            if vm.f(owner, 1).i() >= 0 { vm.seti(owner, 1, V.int(vm.fresh_id())) }
+            what.truncate(k)
+            block.truncate(k)
+            index.truncate(k)
+            left.truncate(k)
+            continue
+        }
+        let i = index[k]
+        index[k] += 1
+        left[k] -= 1
+        if left[k] == 0 { what.truncate(k); block.truncate(k); index.truncate(k); left.truncate(k) }
+        let v = UNIT
+        let code = vm.intern_read(mut s, 1, sp)?
+        // What a code with a number behind it stands for: 1 a block, 2 a string, 3 a shared object, 4 an array of floats.
+        let kind: u64 = 0
+        let size: u64 = 0
+        let tag: u64 = 0
+        let big = false
+        if code >= PREFIX_SMALL_BLOCK { kind = 1; tag = code & 0xf; size = (code >> 4) & 7 }
+        else if code >= PREFIX_SMALL_INT { v = V.int((code & 0x3f).to_i64()) }
+        else if code >= PREFIX_SMALL_STRING { kind = 2; size = code & 0x1f }
+        else {
+            match code {
+                CODE_INT8 => { v = V.int((vm.intern_read(mut s, 1, sp)? << 56).to_i64() >> 56) }
+                CODE_INT16 => { v = V.int((vm.intern_read(mut s, 2, sp)? << 48).to_i64() >> 48) }
+                CODE_INT32 => { v = V.int((vm.intern_read(mut s, 4, sp)? << 32).to_i64() >> 32) }
+                CODE_INT64 => { v = V.int(vm.intern_read(mut s, 8, sp)?.to_i64()) }
+                CODE_SHARED8 => { kind = 3; size = vm.intern_read(mut s, 1, sp)? }
+                CODE_SHARED16 => { kind = 3; size = vm.intern_read(mut s, 2, sp)? }
+                CODE_SHARED32 => { kind = 3; size = vm.intern_read(mut s, 4, sp)? }
+                CODE_SHARED64 => { kind = 3; size = vm.intern_read(mut s, 8, sp)? }
+                CODE_BLOCK32 | CODE_BLOCK64 => {
+                    let h = vm.intern_read(mut s, if code == CODE_BLOCK32 { 4 } else { 8 }, sp)?
+                    tag = h & 255
+                    size = h >> 10
+                    kind = 1
+                    if tag >= NO_SCAN || tag == TAG_INFIX || tag == TAG_CONT { fail vm.intern_fail(name, if code == CODE_BLOCK32 { "invalid block32" } else { "invalid block64" }, sp) }
+                }
+                CODE_STRING8 => { kind = 2; size = vm.intern_read(mut s, 1, sp)? }
+                CODE_STRING32 => { kind = 2; size = vm.intern_read(mut s, 4, sp)? }
+                CODE_STRING64 => { kind = 2; size = vm.intern_read(mut s, 8, sp)? }
+                CODE_DOUBLE_LITTLE | CODE_DOUBLE_BIG => {
+                    let x = vm.intern_read(mut s, 8, sp)?
+                    let p = vm.alloc(1, TAG_DOUBLE, sp)
+                    vm.st(p, if code == CODE_DOUBLE_BIG { x } else { std.u64.swap_bytes(x) })
+                    v = V.block(p)
+                    vm.set(owner, i, v)
+                    vm.intern_record(mut s, v, sp)?
+                    continue
+                }
+                CODE_DOUBLE_ARRAY8_LITTLE | CODE_DOUBLE_ARRAY8_BIG => { kind = 4; size = vm.intern_read(mut s, 1, sp)?; big = code == CODE_DOUBLE_ARRAY8_BIG }
+                CODE_DOUBLE_ARRAY32_LITTLE | CODE_DOUBLE_ARRAY32_BIG => { kind = 4; size = vm.intern_read(mut s, 4, sp)?; big = code == CODE_DOUBLE_ARRAY32_BIG }
+                CODE_DOUBLE_ARRAY64_LITTLE | CODE_DOUBLE_ARRAY64_BIG => { kind = 4; size = vm.intern_read(mut s, 8, sp)?; big = code == CODE_DOUBLE_ARRAY64_BIG }
+                CODE_CODEPOINTER => { fail vm.intern_fail(name, "code pointer outside closure", sp) }
+                CODE_INFIXPOINTER => { fail vm.intern_fail(name, "bad infix offset", sp) }
+                OLD_CODE_CUSTOM => { fail vm.intern_fail(name, "custom blocks serialized with OCaml 4.08.0 (or prior) are no longer supported", sp) }
+                CODE_CUSTOM_LEN | CODE_CUSTOM_FIXED => {
+                    let e = s.at
+                    while e < s.end && s.b[e] != 0 { e += 1 }
+                    if e == s.end { fail vm.intern_fail(name, "unterminated custom block identifier", sp) }
+                    let id = s.b.view_of()[s.at..e]
+                    let boxed: i64 = if id == b"_i" { KIND_INT32 } else if id == b"_j" { KIND_INT64 } else if id == b"_n" { KIND_NATIVEINT } else { 0 }
+                    if boxed == 0 {
+                        let t: Vec<u8> = Vec.new()
+                        let a: [u8] = name
+                        for c in a { t.push(c) }
+                        let m: [u8] = ": unknown custom block identifier "
+                        for c in m { t.push(c) }
+                        for c in id { t.push(c) }
+                        let x = vm.string(t, sp)
+                        fail raise(vm.new2(0, Failure, x, sp))
+                    }
+                    if code == CODE_CUSTOM_LEN { fail vm.intern_fail(name, if boxed == KIND_INT32 { "wrong custom block kind _i" } else if boxed == KIND_INT64 { "wrong custom block kind _j" } else { "wrong custom block kind _n" }, sp) }
+                    s.at = e + 1
+                    let bytes: u64 = if boxed == KIND_INT32 { 4 } else { 8 }
+                    if boxed == KIND_NATIVEINT {
+                        let w = vm.intern_read(mut s, 1, sp)?
+                        if w != 1 && w != 2 { fail vm.failwith("input_value: ill-formed native integer", sp) }
+                        bytes = w * 4
+                    }
+                    let x = vm.intern_read(mut s, bytes, sp)?
+                    let n = if bytes == 4 { (x << 32).to_i64() >> 32 } else { x.to_i64() }
+                    v = vm.boxed(boxed, n, sp)
+                    vm.set(owner, i, v)
+                    vm.intern_record(mut s, v, sp)?
+                    continue
+                }
+                _ => { fail vm.intern_fail(name, "ill-formed message", sp) }
+            }
+        }
+        if kind == 1 {
+            if size == 0 {
+                if tag >= TAG_FORCING { fail vm.intern_fail(name, "bad atom tag", sp) }
+                v = vm.atom(tag, sp)
+                vm.set(owner, i, v)
+                continue
+            }
+            if size > (s.end - s.at) + 1 { fail vm.failwith("input_value: invalid read", sp) }
+            let p = vm.alloc(size, tag, sp)
+            let j: u64 = 0
+            while j < size { vm.st(p + j, 1); j += 1 }
+            v = V.block(p)
+            vm.set(owner, i, v)
+            vm.intern_record(mut s, v, sp)?
+            if tag == TAG_CLOSURE { fail vm.intern_fail(name, "ill-formed function closure", sp) }
+            if tag == TAG_INFIX || tag == TAG_CONT || tag >= NO_SCAN { fail vm.intern_fail(name, "bad block tag", sp) }
+            if tag == TAG_OBJECT {
+                if size < 2 { fail vm.intern_fail(name, "bad object block", sp) }
+                // Request to read rest of the elements of the block
+                if size > 2 { what.push(0); block.push(v.v); index.push(2); left.push(size - 2) }
+                what.push(1)
+                block.push(v.v)
+                index.push(0)
+                left.push(0)
+                // Finally read first two block elements: method table and old OID
+                what.push(0)
+                block.push(v.v)
+                index.push(0)
+                left.push(2)
+            } else { what.push(0); block.push(v.v); index.push(0); left.push(size) }
+            continue
+        }
+        if kind == 2 {
+            if size > s.end - s.at { fail vm.failwith("input_value: invalid read", sp) }
+            v = vm.string(s.b.view_of()[s.at..s.at + size], sp)
+            s.at += size
+            vm.set(owner, i, v)
+            vm.intern_record(mut s, v, sp)?
+            continue
+        }
+        if kind == 3 {
+            let n = s.objects.len()
+            if size > n || size == 0 { fail vm.intern_fail(name, "invalid shared reference", sp) }
+            v = V { v: s.objects[n - size] }
+        } else if kind == 4 {
+            if size == 0 { fail vm.intern_fail(name, "invalid double_array", sp) }
+            if size > (s.end - s.at) / 8 { fail vm.failwith("input_value: invalid read", sp) }
+            let p = vm.alloc(size, TAG_DOUBLE_ARRAY, sp)
+            let j: u64 = 0
+            while j < size { let x = vm.intern_read(mut s, 8, sp)?; vm.st(p + j, if big { x } else { std.u64.swap_bytes(x) }); j += 1 }
+            v = V.block(p)
+            vm.set(owner, i, v)
+            vm.intern_record(mut s, v, sp)?
+            continue
+        }
+        vm.set(owner, i, v)
+    }
+    vm.f(holder, 0)
+}
+/// A block without fields.
+fn VM.atom(vm: VM, tag: u64, sp: u64) -> V { if tag == 0 { return V.ATOM }; let p = vm.alloc(0, tag, sp); V.block(p) }
+
+/// Parsing the header: how long it is, how long the data is, and how many objects there are.
+@overflow(wrap) fn VM.intern_header(vm: VM, mut s: Intern, name: str, sp: u64) -> [u64; 2] fails { Ex } {
+    let magic = vm.intern_read(mut s, 4, sp)?
+    if magic == MAGIC_SMALL {
+        let n = vm.intern_read(mut s, 4, sp)?
+        s.most = vm.intern_read(mut s, 4, sp)?
+        let _ = vm.intern_read(mut s, 8, sp)?
+        return [20, n]
+    }
+    if magic == MAGIC_BIG {
+        let _ = vm.intern_read(mut s, 4, sp)?
+        let n = vm.intern_read(mut s, 8, sp)?
+        s.most = vm.intern_read(mut s, 8, sp)?
+        let _ = vm.intern_read(mut s, 8, sp)?
+        return [32, n]
+    }
+    if magic == MAGIC_COMPRESSED { fail vm.intern_fail(name, "compressed object, cannot decompress", sp) }
+    fail vm.intern_fail(name, "bad object", sp)
+}
+@overflow(wrap) pub fn caml_input_value(ch: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ch)
+    let h = vm.get_block(ch, 5, sp + 1)?
+    if h.len() == 0 { fail raise(End_of_file) }
+    if h.len() < 5 { fail vm.failwith("input_value: truncated object", sp + 1) }
+    let magic = (h[0].to_u64() << 24) | (h[1].to_u64() << 16) | (h[2].to_u64() << 8) | h[3].to_u64()
+    let hlen: u64 = if magic == MAGIC_BIG { 32 } else if magic == MAGIC_COMPRESSED { h[4].to_u64() & 0x3f } else { 20 }
+    if hlen <= 5 { fail vm.failwith("input_value: truncated object", sp + 1) }
+    let more = vm.get_block(ch, hlen - 5, sp + 1)?
+    if more.len() < hlen - 5 { fail vm.failwith("input_value: truncated object", sp + 1) }
+    for c in more { h.push(c) }
+    let s = Intern { b: h, at: 0, end: hlen, objects: Vec.new(), most: 0 }
+    let n = vm.intern_header(mut s, "input_value", sp + 1)?
+    let b = vm.get_block(ch, n[1], sp + 1)?
+    if b.len() < n[1] { fail vm.failwith("input_value: truncated object", sp + 1) }
+    s.b = b
+    s.at = 0
+    s.end = n[1]
+    vm.intern_rec(mut s, "input_value", sp + 1)?
+}
+@overflow(wrap) pub fn caml_input_value_from_bytes(str: V, ofs: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let o = ofs.to_u64()
+    let len = vm.bytes(str)
+    let s = Intern { b: vm.text(str, 0, len), at: o, end: len, objects: Vec.new(), most: 0 }
+    let n = vm.intern_header(mut s, "input_val_from_string", sp)?
+    if ofs < 0 || n[0] + n[1] < n[1] || o + n[0] + n[1] > len { fail vm.failwith("input_val_from_string: bad length", sp) }
+    s.at = o + n[0]
+    s.end = s.at + n[1]
+    vm.intern_rec(mut s, "input_val_from_string", sp)?
+}
+/// How many bytes follow the first 16.
+@overflow(wrap) pub fn caml_marshal_data_size(buff: V, ofs: i64, vm: VM, sp: u64) -> i64 fails { Ex } {
+    let len = vm.bytes(buff)
+    let s = Intern { b: vm.text(buff, 0, len), at: ofs.to_u64(), end: len, objects: Vec.new(), most: 0 }
+    let magic = vm.intern_read(mut s, 4, sp)?
+    if magic == MAGIC_SMALL { return (vm.intern_read(mut s, 4, sp)? + 4).to_i64() }
+    if magic == MAGIC_BIG { let _ = vm.intern_read(mut s, 4, sp)?; return (vm.intern_read(mut s, 8, sp)? + 16).to_i64() }
+    fail vm.failwith("Marshal.data_size: bad object", sp)
+}
+/// How many words a value takes, with everything it refers to.
+@overflow(wrap) pub fn caml_obj_reachable_words(x: V, vm: VM) -> i64 {
+    let s = Extern { flags: 0, b: Vec.new(), seen: zeros(256), place: zeros(256), shift: 56, count: 0, size_32: 0, size_64: 0 }
+    let todo: Vec<u64> = Vec.new()
+    todo.push(x.v)
+    let size: u64 = 0
+    while todo.len() > 0 {
+        let v = V { v: todo[todo.len() - 1] }
+        todo.truncate(todo.len() - 1)
+        if v.is_int() || s.seen[s.find(v.v)] != 0 { continue }
+        s.record(v.v)
+        let n = vm.words(v)
+        size += 1 + n
+        if vm.tag(v) < NO_SCAN { let i = n; while i > 0 { i -= 1; todo.push(vm.f(v, i).v) } }
+    }
+    size.to_i64()
+}
+fn zeros(n: u64) -> Vec<u64> { let v: Vec<u64> = Vec.with_capacity(n); let i: u64 = 0; while i < n { v.push(0); i += 1 }; v }

@@ -1,0 +1,1754 @@
+namespace tlapm
+
+// Translated from src/expr/e_parser.ml
+
+// Parser of expressions.
+//
+// Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// type boundeds = bounded list
+//     (* The `option` is present only to avoid
+//     code repetition in the parsing of rigid
+//     quantification (\A, \E).
+//
+//     Specifically, to enable representing in
+//     a single type the value returned by the
+//     function `func_boundeds`, and the value
+//     returned by `names`.
+//
+//     Apart from this corner, `func_boundeds`
+//     itself always returns declarations *with*
+//     domain-bounds, *and* all other calls to
+//     `func_boundeds` (i.e., except for the call
+//     from rigid quantification) involve only
+//     boundeds, so `option` is unnecessary there,
+//     and complicates the code.
+//     *)
+// and bounded = declared * (expr option)
+// and declared =
+//     | Flat of Util.hints
+//     | Tuply of Util.hints
+pub const E_parser.Flat: u64 = 0
+pub const E_parser.Tuply: u64 = 2
+
+pub fn E_parser.tuple_of_names_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(444, Tla_parser.angle(Tla_parser.names(vm), vm, sp)?)
+}
+@inline(always) pub fn E_parser.tuple_of_names(vm: VM) -> V { vm.global(444) }
+
+pub fn E_parser.has_tuply_bounded_is_tuply_bounded(names: V, p: V, vm: VM) -> bool {
+    if vm.con(names) == E_parser.Tuply { return true }
+    false
+}
+// has_tuply_bounded : boundeds -> bool
+pub fn E_parser.has_tuply_bounded(boundeds: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    List.exists(fun(125944, "E_parser.has_tuply_bounded_is_tuply_bounded"), boundeds, vm, sp)?
+}
+
+pub fn E_parser.make_dittos_fun(name: V, make_bound: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(make_bound, name, V.con(E_t.Ditto), sp)?
+}
+// make_dittos : Tlapm_lib__.Util.hints -> Tlapm_lib__.E_t.expr -> (Tlapm_lib__.Util.hint -> Tlapm_lib__.E_t.bound_domain -> 'a) -> 'a list
+@overflow(wrap) pub fn E_parser.make_dittos(names: V, dom: V, make_bound: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dom)
+    vm.root(sp + 1, make_bound)
+    if names != NIL {
+        let name = vm.f(names, 0).keep(vm, sp + 2)
+        let rest = vm.f(names, 1).keep(vm, sp + 3)
+        let t1 = Ext.List.map(vm.closure(318977, "make_dittos_fun", [make_bound], sp + 4), rest, vm, sp + 4)?.keep(vm, sp + 4)
+        vm.cons(vm.apply2(make_bound, name, vm.new1(E_t.Domain, dom, sp + 5), sp + 5)?, t1, sp + 5)
+    } else { fail raise(vm.tuple2(Assert_failure, lit(125956, "(\"src/expr/e_parser.ml\", 68, 12)"), sp + 2)) }
+}
+
+pub fn E_parser.make_unboundeds_make_bound(name: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(name, V.con(E_t.Constant), V.con(E_t.No_domain), sp)
+}
+// make_unboundeds : Tlapm_lib__.Util.hints -> Tlapm_lib__.E_t.bounds
+pub fn E_parser.make_unboundeds(names: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(fun(125964, "E_parser.make_unboundeds_make_bound"), names, vm, sp)?
+}
+
+pub fn E_parser.make_ditto_bounds_make_bound(name: V, d: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(name, V.con(E_t.Constant), d, sp)
+}
+// make_ditto_bounds : Tlapm_lib__.Util.hints -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.bounds
+pub fn E_parser.make_ditto_bounds(names: V, dom: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_dittos(names, dom, fun(125968, "E_parser.make_ditto_bounds_make_bound"), vm, sp)?
+}
+
+@overflow(wrap) pub fn E_parser.make_ditto_tuply_bounds_make_bound(name: V, d: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, d)
+    vm.tuple2(vm.new1(E_t.Bound_name, name, sp + 1), d, sp + 1)
+}
+// make_ditto_tuply_bounds : Tlapm_lib__.Util.hints -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.tuply_bounds
+pub fn E_parser.make_ditto_tuply_bounds(names: V, dom: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_dittos(names, dom, fun(125972, "E_parser.make_ditto_tuply_bounds_make_bound"), vm, sp)?
+}
+
+pub fn E_parser.bounds_of_boundeds_mapper(p: V, p1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == E_parser.Flat {
+        if p1 != NONE {
+            let names = vm.f(p, 0)
+            let dom = vm.f(p1, 0)
+            return make_ditto_bounds(names, dom, vm, sp)?
+        } else {
+            let names = vm.f(p, 0)
+            return make_unboundeds(names, vm, sp)?
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(125976, "(\"src/expr/e_parser.ml\", 113, 12)"), sp))
+}
+// bounds_of_boundeds : boundeds -> Tlapm_lib__.E_t.bounds
+@overflow(wrap) pub fn E_parser.bounds_of_boundeds(boundeds: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, boundeds)
+    // Return bounds from boundeds.
+    //
+    // Asserts that no item in `boundeds`
+    // is tuply.
+    if !has_tuply_bounded(boundeds, vm, sp + 1)? {} else { fail raise(vm.tuple2(Assert_failure, lit(125984, "(\"src/expr/e_parser.ml\", 105, 4)"), sp + 1)) }
+    let lists = Ext.List.map(fun(125992, "E_parser.bounds_of_boundeds_mapper"), boundeds, vm, sp + 1)?
+    List.flatten(lists, vm, sp + 1)
+}
+
+pub fn E_parser.tuply_bounds_of_boundeds_mapper(p: V, p1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == E_parser.Flat {
+        if p1 != NONE {
+            let names = vm.f(p, 0)
+            let dom = vm.f(p1, 0)
+            return make_ditto_tuply_bounds(names, dom, vm, sp)?
+        }
+    } else if vm.con(p) == E_parser.Tuply {
+        if p1 != NONE {
+            let names = vm.f(p, 0).keep(vm, sp)
+            let dom = vm.f(p1, 0)
+            let t1 = vm.new1(E_t.Domain, dom, sp + 1).keep(vm, sp + 1)
+            return vm.cons(vm.tuple2(vm.new1(E_t.Bound_names, names, sp + 2), t1, sp + 2), NIL, sp + 2)
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(125996, "(\"src/expr/e_parser.ml\", 138, 12)"), sp))
+}
+// tuply_bounds_of_boundeds : boundeds -> Tlapm_lib__.E_t.tuply_bounds
+@overflow(wrap) pub fn E_parser.tuply_bounds_of_boundeds(boundeds: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, boundeds)
+    // Return tuply bounds from boundeds.
+    //
+    // Asserts that each item in `boundeds`
+    // has a domain-bound.
+    // Asserts that at least one item in
+    // `boundeds` is tuply.
+    if has_tuply_bounded(boundeds, vm, sp + 1)? {} else { fail raise(vm.tuple2(Assert_failure, lit(126004, "(\"src/expr/e_parser.ml\", 128, 4)"), sp + 1)) }
+    let lists = Ext.List.map(fun(126012, "E_parser.tuply_bounds_of_boundeds_mapper"), boundeds, vm, sp + 1)?
+    List.flatten(lists, vm, sp + 1)
+}
+
+// make_quantifier_from_boundeds : Tlapm_lib__.E_t.quantifier -> boundeds -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.expr_
+@overflow(wrap) pub fn E_parser.make_quantifier_from_boundeds(quantifier: V, boundeds: V, predicate: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, quantifier)
+    vm.root(sp + 1, boundeds)
+    vm.root(sp + 2, predicate)
+    if has_tuply_bounded(boundeds, vm, sp + 3)? {
+        let bs = tuply_bounds_of_boundeds(boundeds, vm, sp + 3)?
+        vm.new3(E_t.QuantTuply, quantifier, bs, predicate, sp + 3)
+    } else {
+        let bs = bounds_of_boundeds(boundeds, vm, sp + 3)?
+        vm.new3(E_t.Quant, quantifier, bs, predicate, sp + 3)
+    }
+}
+
+// make_choose_from_boundeds : boundeds -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.expr_
+@overflow(wrap) pub fn E_parser.make_choose_from_boundeds(boundeds: V, predicate: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, predicate)
+    if boundeds != NIL {
+        let x = vm.f(vm.f(boundeds, 0), 0)
+        if vm.con(x) == E_parser.Flat {
+            let x = vm.f(x, 0)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 == NIL {
+                    let x1 = vm.f(vm.f(boundeds, 0), 1)
+                    if x1 != NONE {
+                        let x2 = vm.f(boundeds, 1)
+                        if x2 == NIL {
+                            let name = vm.f(x, 0).keep(vm, sp + 1)
+                            let dom = vm.f(x1, 0)
+                            // `Some` above works
+                            // as an assertion.
+                            return vm.new3(E_t.Choose, name, vm.some(dom, sp + 2), predicate, sp + 2)
+                        }
+                    }
+                }
+            }
+        } else {
+            let x1 = vm.f(vm.f(boundeds, 0), 1)
+            if x1 != NONE {
+                let x2 = vm.f(boundeds, 1)
+                if x2 == NIL {
+                    let names = vm.f(x, 0).keep(vm, sp + 1)
+                    let dom = vm.f(x1, 0)
+                    // `Some` above works as
+                    // an assertion.
+                    return vm.new3(E_t.ChooseTuply, names, vm.some(dom, sp + 2), predicate, sp + 2)
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(126016, "(\"src/expr/e_parser.ml\", 186, 8)"), sp + 1))
+}
+
+// make_setst_from_boundeds : boundeds -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.expr_
+pub fn E_parser.make_setst_from_boundeds(boundeds: V, predicate: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if boundeds != NIL {
+        let x = vm.f(vm.f(boundeds, 0), 0)
+        if vm.con(x) == E_parser.Flat {
+            let x = vm.f(x, 0)
+            if x != NIL {
+                let x1 = vm.f(x, 1)
+                if x1 == NIL {
+                    let x1 = vm.f(vm.f(boundeds, 0), 1)
+                    if x1 != NONE {
+                        let x2 = vm.f(boundeds, 1)
+                        if x2 == NIL {
+                            let name = vm.f(x, 0)
+                            let dom = vm.f(x1, 0)
+                            return vm.new3(E_t.SetSt, name, dom, predicate, sp)
+                        }
+                    }
+                }
+            }
+        } else {
+            let x1 = vm.f(vm.f(boundeds, 0), 1)
+            if x1 != NONE {
+                let x2 = vm.f(boundeds, 1)
+                if x2 == NIL {
+                    let names = vm.f(x, 0)
+                    let dom = vm.f(x1, 0)
+                    return vm.new3(E_t.SetStTuply, names, dom, predicate, sp)
+                }
+            }
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(126024, "(\"src/expr/e_parser.ml\", 205, 8)"), sp))
+}
+
+// make_setof_from_boundeds : Tlapm_lib__.E_t.expr -> boundeds -> Tlapm_lib__.E_t.expr_
+@overflow(wrap) pub fn E_parser.make_setof_from_boundeds(elem: V, boundeds: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, elem)
+    vm.root(sp + 1, boundeds)
+    if has_tuply_bounded(boundeds, vm, sp + 2)? {
+        let bs = tuply_bounds_of_boundeds(boundeds, vm, sp + 2)?
+        vm.new2(E_t.SetOfTuply, elem, bs, sp + 2)
+    } else {
+        let bs = bounds_of_boundeds(boundeds, vm, sp + 2)?
+        vm.new2(E_t.SetOf, elem, bs, sp + 2)
+    }
+}
+
+// make_fcn_from_boundeds : boundeds -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.expr_
+@overflow(wrap) pub fn E_parser.make_fcn_from_boundeds(boundeds: V, value: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, boundeds)
+    vm.root(sp + 1, value)
+    if has_tuply_bounded(boundeds, vm, sp + 2)? {
+        let bs = tuply_bounds_of_boundeds(boundeds, vm, sp + 2)?
+        vm.new2(E_t.FcnTuply, bs, value, sp + 2)
+    } else {
+        let bs = bounds_of_boundeds(boundeds, vm, sp + 2)?
+        vm.new2(E_t.Fcn, bs, value, sp + 2)
+    }
+}
+
+// let b = ref false
+@overflow(wrap) pub fn E_parser.fixities_infix_fun(oploc: V, a: V, b: V, op: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, oploc)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, b)
+    let op = Util.locate(op, oploc, vm, sp + 3)?.keep(vm, sp + 3)
+    let t1 = Util.get_locus(b, vm, sp + 4)?.keep(vm, sp + 4)
+    let loc = Loc.merge(oploc, Loc.merge(Util.get_locus(a, vm, sp + 5)?, t1, vm, sp + 5)?, vm, sp + 5)?.keep(vm, sp + 4)
+    Util.locate(vm.new2(E_t.Apply, op, vm.list([a, b], NIL, sp + 5), sp + 5), loc, vm, sp + 5)?
+}
+@overflow(wrap) pub fn E_parser.fixities_infix(name: V, op: V, prec: V, assoc: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, name)
+    vm.root(sp + 1, prec)
+    vm.root(sp + 2, assoc)
+    vm.new3(2, prec, name, vm.new2(4, assoc, vm.closure(59395, "fixities_infix_fun", [op], sp + 3), sp + 3), sp + 3)
+}
+@overflow(wrap) pub fn E_parser.fixities_fun(oploc: V, a: V, b: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, oploc)
+    vm.root(sp + 1, a)
+    vm.root(sp + 2, b)
+    let t1 = Util.get_locus(b, vm, sp + 3)?.keep(vm, sp + 3)
+    let loc = Loc.merge(oploc, Loc.merge(Util.get_locus(a, vm, sp + 4)?, t1, vm, sp + 4)?, vm, sp + 4)?.keep(vm, sp + 3)
+    let t2 = {
+        let core = vm.f(a, Property.core)
+        loop {
+            if vm.con(core) == E_t.Product {
+                let es = vm.f(core, 0).keep(vm, sp + 4)
+                break vm.new1(E_t.Product, Stdlib.op_at(es, vm.cons(b, NIL, sp + 5), vm, sp + 5), sp + 5)
+            }
+            break vm.new1(E_t.Product, vm.list([a, b], NIL, sp + 4), sp + 4)
+        }
+    }
+    Util.locate(t2, loc, vm, sp + 4)?
+}
+@overflow(wrap) pub fn E_parser.fixities_prefix_fun(oploc: V, a: V, op: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, oploc)
+    vm.root(sp + 1, a)
+    let op = Util.locate(op, oploc, vm, sp + 2)?.keep(vm, sp + 2)
+    let loc = Loc.merge(oploc, Util.get_locus(a, vm, sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+    Util.locate(vm.new2(E_t.Apply, op, vm.cons(a, NIL, sp + 4), sp + 4), loc, vm, sp + 4)?
+}
+@overflow(wrap) pub fn E_parser.fixities_prefix(name: V, op: V, prec: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, name)
+    vm.root(sp + 1, prec)
+    vm.new3(2, prec, name, vm.tuple1(vm.closure(158466, "fixities_prefix_fun", [op], sp + 2), sp + 2), sp + 2)
+}
+@overflow(wrap) pub fn E_parser.fixities_postfix_fun(oploc: V, a: V, op: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, oploc)
+    vm.root(sp + 1, a)
+    let op = Util.locate(op, oploc, vm, sp + 2)?.keep(vm, sp + 2)
+    let loc = Loc.merge(oploc, Util.get_locus(a, vm, sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+    Util.locate(vm.new2(E_t.Apply, op, vm.cons(a, NIL, sp + 4), sp + 4), loc, vm, sp + 4)?
+}
+@overflow(wrap) pub fn E_parser.fixities_postfix(name: V, op: V, prec: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, name)
+    vm.root(sp + 1, prec)
+    vm.new3(2, prec, name, vm.new1(2, vm.closure(158722, "fixities_postfix_fun", [op], sp + 2), sp + 2), sp + 2)
+}
+@overflow(wrap) pub fn E_parser.fixities_fun2(form: V, top: V, fixities: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, form)
+    vm.root(sp + 1, top)
+    vm.root(sp + 2, fixities)
+    let t1 = {
+        let defn = {
+            let defn = vm.f(top, Optable.defn)
+            if defn != NONE {
+                let bltin = vm.f(defn, 0)
+                vm.new1(E_t.Internal, bltin, sp + 3)
+            } else { vm.new1(E_t.Opaque, vm.f(top, Optable.name), sp + 3) }
+        }
+        let fix = vm.f(top, Optable.fix)
+        loop {
+            match vm.con(fix) {
+                Optable.Prefix => { break fixities_prefix(vm.f(top, Optable.name), defn, vm.f(top, Optable.prec), vm, sp + 3) }
+                Optable.Postfix => { break fixities_postfix(vm.f(top, Optable.name), defn, vm.f(top, Optable.prec), vm, sp + 3) }
+                Optable.Infix => {
+                    let ass = vm.f(fix, 0)
+                    let t2 = match ass.v {
+                        Optable.Left => { V.int(0) }
+                        Optable.Right => { V.int(1) }
+                        _ => { V.int(2) } // Optable.Non
+                    }
+                    break fixities_infix(vm.f(top, Optable.name), defn, vm.f(top, Optable.prec), t2, vm, sp + 3)
+                }
+                _ => {}
+            }
+            break Stdlib.failwith(lit(126032, "Nonfix operator in optable?!"), vm, sp + 3)?
+        }
+    }
+    Hashtbl.add(fixities, form, t1, vm, sp + 3)?
+}
+@overflow(wrap) pub fn E_parser.fixities_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let fixities = Hashtbl.create(NONE, 109, vm, sp)?.keep(vm, sp)
+        let bin_prod = vm.new3(2, lit(126046, "(10, 13)"), lit(126052, "\\X"), vm.new2(4, V.int(0), fun(126042, "E_parser.fixities_fun"), sp + 1), sp + 1).keep(vm, sp + 1)
+        Hashtbl.iter(vm.closure(158978, "fixities_fun2", [fixities], sp + 2), Optable.optable(vm), vm, sp + 2)?
+        Hashtbl.replace(fixities, lit(126052, "\\X"), bin_prod, vm, sp + 2)?
+        Hashtbl.replace(fixities, lit(126056, "\\times"), bin_prod, vm, sp + 2)?
+        fixities
+    }
+    vm.set_global(445, t1)
+}
+@inline(always) pub fn E_parser.fixities(vm: VM) -> V { vm.global(445) }
+
+@overflow(wrap) pub fn E_parser.distinct_check(seen: V, p: V, s_: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, seen)
+    vm.root(sp + 1, s_)
+    if p == NIL { true } else {
+        let v = vm.f(p, 0).keep(vm, sp + 2)
+        let vs = vm.f(p, 1).keep(vm, sp + 3)
+        !vm.apply2(vm.f(s_, 19), vm.f(v, Property.core), seen, sp + 4)?.b() && distinct_check(vm.apply2(vm.f(s_, 3), vm.f(v, Property.core), seen, sp + 4)?, vs, s_, vm, sp + 4)?
+    }
+}
+pub fn E_parser.distinct_fun(vs: V, s_: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    distinct_check(vm.f(s_, 16), vs, s_, vm, sp)?
+}
+pub fn E_parser.distinct_init(vm: VM, sp: u64) {
+    let t1 = {
+        let s_ = Set.Make(vm.tuple1(fun(12148, "String.compare"), sp), vm, sp)
+        vm.closure(320001, "distinct_fun", [s_], sp)
+    }
+    vm.set_global(446, t1)
+}
+@inline(always) pub fn E_parser.distinct(vm: VM) -> V { vm.global(446) }
+
+pub fn E_parser.distinct_fields_fun(f: V, e: V, vm: VM, sp: u64) -> V {
+    Property.op_at_at(f, e, vm, sp)
+}
+// distinct_fields : (String.t * 'a Tlapm_lib__.Property.wrapped) list -> ('b, (String.t * 'a Tlapm_lib__.Property.wrapped) list) Tlapm_lib__.Tla_parser.P.prs
+@overflow(wrap) pub fn E_parser.distinct_fields(fs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, fs)
+    if vm.apply1(distinct(vm), Ext.List.map(fun(126060, "E_parser.distinct_fields_fun"), fs, vm, sp + 1)?, sp + 1)?.b() { vm.apply1(vm.f(Tla_parser.P(vm), 12), fs, sp + 1)? } else {
+        vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126064, "a field occurs more than once in a record"), sp + 1)?
+    }
+}
+
+pub fn E_parser.expr_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.f(Tla_parser.P(vm), 67), vm.partial(fun(126078, "E_parser.expr_or_op"), [V.bool(b)], sp), sp)?
+}
+// expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.expr(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(320769, "expr_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.expr_or_op_fun(bl: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bl)
+    let l = vm.f(vm.f(bl, Property.core), 0)
+    let e = vm.f(vm.f(bl, Property.core), 1)
+    vm.cons(vm.tuple1(Property.op_at_at(vm.new2(E_t.Parens, e, l, sp + 1), bl, vm, sp + 1), sp + 1), NIL, sp + 1)
+}
+pub fn E_parser.expr_or_op_fun2(bl: V, vm: VM, sp: u64) -> V {
+    vm.cons(vm.tuple1(bl, sp), NIL, sp)
+}
+@overflow(wrap) pub fn E_parser.expr_or_op_fun3(p: V, vm: VM, sp: u64) -> V {
+    let e = vm.f(vm.f(p, Property.core), 0)
+    let v = vm.f(vm.f(p, Property.core), 1)
+    let props = vm.f(p, Property.props).keep(vm, sp)
+    vm.cons(vm.tuple1(vm.tuple2(vm.new3(E_t.Tsub, V.con(E_t.Box), e, v, sp + 1), props, sp + 1), sp + 1), NIL, sp + 1)
+}
+@overflow(wrap) pub fn E_parser.expr_or_op_fun4(p: V, vm: VM, sp: u64) -> V {
+    let e = vm.f(vm.f(p, Property.core), 0)
+    let v = vm.f(vm.f(p, Property.core), 1)
+    let props = vm.f(p, Property.props).keep(vm, sp)
+    vm.cons(vm.tuple1(vm.tuple2(vm.new3(E_t.Tsub, V.con(E_t.Dia), e, v, sp + 1), props, sp + 1), sp + 1), NIL, sp + 1)
+}
+pub fn E_parser.expr_or_op_fun5_non_test_fun(e: V, f: V, pts: V, ix: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.cons(vm.tuple1(vm.apply3(ix, pts, e, f, sp)?, sp), NIL, sp)
+}
+pub fn E_parser.expr_or_op_fun5_non_test_fun2(e: V, pts: V, ix: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.cons(vm.tuple1(vm.apply2(ix, pts, e, sp)?, sp), NIL, sp)
+}
+pub fn E_parser.expr_or_op_fun5_non_test(p: V, b: bool, pts: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == 2 {
+        let x = vm.f(p, 2)
+        if vm.con(x) == 4 {
+            let ix = vm.f(x, 1)
+            // <<! [Printf.sprintf "args of nonfix_%s" p]
+            let t1 = vm.closure(322305, "expr_or_op_fun5_non_test_fun", [pts, ix], sp).keep(vm, sp)
+            let t2 = Tla_parser.punct(lit(126082, ")"), vm, sp + 1)?.keep(vm, sp + 1)
+            let t4 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.comma_symbol(vm), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 2), sp + 2)?, sp + 2)?.keep(vm, sp + 2)
+            let t3 = vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 3), sp + 3)?, t4, sp + 3)?.keep(vm, sp + 2)
+            return vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 3)?, t3, sp + 3)?, t2, sp + 3)?, sp + 3)?, t1, sp + 3)?
+        } else if vm.con(x) == 2 {
+            let ix = vm.f(x, 0)
+            // <<! [Printf.sprintf "args of nonfix_%s" p]
+            let t1 = vm.closure(322561, "expr_or_op_fun5_non_test_fun2", [pts, ix], sp).keep(vm, sp)
+            let t2 = Tla_parser.punct(lit(126082, ")"), vm, sp + 1)?.keep(vm, sp + 1)
+            let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 2), sp + 2)?.keep(vm, sp + 2)
+            return vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 3)?, t3, sp + 3)?, t2, sp + 3)?, sp + 3)?, t1, sp + 3)?
+        }
+    }
+    vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126090, "Unnonable"), sp)?
+}
+@overflow(wrap) pub fn E_parser.expr_or_op_fun5(p: V, pts: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, p)
+    vm.root(sp + 1, pts)
+    let ops = Hashtbl.find_all(fixities(vm), p, vm, sp + 2)?.keep(vm, sp + 2)
+    if ops == NIL {
+        return vm.apply1(vm.f(Tla_parser.P(vm), 13), vm.concat(lit(126096, "unknown operator "), p, sp + 3), sp + 3)?
+    }
+    let non_test = vm.closure(322049, "expr_or_op_fun5_non_test", [V.bool(b), pts], sp + 3).keep(vm, sp + 3)
+    let t1 = vm.cons(vm.apply2(vm.f(Tla_parser.P(vm), 11), ops, pts, sp + 4)?, NIL, sp + 4).keep(vm, sp + 4)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), Stdlib.op_at(Ext.List.map(non_test, ops, vm, sp + 5)?, t1, vm, sp + 5), sp + 5)?
+}
+@overflow(wrap) pub fn E_parser.expr_or_op_fun6_fun(p: V, r: V, sw: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, r)
+    vm.root(sp + 1, sw)
+    let t1 = Util.get_locus(sw, vm, sp + 2)?.keep(vm, sp + 2)
+    let loc = Loc.merge(Util.get_locus(r, vm, sp + 3)?, t1, vm, sp + 3)?.keep(vm, sp + 2)
+    Util.locate(vm.new2(E_t.Dot, r, vm.f(sw, Property.core), sp + 3), loc, vm, sp + 3)?
+}
+pub fn E_parser.expr_or_op_fun6(sw: V, vm: VM, sp: u64) -> V {
+    vm.cons(vm.new3(2, lit(126104, "(17, 17)"), lit(126110, "."), vm.new1(2, vm.closure(159746, "expr_or_op_fun6_fun", [sw], sp), sp), sp), NIL, sp)
+}
+@overflow(wrap) pub fn E_parser.expr_or_op_fun7_fun(oploc: V, f: V, esw: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, esw)
+    let t1 = Util.get_locus(esw, vm, sp + 2)?.keep(vm, sp + 2)
+    let loc = Loc.merge(Util.get_locus(f, vm, sp + 3)?, t1, vm, sp + 3)?.keep(vm, sp + 2)
+    Util.locate(vm.new2(E_t.FcnApp, f, vm.f(esw, Property.core), sp + 3), loc, vm, sp + 3)?
+}
+pub fn E_parser.expr_or_op_fun7(esw: V, vm: VM, sp: u64) -> V {
+    vm.cons(vm.new3(2, lit(126104, "(17, 17)"), lit(126114, "[]"), vm.new1(2, vm.closure(160002, "expr_or_op_fun7_fun", [esw], sp), sp), sp), NIL, sp)
+}
+@overflow(wrap) pub fn E_parser.expr_or_op_fun8(prs: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, prs)
+    let t = vm.f(prs, Property.core)
+    let op = vm.f(vm.f(t, 0), 0).keep(vm, sp + 1)
+    let args = vm.f(vm.f(t, 0), 1)
+    let sr = vm.f(t, 1).keep(vm, sp + 2)
+    let e = loop {
+        if args == NIL { break op }
+        break Property.op_at_at(vm.new2(E_t.Apply, op, args, sp + 3), prs, vm, sp + 3)
+    }
+    let t = vm.f(op, Property.core)
+    if sr == NONE {
+        if vm.con(t) == E_t.Opaque {
+            let x = vm.f(t, 0)
+            if vm.char_at(x, 0)? == '<' {
+                // A step name is more like an empty subref than an ident.
+                return vm.cons(vm.tuple1(Property.op_at_at(vm.new2(E_t.Bang, e, NIL, sp + 3), prs, vm, sp + 3), sp + 3), NIL, sp + 3)
+            }
+        }
+        vm.cons(vm.tuple1(e, sp + 3), NIL, sp + 3)
+    } else {
+        let sr = vm.f(sr, 0)
+        vm.cons(vm.tuple1(Property.op_at_at(vm.new2(E_t.Bang, e, sr, sp + 3), prs, vm, sp + 3), sp + 3), NIL, sp + 3)
+    }
+}
+pub fn E_parser.expr_or_op_fun9(e: V, vm: VM, sp: u64) -> V {
+    vm.cons(vm.tuple1(e, sp), NIL, sp)
+}
+// expr_or_op : bool -> bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr Tlapm_lib__.Tla_parser.P.item list) Tlapm_lib__.Tla_parser.P.prs
+@overflow(wrap) pub fn E_parser.expr_or_op(b: bool, is_start: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // labels
+    // bulleted lists
+    // temporal subscripting
+    // ?fix operators
+    // record fields
+    // function arguments
+    // nonfix operators
+    // complex expressions
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 21), complex_expr(b, vm, sp), sp)?, fun(126118, "E_parser.expr_or_op_fun9"), sp)?.keep(vm, sp)
+    let t2 = if is_start {
+        let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply1(vm.f(Tla_parser.P(vm), 21), subref(b, vm, sp + 1), sp + 1)?, sp + 1)?.keep(vm, sp + 1)
+        let t4 = vm.apply1(vm.f(Tla_parser.P(vm), 21), opargs(b, vm, sp + 2), sp + 2)?.keep(vm, sp + 2)
+        vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply1(vm.f(Tla_parser.P(vm), 21), operator(b, vm, sp + 3), sp + 3)?, sp + 3)?, t4, sp + 3)?, t3, sp + 3)?, vm, sp + 3)?, fun(126122, "E_parser.expr_or_op_fun8"), sp + 3)?
+    } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126126, "not an opapp"), sp + 1)? }
+    vm.root(sp + 1, t2)
+    let t3 = if !is_start {
+        let t4 = Tla_parser.punct(lit(126132, "]"), vm, sp + 2)?.keep(vm, sp + 2)
+        let t5 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 3), sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+        vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 43), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126136, "["), vm, sp + 4)?, t5, sp + 4)?, t4, sp + 4)?, vm, sp + 4)?, sp + 4)?, fun(126140, "E_parser.expr_or_op_fun7"), sp + 4)?
+    } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126144, "not a farg"), sp + 2)? }
+    vm.root(sp + 2, t3)
+    let t4 = (if !is_start { vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 43), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126110, "."), vm, sp + 3)?, Tla_parser.anyname(vm), sp + 3)?, vm, sp + 3)?, sp + 3)?, fun(126150, "E_parser.expr_or_op_fun6"), sp + 3)? } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126154, "not a rproj"), sp + 3)? }).keep(vm, sp + 3)
+    let t6 = vm.closure(159490, "expr_or_op_fun5", [V.bool(b)], sp + 4).keep(vm, sp + 4)
+    let t5 = vm.apply2(vm.f(Tla_parser.P(vm), 23), vm.apply1(vm.f(Tla_parser.P(vm), 43), Tla_parser.anyop(vm), sp + 5)?, t6, sp + 5)?.keep(vm, sp + 4)
+    let t7 = if is_start {
+        let t8 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sub_expr(b, vm, sp + 5), sp + 5)?.keep(vm, sp + 5)
+        let t9 = Tla_parser.punct(lit(126160, ">>_"), vm, sp + 6)?.keep(vm, sp + 6)
+        let t10 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 7), sp + 7)?.keep(vm, sp + 7)
+        let t11 = Tla_parser.punct(lit(126164, "<<"), vm, sp + 8)?.keep(vm, sp + 8)
+        vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.prefix(lit(126168, "<>"), vm, sp + 9)?, t11, sp + 9)?, t10, sp + 9)?, t9, sp + 9)?, t8, sp + 9)?, vm, sp + 9)?, fun(126172, "E_parser.expr_or_op_fun4"), sp + 9)?, sp + 9)?
+    } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126176, "not a <> <<_>>_"), sp + 5)? }
+    vm.root(sp + 5, t7)
+    let t8 = if is_start {
+        let t9 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sub_expr(b, vm, sp + 6), sp + 6)?.keep(vm, sp + 6)
+        let t10 = Tla_parser.punct(lit(126182, "]_"), vm, sp + 7)?.keep(vm, sp + 7)
+        let t11 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 8), sp + 8)?.keep(vm, sp + 8)
+        let t12 = Tla_parser.punct(lit(126136, "["), vm, sp + 9)?.keep(vm, sp + 9)
+        vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.prefix(lit(126114, "[]"), vm, sp + 10)?, t12, sp + 10)?, t11, sp + 10)?, t10, sp + 10)?, t9, sp + 10)?, vm, sp + 10)?, fun(126186, "E_parser.expr_or_op_fun3"), sp + 10)?, sp + 10)?
+    } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126190, "not a [] [_]_"), sp + 6)? }
+    vm.root(sp + 6, t8)
+    let t9 = (if is_start { vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply1(vm.f(Tla_parser.P(vm), 21), bulleted_list(b, vm, sp + 7), sp + 7)?, vm, sp + 7)?, fun(126196, "E_parser.expr_or_op_fun2"), sp + 7)? } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126200, "not a bulleted list"), sp + 7)? }).keep(vm, sp + 7)
+    let t10 = if is_start {
+        let t11 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 8), sp + 8)?.keep(vm, sp + 8)
+        vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply1(vm.f(Tla_parser.P(vm), 21), label(vm), sp + 9)?, sp + 9)?, t11, sp + 9)?, vm, sp + 9)?, fun(126208, "E_parser.expr_or_op_fun"), sp + 9)?
+    } else { vm.apply1(vm.f(Tla_parser.P(vm), 13), lit(126212, "not a labelled expression"), sp + 8)? }
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([t10, t9, t8, t7, t5, t4, t3, t2, t1], NIL, sp + 8), sp + 8)?
+}
+
+@overflow(wrap) pub fn E_parser.opargs_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.partial(fun(126222, "Ext.Option.default_"), [NIL], sp).keep(vm, sp)
+    let t2 = Tla_parser.punct(lit(126082, ")"), vm, sp + 1)?.keep(vm, sp + 1)
+    let t3 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), oparg(b, vm, sp + 2), sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126086, "("), vm, sp + 3)?, t3, sp + 3)?, t2, sp + 3)?, sp + 3)?, t1, sp + 3)?
+}
+// opargs : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr list) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.opargs(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(323841, "opargs_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.subref_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sel(b, vm, sp), sp)?.keep(vm, sp)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 53), Tla_parser.punct(lit(126226, "!"), vm, sp + 1)?, t2, sp + 1)?.keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126226, "!"), vm, sp + 1)?, t1, sp + 1)?
+}
+// subref : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.sel list) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.subref(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(324097, "subref_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.sel_lazy_fun(l: V, args: V, vm: VM, sp: u64) -> V {
+    if args == NONE { vm.new2(E_t.Sel_lab, l, NIL, sp) } else {
+        let args = vm.f(args, 0)
+        vm.new2(E_t.Sel_lab, l, args, sp)
+    }
+}
+pub fn E_parser.sel_lazy_fun2(args: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Sel_inst, args, sp)
+}
+pub fn E_parser.sel_lazy_fun3(n: i64, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Sel_num, V.int(n), sp)
+}
+@overflow(wrap) pub fn E_parser.sel_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126230, "@"), vm, sp)?, V.con(E_t.Sel_at), sp)?.keep(vm, sp)
+    let t2 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126234, ":"), vm, sp + 1)?, V.con(E_t.Sel_down), sp + 1)?.keep(vm, sp + 1)
+    let t3 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126238, ">>"), vm, sp + 2)?, V.con(E_t.Sel_right), sp + 2)?.keep(vm, sp + 2)
+    let t4 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126164, "<<"), vm, sp + 3)?, V.con(E_t.Sel_left), sp + 3)?.keep(vm, sp + 3)
+    let t5 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.nat(vm), fun(126242, "E_parser.sel_lazy_fun3"), sp + 4)?.keep(vm, sp + 4)
+    let t7 = Tla_parser.punct(lit(126082, ")"), vm, sp + 5)?.keep(vm, sp + 5)
+    let t8 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), oparg(b, vm, sp + 6), sp + 6)?, vm, sp + 6)?.keep(vm, sp + 6)
+    let t6 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126086, "("), vm, sp + 7)?, t8, sp + 7)?, t7, sp + 7)?, fun(126246, "E_parser.sel_lazy_fun2"), sp + 7)?.keep(vm, sp + 5)
+    let t10 = Tla_parser.punct(lit(126082, ")"), vm, sp + 6)?.keep(vm, sp + 6)
+    let t11 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), oparg(b, vm, sp + 7), sp + 7)?, vm, sp + 7)?.keep(vm, sp + 7)
+    let t9 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 8)?, t11, sp + 8)?, t10, sp + 8)?, sp + 8)?.keep(vm, sp + 6)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([Tla_parser.anyident(vm), Tla_parser.anyop(vm)], NIL, sp + 7), sp + 7)?, t9, sp + 7)?, fun(126250, "E_parser.sel_lazy_fun"), sp + 7)?, t6, t5, t4, t3, t2, t1], NIL, sp + 7), sp + 7)?
+}
+// sel : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.sel) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.sel(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(324353, "sel_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.complex_expr_lazy_fun(ite: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, ite)
+    let a = vm.f(vm.f(vm.f(ite, Property.core), 0), 0)
+    let b = vm.f(vm.f(vm.f(ite, Property.core), 0), 1)
+    let c = vm.f(vm.f(ite, Property.core), 1)
+    vm.tuple2(vm.new3(E_t.If, a, b, c, sp + 1), vm.f(ite, Property.props), sp + 1)
+}
+@overflow(wrap) pub fn E_parser.complex_expr_lazy_fun2(letin: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, letin)
+    let ds = vm.f(vm.f(letin, Property.core), 0)
+    let e = vm.f(vm.f(letin, Property.core), 1)
+    vm.tuple2(vm.new2(E_t.Let, ds, e, sp + 1), vm.f(letin, Property.props), sp + 1)
+}
+@overflow(wrap) pub fn E_parser.complex_expr_lazy_fun3(quant: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, quant)
+    let q = vm.f(vm.f(vm.f(quant, Property.core), 0), 0)
+    let boundeds = vm.f(vm.f(vm.f(quant, Property.core), 0), 1)
+    let predicate = vm.f(vm.f(quant, Property.core), 1)
+    let core = make_quantifier_from_boundeds(q, boundeds, predicate, vm, sp + 1)?
+    Property.op_at_at(core, quant, vm, sp + 1)
+}
+@overflow(wrap) pub fn E_parser.complex_expr_lazy_fun4(tquant: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, tquant)
+    let q = vm.f(vm.f(vm.f(tquant, Property.core), 0), 0)
+    let vs = vm.f(vm.f(vm.f(tquant, Property.core), 0), 1)
+    let e = vm.f(vm.f(tquant, Property.core), 1)
+    vm.tuple2(vm.new3(E_t.Tquant, q, vs, e, sp + 1), vm.f(tquant, Property.props), sp + 1)
+}
+pub fn E_parser.complex_expr_lazy_fun5(v: V, e: V, vm: VM, sp: u64) -> V {
+    vm.new3(E_t.Choose, v, NONE, e, sp)
+}
+pub fn E_parser.complex_expr_lazy_fun6(vs: V, e: V, vm: VM, sp: u64) -> V {
+    vm.new3(E_t.ChooseTuply, vs, NONE, e, sp)
+}
+pub fn E_parser.complex_expr_lazy_fun7(boundeds: V, predicate: V, vm: VM, sp: u64) -> V fails { Ex } {
+    make_choose_from_boundeds(boundeds, predicate, vm, sp)?
+}
+@overflow(wrap) pub fn E_parser.complex_expr_lazy_fun8(case: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, case)
+    let arms = vm.f(vm.f(case, Property.core), 0)
+    let oth = vm.f(vm.f(case, Property.core), 1)
+    vm.tuple2(vm.new2(E_t.Case, arms, oth, sp + 1), vm.f(case, Property.props), sp + 1)
+}
+@overflow(wrap) pub fn E_parser.complex_expr_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // IF ... THEN ... ELSE
+    // LET ... IN ...
+    // use sequent <$> (fun sq -> Sequent sq) ;
+    // quantifiers
+    // constant quantification
+    // for example:
+    //     \E x, y, z:  x = y
+    //     \E x \in S, <<y, z>> \in A \X B:  x = y
+    //
+    // Each constant quantifier can contain either:
+    //
+    // - only unbounded constant declarations, for example:
+    //   `\E x, y, z:  x = y`, or
+    //
+    // - only bounded constant declarations:
+    //   `\E x \in S,  y, z \in R:  x = z`,
+    //
+    // but not both bounded and unbounded.
+    // Bounded and unbounded declarations can be represented
+    // using nested quantifiers, for example:
+    //
+    // `\E x \in S:  \E y, z:  x = z`
+    //
+    // Read Section 16.1.1 on pages 293--294 of the book "Specifying Systems",
+    // in particular page 294.
+    //
+    // The definitions of (bounded) tuple declarations in quantifiers are:
+    //
+    // \E <x1, ..., xk>> \in S:  p ==
+    //     \E x1, ..., xk:
+    //         /\ <<x1, ..., xk>> \in S
+    //         /\ p
+    //
+    // \A <x1, ..., xk>> \in S:  p ==
+    //     \A x1, ..., xk:
+    //         \/ <<x1, ..., xk>> \notin S
+    //         \/ p
+    // CHOOSE expressions
+    //
+    // examples:
+    //     CHOOSE x:  TRUE
+    //     CHOOSE x \in S:  TRUE
+    //     CHOOSE <<x, y>> \in S:  TRUE
+    //
+    // Read Section 16.1.2 on pages 294--296 of the book "Specifying Systems",
+    // in particular page 296.
+    //
+    // The definition of a tuple declaration in
+    // CHOOSE expressions is:
+    //
+    // CHOOSE <<x1, ..., xn>>:  p ==
+    //     CHOOSE y:
+    //         \E x1, ..., xn:
+    //             /\ y = <<x1, ..., xn>>
+    //             /\ p
+    // declared identifier
+    // unbounded tuple
+    // bounded declared identifier or tuple
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), atomic_expr(b, vm, sp), sp)?.keep(vm, sp)
+    let t4 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 1), sp + 1)?.keep(vm, sp + 1)
+    let t5 = Tla_parser.punct(lit(126254, "->"), vm, sp + 2)?.keep(vm, sp + 2)
+    let t6 = Tla_parser.kwd(lit(126258, "OTHER"), vm, sp + 3)?.keep(vm, sp + 3)
+    let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 32), vm.apply2(vm.f(Tla_parser.P(vm), 32), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.prefix(lit(126114, "[]"), vm, sp + 4)?, t6, sp + 4)?, t5, sp + 4)?, t4, sp + 4)?, sp + 4)?.keep(vm, sp + 1)
+    let t10 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 2), sp + 2)?.keep(vm, sp + 2)
+    let t9 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126254, "->"), vm, sp + 3)?, t10, sp + 3)?.keep(vm, sp + 2)
+    let t8 = vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 3), sp + 3)?, t9, sp + 3)?.keep(vm, sp + 2)
+    let t7 = vm.apply2(vm.f(Tla_parser.P(vm), 53), Tla_parser.prefix(lit(126114, "[]"), vm, sp + 3)?, t8, sp + 3)?.keep(vm, sp + 2)
+    let t2 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126262, "CASE"), vm, sp + 3)?, t7, sp + 3)?, t3, sp + 3)?, vm, sp + 3)?, fun(126266, "E_parser.complex_expr_lazy_fun8"), sp + 3)?.keep(vm, sp + 1)
+    let t14 = colon_expr(b, vm, sp + 2)?.keep(vm, sp + 2)
+    let t13 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 21), func_boundeds(b, vm, sp + 3), sp + 3)?, t14, sp + 3)?, fun(126270, "E_parser.complex_expr_lazy_fun7"), sp + 3)?.keep(vm, sp + 2)
+    let t15 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), tuple_of_names(vm), colon_expr(b, vm, sp + 3)?, sp + 3)?, fun(126274, "E_parser.complex_expr_lazy_fun6"), sp + 3)?.keep(vm, sp + 3)
+    let t12 = vm.apply1(vm.f(Tla_parser.P(vm), 48), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.hint(vm), colon_expr(b, vm, sp + 4)?, sp + 4)?, fun(126278, "E_parser.complex_expr_lazy_fun5"), sp + 4)?, t15, t13], NIL, sp + 4), sp + 4)?.keep(vm, sp + 2)
+    let t11 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126282, "CHOOSE"), vm, sp + 3)?, t12, sp + 3)?, vm, sp + 3)?.keep(vm, sp + 2)
+    let t17 = colon_expr(b, vm, sp + 3)?.keep(vm, sp + 3)
+    let t18 = vm.apply2(vm.f(Tla_parser.P(vm), 45), Tla_parser.names(vm), distinct(vm), sp + 4)?.keep(vm, sp + 4)
+    let t19 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126286, "\\EE"), vm, sp + 5)?, V.con(E_t.Exists), sp + 5)?.keep(vm, sp + 5)
+    let t16 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126290, "\\AA"), vm, sp + 6)?, V.con(E_t.Forall), sp + 6)?, t19], NIL, sp + 6), sp + 6)?, t18, sp + 6)?, t17, sp + 6)?, vm, sp + 6)?, fun(126294, "E_parser.complex_expr_lazy_fun4"), sp + 6)?.keep(vm, sp + 3)
+    let t21 = colon_expr(b, vm, sp + 4)?.keep(vm, sp + 4)
+    let t22 = quantifier_boundeds(b, vm, sp + 5)?.keep(vm, sp + 5)
+    let t23 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126298, "\\exists"), vm, sp + 6)?, V.con(E_t.Exists), sp + 6)?.keep(vm, sp + 6)
+    let t24 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126302, "\\forall"), vm, sp + 7)?, V.con(E_t.Forall), sp + 7)?.keep(vm, sp + 7)
+    let t25 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126306, "\\E"), vm, sp + 8)?, V.con(E_t.Exists), sp + 8)?.keep(vm, sp + 8)
+    let t20 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126310, "\\A"), vm, sp + 9)?, V.con(E_t.Forall), sp + 9)?, t25, t24, t23], NIL, sp + 9), sp + 9)?, t22, sp + 9)?, t21, sp + 9)?, vm, sp + 9)?, fun(126314, "E_parser.complex_expr_lazy_fun3"), sp + 9)?.keep(vm, sp + 4)
+    let t28 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 5), sp + 5)?.keep(vm, sp + 5)
+    let t27 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.kwd(lit(126318, "IN"), vm, sp + 6)?, t28, sp + 6)?.keep(vm, sp + 5)
+    let t29 = vm.apply1(vm.f(Tla_parser.P(vm), 52), vm.apply1(vm.f(Tla_parser.P(vm), 21), defn(b, vm, sp + 6), sp + 6)?, sp + 6)?.keep(vm, sp + 6)
+    let t26 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126322, "LET"), vm, sp + 7)?, t29, sp + 7)?, t27, sp + 7)?, vm, sp + 7)?, fun(126326, "E_parser.complex_expr_lazy_fun2"), sp + 7)?.keep(vm, sp + 5)
+    let t31 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 6), sp + 6)?.keep(vm, sp + 6)
+    let t30 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.kwd(lit(126330, "ELSE"), vm, sp + 7)?, t31, sp + 7)?.keep(vm, sp + 6)
+    let t33 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 7), sp + 7)?.keep(vm, sp + 7)
+    let t32 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.kwd(lit(126334, "THEN"), vm, sp + 8)?, t33, sp + 8)?.keep(vm, sp + 7)
+    let t34 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 8), sp + 8)?.keep(vm, sp + 8)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126338, "IF"), vm, sp + 9)?, t34, sp + 9)?, t32, sp + 9)?, t30, sp + 9)?, vm, sp + 9)?, fun(126342, "E_parser.complex_expr_lazy_fun"), sp + 9)?, t26, t20, t16, t11, t2, t1], NIL, sp + 9), sp + 9)?
+}
+// complex_expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.complex_expr(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(325377, "complex_expr_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.atomic_expr_lazy_fun(boundeds: V, predicate: V, vm: VM, sp: u64) -> V fails { Ex } {
+    make_setst_from_boundeds(boundeds, predicate, vm, sp)?
+}
+pub fn E_parser.atomic_expr_lazy_fun2(elem: V, boundeds: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_setof_from_boundeds(elem, boundeds, vm, sp)?
+}
+pub fn E_parser.atomic_expr_lazy_fun3(es: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.SetEnum, es, sp)
+}
+pub fn E_parser.atomic_expr_lazy_fun4(fs: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Record, fs, sp)
+}
+pub fn E_parser.atomic_expr_lazy_fun5(fs: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Rect, fs, sp)
+}
+@overflow(wrap) pub fn E_parser.atomic_expr_lazy_exspec_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // except equality, examples:
+    //
+    // ![1] = 2
+    // !["a"] = 2
+    // !.a = 2
+    // ![1, 2] = 3
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(true, vm, sp), sp)?.keep(vm, sp)
+    let t2 = Tla_parser.infix(lit(126346, "="), vm, sp + 1)?.keep(vm, sp + 1)
+    let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 21), atomic_expr_lazy_trail(b, vm, sp + 2), sp + 2)?.keep(vm, sp + 2)
+    vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126226, "!"), vm, sp + 3)?, t3, sp + 3)?, t2, sp + 3)?, t1, sp + 3)?
+    // choice [ attempt (punct "@" <!> At true);  use expr ]
+}
+pub fn E_parser.atomic_expr_lazy_exspec(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(329217, "atomic_expr_lazy_exspec_lazy", [V.bool(b)], sp), sp)
+}
+pub fn E_parser.atomic_expr_lazy_trail_lazy_fun(x: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Except_dot, x, sp)
+}
+pub fn E_parser.atomic_expr_lazy_trail_lazy_fun2(es: V, vm: VM, sp: u64) -> V {
+    Property.noprops(vm.new1(E_t.Tuple, es, sp), vm, sp)
+}
+pub fn E_parser.atomic_expr_lazy_trail_lazy_fun3(e: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Except_apply, e, sp)
+}
+@overflow(wrap) pub fn E_parser.atomic_expr_lazy_trail_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // field reference:  .name
+    // application, examples:
+    //
+    // [arg]
+    // [arg1, arg2]
+    // single expression within square brackets:  [arg]
+    // comma-separated list of expressions,
+    // within square brackets:  [arg1, ..., argN]
+    let t4 = Tla_parser.punct(lit(126132, "]"), vm, sp)?.keep(vm, sp)
+    let t3 = vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 30), comma1_exprs(b, vm, sp + 1)?, fun(126350, "E_parser.atomic_expr_lazy_trail_lazy_fun2"), sp + 1)?, t4, sp + 1)?.keep(vm, sp)
+    let t5 = Tla_parser.punct(lit(126132, "]"), vm, sp + 1)?.keep(vm, sp + 1)
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 48), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 2), sp + 2)?, t5, sp + 2)?, t3], NIL, sp + 2), sp + 2)?.keep(vm, sp)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126136, "["), vm, sp + 1)?, t2, sp + 1)?, fun(126354, "E_parser.atomic_expr_lazy_trail_lazy_fun3"), sp + 1)?.keep(vm, sp)
+    vm.apply1(vm.f(Tla_parser.P(vm), 52), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126110, "."), vm, sp + 1)?, Tla_parser.anyname(vm), sp + 1)?, fun(126358, "E_parser.atomic_expr_lazy_trail_lazy_fun"), sp + 1)?, t1], NIL, sp + 1), sp + 1)?, sp + 1)?
+}
+pub fn E_parser.atomic_expr_lazy_trail(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(329473, "atomic_expr_lazy_trail_lazy", [V.bool(b)], sp), sp)
+}
+pub fn E_parser.atomic_expr_lazy_fun6(e: V, xs: V, vm: VM, sp: u64) -> V {
+    vm.new2(E_t.Except, e, xs, sp)
+}
+pub fn E_parser.atomic_expr_lazy_fun7(boundeds: V, value: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_fcn_from_boundeds(boundeds, value, vm, sp)?
+}
+pub fn E_parser.atomic_expr_lazy_fun8_fun(f: V, e: V, vm: VM, sp: u64) -> V {
+    vm.new2(E_t.Arrow, e, f, sp)
+}
+pub fn E_parser.atomic_expr_lazy_fun8_fun2(v: V, e: V, vm: VM, sp: u64) -> V {
+    vm.new3(E_t.Sub, V.con(E_t.Box), e, v, sp)
+}
+@overflow(wrap) pub fn E_parser.atomic_expr_lazy_fun8(e: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    // Set of functions:  [Domain -> Range]
+    // Box action operator:  [A]_e
+    let t2 = vm.closure(331521, "atomic_expr_lazy_fun8_fun2", [e], sp + 1).keep(vm, sp + 1)
+    let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sub_expr(b, vm, sp + 2), sp + 2)?.keep(vm, sp + 2)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126182, "]_"), vm, sp + 3)?, t3, sp + 3)?, t2, sp + 3)?.keep(vm, sp + 1)
+    let t4 = vm.closure(331265, "atomic_expr_lazy_fun8_fun", [e], sp + 2).keep(vm, sp + 2)
+    let t5 = Tla_parser.punct(lit(126132, "]"), vm, sp + 3)?.keep(vm, sp + 3)
+    let t6 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 4), sp + 4)?.keep(vm, sp + 4)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126254, "->"), vm, sp + 5)?, t6, sp + 5)?, t5, sp + 5)?, t4, sp + 5)?, t1], NIL, sp + 5), sp + 5)?
+}
+pub fn E_parser.atomic_expr_lazy_fun9_fun(v: V, e: V, vm: VM, sp: u64) -> V {
+    vm.new3(E_t.Sub, V.con(E_t.Dia), e, v, sp)
+}
+@overflow(wrap) pub fn E_parser.atomic_expr_lazy_fun9(es: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if es != NIL {
+        let x = vm.f(es, 1)
+        if x == NIL {
+            let e = vm.f(es, 0).keep(vm, sp)
+            let t2 = vm.new1(E_t.Tuple, vm.cons(e, NIL, sp + 1), sp + 1).keep(vm, sp + 1)
+            let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126238, ">>"), vm, sp + 2)?, t2, sp + 2)?.keep(vm, sp + 1)
+            let t3 = vm.closure(332033, "atomic_expr_lazy_fun9_fun", [e], sp + 2).keep(vm, sp + 2)
+            let t4 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sub_expr(b, vm, sp + 3), sp + 3)?.keep(vm, sp + 3)
+            return vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126160, ">>_"), vm, sp + 4)?, t4, sp + 4)?, t3, sp + 4)?, t1], NIL, sp + 4), sp + 4)?
+        }
+    }
+    let t1 = vm.new1(E_t.Tuple, es, sp).keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126238, ">>"), vm, sp + 1)?, t1, sp + 1)?
+}
+pub fn E_parser.atomic_expr_lazy_fun10(v: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    if e != NONE {
+        let ex = vm.f(e, 0)
+        vm.new3(E_t.Fair, V.con(E_t.Weak), v, ex, sp + 1)
+    } else {
+        let core = vm.f(v, Property.core)
+        if vm.con(core) == E_t.Bang {
+            let a = vm.f(core, 0).keep(vm, sp + 1)
+            let sr = vm.f(core, 1)
+            let srev = List.rev(sr, vm, sp + 2).keep(vm, sp + 2)
+            let x = List.hd(srev, vm, sp + 3)?
+            if vm.con(x) == E_t.Sel_lab {
+                let h = vm.f(x, 0).keep(vm, sp + 3)
+                let el = vm.f(x, 1)
+                // if List.length el = 1 then
+                let t1 = List.hd(el, vm, sp + 4)?.keep(vm, sp + 4)
+                let t2 = List.tl(srev, vm, sp + 5)?.keep(vm, sp + 5)
+                return vm.new3(E_t.Fair, V.con(E_t.Weak), Property.op_at_at(vm.new2(E_t.Bang, a, List.rev(vm.cons(vm.new2(E_t.Sel_lab, h, NIL, sp + 6), t2, sp + 6), vm, sp + 6), sp + 6), v, vm, sp + 6), t1, sp + 6)
+            }
+            return Errors.bug(vm.some(v, sp + 3), lit(126362, "Expr.Parser.WF:1"), vm, sp + 3)?
+        }
+        Errors.set(v, lit(126370, "Expr.Parser.WF:2"), vm, sp + 1)?
+        Stdlib.failwith(lit(126370, "Expr.Parser.WF:2"), vm, sp + 1)?
+    }
+}
+pub fn E_parser.atomic_expr_lazy_fun11(v: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    if e != NONE {
+        let ex = vm.f(e, 0)
+        vm.new3(E_t.Fair, V.con(E_t.Strong), v, ex, sp + 1)
+    } else {
+        let core = vm.f(v, Property.core)
+        if vm.con(core) == E_t.Bang {
+            let a = vm.f(core, 0).keep(vm, sp + 1)
+            let sr = vm.f(core, 1)
+            let srev = List.rev(sr, vm, sp + 2).keep(vm, sp + 2)
+            let x = List.hd(srev, vm, sp + 3)?
+            if vm.con(x) == E_t.Sel_lab {
+                let h = vm.f(x, 0).keep(vm, sp + 3)
+                let el = vm.f(x, 1)
+                // if List.length el = 1 then
+                let t1 = List.hd(el, vm, sp + 4)?.keep(vm, sp + 4)
+                let t2 = List.tl(srev, vm, sp + 5)?.keep(vm, sp + 5)
+                return vm.new3(E_t.Fair, V.con(E_t.Strong), Property.op_at_at(vm.new2(E_t.Bang, a, List.rev(vm.cons(vm.new2(E_t.Sel_lab, h, NIL, sp + 6), t2, sp + 6), vm, sp + 6), sp + 6), v, vm, sp + 6), t1, sp + 6)
+            }
+            return Errors.bug(vm.some(v, sp + 3), lit(126378, "Expr.Parser.SF:1"), vm, sp + 3)?
+        }
+        Errors.set(v, lit(126386, "Expr.Parser.SF:2"), vm, sp + 1)?
+        Stdlib.failwith(lit(126386, "Expr.Parser.SF:2"), vm, sp + 1)?
+    }
+}
+@overflow(wrap) pub fn E_parser.atomic_expr_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // set constructor
+    // subset axiom, for example:
+    //     {x \in S:  x + 1}
+    //     {<<x, y>> \in S:  x = y}
+    //
+    // The definition of a (bounded) tuple declaration in
+    // the subset axiom is:
+    //
+    // {<<x1, ..., xn>> \in S:  p} ==
+    //   {y \in S:
+    //       \E x1, ..., xn:
+    //           /\ y = <<x1, ..., xn>>
+    //           /\ p
+    //
+    // Section 16.1.6 on pages 299--301 of the book "Specifying Systems",
+    // specifically page 301
+    // The colon must be inside `attempt`: without it, `{e \in S}`
+    // would not fall back to set enumeration.
+    // axiom scheme of replacement
+    // for example:  {x + 1:  x \in S}
+    //
+    // The definition of (bounded) tuple declarations in
+    // the axiom scheme of replacement is:
+    //
+    // {e:  <<x1, ..., xn>> \in S} ==
+    //   {
+    //       (LET
+    //           z == CHOOSE <<x1, ..., xn>>:  y = <<x1, ..., xn>>
+    //           x1 == z[1]
+    //           ...
+    //           xn == z[n]
+    //       IN
+    //           e):  y \in S}
+    //
+    // Section 16.1.6 on pages 299--301 of the book "Specifying Systems",
+    // specifically page 301
+    // set enumeration
+    // for example:  {1, 2, 3}
+    //
+    // Section 16.1.6 on pages 299--301 of the book "Specifying Systems",
+    // specifically page 300
+    // Record constructor:  [name1 |-> e1, ...]
+    // Set of records:  [name1: Values1, ...]
+    // EXCEPT expression, examples:
+    //
+    // [f EXCEPT ![1] = 2]
+    // [f EXCEPT ![1] = 3, ![2] = 4]
+    // [f EXCEPT ![1, 2] = 3]
+    // [f EXCEPT !["a"] = 3, !["b"] = 4]
+    // [f EXCEPT !.a = 3, !.b = 4]
+    // [f EXCEPT !.a = 3, !["b"] = 4]
+    // Function constructor, examples:
+    //
+    // [x \in S |-> e]
+    // [<<x, y>> \in S \X R |-> e]
+    // [<<x, y>> \in S \X R, z \in Q |-> e]
+    //
+    // Only bounded declarations are allowed in function constructors.
+    // Read Section 16.1.7 on pages 301--304 of
+    // the book "Specifying Systems",
+    // in particular pages 303--304.
+    // use (sub_expr b) <**> (punct "(" >>> use (expr b) <<< punct ")")
+    //   <$> (fun (v, e) -> Fair (Strong, v, e))
+    // end ;
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), reduced_expr(b, vm, sp), sp)?.keep(vm, sp)
+    let t3 = vm.new1(E_t.At, V.bool(b), sp + 1).keep(vm, sp + 1)
+    let t2 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126230, "@"), vm, sp + 2)?, t3, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 1)
+    let t6 = Tla_parser.punct(lit(126082, ")"), vm, sp + 2)?.keep(vm, sp + 2)
+    let t7 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 3), sp + 3)?.keep(vm, sp + 3)
+    let t5 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 4)?, t7, sp + 4)?, t6, sp + 4)?, sp + 4)?.keep(vm, sp + 2)
+    let t8 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sub_expr(b, vm, sp + 3), sp + 3)?.keep(vm, sp + 3)
+    let t4 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126394, "SF_"), vm, sp + 4)?, t8, sp + 4)?, t5, sp + 4)?, fun(126398, "E_parser.atomic_expr_lazy_fun11"), sp + 4)?, vm, sp + 4)?.keep(vm, sp + 2)
+    let t11 = Tla_parser.punct(lit(126082, ")"), vm, sp + 3)?.keep(vm, sp + 3)
+    let t12 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 4), sp + 4)?.keep(vm, sp + 4)
+    let t10 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 5)?, t12, sp + 5)?, t11, sp + 5)?, sp + 5)?.keep(vm, sp + 3)
+    let t13 = vm.apply1(vm.f(Tla_parser.P(vm), 21), sub_expr(b, vm, sp + 4), sp + 4)?.keep(vm, sp + 4)
+    let t9 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126402, "WF_"), vm, sp + 5)?, t13, sp + 5)?, t10, sp + 5)?, fun(126406, "E_parser.atomic_expr_lazy_fun10"), sp + 5)?, vm, sp + 5)?.keep(vm, sp + 3)
+    let t15 = vm.closure(331777, "atomic_expr_lazy_fun9", [V.bool(b)], sp + 4).keep(vm, sp + 4)
+    let t16 = comma_exprs(b, vm, sp + 5)?.keep(vm, sp + 5)
+    let t14 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 24), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126164, "<<"), vm, sp + 6)?, t16, sp + 6)?, t15, sp + 6)?, vm, sp + 6)?.keep(vm, sp + 4)
+    let t20 = vm.closure(331009, "atomic_expr_lazy_fun8", [V.bool(b)], sp + 5).keep(vm, sp + 5)
+    let t19 = vm.apply2(vm.f(Tla_parser.P(vm), 24), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 6), sp + 6)?, t20, sp + 6)?.keep(vm, sp + 5)
+    let t22 = Tla_parser.punct(lit(126132, "]"), vm, sp + 6)?.keep(vm, sp + 6)
+    let t23 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 7), sp + 7)?.keep(vm, sp + 7)
+    let t21 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply1(vm.f(Tla_parser.P(vm), 21), func_boundeds(b, vm, sp + 8), sp + 8)?, Tla_parser.mapsto(vm), sp + 8)?, sp + 8)?, t23, sp + 8)?, t22, sp + 8)?, fun(126410, "E_parser.atomic_expr_lazy_fun7"), sp + 8)?.keep(vm, sp + 6)
+    let t24 = {
+        let t25 = Tla_parser.punct(lit(126132, "]"), vm, sp + 7)?.keep(vm, sp + 7)
+        let t26 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), atomic_expr_lazy_exspec(b, vm, sp + 8), sp + 8)?, vm, sp + 8)?.keep(vm, sp + 8)
+        let t27 = Tla_parser.kwd(lit(126414, "EXCEPT"), vm, sp + 9)?.keep(vm, sp + 9)
+        vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 10), sp + 10)?, t27, sp + 10)?, sp + 10)?, t26, sp + 10)?, t25, sp + 10)?, fun(126418, "E_parser.atomic_expr_lazy_fun6"), sp + 10)?
+    }
+    vm.root(sp + 7, t24)
+    let t29 = Tla_parser.punct(lit(126132, "]"), vm, sp + 8)?.keep(vm, sp + 8)
+    let t31 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 9), sp + 9)?.keep(vm, sp + 9)
+    let t30 = vm.apply2(vm.f(Tla_parser.P(vm), 24), Tla_parser.comma1(vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.anyname(vm), Tla_parser.colon(vm), sp + 10)?, t31, sp + 10)?, vm, sp + 10)?, fun(126422, "E_parser.distinct_fields"), sp + 10)?.keep(vm, sp + 9)
+    let t28 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), vm.apply1(vm.f(Tla_parser.P(vm), 41), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.anyname(vm), Tla_parser.colon(vm), sp + 10)?, sp + 10)?, t30, sp + 10)?, t29, sp + 10)?, fun(126426, "E_parser.atomic_expr_lazy_fun5"), sp + 10)?.keep(vm, sp + 8)
+    let t32 = Tla_parser.punct(lit(126132, "]"), vm, sp + 9)?.keep(vm, sp + 9)
+    let t34 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 10), sp + 10)?.keep(vm, sp + 10)
+    let t33 = vm.apply2(vm.f(Tla_parser.P(vm), 24), Tla_parser.comma1(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.anyname(vm), Tla_parser.mapsto(vm), sp + 11)?, t34, sp + 11)?, vm, sp + 11)?, fun(126422, "E_parser.distinct_fields"), sp + 11)?.keep(vm, sp + 10)
+    let t18 = vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), vm.apply1(vm.f(Tla_parser.P(vm), 41), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.anyname(vm), Tla_parser.mapsto(vm), sp + 11)?, sp + 11)?, t33, sp + 11)?, t32, sp + 11)?, fun(126430, "E_parser.atomic_expr_lazy_fun4"), sp + 11)?, t28, t24, t21, t19], NIL, sp + 11), sp + 11)?.keep(vm, sp + 5)
+    let t17 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126136, "["), vm, sp + 6)?, t18, sp + 6)?, vm, sp + 6)?.keep(vm, sp + 5)
+    let t35 = Tla_parser.punct(lit(126434, "}"), vm, sp + 6)?.keep(vm, sp + 6)
+    let t37 = vm.apply2(vm.f(Tla_parser.P(vm), 30), comma_exprs(b, vm, sp + 7)?, fun(126438, "E_parser.atomic_expr_lazy_fun3"), sp + 7)?.keep(vm, sp + 7)
+    let t39 = vm.apply1(vm.f(Tla_parser.P(vm), 21), func_boundeds(b, vm, sp + 8), sp + 8)?.keep(vm, sp + 8)
+    let t38 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 9), sp + 9)?, Tla_parser.colon(vm), sp + 9)?, sp + 9)?, t39, sp + 9)?, fun(126442, "E_parser.atomic_expr_lazy_fun2"), sp + 9)?.keep(vm, sp + 8)
+    let t40 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 9), sp + 9)?.keep(vm, sp + 9)
+    let t36 = vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 43), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply1(vm.f(Tla_parser.P(vm), 21), func_boundeds(b, vm, sp + 10), sp + 10)?, Tla_parser.colon(vm), sp + 10)?, sp + 10)?, t40, sp + 10)?, fun(126446, "E_parser.atomic_expr_lazy_fun"), sp + 10)?, t38, t37], NIL, sp + 10), sp + 10)?.keep(vm, sp + 7)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126450, "{"), vm, sp + 8)?, t36, sp + 8)?, t35, sp + 8)?, vm, sp + 8)?, t17, t14, t9, t4, t2, t1], NIL, sp + 8), sp + 8)?
+}
+// atomic_expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.atomic_expr(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(327681, "atomic_expr_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.reduced_expr_lazy_fun(e: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, e)
+    Property.op_at_at(vm.new2(E_t.Parens, e, Property.op_at_at(V.con(E_t.Syntax), e, vm, sp + 1), sp + 1), e, vm, sp + 1)
+}
+pub fn E_parser.reduced_expr_lazy_fun2(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.STR {
+        let s = vm.f(p, 0)
+        return vm.some(vm.new1(E_t.String, s, sp), sp)
+    }
+    NONE
+}
+pub fn E_parser.reduced_expr_lazy_fun3(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == Tla_parser.Token.NUM {
+        let m = vm.f(p, 0)
+        let n = vm.f(p, 1)
+        return vm.some(vm.new2(E_t.Num, m, n, sp), sp)
+    }
+    NONE
+}
+@overflow(wrap) pub fn E_parser.reduced_expr_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // parentheses
+    // string
+    // number
+    let t1 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126454, "STRING"), vm, sp)?, lit(126458, "2(9)"), sp)?, vm, sp)?.keep(vm, sp)
+    let t2 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126462, "BOOLEAN"), vm, sp + 1)?, lit(126466, "2(10)"), sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    let t3 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126470, "FALSE"), vm, sp + 2)?, lit(126474, "2(1)"), sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+    let t4 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126478, "TRUE"), vm, sp + 3)?, lit(126482, "2(0)"), sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+    let t5 = Tla_parser.locate(Tla_parser.scan(fun(126486, "E_parser.reduced_expr_lazy_fun3"), vm, sp + 4)?, vm, sp + 4)?.keep(vm, sp + 4)
+    let t6 = Tla_parser.locate(Tla_parser.scan(fun(126490, "E_parser.reduced_expr_lazy_fun2"), vm, sp + 5)?, vm, sp + 5)?.keep(vm, sp + 5)
+    let t7 = Tla_parser.punct(lit(126082, ")"), vm, sp + 6)?.keep(vm, sp + 6)
+    let t8 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 7), sp + 7)?.keep(vm, sp + 7)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 8)?, t8, sp + 8)?, t7, sp + 8)?, fun(126494, "E_parser.reduced_expr_lazy_fun"), sp + 8)?, t6, t5, t4, t3, t2, t1], NIL, sp + 8), sp + 8)?
+    // locate (punct "@" <!> At) ;
+}
+// reduced_expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.reduced_expr(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(332801, "reduced_expr_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.sub_expr_lazy_fun(prs: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, prs)
+    let t = vm.f(prs, Property.core)
+    let id = vm.f(t, 0).keep(vm, sp + 1)
+    let sr = vm.f(t, 1).keep(vm, sp + 2)
+    let e = Property.op_at_at(vm.new1(E_t.Opaque, vm.f(id, Property.core), sp + 3), id, vm, sp + 3)
+    if sr == NONE { e } else {
+        let sr = vm.f(sr, 0)
+        Property.op_at_at(vm.new2(E_t.Bang, e, sr, sp + 3), prs, vm, sp + 3)
+    }
+}
+@overflow(wrap) pub fn E_parser.sub_expr_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), atomic_expr(b, vm, sp), sp)?.keep(vm, sp)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.hint(vm), vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply1(vm.f(Tla_parser.P(vm), 21), subref(b, vm, sp + 1), sp + 1)?, sp + 1)?, sp + 1)?, vm, sp + 1)?, fun(126498, "E_parser.sub_expr_lazy_fun"), sp + 1)?, t1], NIL, sp + 1), sp + 1)?
+}
+// sub_expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.sub_expr(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(333825, "sub_expr_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.bull_at_fun(t: V, bull: V, where_: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, t)
+    if vm.equal(vm.f(t, Tla_parser.Token.form), vm.new1(Tla_parser.Token.OP, bull, sp + 1))? && Loc.column(vm.f(vm.f(t, Tla_parser.Token.loc), Loc.start), vm, sp + 1)? == where_ { lit(126502, "(0)") } else { NONE }
+}
+// bull_at : string -> int -> (Tlapm_lib__.Tla_parser.pcx, unit) Tlapm_lib__.Tla_parser.P.prs
+pub fn E_parser.bull_at(bull: V, where_: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.f(Tla_parser.P(vm), 55), vm.closure(334337, "bull_at_fun", [bull, V.int(where_)], sp), sp)?
+}
+
+pub fn E_parser.bulleted_list_lazy_fun(p: V, vm: VM) -> V {
+    if vm.con(p) == Tla_parser.Token.OP {
+        let x = vm.f(p, 0)
+        if vm.is(x, "/\\") { return lit(126510, "(\"/\\\\\")") }
+        if vm.is(x, "\\/") { return lit(126518, "(\"\\\\/\")") }
+    }
+    NONE
+}
+pub fn E_parser.bulleted_list_lazy_fun2_fun_fun(es: V, bt: V, vm: VM, sp: u64) -> V {
+    if vm.is(bt, "\\/") { vm.new2(E_t.List, V.con(E_t.Or), es, sp) } else { vm.new2(E_t.List, V.con(E_t.And), es, sp) }
+}
+@overflow(wrap) pub fn E_parser.bulleted_list_lazy_fun2_fun(px: V, b: bool, bt: V, loc: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, px)
+    vm.root(sp + 1, bt)
+    vm.root(sp + 2, loc)
+    let bwhere: i64 = Loc.column(vm.f(loc, Loc.start), vm, sp + 3)?
+    let newledge = vm.tuple2(V.int(i63(Loc.column(vm.f(loc, Loc.start), vm, sp + 3)? + 1)), vm.f(px, Tla_parser.clean), sp + 3).keep(vm, sp + 3)
+    let t1 = vm.closure(335361, "bulleted_list_lazy_fun2_fun_fun", [bt], sp + 4).keep(vm, sp + 4)
+    let t2 = vm.apply2(vm.f(Tla_parser.P(vm), 20), newledge, vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 5), sp + 5)?, sp + 5)?.keep(vm, sp + 5)
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 52), vm.apply2(vm.f(Tla_parser.P(vm), 31), bull_at(bt, bwhere, vm, sp + 6)?, t2, sp + 6)?, sp + 6)?, t1, sp + 6)?
+}
+pub fn E_parser.bulleted_list_lazy_fun2(bt: V, loc: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 24), vm.f(Tla_parser.P(vm), 17), vm.closure(335105, "bulleted_list_lazy_fun2_fun", [V.bool(b), bt, loc], sp), sp)?
+}
+@overflow(wrap) pub fn E_parser.bulleted_list_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.closure(160258, "bulleted_list_lazy_fun2", [V.bool(b)], sp).keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 23), vm.apply1(vm.f(Tla_parser.P(vm), 40), Tla_parser.scan(fun(126522, "E_parser.bulleted_list_lazy_fun"), vm, sp + 1)?, sp + 1)?, t1, sp + 1)?
+}
+// bulleted_list : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr_) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.bulleted_list(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(334593, "bulleted_list_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.operator_lazy_fun_fun(v: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(v, V.con(E_t.Shape_expr), sp)
+}
+@overflow(wrap) pub fn E_parser.operator_lazy_fun(vs: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.new2(E_t.Lambda, Ext.List.map(fun(126526, "E_parser.operator_lazy_fun_fun"), vs, vm, sp + 1)?, e, sp + 1)
+}
+pub fn E_parser.operator_lazy_fun2(p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == Tla_parser.Token.ST {
+        let x = vm.f(p, 0)
+        if vm.variant(x) == Q.Num {
+            let x1: i64 = vm.f(p, 2).i()
+            if x1 == 0 {
+                let l = vm.f(p, 1).keep(vm, sp)
+                let n: i64 = vm.f(x, 1).i()
+                return vm.some(vm.apply2(Printf.sprintf(lit(126562, "(12(60, 4(0, 0, 0, 12(62, 2(0, 0)))), \"<%d>%s\")"), vm, sp + 1)?, V.int(n), l, sp + 1)?, sp + 1)
+            }
+        }
+    }
+    NONE
+}
+pub fn E_parser.operator_lazy_fun3(v: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Opaque, v, sp)
+}
+@overflow(wrap) pub fn E_parser.operator_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t2 = Tla_parser.punct(lit(126082, ")"), vm, sp)?.keep(vm, sp)
+    let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 21), operator(b, vm, sp + 1), sp + 1)?.keep(vm, sp + 1)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 2)?, t3, sp + 2)?, t2, sp + 2)?.keep(vm, sp)
+    let t4 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([Tla_parser.anyident(vm), Tla_parser.scan(fun(126568, "E_parser.operator_lazy_fun2"), vm, sp + 1)?], NIL, sp + 1), sp + 1)?, fun(126572, "E_parser.operator_lazy_fun3"), sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    let t5 = colon_expr(b, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126576, "LAMBDA"), vm, sp + 3)?, Tla_parser.names(vm), sp + 3)?, t5, sp + 3)?, fun(126580, "E_parser.operator_lazy_fun"), sp + 3)?, vm, sp + 3)?, t4, t1], NIL, sp + 3), sp + 3)?
+}
+// operator : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.operator(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(335617, "operator_lazy", [V.bool(b)], sp), sp)
+}
+
+// The function `bounds` is currently unused.
+//
+// The function `bounds` allows including both bounded and unbounded
+// declarations in a single constructor.
+//
+// Including both bounded and unbounded declarations in a single
+// quantifier constructor is not allowed in TLA+,
+// read Section 16.1.1 on pages 293--294 of the book "Specifying Systems",
+// in particular page 294.
+//
+// Including both bounded and unbounded declarations in a single
+// `CHOOSE` constructor is not allowed in TLA+,
+// read Section 16.1.2 on pages 294--296 of the book "Specifying Systems",
+// in particular page 294.
+//
+// Including unbounded declarations in a set constructor is
+// not allowed in TLA+,
+// read Section 16.1.6 on pages 299--301 of the book "Specifying Systems",
+// in particular page 301.
+//
+// Including unbounded declarations in a function constructor or
+// function definition is not allowed in TLA+,
+// read Section 16.1.7 on pages 301--304 of the book "Specifying Systems",
+// in particular pages 303--304.
+pub fn E_parser.bounds_lazy_fun_fun_fun(v: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(v, V.con(E_t.Constant), V.con(E_t.No_domain), sp)
+}
+pub fn E_parser.bounds_lazy_fun_fun_fun2(v: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(v, V.con(E_t.Constant), V.con(E_t.Ditto), sp)
+}
+pub fn E_parser.bounds_lazy_fun_fun(vs: V, dom: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, vs)
+    if dom == NONE { Ext.List.map(fun(126584, "E_parser.bounds_lazy_fun_fun_fun"), vs, vm, sp + 1)? } else {
+        let dom = vm.f(dom, 0).keep(vm, sp + 1)
+        let t1 = Ext.List.map(fun(126588, "E_parser.bounds_lazy_fun_fun_fun2"), List.tl(vs, vm, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+        let t2 = vm.new1(E_t.Domain, dom, sp + 3).keep(vm, sp + 3)
+        vm.cons(vm.tuple3(List.hd(vs, vm, sp + 4)?, V.con(E_t.Constant), t2, sp + 4), t1, sp + 4)
+    }
+}
+pub fn E_parser.bounds_lazy_fun(bss: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let vss = Ext.List.map(fun(126592, "E_parser.bounds_lazy_fun_fun"), bss, vm, sp)?
+    List.flatten(vss, vm, sp)
+}
+pub fn E_parser.bounds_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.comma1(vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.names(vm), vm.apply1(vm.f(Tla_parser.P(vm), 44), in_expr(b, vm, sp)?, sp)?, sp)?, vm, sp)?, fun(126596, "E_parser.bounds_lazy_fun"), sp)?
+}
+// bounds : bool -> (Tlapm_lib__.Tla_parser.pcx, (Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.kind * Tlapm_lib__.E_t.bound_domain) list) Tlapm_lib__.Tla_parser.P.prs lazy_t
+pub fn E_parser.bounds(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(336897, "bounds_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.boundeds_lazy_fun_fun_fun(v: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(v, V.con(E_t.Constant), V.con(E_t.Ditto), sp)
+}
+@overflow(wrap) pub fn E_parser.boundeds_lazy_fun_fun(vs: V, dom: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, vs)
+    vm.root(sp + 1, dom)
+    let t1 = Ext.List.map(fun(126600, "E_parser.boundeds_lazy_fun_fun_fun"), List.tl(vs, vm, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+    let t2 = vm.new1(E_t.Domain, dom, sp + 3).keep(vm, sp + 3)
+    vm.cons(vm.tuple3(List.hd(vs, vm, sp + 4)?, V.con(E_t.Constant), t2, sp + 4), t1, sp + 4)
+}
+pub fn E_parser.boundeds_lazy_fun(bss: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let vss = Ext.List.map(fun(126604, "E_parser.boundeds_lazy_fun_fun"), bss, vm, sp)?
+    List.flatten(vss, vm, sp)
+}
+pub fn E_parser.boundeds_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.comma1(vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.names(vm), in_expr(b, vm, sp)?, sp)?, vm, sp)?, fun(126608, "E_parser.boundeds_lazy_fun"), sp)?
+    // The function `boundeds` parses a list of only bounded declarations.
+}
+// boundeds : bool -> (Tlapm_lib__.Tla_parser.pcx, (Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.kind * Tlapm_lib__.E_t.bound_domain) list) Tlapm_lib__.Tla_parser.P.prs lazy_t
+pub fn E_parser.boundeds(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(338177, "boundeds_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.quantifier_boundeds_wrap_names(names: V, vm: VM, sp: u64) -> V {
+    vm.cons(vm.tuple2(vm.new1(E_parser.Flat, names, sp), NONE, sp), NIL, sp)
+}
+// quantifier_boundeds : bool -> (Tlapm_lib__.Tla_parser.pcx, boundeds) Tlapm_lib__.Tla_parser.P.prs
+@overflow(wrap) pub fn E_parser.quantifier_boundeds(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let unboundeds = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.names(vm), fun(126612, "E_parser.quantifier_boundeds_wrap_names"), sp)?.keep(vm, sp)
+    vm.apply1(vm.f(Tla_parser.P(vm), 48), vm.list([vm.apply1(vm.f(Tla_parser.P(vm), 21), func_boundeds(b, vm, sp + 1), sp + 1)?, unboundeds], NIL, sp + 1), sp + 1)?
+}
+
+@overflow(wrap) pub fn E_parser.func_boundeds_lazy_fun(names: V, dom: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, names)
+    let t1 = vm.some(dom, sp + 1).keep(vm, sp + 1)
+    vm.tuple2(vm.new1(E_parser.Flat, names, sp + 2), t1, sp + 2)
+}
+@overflow(wrap) pub fn E_parser.func_boundeds_lazy_fun2(names: V, dom: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, names)
+    let t1 = vm.some(dom, sp + 1).keep(vm, sp + 1)
+    vm.tuple2(vm.new1(E_parser.Tuply, names, sp + 2), t1, sp + 2)
+}
+@overflow(wrap) pub fn E_parser.func_boundeds_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Parse comma-separated bounded declarations.
+    //
+    // The declarations are separated by commas.
+    //
+    // Each declaration is either:
+    // - a comma-separated list of identifiers,
+    //   followed by the lexeme `\in`,
+    //   and an expression, or
+    // - a collection of identifiers described
+    //   using TLA+ tuple syntax,
+    //   followed by the lexeme `\in`,
+    //   and an expression.
+    //
+    // Examples of such declarations:
+    // m \in S
+    // a, b \in R
+    // <<x, y, z>> \in S
+    // m \in S,  a, b \in R
+    // m \in S,  a, b \in R,  <<x, y>> \in A \X B
+    //
+    // Note that each declaration has a bound.
+    // Declarations of (lists of) identifiers
+    // and tuply declarations can appear in any
+    // order within the list of declarations.
+    //
+    // This parser returns a list of pairs
+    // (2-tuples), each a tuple of the form:
+    // `(declared, Some dom)`
+    // where:
+    //
+    // - `declared` is either:
+    //   - `Flat names`, where `names` is
+    //     a list of hints that appear as
+    //     identifiers, each of which is
+    //     bounded by `dom`, or
+    //   - `Tuply names`, where `names` is
+    //     a list of hints that appear as
+    //     identifiers within a tuple that
+    //     is bounded by `dom`
+    //
+    // - `dom` is an expression (the
+    //   domain-bound)
+    // bounded constants, examples:
+    //
+    // m \in S
+    // a, b \in R
+    // bounded tuples of constants, examples:
+    //
+    // <<x, y>> \in S
+    // <<a, b, c>> \in A \X B \X C
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), tuple_of_names(vm), in_expr(b, vm, sp)?, sp)?, fun(126616, "E_parser.func_boundeds_lazy_fun2"), sp)?.keep(vm, sp)
+    Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.names(vm), in_expr(b, vm, sp + 1)?, sp + 1)?, fun(126620, "E_parser.func_boundeds_lazy_fun"), sp + 1)?, t1], NIL, sp + 1), sp + 1)?, vm, sp + 1)?
+}
+// func_boundeds : bool -> (Tlapm_lib__.Tla_parser.pcx, boundeds) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.func_boundeds(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(339457, "func_boundeds_lazy", [V.bool(b)], sp), sp)
+}
+
+// colon_expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs
+pub fn E_parser.colon_expr(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.colon(vm), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp), sp)?, sp)?
+}
+
+// in_expr : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs
+@overflow(wrap) pub fn E_parser.in_expr(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp), sp)?.keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.infix(lit(126624, "\\in"), vm, sp + 1)?, t1, sp + 1)?
+}
+
+// comma_exprs : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr list) Tlapm_lib__.Tla_parser.P.prs
+pub fn E_parser.comma_exprs(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Tla_parser.comma(vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp), sp)?, vm, sp)?
+}
+
+// comma1_exprs : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr list) Tlapm_lib__.Tla_parser.P.prs
+pub fn E_parser.comma1_exprs(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp), sp)?, vm, sp)?
+}
+
+// pragmas
+// FIXME remove this syntax; for the moment, treat it like "by"
+// definitions
+pub fn E_parser.defn_lazy_fun_fun_fst(a1: V, vm: VM) -> V {
+    vm.f(a1, 0)
+}
+@overflow(wrap) pub fn E_parser.defn_lazy_fun_fun(i: V, oph: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    vm.root(sp + 1, oph)
+    if vm.variant(head) == Q.Op {
+        let h = vm.f(vm.f(head, 1), 0).keep(vm, sp + 2)
+        let args = vm.f(vm.f(head, 1), 1)
+        let args = Ext.List.map(fun(126628, "E_parser.defn_lazy_fun_fun_fst"), args, vm, sp + 3)?.keep(vm, sp + 3)
+        let t1 = Util.get_locus(i, vm, sp + 4)?.keep(vm, sp + 4)
+        let loc = Loc.merge(Util.get_locus(oph, vm, sp + 5)?, t1, vm, sp + 5)?.keep(vm, sp + 4)
+        let t2 = {
+            let init = vm.f(i, Property.core)
+            vm.tuple3(args, vm.f(init, E_t.inst_mod), vm.f(init, E_t.inst_sub), sp + 5)
+        }
+        return vm.some(Util.locate(vm.new2(E_t.Instance, h, t2, sp + 5), loc, vm, sp + 5)?, sp + 5)
+    }
+    NONE
+}
+@overflow(wrap) pub fn E_parser.defn_lazy_fun_fun2(e: V, o: V, oph: V, head: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, o)
+    vm.root(sp + 2, oph)
+    vm.root(sp + 3, head)
+    let t1 = Util.get_locus(e, vm, sp + 4)?.keep(vm, sp + 4)
+    let loc = Loc.merge(Util.get_locus(oph, vm, sp + 5)?, t1, vm, sp + 5)?.keep(vm, sp + 4)
+    let op = if o != NONE {
+        let l = vm.f(o, 0).keep(vm, sp + 5)
+        if vm.variant(head) == Q.Op {
+            let h = vm.f(vm.f(head, 1), 0).keep(vm, sp + 6)
+            let args = vm.f(vm.f(head, 1), 1)
+            loop {
+                if args == NIL { break vm.new3(E_t.Bpragma, h, e, l, sp + 7) }
+                break vm.new3(E_t.Bpragma, h, Util.locate(vm.new2(E_t.Lambda, args, e, sp + 7), loc, vm, sp + 7)?, l, sp + 7)
+            }
+        } else { fail raise(vm.tuple2(Assert_failure, lit(126632, "(\"src/expr/e_parser.ml\", 1201, 28)"), sp + 6)) }
+    } else {
+        // FIXME add error message
+        if vm.variant(head) == Q.Op {
+            let h = vm.f(vm.f(head, 1), 0).keep(vm, sp + 5)
+            let args = vm.f(vm.f(head, 1), 1)
+            loop {
+                if args == NIL { break vm.new2(E_t.Operator, h, e, sp + 6) }
+                break vm.new2(E_t.Operator, h, Util.locate(vm.new2(E_t.Lambda, args, e, sp + 6), loc, vm, sp + 6)?, sp + 6)
+            }
+        } else {
+            let name = vm.f(vm.f(head, 1), 0).keep(vm, sp + 5)
+            let boundeds = vm.f(vm.f(head, 1), 1)
+            let fcn_ = make_fcn_from_boundeds(boundeds, e, vm, sp + 6)?
+            let fcn = Util.locate(fcn_, loc, vm, sp + 6)?
+            vm.new2(E_t.Operator, name, fcn, sp + 6)
+        }
+    }
+    Util.locate(op, loc, vm, sp + 5)?
+}
+@overflow(wrap) pub fn E_parser.defn_lazy_fun(oph: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, oph)
+    let head = vm.f(oph, Property.core).keep(vm, sp + 1)
+    // ajout
+    let t2 = vm.closure(341249, "defn_lazy_fun_fun2", [oph, head], sp + 2).keep(vm, sp + 2)
+    let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply1(vm.f(Tla_parser.P(vm), 21), read_new_method(vm), sp + 3)?, sp + 3)?.keep(vm, sp + 3)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 4), sp + 4)?, t3, sp + 4)?, t2, sp + 4)?.keep(vm, sp + 2)
+    let t4 = vm.closure(340737, "defn_lazy_fun_fun", [oph, head], sp + 3).keep(vm, sp + 3)
+    vm.apply1(vm.f(Tla_parser.P(vm), 27), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 46), Tla_parser.locate(vm.apply1(vm.f(Tla_parser.P(vm), 21), instance(b, vm, sp + 4), sp + 4)?, vm, sp + 4)?, t4, sp + 4)?, t1], NIL, sp + 4), sp + 4)?, sp + 4)?
+    // use (expr b) <$> begin
+    //   fun e ->
+    //     let loc = Loc.merge (Util.get_locus oph) (Util.get_locus e) in
+    //     let op = match head with
+    //       | `Op (h, args) -> begin
+    //           match args with
+    //             | [] -> Operator (h, e)
+    //             | _ -> Operator (h, Util.locate (Lambda (args, e)) loc)
+    //         end
+    //       | `Fun (h, args) ->
+    //           Operator (h, Util.locate (Fcn (args, e)) loc)
+    //     in Util.locate op loc
+    // end ;
+}
+@overflow(wrap) pub fn E_parser.defn_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.closure(340481, "defn_lazy_fun", [V.bool(b)], sp).keep(vm, sp)
+    let t2 = Tla_parser.punct(lit(126640, "=="), vm, sp + 1)?.keep(vm, sp + 1)
+    vm.apply2(vm.f(Tla_parser.P(vm), 24), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply1(vm.f(Tla_parser.P(vm), 21), ophead(b, vm, sp + 2), sp + 2)?, t2, sp + 2)?, vm, sp + 2)?, t1, sp + 2)?
+}
+// defn : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.defn) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.defn(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(340225, "defn_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.ophead_lazy_make_param(name: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(name, V.con(E_t.Shape_expr), sp)
+}
+@overflow(wrap) pub fn E_parser.ophead_lazy_fun(op_name: V, param: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, op_name)
+    let params = vm.cons(ophead_lazy_make_param(param, vm, sp + 1), NIL, sp + 1)
+    vm.tuple2(V.int(Q.Op), vm.tuple2(op_name, params, sp + 1), sp + 1)
+}
+@overflow(wrap) pub fn E_parser.ophead_lazy_fun2_fun(op_name: V, name_1: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, op_name)
+    let params = vm.cons(ophead_lazy_make_param(name_1, vm, sp + 1), NIL, sp + 1)
+    vm.tuple2(V.int(Q.Op), vm.tuple2(op_name, params, sp + 1), sp + 1)
+}
+@overflow(wrap) pub fn E_parser.ophead_lazy_fun2_fun2(op_name: V, name_2: V, name_1: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, op_name)
+    let params = Ext.List.map(fun(126644, "E_parser.ophead_lazy_make_param"), vm.list([name_1, name_2], NIL, sp + 1), vm, sp + 1)?
+    vm.tuple2(V.int(Q.Op), vm.tuple2(op_name, params, sp + 1), sp + 1)
+}
+pub fn E_parser.ophead_lazy_fun2_fun3(boundeds: V, name_1: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(V.int(Q.Fun), vm.tuple2(name_1, boundeds, sp), sp)
+}
+pub fn E_parser.ophead_lazy_fun2_fun4(p: V, name_1: V, vm: VM, sp: u64) -> V {
+    if p == NONE { vm.tuple2(V.int(Q.Op), vm.tuple2(name_1, NIL, sp), sp) } else {
+        let args = vm.f(p, 0)
+        vm.tuple2(V.int(Q.Op), vm.tuple2(name_1, args, sp), sp)
+    }
+}
+@overflow(wrap) pub fn E_parser.ophead_lazy_fun2(name_1: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name_1)
+    // postfix operator definition
+    // infix operator definition
+    // function definition
+    // for example:
+    //     f[x \in S, y \in Q] == ...
+    //     f[<<x, y>> \in S \X Q, r \in T] == ...
+    //
+    // Only bounded declarations are allowed in function constructors.
+    // Read 16.1.7 on pages 301--304 of the book "Specifying Systems",
+    // in particular pages 303--304.
+    //
+    // This is why the function `func_boundeds` is called,
+    // instead of the function `bounds`.
+    // (Calling  the function `boundeds` would be correct,
+    // but would not parse tuple declarations within function
+    // definitions.)
+    // first-order-operator definition
+    let t2 = vm.closure(343297, "ophead_lazy_fun2_fun4", [name_1], sp + 1).keep(vm, sp + 1)
+    let t3 = Tla_parser.punct(lit(126082, ")"), vm, sp + 2)?.keep(vm, sp + 2)
+    let t4 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), opdecl(vm), sp + 3)?, vm, sp + 3)?.keep(vm, sp + 3)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 4)?, t4, sp + 4)?, t3, sp + 4)?, sp + 4)?, t2, sp + 4)?.keep(vm, sp + 1)
+    let t6 = vm.closure(343041, "ophead_lazy_fun2_fun3", [name_1], sp + 2).keep(vm, sp + 2)
+    let t7 = Tla_parser.punct(lit(126132, "]"), vm, sp + 3)?.keep(vm, sp + 3)
+    let t8 = vm.apply1(vm.f(Tla_parser.P(vm), 21), func_boundeds(b, vm, sp + 4), sp + 4)?.keep(vm, sp + 4)
+    let t5 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126136, "["), vm, sp + 5)?, t8, sp + 5)?, t7, sp + 5)?, t6, sp + 5)?.keep(vm, sp + 2)
+    let t10 = vm.closure(342785, "ophead_lazy_fun2_fun2", [name_1], sp + 3).keep(vm, sp + 3)
+    let t9 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.locate(Tla_parser.anyinfix(vm), vm, sp + 4)?, Tla_parser.hint(vm), sp + 4)?, t10, sp + 4)?.keep(vm, sp + 3)
+    let t11 = vm.closure(342529, "ophead_lazy_fun2_fun", [name_1], sp + 4).keep(vm, sp + 4)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(Tla_parser.anypostfix(vm), vm, sp + 5)?, t11, sp + 5)?, t9, t5, t1], NIL, sp + 5), sp + 5)?
+}
+@overflow(wrap) pub fn E_parser.ophead_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // prefix operator definition
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 24), Tla_parser.hint(vm), vm.closure(342273, "ophead_lazy_fun2", [V.bool(b)], sp), sp)?.keep(vm, sp)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.locate(Tla_parser.anyprefix(vm), vm, sp + 1)?, Tla_parser.hint(vm), sp + 1)?, fun(126648, "E_parser.ophead_lazy_fun"), sp + 1)?, t1], NIL, sp + 1), sp + 1)?
+}
+// ophead : bool -> (Tlapm_lib__.Tla_parser.pcx, [ `Fun of Tlapm_lib__.Util.hint * boundeds | `Op of Tlapm_lib__.Util.hint * (Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.shape) list ]) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.ophead(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(341505, "ophead_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.oparg_lazy_fun(op: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, op)
+    if Hashtbl.mem(Optable.optable(vm), vm.f(op, Property.core), vm, sp + 1)? {
+        let top = Hashtbl.find(Optable.optable(vm), vm.f(op, Property.core), vm, sp + 1)?
+        let defn = vm.f(top, Optable.defn)
+        if defn != NONE {
+            let bin = vm.f(defn, 0)
+            vm.tuple2(vm.new1(E_t.Internal, bin, sp + 1), vm.f(op, Property.props), sp + 1)
+        } else { vm.tuple2(vm.new1(E_t.Opaque, vm.f(op, Property.core), sp + 1), vm.f(op, Property.props), sp + 1) }
+    } else { vm.tuple2(vm.new1(E_t.Opaque, vm.f(op, Property.core), sp + 1), vm.f(op, Property.props), sp + 1) }
+}
+@overflow(wrap) pub fn E_parser.oparg_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(Tla_parser.anyop(vm), vm, sp)?, fun(126652, "E_parser.oparg_lazy_fun"), sp)?.keep(vm, sp)
+    vm.apply1(vm.f(Tla_parser.P(vm), 48), vm.list([vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 1), sp + 1)?, t1], NIL, sp + 1), sp + 1)?
+}
+// oparg : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.oparg(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(343553, "oparg_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.instance_lazy_fun(m: V, sub: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(NIL, m, Ext.Option.default_(NIL, sub, vm), sp)
+}
+@overflow(wrap) pub fn E_parser.instance_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 21), subst(b, vm, sp), sp)?.keep(vm, sp)
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126656, "WITH"), vm, sp + 1)?, t2, sp + 1)?, sp + 1)?.keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126660, "INSTANCE"), vm, sp + 1)?, Tla_parser.anyident(vm), sp + 1)?, t1, sp + 1)?, fun(126666, "E_parser.instance_lazy_fun"), sp + 1)?
+}
+// instance : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.instance) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.instance(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(344065, "instance_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.subst_lazy_exprify(op: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.f(Tla_parser.P(vm), 11), vm.new1(E_t.Opaque, op, sp), sp)?
+}
+@overflow(wrap) pub fn E_parser.subst_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t3 = Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 23), Tla_parser.anyop(vm), fun(126670, "E_parser.subst_lazy_exprify"), sp)?, vm, sp)?.keep(vm, sp)
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 1), sp + 1)?, t3], NIL, sp + 1), sp + 1)?.keep(vm, sp)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126674, "<-"), vm, sp + 1)?, t2, sp + 1)?.keep(vm, sp)
+    Tla_parser.comma1(vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([Tla_parser.hint(vm), Tla_parser.locate(Tla_parser.anyop(vm), vm, sp + 1)?], NIL, sp + 1), sp + 1)?, t1, sp + 1)?, vm, sp + 1)?
+}
+// subst : bool -> (Tlapm_lib__.Tla_parser.pcx, (Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.expr) list) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.subst(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(344577, "subst_lazy", [V.bool(b)], sp), sp)
+}
+
+pub fn E_parser.hyp_lazy_fun_fun(v: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Flex, v, sp)
+}
+@overflow(wrap) pub fn E_parser.hyp_lazy_fun_fun2(v: V, b: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, v)
+    vm.tuple3(v, V.con(E_t.Shape_expr), vm.new2(E_t.Bounded, b, V.con(E_t.Visible), sp + 1), sp + 1)
+}
+pub fn E_parser.hyp_lazy_fun_fun3(v: V, shp: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(v, shp, V.con(E_t.Unbounded), sp)
+}
+pub fn E_parser.hyp_lazy_fun_fun4(lev: V, p: V, vm: VM, sp: u64) -> V {
+    let v = vm.f(p, 0)
+    let shp = vm.f(p, 1)
+    let ran = vm.f(p, 2)
+    vm.new4(E_t.Fresh, v, shp, lev, ran, sp)
+}
+@overflow(wrap) pub fn E_parser.hyp_lazy_fun(nk: V, b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, nk)
+    let t3 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply1(vm.f(Tla_parser.P(vm), 21), opdecl(vm), sp + 1)?, fun(126678, "E_parser.hyp_lazy_fun_fun3"), sp + 1)?.keep(vm, sp + 1)
+    let t4 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 2), sp + 2)?.keep(vm, sp + 2)
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 48), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.hint(vm), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.infix(lit(126624, "\\in"), vm, sp + 3)?, t4, sp + 3)?, sp + 3)?, fun(126682, "E_parser.hyp_lazy_fun_fun2"), sp + 3)?, t3], NIL, sp + 3), sp + 3)?.keep(vm, sp + 1)
+    let t5 = vm.apply2(vm.f(Tla_parser.P(vm), 34), if Ext.Option.is_some(nk, vm) { vm.apply2(vm.f(Tla_parser.P(vm), 34), vm.apply1(vm.f(Tla_parser.P(vm), 44), Tla_parser.kwd(lit(126686, "CONSTANT"), vm, sp + 2)?, sp + 2)?, V.int(1), sp + 2)? } else { vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126686, "CONSTANT"), vm, sp + 2)?, V.int(2), sp + 2)? }, V.con(E_t.Constant), sp + 2)?.keep(vm, sp + 2)
+    let t6 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126692, "TEMPORAL"), vm, sp + 3)?, V.con(E_t.Temporal), sp + 3)?.keep(vm, sp + 3)
+    let t7 = vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126698, "ACTION"), vm, sp + 4)?, V.con(E_t.Action), sp + 4)?.keep(vm, sp + 4)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.kwd(lit(126702, "STATE"), vm, sp + 5)?, V.con(E_t.State), sp + 5)?, t7, t6, t5], NIL, sp + 5), sp + 5)?, t2, sp + 5)?, fun(126706, "E_parser.hyp_lazy_fun_fun4"), sp + 5)?.keep(vm, sp + 1)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126710, "VARIABLE"), vm, sp + 2)?, Tla_parser.hint(vm), sp + 2)?, fun(126716, "E_parser.hyp_lazy_fun_fun"), sp + 2)?, t1], NIL, sp + 2), sp + 2)?
+}
+pub fn E_parser.hyp_lazy_fun2(le: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, le)
+    let core = vm.f(le, Property.core)
+    let x = vm.f(core, 0)
+    if x == NONE {
+        let e = vm.f(core, 1)
+        vm.new3(E_t.Fact, e, V.con(E_t.Visible), V.con(E_t.NotSet), sp + 1)
+    } else {
+        let e = vm.f(core, 1).keep(vm, sp + 1)
+        let l = vm.f(x, 0).keep(vm, sp + 2)
+        vm.new3(E_t.Fact, Property.op_at_at(vm.new2(E_t.Parens, e, Property.op_at_at(vm.new2(E_t.Xlabel, vm.f(l, Property.core), NIL, sp + 3), l, vm, sp + 3), sp + 3), le, vm, sp + 3), V.con(E_t.Visible), V.con(E_t.NotSet), sp + 3)
+    }
+}
+@overflow(wrap) pub fn E_parser.hyp_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr_or_sequent(b, vm, sp), sp)?.keep(vm, sp)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 26), vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.hint(vm), Tla_parser.punct(lit(126720, "::"), vm, sp + 1)?, sp + 1)?, sp + 1)?, t2, sp + 1)?, vm, sp + 1)?, fun(126724, "E_parser.hyp_lazy_fun2"), sp + 1)?.keep(vm, sp)
+    let t3 = vm.closure(345345, "hyp_lazy_fun", [V.bool(b)], sp + 1).keep(vm, sp + 1)
+    Tla_parser.locate(vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 24), vm.apply1(vm.f(Tla_parser.P(vm), 44), Tla_parser.kwd(lit(126728, "NEW"), vm, sp + 2)?, sp + 2)?, t3, sp + 2)?, t1], NIL, sp + 2), sp + 2)?, vm, sp + 2)?
+}
+// hyp : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.hyp(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(345089, "hyp_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.sequent_lazy_fun(hs: V, e: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, e)
+    vm.tuple2(Deque.of_list(hs, vm, sp + 1), e, sp + 1)
+}
+@overflow(wrap) pub fn E_parser.sequent_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp), sp)?.keep(vm, sp)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.kwd(lit(126732, "PROVE"), vm, sp + 1)?, t2, sp + 1)?.keep(vm, sp)
+    let t3 = Tla_parser.comma1(vm.apply1(vm.f(Tla_parser.P(vm), 21), hyp(b, vm, sp + 1), sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 28), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.kwd(lit(126736, "ASSUME"), vm, sp + 2)?, t3, sp + 2)?, t1, sp + 2)?, fun(126740, "E_parser.sequent_lazy_fun"), sp + 2)?
+}
+// sequent : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.sequent) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.sequent(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(346881, "sequent_lazy", [V.bool(b)], sp), sp)
+}
+
+@overflow(wrap) pub fn E_parser.expr_or_sequent_lazy_fun(sq: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, sq)
+    vm.tuple2(vm.new1(E_t.Sequent, vm.f(sq, Property.core), sp + 1), vm.f(sq, Property.props), sp + 1)
+}
+@overflow(wrap) pub fn E_parser.expr_or_sequent_lazy(b: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(vm.apply1(vm.f(Tla_parser.P(vm), 21), sequent(b, vm, sp), sp)?, vm, sp)?, fun(126744, "E_parser.expr_or_sequent_lazy_fun"), sp)?.keep(vm, sp)
+    vm.apply1(vm.f(Tla_parser.P(vm), 48), vm.list([vm.apply1(vm.f(Tla_parser.P(vm), 21), expr(b, vm, sp + 1), sp + 1)?, t1], NIL, sp + 1), sp + 1)?
+}
+// expr_or_sequent : bool -> (Tlapm_lib__.Tla_parser.pcx, Tlapm_lib__.E_t.expr) Tlapm_lib__.Tla_parser.P.prs Lazy.t
+pub fn E_parser.expr_or_sequent(b: bool, vm: VM, sp: u64) -> V {
+    vm.lazy_(vm.closure(347393, "expr_or_sequent_lazy", [V.bool(b)], sp), sp)
+}
+pub fn E_parser.label_lazy_fun(l: V, ns: V, vm: VM, sp: u64) -> V {
+    vm.new2(E_t.Nlabel, l, ns, sp)
+}
+@overflow(wrap) pub fn E_parser.label_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = Tla_parser.punct(lit(126720, "::"), vm, sp)?.keep(vm, sp)
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 12), NIL, sp + 1)?.keep(vm, sp + 1)
+    let t3 = Tla_parser.punct(lit(126082, ")"), vm, sp + 2)?.keep(vm, sp + 2)
+    Tla_parser.locate(vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.anyident(vm), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 3)?, Tla_parser.names(vm), sp + 3)?, t3, sp + 3)?, t2], NIL, sp + 3), sp + 3)?, sp + 3)?, t1, sp + 3)?, fun(126748, "E_parser.label_lazy_fun"), sp + 3)?, vm, sp + 3)?
+}
+@overflow(wrap) pub fn E_parser.float_fun(m: V, n: V, vm: VM, sp: u64) -> f64 needs { Os } fails { Ex } {
+    vm.root(sp, m)
+    vm.root(sp + 1, n)
+    caml_float_of_string(vm.apply2(Printf.sprintf(lit(126780, "(2(0, 12(46, 2(0, 12(48, 0)))), \"%s.%s0\")"), vm, sp + 2)?, m, n, sp + 2)?, vm, sp + 2)?
+}
+pub fn E_parser.read_method_by_lazy_fun(l: V) -> V {
+    l
+}
+@overflow(wrap) pub fn E_parser.read_method_by_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), read_method_args(vm), sp)?.keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.ident(lit(126786, "by"), vm, sp + 1)?, t1, sp + 1)?, fun(126790, "E_parser.read_method_by_lazy_fun"), sp + 1)?
+}
+pub fn E_parser.read_method_set_lazy_fun(l: V) -> V {
+    l
+}
+@overflow(wrap) pub fn E_parser.read_method_set_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), read_method_args(vm), sp)?.keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.ident(lit(126794, "set"), vm, sp + 1)?, t1, sp + 1)?, fun(126798, "E_parser.read_method_set_lazy_fun"), sp + 1)?
+}
+@overflow(wrap) pub fn E_parser.read_new_method_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), read_method_set(vm), sp)?.keep(vm, sp)
+    Tla_parser.pragma(vm.apply1(vm.f(Tla_parser.P(vm), 51), vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply1(vm.f(Tla_parser.P(vm), 21), read_method_by(vm), sp + 1)?, t1], NIL, sp + 1), sp + 1)?, sp + 1)?, vm, sp + 1)?
+}
+@overflow(wrap) pub fn E_parser.read_method_args_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = Tla_parser.punct(lit(126082, ")"), vm, sp)?.keep(vm, sp)
+    let t3 = vm.apply1(vm.f(Tla_parser.P(vm), 21), read_method_arg(vm), sp + 1)?.keep(vm, sp + 1)
+    let t2 = vm.apply2(vm.f(Tla_parser.P(vm), 53), Tla_parser.punct(lit(126802, ";"), vm, sp + 2)?, t3, sp + 2)?.keep(vm, sp + 1)
+    vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126086, "("), vm, sp + 2)?, t2, sp + 2)?, t1, sp + 2)?
+}
+@overflow(wrap) pub fn E_parser.read_method_arg_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), string_or_float_of_expr(vm), sp)?.keep(vm, sp)
+    vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.hint(vm), vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126234, ":"), vm, sp + 1)?, t1, sp + 1)?, sp + 1)?
+}
+pub fn E_parser.string_val_lazy_fun(s: V, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Bstring, s, sp)
+}
+pub fn E_parser.string_val_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.str_(vm), fun(126806, "E_parser.string_val_lazy_fun"), sp)?
+}
+pub fn E_parser.float_val_lazy_fun(s: f64, vm: VM, sp: u64) -> V {
+    vm.new1(E_t.Bfloat, vm.flt(s, sp), sp)
+}
+pub fn E_parser.float_val_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 30), float(vm), fun(126810, "E_parser.float_val_lazy_fun"), sp)?
+}
+pub fn E_parser.expr_def_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Tla_parser.P(vm), 34), Tla_parser.punct(lit(126230, "@"), vm, sp)?, V.con(E_t.Bdef), sp)?
+}
+@overflow(wrap) pub fn E_parser.string_or_float_of_expr_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t1 = vm.apply1(vm.f(Tla_parser.P(vm), 21), float_val(vm), sp)?.keep(vm, sp)
+    let t2 = vm.apply1(vm.f(Tla_parser.P(vm), 21), expr_def(vm), sp + 1)?.keep(vm, sp + 1)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply1(vm.f(Tla_parser.P(vm), 21), string_val(vm), sp + 2)?, t2, t1], NIL, sp + 2), sp + 2)?
+}
+pub fn E_parser.opdecl_lazy_fun(h: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(h, lit(126814, "(1)"), sp)
+}
+pub fn E_parser.opdecl_lazy_fun2(h: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(h, lit(126814, "(1)"), sp)
+}
+pub fn E_parser.opdecl_lazy_fun3(h: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(h, lit(126818, "(2)"), sp)
+}
+pub fn E_parser.opdecl_lazy_fun4(h: V, args: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, h)
+    if args == NONE { vm.tuple2(h, V.con(E_t.Shape_expr), sp + 1) } else {
+        let args = vm.f(args, 0)
+        vm.tuple2(h, vm.new1(E_t.Shape_op, V.int(List.length(args, vm)), sp + 1), sp + 1)
+    }
+}
+@overflow(wrap) pub fn E_parser.opdecl_lazy(vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t2 = Tla_parser.punct(lit(126082, ")"), vm, sp)?.keep(vm, sp)
+    let t3 = Tla_parser.comma1(Tla_parser.punct(lit(126822, "_"), vm, sp + 1)?, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 26), Tla_parser.hint(vm), vm.apply1(vm.f(Tla_parser.P(vm), 44), vm.apply2(vm.f(Tla_parser.P(vm), 33), vm.apply2(vm.f(Tla_parser.P(vm), 31), Tla_parser.punct(lit(126086, "("), vm, sp + 2)?, t3, sp + 2)?, t2, sp + 2)?, sp + 2)?, sp + 2)?, fun(126826, "E_parser.opdecl_lazy_fun4"), sp + 2)?.keep(vm, sp)
+    let t7 = Tla_parser.punct(lit(126822, "_"), vm, sp + 1)?.keep(vm, sp + 1)
+    let t6 = vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.locate(Tla_parser.anyinfix(vm), vm, sp + 2)?, t7, sp + 2)?, fun(126830, "E_parser.opdecl_lazy_fun3"), sp + 2)?.keep(vm, sp + 1)
+    let t5 = vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.locate(Tla_parser.anypostfix(vm), vm, sp + 2)?, fun(126834, "E_parser.opdecl_lazy_fun2"), sp + 2)?, t6], NIL, sp + 2), sp + 2)?.keep(vm, sp + 1)
+    let t4 = vm.apply2(vm.f(Tla_parser.P(vm), 32), Tla_parser.punct(lit(126822, "_"), vm, sp + 2)?, t5, sp + 2)?.keep(vm, sp + 1)
+    let t8 = Tla_parser.punct(lit(126822, "_"), vm, sp + 2)?.keep(vm, sp + 2)
+    vm.apply1(vm.f(Tla_parser.P(vm), 47), vm.list([vm.apply2(vm.f(Tla_parser.P(vm), 30), vm.apply2(vm.f(Tla_parser.P(vm), 33), Tla_parser.locate(Tla_parser.anyprefix(vm), vm, sp + 3)?, t8, sp + 3)?, fun(126838, "E_parser.opdecl_lazy_fun"), sp + 3)?, t4, t1], NIL, sp + 3), sp + 3)?
+}
+pub fn E_parser.do(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(447, vm.dummy(1, sp))
+    vm.set_global(449, vm.dummy(1, sp))
+    vm.set_global(450, vm.dummy(1, sp))
+    vm.set_global(451, vm.dummy(1, sp))
+    vm.set_global(452, vm.dummy(1, sp))
+    vm.set_global(453, vm.dummy(1, sp))
+    vm.set_global(454, vm.dummy(1, sp))
+    vm.set_global(455, vm.dummy(1, sp))
+    vm.set_global(456, vm.dummy(1, sp))
+    vm.set_global(457, vm.dummy(1, sp))
+    vm.set_global(458, vm.dummy(1, sp))
+    vm.update(label(vm), vm.lazy_(fun(126842, "E_parser.label_lazy"), sp))
+    vm.set_global(448, vm.apply2(vm.f(Tla_parser.P(vm), 30), Tla_parser.number(vm), fun(126846, "E_parser.float_fun"), sp)?)
+    vm.update(read_method_by(vm), vm.lazy_(fun(126850, "E_parser.read_method_by_lazy"), sp))
+    vm.update(read_method_set(vm), vm.lazy_(fun(126854, "E_parser.read_method_set_lazy"), sp))
+    vm.update(read_new_method(vm), vm.lazy_(fun(126858, "E_parser.read_new_method_lazy"), sp))
+    vm.update(read_method_args(vm), vm.lazy_(fun(126862, "E_parser.read_method_args_lazy"), sp))
+    vm.update(read_method_arg(vm), vm.lazy_(fun(126866, "E_parser.read_method_arg_lazy"), sp))
+    vm.update(string_val(vm), vm.lazy_(fun(126870, "E_parser.string_val_lazy"), sp))
+    vm.update(float_val(vm), vm.lazy_(fun(126874, "E_parser.float_val_lazy"), sp))
+    vm.update(expr_def(vm), vm.lazy_(fun(126878, "E_parser.expr_def_lazy"), sp))
+    vm.update(string_or_float_of_expr(vm), vm.lazy_(fun(126882, "E_parser.string_or_float_of_expr_lazy"), sp))
+    vm.update(opdecl(vm), vm.lazy_(fun(126886, "E_parser.opdecl_lazy"), sp))
+}
+@inline(always) pub fn E_parser.label(vm: VM) -> V { vm.global(447) }
+@inline(always) pub fn E_parser.float(vm: VM) -> V { vm.global(448) }
+@inline(always) pub fn E_parser.read_method_by(vm: VM) -> V { vm.global(449) }
+@inline(always) pub fn E_parser.read_method_set(vm: VM) -> V { vm.global(450) }
+@inline(always) pub fn E_parser.read_new_method(vm: VM) -> V { vm.global(451) }
+@inline(always) pub fn E_parser.read_method_args(vm: VM) -> V { vm.global(452) }
+@inline(always) pub fn E_parser.read_method_arg(vm: VM) -> V { vm.global(453) }
+@inline(always) pub fn E_parser.string_val(vm: VM) -> V { vm.global(454) }
+@inline(always) pub fn E_parser.float_val(vm: VM) -> V { vm.global(455) }
+@inline(always) pub fn E_parser.expr_def(vm: VM) -> V { vm.global(456) }
+@inline(always) pub fn E_parser.string_or_float_of_expr(vm: VM) -> V { vm.global(457) }
+@inline(always) pub fn E_parser.opdecl(vm: VM) -> V { vm.global(458) }
+
+// What runs when the program starts, in order.
+pub fn E_parser.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    E_parser.tuple_of_names_init(vm, sp)?
+    E_parser.fixities_init(vm, sp)?
+    E_parser.distinct_init(vm, sp)
+    E_parser.do(vm, sp)?
+}

@@ -1,0 +1,1446 @@
+namespace tlapm
+
+// Translated from src/expr/e_fmt.ml
+
+// Formatting of expressions.
+//
+// Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// START dflags
+// *
+// *      "alldefs"    show all definitions
+// *      "hidden"     show all assumptions (subsumes above)
+// *
+// * END dflags
+// FIXME remove all non-ASCII characters from this source file
+// type ctx = hyp Deque.dq * int Ctx.ctx
+
+// is_letter : char -> bool
+pub fn E_fmt.is_letter(c: i64) -> bool {
+    if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' { return true }
+    false
+}
+
+// pp_print_var : Format.formatter -> string Tlapm_lib__.Property.wrapped -> unit
+pub fn E_fmt.pp_print_var(ff: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, vm.f(v, Property.core), vm, sp)?
+}
+
+// bump : 'a * 'b Tlapm_lib__.Ctx.ctx -> 'a * 'b Tlapm_lib__.Ctx.ctx
+@overflow(wrap) pub fn E_fmt.bump(hx: V, vx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, hx)
+    vm.tuple2(hx, Ctx.bump(vx, vm, sp + 1)?, sp + 1)
+}
+
+// adj : 'a * int Tlapm_lib__.Ctx.ctx -> string Tlapm_lib__.Property.wrapped -> ('a * int Tlapm_lib__.Ctx.ctx) * string
+@overflow(wrap) pub fn E_fmt.adj(p: V, v: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let hx = vm.f(p, 0).keep(vm, sp)
+    let vx = vm.f(p, 1)
+    let vx = Ctx.push(vx, vm.f(v, Property.core), vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = Ctx.string_of_ident(Ctx.front(vx, vm, sp + 2)?, vm, sp + 2).keep(vm, sp + 2)
+    vm.tuple2(vm.tuple2(hx, vx, sp + 3), t1, sp + 3)
+}
+
+// adjs : 'a * int Tlapm_lib__.Ctx.ctx -> string Tlapm_lib__.Property.wrapped list -> ('a * int Tlapm_lib__.Ctx.ctx) * string list
+pub fn E_fmt.adjs(cx: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p == NIL { vm.tuple2(cx, NIL, sp) } else {
+        let v = vm.f(p, 0)
+        let vs = vm.f(p, 1).keep(vm, sp)
+        let t = adj(cx, v, vm, sp + 1)?
+        let cx = vm.f(t, 0)
+        let v = vm.f(t, 1).keep(vm, sp + 1)
+        let t = adjs(cx, vs, vm, sp + 2)?
+        let cx = vm.f(t, 0).keep(vm, sp + 2)
+        let vs = vm.f(t, 1)
+        vm.tuple2(cx, vm.cons(v, vs, sp + 3), sp + 3)
+    }
+}
+
+// extend_bound : ?prevdom:Tlapm_lib__.E_t.expr option -> 'a * int Tlapm_lib__.Ctx.ctx -> string Tlapm_lib__.Property.wrapped * 'b * Tlapm_lib__.E_t.bound_domain -> ('a * int Tlapm_lib__.Ctx.ctx) * (string * Tlapm_lib__.E_t.expr option)
+@overflow(wrap) pub fn E_fmt.extend_bound(prevdom_opt: V, cx: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let prevdom = (if prevdom_opt == NONE { NONE } else { vm.f(prevdom_opt, 0) }).keep(vm, sp)
+    let v = vm.f(p, 0)
+    let dom = vm.f(p, 2).keep(vm, sp + 1)
+    let t = adj(cx, v, vm, sp + 2)?
+    let ecx = vm.f(t, 0).keep(vm, sp + 2)
+    let v = vm.f(t, 1).keep(vm, sp + 3)
+    let dom = match vm.con(dom) {
+        E_t.Ditto => { prevdom }
+        E_t.No_domain => { NONE }
+        _ => {
+            let d = vm.f(dom, 0)
+            vm.some(d, sp + 4)
+        } // E_t.Domain
+    }
+    vm.tuple2(ecx, vm.tuple2(v, dom, sp + 4), sp + 4)
+}
+
+// extend_bounds : ?prevdom:Tlapm_lib__.E_t.expr option -> 'a * int Tlapm_lib__.Ctx.ctx -> (string Tlapm_lib__.Property.wrapped * 'b * Tlapm_lib__.E_t.bound_domain) list -> ('a * int Tlapm_lib__.Ctx.ctx) * (string * Tlapm_lib__.E_t.expr option) list
+pub fn E_fmt.extend_bounds(prevdom_opt: V, cx: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    let prevdom = if prevdom_opt == NONE { NONE } else { vm.f(prevdom_opt, 0) }
+    if p == NIL { vm.tuple2(cx, NIL, sp + 1) } else {
+        let b = vm.f(p, 0).keep(vm, sp + 1)
+        let bs = vm.f(p, 1).keep(vm, sp + 2)
+        let t = extend_bound(vm.some(prevdom, sp + 3), cx, b, vm, sp + 3)?
+        let cx = vm.f(t, 0).keep(vm, sp + 3)
+        let b = vm.f(t, 1).keep(vm, sp + 4)
+        let t = extend_bounds(vm.some(vm.f(b, 1), sp + 5), cx, bs, vm, sp + 5)?
+        let cx = vm.f(t, 0).keep(vm, sp + 5)
+        let bs = vm.f(t, 1)
+        vm.tuple2(cx, vm.cons(b, bs, sp + 6), sp + 6)
+    }
+}
+
+// is_hidden : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped -> bool
+pub fn E_fmt.is_hidden(h: V, vm: VM) -> bool {
+    let core = vm.f(h, Property.core)
+    if vm.con(core) == E_t.Defn || vm.con(core) == E_t.Fact {
+        let us = if vm.con(core) == E_t.Defn { vm.f(core, 2) } else { vm.f(core, 1) }
+        us == V.con(E_t.Hidden)
+    } else { false }
+}
+
+// is_with : Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped -> bool
+pub fn E_fmt.is_with(e: V, vm: VM) -> bool {
+    loop (e: V = e) {
+        let core = vm.f(e, Property.core)
+        match vm.con(core) {
+            E_t.Lambda => {
+                let e = vm.f(core, 1)
+                continue(e)
+            }
+            E_t.Sequent => {
+                let sq = vm.f(core, 0)
+                continue(vm.f(sq, E_t.active))
+            }
+            E_t.With => { return true }
+            _ => {}
+        }
+        return false
+    }
+}
+
+// has_with : Tlapm_lib__.E_t.defn_ Tlapm_lib__.Property.wrapped -> bool
+pub fn E_fmt.has_with(df: V, vm: VM) -> bool {
+    let core = vm.f(df, Property.core)
+    if vm.con(core) == E_t.Operator {
+        let e = vm.f(core, 1)
+        return is_with(e, vm)
+    }
+    false
+}
+
+// elide : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped -> bool
+@overflow(wrap) pub fn E_fmt.elide(h: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    vm.root(sp, h)
+    let t1 = if !Params.debugging(lit(87348, "hidden"), vm, sp + 1)? {
+        let core = vm.f(h, Property.core)
+        loop {
+            if vm.con(core) == E_t.Defn {
+                let df = vm.f(core, 0).keep(vm, sp + 1)
+                let wd = vm.f(core, 1).keep(vm, sp + 2)
+                let us = vm.f(core, 2).keep(vm, sp + 3)
+                break !Params.debugging(lit(87352, "alldefs"), vm, sp + 4)? && (us == V.con(E_t.Hidden) || (has_with(df, vm) || wd != V.con(E_t.User)))
+            } else if vm.con(core) == E_t.Fact {
+                let e = vm.f(core, 0)
+                let us = vm.f(core, 1)
+                break us == V.con(E_t.Hidden) || is_with(e, vm)
+            }
+            break false
+        }
+    } else { false }
+    t1
+}
+
+pub fn E_fmt.fmt_expr_fun(ff: V, cx: V, vss: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_print_lambda(cx, ff, vss, e, vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun2(ff: V, cx: V, temp: bool, e: V, sels: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    vm.root(sp + 3, sels)
+    pp_print_expr(vm.some(V.bool(temp), sp + 4), cx, ff, e, vm, sp + 4)?
+    pp_print_sels(cx, ff, sels, vm, sp + 4)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun3(ff: V, cx: V, temp: bool, sq: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, sq)
+    let _ = pp_print_sequent(vm.some(V.bool(temp), sp + 3), cx, ff, sq, vm, sp + 3)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun4(ff: V, cx: V, temp: bool, e: V, m: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    vm.root(sp + 3, m)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 5), lit(87436, "(18(1((11(\"<hov2>\", 0), \"<hov2>\")), 12(40, 15(11(\" (* : \"..."), t, e, fun(87442, "Method.pp_print_method"), m, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun5(ff: V, cx: V, temp: bool, e: V, f: V, g: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    vm.root(sp + 3, f)
+    vm.root(sp + 4, g)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 6), cx], sp + 6).keep(vm, sp + 6)
+    let t2 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 7), cx], sp + 7).keep(vm, sp + 7)
+    let _ = vm.apply7(Format.fprintf(ff, vm, sp + 8), lit(87618, "(18(1((11(\"<hv2>\", 0), \"<hv2>\")), 18(1((11(\"<b2>\", 0), \"<..."), t2, e, t1, f, t, g, sp + 8)?
+}
+pub fn E_fmt.fmt_expr_fun6(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, lit(87624, "TRUE"), vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_pp_print_elem(ff: V, e: V, cx: V, temp: bool, qrep: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, cx)
+    vm.root(sp + 3, qrep)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(87676, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 12(32, 15(17(0, 0)))))..."), qrep, t, e, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun7(ff: V, es: V, pp_print_elem: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, es)
+    vm.root(sp + 2, pp_print_elem)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [vm.some(fun(12796, "Format.pp_print_cut"), sp + 3), pp_print_elem], sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 4), lit(87718, "(18(1((11(\"<v0>\", 0), \"<v0>\")), 15(17(0, 0))), \"@[<v0>%a@]\")"), t, es, sp + 4)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun8(ff: V, cx: V, temp: bool, ds: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, ds)
+    vm.root(sp + 3, e)
+    let _ = vm.apply1(Format.fprintf(ff, vm, sp + 4), lit(87774, "(18(1((11(\"<hv0>\", 0), \"<hv0>\")), 11(\"LET \", 18(1((11(\"<v..."), sp + 4)?
+    let cx = pp_print_defns(cx, ff, ds, vm, sp + 4)?.keep(vm, sp + 4)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 6), lit(87808, "(17(0, 17(3, 11(\"IN  \", 15(17(0, 0))))), \"@]@\\nIN  %a@]\")"), t, e, sp + 6)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun9(ff: V, temp: bool, e: V, ecx: V, bsf: V, rep: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, ecx)
+    vm.root(sp + 3, bsf)
+    vm.root(sp + 4, rep)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), ecx], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(87914, "(18(1((11(\"<b3>\", 0), \"<b3>\")), 2(0, 12(32, 18(1((11(\"<b0..."), rep, bsf, t, e, sp + 6)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun10(ff: V, temp: bool, e: V, ecx: V, vs: V, rep: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, ecx)
+    vm.root(sp + 3, vs)
+    vm.root(sp + 4, rep)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), ecx], sp + 5).keep(vm, sp + 5)
+    let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(13140, "Format.pp_print_string")], sp + 6).keep(vm, sp + 6)
+    let _ = vm.apply6(Format.fprintf(ff, vm, sp + 7), lit(87994, "(18(1((11(\"<b4>\", 0), \"<b4>\")), 2(0, 12(32, 18(1((11(\"<b0..."), rep, t1, vs, t, e, sp + 7)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun11(ff: V, cx: V, temp: bool, e: V, ecx: V, v: V, dom: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    vm.root(sp + 3, ecx)
+    vm.root(sp + 4, v)
+    vm.root(sp + 5, dom)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 6), ecx], sp + 6).keep(vm, sp + 6)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 7), cx], sp + 7).keep(vm, sp + 7)
+    let _ = vm.apply6(Format.fprintf(ff, vm, sp + 8), lit(88060, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 11(\"CHOOSE \", 18(1((11(\"<..."), v, t1, dom, t, e, sp + 8)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun12(ff: V, temp: bool, e: V, ecx: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, ecx)
+    vm.root(sp + 3, v)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), ecx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(88092, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 11(\"CHOOSE \", 2(0, 11(\" :..."), v, t, e, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun13(ff: V, cx: V, temp: bool, dom: V, e: V, ecx: V, v: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, dom)
+    vm.root(sp + 3, e)
+    vm.root(sp + 4, ecx)
+    vm.root(sp + 5, v)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 6), ecx], sp + 6).keep(vm, sp + 6)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 7), cx], sp + 7).keep(vm, sp + 7)
+    let _ = vm.apply6(Format.fprintf(ff, vm, sp + 8), lit(88178, "(18(1((11(\"<b3>\", 0), \"<b3>\")), 12(123, 18(1((11(\"<b2>\", ..."), v, t1, dom, t, e, sp + 8)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun14(ff: V, temp: bool, e: V, ecx: V, bsf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, ecx)
+    vm.root(sp + 3, bsf)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), ecx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(88224, "(18(1((11(\"<b3>\", 0), \"<b3>\")), 12(123, 15(11(\" :\", 17((\"..."), t, e, bsf, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun15(ff: V, cx: V, temp: bool, es: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, es)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 3), cx], sp + 3)], sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 4), lit(88266, "(18(1((11(\"<h>\", 0), \"<h>\")), 12(123, 18(1((11(\"<b0>\", 0)..."), t, es, sp + 4)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun16(ff: V, cx: V, temp: bool, e: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    vm.root(sp + 3, f)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(88322, "(18(1((11(\"<b3>\", 0), \"<b3>\")), 12(91, 15(11(\" ->\", 17((\"..."), t1, e, t, f, sp + 6)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun17(ff: V, temp: bool, e: V, ecx: V, bsf: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, ecx)
+    vm.root(sp + 3, bsf)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), ecx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(88362, "(18(1((11(\"<b3>\", 0), \"<b3>\")), 12(91, 16(11(\" |->\", 17((..."), bsf, t, e, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun18(ff: V, cx: V, temp: bool, es: V, e: V, lpar: V, rpar: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, es)
+    vm.root(sp + 3, e)
+    vm.root(sp + 4, lpar)
+    vm.root(sp + 5, rpar)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 6), cx], sp + 6)], sp + 6).keep(vm, sp + 6)
+    let t1 = vm.f(Tla_parser.Fu(vm), 8).keep(vm, sp + 7)
+    let _ = vm.apply7(Format.fprintf(ff, vm, sp + 8), lit(88442, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 15(2(0, 18(1((11(\"<b1>..."), lpar, t1, e, rpar, t, es, sp + 8)?
+}
+pub fn E_fmt.fmt_expr_fun19_fun(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply1(Format.fprintf(ff, vm, sp), lit(88468, "(17((\"@ \", 1, 0), 11(\"\\\\X \", 0)), \"@ \\\\X \")"), sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun19(ff: V, cx: V, temp: bool, es: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    let t = vm.cons(e, es, sp + 2).keep(vm, sp + 2)
+    let t1 = vm.partial(fun(88474, "Fmtutil.pp_print_with_parens"), [vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 3), cx], sp + 3)], sp + 3).keep(vm, sp + 3)
+    let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [vm.some(fun(88478, "E_fmt.fmt_expr_fun19_fun"), sp + 4), t1], sp + 4).keep(vm, sp + 3)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 4), lit(88494, "(18(1((11(\"<b0>\", 0), \"<b0>\")), 15(17(0, 0))), \"@[<b0>%a@]\")"), t1, t, sp + 4)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun20(ff: V, cx: V, temp: bool, es: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, es)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 3), cx], sp + 3)], sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 4), lit(88536, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 11(\"<<\", 15(11(\">>\", 17(0..."), t, es, sp + 4)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun21_fun(ff: V, p: V, cx: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    let v = vm.f(p, 0).keep(vm, sp + 2)
+    let e = vm.f(p, 1).keep(vm, sp + 3)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(88560, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 11(\" : \", 15(17(0, 0))..."), v, t, e, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun21(ff: V, cx: V, temp: bool, fs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, fs)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.closure(141826, "fmt_expr_fun21_fun", [cx, V.bool(temp)], sp + 2)], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(88584, "(18(1((11(\"<b1>\", 0), \"<b1>\")), 12(91, 15(12(93, 17(0, 0)..."), t, fs, sp + 3)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun22_fun(ff: V, p: V, cx: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    let v = vm.f(p, 0).keep(vm, sp + 2)
+    let e = vm.f(p, 1).keep(vm, sp + 3)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(88620, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 11(\" |-> \", 15(17(0, 0..."), v, t, e, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun22(ff: V, cx: V, temp: bool, fs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, fs)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.closure(142082, "fmt_expr_fun22_fun", [cx, V.bool(temp)], sp + 2)], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(88584, "(18(1((11(\"<b1>\", 0), \"<b1>\")), 12(91, 15(12(93, 17(0, 0)..."), t, fs, sp + 3)?
+}
+pub fn E_fmt.fmt_expr_fun23_fun_fun(ff: V) {
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun23_fun_fun2(ff: V, p: V, cx: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    if vm.con(p) == E_t.Except_dot {
+        let s = vm.f(p, 0).keep(vm, sp + 2)
+        let _ = vm.apply2(Format.fprintf(ff, vm, sp + 3), lit(88642, "(12(46, 2(0, 0)), \".%s\")"), s, sp + 3)?
+    } else {
+        let e = vm.f(p, 0).keep(vm, sp + 2)
+        let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 3), cx], sp + 3).keep(vm, sp + 3)
+        let _ = vm.apply3(Format.fprintf(ff, vm, sp + 4), lit(88668, "(12(91, 15(12(93, 0))), \"[%a]\")"), t, e, sp + 4)?
+    }
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun23_fun(ff: V, p: V, cx: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    let tr = vm.f(p, 0).keep(vm, sp + 2)
+    let e = vm.f(p, 1).keep(vm, sp + 3)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.closure(142850, "fmt_expr_fun23_fun_fun2", [cx, V.bool(temp)], sp + 5).keep(vm, sp + 5)
+    let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [vm.some(fun(88674, "E_fmt.fmt_expr_fun23_fun_fun"), sp + 6), t1], sp + 6).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(88710, "(12(33, 18(1((11(\"<h>\", 0), \"<h>\")), 15(11(\" = \", 15(17(0..."), t1, tr, t, e, sp + 6)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun23(ff: V, cx: V, temp: bool, e: V, xs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, e)
+    vm.root(sp + 3, xs)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.closure(142338, "fmt_expr_fun23_fun", [cx, V.bool(temp)], sp + 4)], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(88774, "(18(1((11(\"<b3>\", 0), \"<b3>\")), 12(91, 15(11(\" EXCEPT\", 1..."), t1, e, t, xs, sp + 6)?
+}
+pub fn E_fmt.fmt_expr_fun24(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, lit(88780, "."), vm, sp)?
+}
+pub fn E_fmt.fmt_expr_fun25(ff: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, f, vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun26(ff: V, cx: V, temp: bool, q: V, e: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, q)
+    vm.root(sp + 3, e)
+    vm.root(sp + 4, f)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let t1 = loop {
+        if q.v == E_t.Box { break lit(88784, "]_") }
+        break lit(88788, ">>_")
+    }
+    vm.root(sp + 6, t1)
+    let t2 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 7), cx], sp + 7).keep(vm, sp + 7)
+    let t3 = loop {
+        if q.v == E_t.Box { break lit(88792, "[") }
+        break lit(88500, "<<")
+    }
+    vm.root(sp + 8, t3)
+    let _ = vm.apply7(Format.fprintf(ff, vm, sp + 9), lit(88856, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 18(1((11(\"<b2>\", 0), \"..."), t3, t2, e, t1, t, f, sp + 9)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun27(ff: V, cx: V, temp: bool, q: V, e: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, q)
+    vm.root(sp + 3, e)
+    vm.root(sp + 4, f)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let t1 = loop {
+        if q.v == E_t.Box { break lit(88784, "]_") }
+        break lit(88788, ">>_")
+    }
+    vm.root(sp + 6, t1)
+    let t2 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 7), cx], sp + 7).keep(vm, sp + 7)
+    let t3 = loop {
+        if q.v == E_t.Box { break lit(88862, "[][") }
+        break lit(88866, "<><<")
+    }
+    vm.root(sp + 8, t3)
+    let _ = vm.apply7(Format.fprintf(ff, vm, sp + 9), lit(88856, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 18(1((11(\"<b2>\", 0), \"..."), t3, t2, e, t1, t, f, sp + 9)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun28(ff: V, cx: V, temp: bool, q: V, e: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, q)
+    vm.root(sp + 3, e)
+    vm.root(sp + 4, f)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let t1 = vm.partial(fun(88474, "Fmtutil.pp_print_with_parens"), [vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 6), cx], sp + 6)], sp + 6).keep(vm, sp + 6)
+    let t2 = loop {
+        if q.v == E_t.Weak { break lit(88870, "WF") }
+        break lit(88874, "SF")
+    }
+    vm.root(sp + 7, t2)
+    let _ = vm.apply6(Format.fprintf(ff, vm, sp + 8), lit(88918, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 12(95, 15(11(\" (\", 15(..."), t2, t1, e, t, f, sp + 8)?
+}
+pub fn E_fmt.fmt_expr_fun29_fun(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = vm.apply1(Format.fprintf(ff, vm, sp), lit(88956, "(17((\"@,\", 0, 0), 11(\"[] \", 0)), \"@,[] \")"), sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun29_fun2(ff: V, p: V, cx: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    let e = vm.f(p, 0).keep(vm, sp + 2)
+    let f = vm.f(p, 1).keep(vm, sp + 3)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 4), cx], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 5), cx], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(88986, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 15(11(\" ->\", 17((\"@ \", 1,..."), t1, e, t, f, sp + 6)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun29_fun3(ff: V, p: V, cx: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    if p == NONE {} else {
+        let oth = vm.f(p, 0).keep(vm, sp + 2)
+        let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 3), cx], sp + 3).keep(vm, sp + 3)
+        let _ = vm.apply3(Format.fprintf(ff, vm, sp + 4), lit(89032, "(17((\"@,\", 0, 0), 11(\"[] \", 18(1((11(\"<b2>\", 0), \"<b2>\"))..."), t, oth, sp + 4)?
+    }
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun29(ff: V, cx: V, temp: bool, arms: V, oth: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, arms)
+    vm.root(sp + 3, oth)
+    let t1 = vm.closure(143362, "fmt_expr_fun29_fun2", [cx, V.bool(temp)], sp + 4).keep(vm, sp + 4)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [vm.some(fun(89038, "E_fmt.fmt_expr_fun29_fun"), sp + 5), t1], sp + 5).keep(vm, sp + 4)
+    let t2 = Format.fprintf(ff, vm, sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(t2, lit(89090, "(18(1((11(\"<v2>\", 0), \"<v2>\")), 11(\"CASE \", 15(15(17(0, 0..."), t, arms, vm.closure(143618, "fmt_expr_fun29_fun3", [cx, V.bool(temp)], sp + 6), oth, sp + 6)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun30(ff: V, s: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let _ = vm.apply2(Format.fprintf(ff, vm, sp + 1), lit(89118, "(12(34, 2(0, 12(34, 0))), \"\\\"%s\\\"\")"), s, sp + 1)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun31(ff: V, n: V, m: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, n)
+    vm.root(sp + 1, m)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 2), lit(89134, "(2(0, 12(46, 2(0, 0))), \"%s.%s\")"), m, n, sp + 2)?
+}
+pub fn E_fmt.fmt_expr_fun32(ff: V, m: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, m, vm, sp)?
+}
+pub fn E_fmt.fmt_expr_fun33(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, lit(89140, "@"), vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun34(ff: V, l: V, xs: V, fe: V, fmt: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, l)
+    vm.root(sp + 2, xs)
+    vm.root(sp + 3, fe)
+    vm.root(sp + 4, fmt)
+    let t = vm.f(Tla_parser.Fu(vm), 8).keep(vm, sp + 5)
+    let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(89144, "E_fmt.pp_print_var")], sp + 6).keep(vm, sp + 6)
+    let _ = vm.apply6(Format.fprintf(ff, vm, sp + 7), fmt, l, t1, xs, t, fe, sp + 7)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun35(h: V, x: i64, cx: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, h)
+    try {
+        Property.op_at_at(Ctx.string_of_ident(vm.f(Ctx.index(vm.f(cx, 1), x, vm, sp + 1)?, 0), vm, sp + 1), h, vm, sp + 1)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            Property.op_at_at(vm.concat(lit(89148, ""), Stdlib.string_of_int(x, vm, sp + 1), sp + 1), h, vm, sp + 1)
+        }
+    }
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun36(ff: V, l: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    vm.root(sp + 1, f)
+    let t = vm.f(Tla_parser.Fu(vm), 8).keep(vm, sp + 2)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 3), lit(89176, "(2(0, 11(\"::\", 15(0))), \"%s::%a\")"), l, t, f, sp + 3)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_expr_fun37(ff: V, l: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    vm.root(sp + 1, f)
+    let t = vm.f(Tla_parser.Fu(vm), 8).keep(vm, sp + 2)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 3), lit(89214, "(2(0, 11(\"::(\", 15(12(41, 0)))), \"%s::(%a)\")"), l, t, f, sp + 3)?
+}
+// fmt_expr : ?temp:bool -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped -> Fu.exp
+pub fn E_fmt.fmt_expr(temp_opt: V, cx: V, ew: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    loop (temp_opt: V = temp_opt, ew: V = ew) {
+        let temp = if temp_opt == NONE { false } else { vm.f(temp_opt, 0).b() }
+        let core = vm.f(ew, Property.core)
+        match vm.con(core) {
+            E_t.Ix | E_t.Opaque | E_t.Internal => { return fmt_apply(cx, ew, NIL, vm, sp + 1)? }
+            E_t.Lambda => {
+                let vss = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(285697, "fmt_expr_fun", [cx, vss, e], sp + 1), sp + 1)
+            }
+            E_t.Bang => {
+                let e = vm.f(core, 0)
+                let sels = vm.f(core, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(285953, "fmt_expr_fun2", [cx, V.bool(temp), e, sels], sp + 1), sp + 1)
+            }
+            E_t.Apply => {
+                let op = vm.f(core, 0)
+                let args = vm.f(core, 1)
+                return fmt_apply(cx, op, args, vm, sp + 1)?
+            }
+            E_t.Sequent => {
+                let sq = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(286209, "fmt_expr_fun3", [cx, V.bool(temp), sq], sp + 1), sp + 1)
+            }
+            E_t.With => {
+                let e = vm.f(core, 0).keep(vm, sp + 1)
+                let m = vm.f(core, 1).keep(vm, sp + 2)
+                if Params.debugging(lit(89220, "meth"), vm, sp + 3)? {
+                    return vm.new1(Fmtutil.Minimal.Atm, vm.closure(286465, "fmt_expr_fun4", [cx, V.bool(temp), e, m], sp + 3), sp + 3)
+                } else { continue(vm.some(V.bool(temp), sp + 3), e) }
+            }
+            E_t.If => {
+                let e = vm.f(core, 0)
+                let f = vm.f(core, 1)
+                let g = vm.f(core, 2)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(286721, "fmt_expr_fun5", [cx, V.bool(temp), e, f, g], sp + 1), sp + 1)
+            }
+            E_t.List => {
+                let q = vm.f(core, 0)
+                if q.v == E_t.Refs {
+                    let x = vm.f(core, 1)
+                    if x == NIL { return vm.new1(Fmtutil.Minimal.Atm, fun(89224, "E_fmt.fmt_expr_fun6"), sp + 1) } else {
+                        let x1 = vm.f(x, 1)
+                        if x1 == NIL {
+                            let e = vm.f(x, 0).keep(vm, sp + 1)
+                            continue(vm.some(V.bool(temp), sp + 2), e)
+                        }
+                    }
+                }
+                let es = vm.f(core, 1).keep(vm, sp + 1)
+                let qrep = loop {
+                    if q.v == E_t.And || q.v == E_t.Refs { break lit(89228, "/\\") }
+                    break lit(89232, "\\/")
+                }
+                let pp_print_elem = vm.closure(141314, "fmt_expr_pp_print_elem", [cx, V.bool(temp), qrep], sp + 2)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(287233, "fmt_expr_fun7", [es, pp_print_elem], sp + 2), sp + 2)
+            }
+            E_t.Let => {
+                let ds = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(287489, "fmt_expr_fun8", [cx, V.bool(temp), ds, e], sp + 1), sp + 1)
+            }
+            E_t.Quant => {
+                let q = vm.f(core, 0).keep(vm, sp + 1)
+                let bs = vm.f(core, 1)
+                let e = vm.f(core, 2).keep(vm, sp + 2)
+                let t = fmt_bounds(cx, bs, vm, sp + 3)?
+                let ecx = vm.f(t, 0)
+                let bsf = vm.f(t, 1)
+                let rep = if q.v == E_t.Forall { lit(89236, "\\A") } else { lit(89240, "\\E") }
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(287745, "fmt_expr_fun9", [V.bool(temp), e, ecx, bsf, rep], sp + 3), sp + 3)
+            }
+            E_t.Tquant => {
+                let q = vm.f(core, 0).keep(vm, sp + 1)
+                let vs = vm.f(core, 1)
+                let e = vm.f(core, 2).keep(vm, sp + 2)
+                let t = adjs(cx, vs, vm, sp + 3)?
+                let ecx = vm.f(t, 0)
+                let vs = vm.f(t, 1)
+                let rep = if q.v == E_t.Forall { lit(89244, "\\AA") } else { lit(89248, "\\EE") }
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(288001, "fmt_expr_fun10", [V.bool(temp), e, ecx, vs, rep], sp + 3), sp + 3)
+            }
+            E_t.Choose => {
+                let v = vm.f(core, 0)
+                let optdom = vm.f(core, 1).keep(vm, sp + 1)
+                let e = vm.f(core, 2).keep(vm, sp + 2)
+                let t = adj(cx, v, vm, sp + 3)?
+                let ecx = vm.f(t, 0)
+                let v = vm.f(t, 1)
+                if optdom != NONE {
+                    let dom = vm.f(optdom, 0)
+                    return vm.new1(Fmtutil.Minimal.Big, vm.closure(288257, "fmt_expr_fun11", [cx, V.bool(temp), e, ecx, v, dom], sp + 3), sp + 3)
+                } else {
+                    return vm.new1(Fmtutil.Minimal.Big, vm.closure(288513, "fmt_expr_fun12", [V.bool(temp), e, ecx, v], sp + 3), sp + 3)
+                }
+            }
+            E_t.SetSt => {
+                let v = vm.f(core, 0)
+                let dom = vm.f(core, 1).keep(vm, sp + 1)
+                let e = vm.f(core, 2).keep(vm, sp + 2)
+                let t = adj(cx, v, vm, sp + 3)?
+                let ecx = vm.f(t, 0)
+                let v = vm.f(t, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(288769, "fmt_expr_fun13", [cx, V.bool(temp), dom, e, ecx, v], sp + 3), sp + 3)
+            }
+            E_t.SetOf => {
+                let e = vm.f(core, 0).keep(vm, sp + 1)
+                let bs = vm.f(core, 1)
+                let t = fmt_bounds(cx, bs, vm, sp + 2)?
+                let ecx = vm.f(t, 0)
+                let bsf = vm.f(t, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(289025, "fmt_expr_fun14", [V.bool(temp), e, ecx, bsf], sp + 2), sp + 2)
+            }
+            E_t.SetEnum => {
+                let es = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(289281, "fmt_expr_fun15", [cx, V.bool(temp), es], sp + 1), sp + 1)
+            }
+            E_t.Arrow => {
+                let e = vm.f(core, 0)
+                let f = vm.f(core, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(289537, "fmt_expr_fun16", [cx, V.bool(temp), e, f], sp + 1), sp + 1)
+            }
+            E_t.Fcn => {
+                let bs = vm.f(core, 0)
+                let e = vm.f(core, 1).keep(vm, sp + 1)
+                let t = fmt_bounds(cx, bs, vm, sp + 2)?
+                let ecx = vm.f(t, 0)
+                let bsf = vm.f(t, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(289793, "fmt_expr_fun17", [V.bool(temp), e, ecx, bsf], sp + 2), sp + 2)
+            }
+            E_t.FcnApp => {
+                let f = vm.f(core, 0).keep(vm, sp + 1)
+                let es = vm.f(core, 1).keep(vm, sp + 2)
+                let e = fmt_expr(vm.some(V.bool(temp), sp + 3), cx, f, vm, sp + 3)?
+                let t = loop {
+                    if vm.con(e) == Fmtutil.Minimal.Atm { break lit(89256, "(\"\", \"\")") }
+                    break lit(89270, "(\"(\", \")\")")
+                }
+                let lpar = vm.f(t, 0)
+                let rpar = vm.f(t, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(290049, "fmt_expr_fun18", [cx, V.bool(temp), es, e, lpar, rpar], sp + 3), sp + 3)
+            }
+            E_t.Product => {
+                let x = vm.f(core, 0)
+                if x != NIL {
+                    let es = vm.f(x, 1)
+                    if es == NIL {
+                        let e = vm.f(x, 0).keep(vm, sp + 1)
+                        continue(vm.some(V.bool(temp), sp + 2), e)
+                    }
+                    let e = vm.f(x, 0)
+                    // A nested product must remain a separate factor.
+                    return vm.new1(Fmtutil.Minimal.Big, vm.closure(290305, "fmt_expr_fun19", [cx, V.bool(temp), es, e], sp + 1), sp + 1)
+                }
+                return Errors.bug(vm.some(ew, sp + 1), lit(89276, "Expr.Fmt.fmt_expr: PRODUCT []"), vm, sp + 1)?
+            }
+            E_t.Tuple => {
+                let es = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(290561, "fmt_expr_fun20", [cx, V.bool(temp), es], sp + 1), sp + 1)
+            }
+            E_t.Rect => {
+                let fs = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(290817, "fmt_expr_fun21", [cx, V.bool(temp), fs], sp + 1), sp + 1)
+            }
+            E_t.Record => {
+                let fs = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(291073, "fmt_expr_fun22", [cx, V.bool(temp), fs], sp + 1), sp + 1)
+            }
+            E_t.Except => {
+                let e = vm.f(core, 0)
+                let xs = vm.f(core, 1)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(291329, "fmt_expr_fun23", [cx, V.bool(temp), e, xs], sp + 1), sp + 1)
+            }
+            E_t.Dot => {
+                let e = vm.f(core, 0).keep(vm, sp + 1)
+                let f = vm.f(core, 1)
+                let t1 = vm.new1(Fmtutil.Minimal.Atm, vm.closure(291841, "fmt_expr_fun25", [f], sp + 2), sp + 2).keep(vm, sp + 2)
+                return vm.new4(Fmtutil.Minimal.Op, lit(88780, "."), fun(89286, "E_fmt.fmt_expr_fun24"), lit(89290, "(16, 16)"), vm.new3(Fmtutil.Minimal.Infix, V.con(Fmtutil.Minimal.Left), fmt_expr(vm.some(V.bool(temp), sp + 3), cx, e, vm, sp + 3)?, t1, sp + 3), sp + 3)
+            }
+            E_t.Sub => {
+                let q = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                let f = vm.f(core, 2)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(292097, "fmt_expr_fun26", [cx, V.bool(temp), q, e, f], sp + 1), sp + 1)
+            }
+            E_t.Tsub => {
+                let q = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                let f = vm.f(core, 2)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(292353, "fmt_expr_fun27", [cx, V.bool(temp), q, e, f], sp + 1), sp + 1)
+            }
+            E_t.Fair => {
+                let q = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                let f = vm.f(core, 2)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(292609, "fmt_expr_fun28", [cx, V.bool(temp), q, e, f], sp + 1), sp + 1)
+            }
+            E_t.Case => {
+                let arms = vm.f(core, 0)
+                let oth = vm.f(core, 1)
+                return vm.new1(Fmtutil.Minimal.Big, vm.closure(292865, "fmt_expr_fun29", [cx, V.bool(temp), arms, oth], sp + 1), sp + 1)
+            }
+            E_t.String => {
+                let s = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(293121, "fmt_expr_fun30", [s], sp + 1), sp + 1)
+            }
+            E_t.Num => {
+                let n = vm.f(core, 1)
+                if vm.is(n, "") {
+                    let m = vm.f(core, 0)
+                    return vm.new1(Fmtutil.Minimal.Atm, vm.closure(293633, "fmt_expr_fun32", [m], sp + 1), sp + 1)
+                }
+                let m = vm.f(core, 0)
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(293377, "fmt_expr_fun31", [n, m], sp + 1), sp + 1)
+            }
+            E_t.At => { return vm.new1(Fmtutil.Minimal.Atm, fun(89296, "E_fmt.fmt_expr_fun33"), sp + 1) }
+            E_t.Parens => {
+                let core1 = vm.f(vm.f(core, 1), Property.core)
+                if vm.con(core1) == E_t.Nlabel && vm.f(core1, 1) == NIL || vm.con(core1) == E_t.Xlabel && vm.f(core1, 1) == NIL {
+                    let e = vm.f(core, 0).keep(vm, sp + 1)
+                    let l = vm.f(core1, 0).keep(vm, sp + 2)
+                    let f = fmt_expr(vm.some(V.bool(temp), sp + 3), cx, e, vm, sp + 3)?
+                    if vm.con(f) == Fmtutil.Minimal.Atm || vm.con(f) == Fmtutil.Minimal.Big { return vm.new1(Fmtutil.Minimal.Big, vm.closure(294657, "fmt_expr_fun36", [l, f], sp + 3), sp + 3) }
+                    return vm.new1(Fmtutil.Minimal.Big, vm.closure(294913, "fmt_expr_fun37", [l, f], sp + 3), sp + 3)
+                }
+                match vm.con(core1) {
+                    E_t.Nlabel => {
+                        let e = vm.f(core, 0).keep(vm, sp + 1)
+                        let l = vm.f(core1, 0).keep(vm, sp + 2)
+                        let xs = vm.f(core1, 1).keep(vm, sp + 3)
+                        let fe = fmt_expr(vm.some(V.bool(temp), sp + 4), cx, e, vm, sp + 4)?
+                        let fmt = loop {
+                            if vm.con(fe) == Fmtutil.Minimal.Atm { break lit(89332, "(2(0, 12(40, 15(11(\")::\", 15(0))))), \"%s(%a)::%a\")") } else if vm.con(fe) == Fmtutil.Minimal.Big { break lit(89370, "(2(0, 12(40, 15(11(\")::(\", 15(12(41, 0)))))), \"%s(%a)::(%...") }
+                            break lit(89414, "(12(40, 2(0, 12(40, 15(11(\"):: \", 15(12(41, 0))))))), \"(%...")
+                        }
+                        return vm.new1(Fmtutil.Minimal.Big, vm.closure(294145, "fmt_expr_fun34", [l, xs, fe, fmt], sp + 4), sp + 4)
+                    }
+                    E_t.Xlabel => {
+                        let e = vm.f(core, 0).keep(vm, sp + 1)
+                        let l = vm.f(core1, 0).keep(vm, sp + 2)
+                        let xs = vm.f(core1, 1).keep(vm, sp + 3)
+                        let xs = Ext.List.map(vm.closure(294401, "fmt_expr_fun35", [cx], sp + 4), xs, vm, sp + 4)?
+                        let t1 = Property.op_at_at(vm.new2(E_t.Parens, e, Property.op_at_at(vm.new2(E_t.Nlabel, l, xs, sp + 4), e, vm, sp + 4), sp + 4), e, vm, sp + 4).keep(vm, sp + 4)
+                        continue(vm.some(V.bool(temp), sp + 5), t1)
+                    }
+                    _ => {
+                        let e = vm.f(core, 0).keep(vm, sp + 1)
+                        continue(vm.some(V.bool(temp), sp + 2), e)
+                    } // E_t.Syntax
+                }
+            }
+            _ => { fail raise(vm.tuple2(Assert_failure, lit(89428, "(\"src/expr/e_fmt.ml\", 352, 18)"), sp + 1)) } // E_t.QuantTuply | E_t.ChooseTuply | E_t.SetStTuply | E_t.SetOfTuply | E_t.FcnTuply
+        }
+    }
+}
+
+// pp_print_bang : Format.formatter -> unit -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_bang(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    if Params.debugging(lit(89436, "garish"), vm, sp + 1)? { Format.pp_print_as(ff, 1, lit(89440, ""), vm, sp + 1)? } else { Format.pp_print_string(ff, lit(89444, "!"), vm, sp + 1)? }
+}
+
+// pp_print_sels : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.sel list -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_sels(cx: V, ff: V, sels: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, ff)
+    vm.root(sp + 2, sels)
+    if sels != NIL { pp_print_bang(ff, vm, sp + 3)? }
+    let t1 = vm.partial(fun(89448, "E_fmt.pp_print_sel"), [cx], sp + 3).keep(vm, sp + 3)
+    Fmtutil.pp_print_delimited(vm.some(fun(89452, "E_fmt.pp_print_bang"), sp + 4), t1, ff, sels, vm, sp + 4)?
+}
+
+// pp_print_sel : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.sel -> unit
+pub fn E_fmt.pp_print_sel(cx: V, ff: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    match vm.con(p) {
+        E_t.Sel_down => { Format.pp_print_string(ff, lit(89456, ":"), vm, sp + 1)? }
+        E_t.Sel_left => { Format.pp_print_string(ff, lit(88500, "<<"), vm, sp + 1)? }
+        E_t.Sel_right => { Format.pp_print_string(ff, lit(88504, ">>"), vm, sp + 1)? }
+        E_t.Sel_at => { Format.pp_print_string(ff, lit(89140, "@"), vm, sp + 1)? }
+        E_t.Sel_num => {
+            let n: i64 = vm.f(p, 0).i()
+            Format.pp_print_int(ff, n, vm, sp + 1)?
+        }
+        E_t.Sel_inst => {
+            let args = vm.f(p, 0).keep(vm, sp + 1)
+            let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 2)], sp + 2).keep(vm, sp + 2)
+            let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(89472, "(18(1((11(\"<b1>\", 0), \"<b1>\")), 12(40, 15(12(41, 17(0, 0)..."), t, args, sp + 3)?
+        }
+        _ => {
+            let args = vm.f(p, 1).keep(vm, sp + 1)
+            if args == NIL {
+                let l = vm.f(p, 0)
+                Format.pp_print_string(ff, l, vm, sp + 2)?
+                return
+            }
+            let l = vm.f(p, 0).keep(vm, sp + 2)
+            let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 3)], sp + 3).keep(vm, sp + 3)
+            let _ = vm.apply4(Format.fprintf(ff, vm, sp + 4), lit(89528, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 2(0, 17((\"@,\", 0, 0), 18(..."), l, t, args, sp + 4)?
+        } // E_t.Sel_lab
+    }
+}
+
+pub fn E_fmt.pp_print_lambda_fst(a1: V, vm: VM) -> V {
+    vm.f(a1, 0)
+}
+// pp_print_lambda : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> (Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.shape) list -> Tlapm_lib__.E_t.expr -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_lambda(cx: V, ff: V, vss: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, ff)
+    vm.root(sp + 2, vss)
+    vm.root(sp + 3, e)
+    let vs = Ext.List.map(fun(89534, "E_fmt.pp_print_lambda_fst"), vss, vm, sp + 4)?
+    let t = adjs(cx, vs, vm, sp + 4)?
+    let ecx = vm.f(t, 0)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, ecx], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(89538, "E_fmt.pp_print_vs")], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(89576, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 11(\"LAMBDA \", 18(1((11(\"<..."), t1, vss, t, e, sp + 6)?
+}
+
+// pp_print_vs : Format.formatter -> Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.shape -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_vs(ff: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let v = vm.f(p, 0)
+    let shp = vm.f(p, 1).keep(vm, sp)
+    let t = vm.f(v, Property.core).keep(vm, sp + 1)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 2), lit(89592, "(2(0, 15(0)), \"%s%a\")"), t, fun(89598, "E_fmt.pp_print_shape"), shp, sp + 2)?
+}
+
+pub fn E_fmt.pp_print_shape_fun(p: i64) -> V {
+    lit(89602, "_")
+}
+// pp_print_shape : Format.formatter -> Tlapm_lib__.E_t.shape -> unit
+pub fn E_fmt.pp_print_shape(ff: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    if p.v == E_t.Shape_expr {} else {
+        let n: i64 = vm.f(p, 0).i()
+        let unds = Ext.List.init(n, fun(89606, "E_fmt.pp_print_shape_fun"), vm, sp + 1)?.keep(vm, sp + 1)
+        let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(13140, "Format.pp_print_string")], sp + 2).keep(vm, sp + 2)
+        let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(89642, "(18(1((11(\"<hov1>\", 0), \"<hov1>\")), 12(40, 15(12(41, 17(0..."), t, unds, sp + 3)?
+    }
+}
+
+pub fn E_fmt.fmt_apply_fun(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_space(ff, vm, sp)?
+}
+pub fn E_fmt.fmt_apply_fun2(ff: V, cx: V, vss: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    pp_print_lambda(cx, ff, vss, e, vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun3(ff: V, cx: V, args: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, args)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 2)], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(89658, "(12(40, 15(12(41, 0))), \"(%a)\")"), t, args, sp + 3)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun4(ff: V, cx: V, op: V, args: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, op)
+    vm.root(sp + 3, args)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 4)], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 6), lit(89682, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 15(18(1((11(\"<b1>\", 0), \"..."), t1, op, t, args, sp + 6)?
+}
+pub fn E_fmt.fmt_apply_fun5(ff: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, lit(89688, "#$$"), vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun6(ff: V, cx: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(89706, "(11(\"[](\", 15(12(41, 0))), \"[](%a)\")"), t, e, sp + 3)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun7(ff: V, cx: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, e)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply5(Format.fprintf(ff, vm, sp + 3), lit(89764, "(18(1((11(\"<h>\", 0), \"<h>\")), 17(1(\"@<1>\", 1), 2(0, 15(17..."), lit(89770, "<["), t, e, lit(89774, "]>"), sp + 3)?
+}
+pub fn E_fmt.fmt_apply_fun8(ff: V, top: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Format.pp_print_string(ff, vm.f(top, Optable.name), vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun9(ff: V, cx: V, args: V, top: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, args)
+    vm.root(sp + 2, top)
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 3)], sp + 3).keep(vm, sp + 3)
+    let t1 = vm.f(top, Optable.name).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(89798, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 2(0, 18(1((11(\"<b1>\", 0),..."), t1, t, args, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun10(ff: V, top: V, fmt: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    let t = vm.f(top, Optable.name).keep(vm, sp + 1)
+    let _ = vm.apply2(Format.fprintf(ff, vm, sp + 2), fmt, t, sp + 2)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun11(ff: V, top: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t = vm.f(top, Optable.name).keep(vm, sp)
+    let _ = vm.apply2(Format.fprintf(ff, vm, sp + 1), lit(89808, "(2(0, 0), \"%s\")"), t, sp + 1)?
+}
+@overflow(wrap) pub fn E_fmt.fmt_apply_fun12(ff: V, top: V, fmt: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, fmt)
+    let t = vm.f(top, Optable.name).keep(vm, sp + 1)
+    let _ = vm.apply2(Format.fprintf(ff, vm, sp + 2), fmt, t, sp + 2)?
+}
+// fmt_apply : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.expr list -> Fu.exp
+@overflow(wrap) pub fn E_fmt.fmt_apply(cx: V, op: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, op)
+    vm.root(sp + 2, args)
+    let hx = vm.f(cx, 0).keep(vm, sp + 3)
+    let vx = vm.f(cx, 1).keep(vm, sp + 4)
+    let t = vm.f(op, Property.core).keep(vm, sp + 5)
+    match vm.con(t) {
+        E_t.Lambda => {
+            let vss = vm.f(t, 0).keep(vm, sp + 6)
+            let e = vm.f(t, 1).keep(vm, sp + 7)
+            let t1 = vm.new1(Fmtutil.Minimal.Atm, vm.closure(296193, "fmt_apply_fun3", [cx, args], sp + 8), sp + 8).keep(vm, sp + 8)
+            return vm.new4(Fmtutil.Minimal.Op, lit(89814, " "), fun(89818, "E_fmt.fmt_apply_fun"), lit(89822, "(20, 20)"), vm.new3(Fmtutil.Minimal.Infix, V.con(Fmtutil.Minimal.Left), vm.new1(Fmtutil.Minimal.Big, vm.closure(295937, "fmt_apply_fun2", [cx, vss, e], sp + 9), sp + 9), t1, sp + 9), sp + 9)
+        }
+        E_t.Bang => {
+            if args == NIL { return fmt_expr(NONE, cx, op, vm, sp + 6)? }
+            return vm.new1(Fmtutil.Minimal.Atm, vm.closure(296449, "fmt_apply_fun4", [cx, op, args], sp + 6), sp + 6)
+        }
+        E_t.Internal => {
+            let x = vm.f(t, 0)
+            if x.v == Builtin.Prime {
+                if args != NIL {
+                    let x = vm.f(args, 1)
+                    if x == NIL {
+                        let e = vm.f(args, 0)
+                        if vm.f(Params.notl(vm), 0).b() {
+                            return vm.new4(Fmtutil.Minimal.Op, lit(89688, "#$$"), fun(89828, "E_fmt.fmt_apply_fun5"), lit(89832, "(15, 15)"), vm.new1(Fmtutil.Minimal.Postfix, fmt_expr(NONE, cx, e, vm, sp + 6)?, sp + 6), sp + 6)
+                        }
+                    }
+                }
+            } else if vm.con(x) == Builtin.Box {
+                let x = vm.f(x, 0).b()
+                if !x {
+                    if args != NIL {
+                        let x = vm.f(args, 1)
+                        if x == NIL {
+                            let e = vm.f(args, 0).keep(vm, sp + 6)
+                            if Params.debugging(lit(89838, "temporal"), vm, sp + 7)? { return vm.new1(Fmtutil.Minimal.Atm, vm.closure(296961, "fmt_apply_fun6", [cx, e], sp + 7), sp + 7) }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if vm.con(t) == E_t.Internal && vm.con(vm.f(t, 0)) == Builtin.Box && !vm.f(vm.f(t, 0), 0).b() && args != NIL && vm.f(args, 1) == NIL || vm.con(t) == E_t.Internal && vm.f(t, 0).v == Builtin.Unprimable && args != NIL && vm.f(args, 1) == NIL {
+        let e = vm.f(args, 0)
+        return fmt_expr(NONE, cx, e, vm, sp + 6)?
+    }
+    if vm.con(t) == E_t.Internal {
+        let x = vm.f(t, 0)
+        if x.v == Builtin.Irregular {
+            if args != NIL {
+                let x = vm.f(args, 1)
+                if x == NIL {
+                    let e = vm.f(args, 0)
+                    return vm.new1(Fmtutil.Minimal.Atm, vm.closure(297217, "fmt_apply_fun7", [cx, e], sp + 6), sp + 6)
+                }
+            }
+        }
+    }
+    let top = {
+        let core = vm.f(op, Property.core)
+        loop {
+            match vm.con(core) {
+                E_t.Ix => {
+                    let n: i64 = vm.f(core, 0).i()
+                    let id = if n < 0 { vm.concat(lit(89844, "#$$$$"), Stdlib.string_of_int(Stdlib.abs(n), vm, sp + 6), sp + 6) } else if n == 0 { lit(89848, "#$$0") } else if n <= Ctx.length(vx, vm) { Ctx.string_of_ident(vm.f(Ctx.index(vx, n, vm, sp + 6)?, 0), vm, sp + 6) } else if i63(n - Ctx.length(vx, vm)) <= Deque.size(hx, vm) {
+                        E_t.hyp_name(Ext.Option.get(Deque.nth(lit(89852, "(1)"), hx, i63(n - Ctx.length(vx, vm) - 1), vm, sp + 6)?, vm)?, vm, sp + 6)?
+                    } else { vm.concat(lit(89688, "#$$"), Stdlib.string_of_int(n, vm, sp + 6), sp + 6) }
+                    let top = Optable.lookup(id, vm, sp + 6)?.keep(vm, sp + 6)
+                    if Params.debugging(lit(89856, "ix"), vm, sp + 7)? {
+                        break vm.tuple5(vm.concat(vm.f(top, Optable.name), vm.concat(lit(89688, "#$$"), Stdlib.string_of_int(Stdlib.abs(n), vm, sp + 7), sp + 7), sp + 7), vm.f(top, Optable.prec), vm.f(top, Optable.fix), vm.f(top, Optable.dom), vm.f(top, Optable.defn), sp + 7)
+                    } else { break top }
+                }
+                E_t.Opaque => {
+                    let s = vm.f(core, 0)
+                    let top = Optable.lookup(s, vm, sp + 6)?.keep(vm, sp + 6)
+                    // coalescing leads to this case, prepending "?" to the newly
+                    // introduced identifiers.
+                    if Ctx.try_print_src(vm.f(cx, 1), vm) { break top } else {
+                        break vm.tuple5(vm.concat(lit(89860, "?"), vm.f(top, Optable.name), sp + 7), vm.f(top, Optable.prec), vm.f(top, Optable.fix), vm.f(top, Optable.dom), vm.f(top, Optable.defn), sp + 7)
+                    }
+                }
+                E_t.Internal => {
+                    let b = vm.f(core, 0)
+                    break Optable.standard_form(b, vm, sp + 6)?
+                }
+                _ => {}
+            }
+            {
+                let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 6).keep(vm, sp + 6)
+                let t1: i64 = Property.unsafe_con(op, vm)
+                let t2 = vm.some(op, sp + 7)
+                let _ = vm.apply3(Util.eprintf(NONE, t2, NONE, NONE, lit(89962, "(11(\"Cannot print this (con: \", 4(0, 0, 0, 11(\"):\", 17(3,..."), vm, sp + 7)?, V.int(t1), t, op, sp + 7)?
+            }
+            break Stdlib.failwith(lit(89968, "impossible"), vm, sp + 6)?
+        }
+    }
+    vm.root(sp + 6, top)
+    if List.length(args, vm) == 0 { vm.new1(Fmtutil.Minimal.Atm, vm.closure(297473, "fmt_apply_fun8", [top], sp + 7), sp + 7) } else {
+        let fix = vm.f(top, Optable.fix)
+        match vm.con(fix) {
+            Optable.Nonfix => {
+                return vm.new1(Fmtutil.Minimal.Atm, vm.closure(297729, "fmt_apply_fun9", [cx, args, top], sp + 7), sp + 7)
+            }
+            Optable.Prefix => {
+                if List.length(args, vm) == 1 {
+                    let n = vm.f(top, Optable.name)
+                    let fmt = (if is_letter(vm.char_at(n, vm.len(n) - 1)?) { lit(89990, "(2(0, 17((\"@ \", 1, 0), 0)), \"%s@ \")") } else { lit(89808, "(2(0, 0), \"%s\")") }).keep(vm, sp + 7)
+                    let t1 = vm.new1(Fmtutil.Minimal.Prefix, fmt_expr(NONE, cx, List.hd(args, vm, sp + 8)?, vm, sp + 8)?, sp + 8).keep(vm, sp + 8)
+                    return vm.new4(Fmtutil.Minimal.Op, vm.f(top, Optable.name), vm.closure(297985, "fmt_apply_fun10", [top, fmt], sp + 9), vm.f(top, Optable.prec), t1, sp + 9)
+                }
+            }
+            Optable.Postfix => {
+                if List.length(args, vm) == 1 {
+                    let t1 = vm.new1(Fmtutil.Minimal.Postfix, fmt_expr(NONE, cx, List.hd(args, vm, sp + 7)?, vm, sp + 7)?, sp + 7).keep(vm, sp + 7)
+                    return vm.new4(Fmtutil.Minimal.Op, vm.f(top, Optable.name), vm.closure(298241, "fmt_apply_fun11", [top], sp + 8), vm.f(top, Optable.prec), t1, sp + 8)
+                }
+            }
+            Optable.Infix => {
+                let assoc = vm.f(fix, 0).keep(vm, sp + 7)
+                if List.length(args, vm) == 2 {
+                    let fmt = (if vm.is(vm.f(top, Optable.name), "..") { lit(89808, "(2(0, 0), \"%s\")") } else { lit(90018, "(17((\"@ \", 1, 0), 2(0, 12(32, 0))), \"@ %s \")") }).keep(vm, sp + 8)
+                    let t2 = fmt_expr(NONE, cx, List.nth(args, 1, vm, sp + 9)?, vm, sp + 9)?.keep(vm, sp + 9)
+                    let t3 = match assoc.v {
+                        Optable.Left => { V.con(Fmtutil.Minimal.Left) }
+                        Optable.Right => { V.con(Fmtutil.Minimal.Right) }
+                        _ => { V.con(Fmtutil.Minimal.Non) } // Optable.Non
+                    }
+                    let t1 = vm.new3(Fmtutil.Minimal.Infix, t3, fmt_expr(NONE, cx, List.nth(args, 0, vm, sp + 10)?, vm, sp + 10)?, t2, sp + 10).keep(vm, sp + 9)
+                    return vm.new4(Fmtutil.Minimal.Op, vm.f(top, Optable.name), vm.closure(298497, "fmt_apply_fun12", [top, fmt], sp + 10), vm.f(top, Optable.prec), t1, sp + 10)
+                }
+            }
+            _ => {}
+        }
+        {
+            let t = vm.concat(lit(90036, "`Expr.Fmt`: arity mismatch for operator `"), vm.concat(vm.f(top, Optable.name), vm.concat(lit(90030, "`, with "), vm.concat(Stdlib.string_of_int(List.length(args, vm), vm, sp + 7), lit(90024, " arguments.\n"), sp + 7), sp + 7), sp + 7), sp + 7).keep(vm, sp + 7)
+            let t1 = vm.some(op, sp + 8)
+            let _ = vm.apply1(Util.eprintf(NONE, t1, NONE, NONE, lit(89808, "(2(0, 0), \"%s\")"), vm, sp + 8)?, t, sp + 8)?
+        }
+        Stdlib.failwith(lit(90050, "`Expr.Fmt`: arity mismatch"), vm, sp + 7)?
+    }
+}
+
+pub fn E_fmt.fmt_bounds_fun(p: V, p1: V, vm: VM, sp: u64) -> V {
+    let k = vm.f(p, 1)
+    let d = vm.f(p, 2)
+    let v = vm.f(p1, 0)
+    vm.tuple3(v, k, d, sp)
+}
+@overflow(wrap) pub fn E_fmt.fmt_bounds_fun2_fun(v: V, k: V, d: V, chs: V, cch: V, cd: V, vm: VM, sp: u64) {
+    vm.root(sp, v)
+    vm.root(sp + 1, d)
+    vm.root(sp + 2, chs)
+    vm.root(sp + 3, cch)
+    vm.root(sp + 4, cd)
+    if d.v == E_t.Ditto {
+        vm.set(cch, 0, vm.cons(v, vm.f(cch, 0), sp + 5))
+        return
+    }
+    let t1 = vm.f(chs, 0).keep(vm, sp + 5)
+    let t2 = vm.f(cd, 0).keep(vm, sp + 6)
+    vm.set(chs, 0, vm.cons(vm.tuple2(List.rev(vm.f(cch, 0), vm, sp + 7), t2, sp + 7), t1, sp + 7))
+    vm.set(cch, 0, vm.cons(v, NIL, sp + 5))
+    vm.set(cd, 0, d)
+}
+@overflow(wrap) pub fn E_fmt.fmt_bounds_fun2(ff: V, cx: V, bs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    if bs == NIL { fail raise(vm.tuple2(Assert_failure, lit(90060, "(\"src/expr/e_fmt.ml\", 536, 13)"), sp + 2)) } else {
+        let v = vm.f(vm.f(bs, 0), 0).keep(vm, sp + 2)
+        let d = vm.f(vm.f(bs, 0), 2).keep(vm, sp + 3)
+        let bs = vm.f(bs, 1).keep(vm, sp + 4)
+        let chs = vm.new_ref(NIL, sp + 5).keep(vm, sp + 5)
+        let cch = vm.new_ref(vm.cons(v, NIL, sp + 6), sp + 6).keep(vm, sp + 6)
+        let cd = vm.new_ref(d, sp + 7).keep(vm, sp + 7)
+        List.iter(vm.closure(299009, "fmt_bounds_fun2_fun", [chs, cch, cd], sp + 8), bs, vm, sp + 8)?
+        let t1 = vm.f(chs, 0).keep(vm, sp + 8)
+        let t2 = vm.f(cd, 0).keep(vm, sp + 9)
+        vm.set(chs, 0, vm.cons(vm.tuple2(List.rev(vm.f(cch, 0), vm, sp + 10), t2, sp + 10), t1, sp + 10))
+        let bss = List.rev(vm.f(chs, 0), vm, sp + 8).keep(vm, sp + 8)
+        Fmtutil.pp_print_delimited(NONE, vm.partial(fun(90068, "E_fmt.pp_print_chunk"), [cx], sp + 9), ff, bss, vm, sp + 9)?
+    }
+}
+// fmt_bounds : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Tlapm_lib__.E_t.bounds -> (Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx) * (Format.formatter -> unit)
+@overflow(wrap) pub fn E_fmt.fmt_bounds(cx: V, bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, bs)
+    let t = extend_bounds(NONE, cx, bs, vm, sp + 2)?
+    let ecx = vm.f(t, 0).keep(vm, sp + 2)
+    let vs = vm.f(t, 1)
+    let bs = List.map2(fun(90072, "E_fmt.fmt_bounds_fun"), bs, vs, vm, sp + 3)?
+    vm.tuple2(ecx, vm.closure(298753, "fmt_bounds_fun2", [cx, bs], sp + 3), sp + 3)
+}
+
+// pp_print_chunk : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> string list * Tlapm_lib__.E_t.bound_domain -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_chunk(cx: V, ff: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    let vs = vm.f(p, 0).keep(vm, sp + 1)
+    let dom = vm.f(p, 1)
+    match vm.con(dom) {
+        E_t.No_domain => { Fmtutil.pp_print_delimited(NONE, fun(13140, "Format.pp_print_string"), ff, vs, vm, sp + 2)? }
+        E_t.Domain => {
+            let dom = vm.f(dom, 0).keep(vm, sp + 2)
+            let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 3).keep(vm, sp + 3)
+            let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(13140, "Format.pp_print_string")], sp + 4).keep(vm, sp + 4)
+            let _ = vm.apply5(Format.fprintf(ff, vm, sp + 5), lit(90130, "(18(1((11(\"<hov0>\", 0), \"<hov0>\")), 15(17((\"@ \", 1, 0), 1..."), t1, vs, t, dom, sp + 5)?
+        }
+        _ => {
+            let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(13140, "Format.pp_print_string")], sp + 2).keep(vm, sp + 2)
+            let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(90174, "(18(1((11(\"<hov0>\", 0), \"<hov0>\")), 15(17((\"@ \", 1, 0), 1..."), t, vs, sp + 3)?
+        } // E_t.Ditto
+    }
+}
+
+// pp_print_bound : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> string * Tlapm_lib__.E_t.expr option -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_bound(cx: V, ff: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    let v = vm.f(p, 0).keep(vm, sp + 1)
+    let e = vm.f(p, 1)
+    if e == NONE { Format.pp_print_string(ff, v, vm, sp + 2)? } else {
+        let e = vm.f(e, 0).keep(vm, sp + 2)
+        let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 3).keep(vm, sp + 3)
+        let _ = vm.apply4(Format.fprintf(ff, vm, sp + 4), lit(90210, "(18(1((11(\"<h>\", 0), \"<h>\")), 2(0, 11(\" \\\\in \", 15(17(0, ..."), v, t, e, sp + 4)?
+    }
+}
+
+// pp_print_expr : ?temp:bool -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.expr -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_expr(temp_opt: V, cx: V, ff: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, ff)
+    vm.root(sp + 2, e)
+    let temp = if temp_opt == NONE { false } else { vm.f(temp_opt, 0).b() }
+    let _ = vm.apply2(vm.f(Tla_parser.Fu(vm), 8), ff, fmt_expr(vm.some(V.bool(temp), sp + 3), cx, e, vm, sp + 3)?, sp + 3)?
+}
+
+@overflow(wrap) pub fn E_fmt.pp_print_defn_fun(ff: V, is_: V, nm: V, vs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, nm)
+    vm.root(sp + 2, vs)
+    if is_ == NIL {
+        Format.pp_print_string(ff, nm, vm, sp + 3)?
+        return
+    }
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(13140, "Format.pp_print_string")], sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 4), lit(90250, "(2(0, 11(\" (\", 18(1((11(\"<b0>\", 0), \"<b0>\")), 15(17(0, 12..."), nm, t, vs, sp + 4)?
+}
+pub fn E_fmt.pp_print_defn_fst(a1: V, vm: VM) -> V {
+    vm.f(a1, 0)
+}
+// pp_print_defn : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.defn_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx
+@overflow(wrap) pub fn E_fmt.pp_print_defn(cx: V, ff: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, ff)
+    let core = vm.f(d, Property.core)
+    if vm.con(core) == E_t.Operator && vm.con(vm.f(vm.f(core, 1), Property.core)) == E_t.Lambda || vm.con(core) == E_t.Bpragma && vm.con(vm.f(vm.f(core, 1), Property.core)) == E_t.Lambda {
+        let nm = vm.f(core, 0).keep(vm, sp + 2)
+        let vss = vm.f(vm.f(vm.f(core, 1), Property.core), 0).keep(vm, sp + 3)
+        let e = vm.f(vm.f(vm.f(core, 1), Property.core), 1).keep(vm, sp + 4)
+        let vs = Ext.List.map(fun(90256, "E_fmt.pp_print_defn_fst"), vss, vm, sp + 5)?.keep(vm, sp + 5)
+        let t = adj(cx, nm, vm, sp + 6)?
+        let ncx = vm.f(t, 0).keep(vm, sp + 6)
+        let nm = vm.f(t, 1).keep(vm, sp + 7)
+        let t = adjs(cx, vs, vm, sp + 8)?
+        let ecx = vm.f(t, 0)
+        {
+            let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, ecx], sp + 8).keep(vm, sp + 8)
+            let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(89538, "E_fmt.pp_print_vs")], sp + 9).keep(vm, sp + 9)
+            let _ = vm.apply6(Format.fprintf(ff, vm, sp + 10), lit(90320, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 2(0, 18(1((11(\"<b1>\", 0),..."), nm, t1, vss, t, e, sp + 10)?
+        }
+        return ncx
+    }
+    if vm.con(core) == E_t.Operator || vm.con(core) == E_t.Bpragma {
+        let nm = vm.f(core, 0)
+        let e = vm.f(core, 1).keep(vm, sp + 2)
+        let t = adj(cx, nm, vm, sp + 3)?
+        let ncx = vm.f(t, 0).keep(vm, sp + 3)
+        let nm = vm.f(t, 1).keep(vm, sp + 4)
+        {
+            let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 5).keep(vm, sp + 5)
+            let _ = vm.apply4(Format.fprintf(ff, vm, sp + 6), lit(90346, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 2(0, 11(\" ==\", 17((\"@ \", ..."), nm, t, e, sp + 6)?
+        }
+        return ncx
+    }
+    if vm.con(core) == E_t.Instance {
+        let nm = vm.f(core, 0)
+        let i = vm.f(core, 1).keep(vm, sp + 2)
+        let t = adj(cx, nm, vm, sp + 3)?
+        let ncx = vm.f(t, 0).keep(vm, sp + 3)
+        let nm = vm.f(t, 1).keep(vm, sp + 4)
+        let t = adjs(cx, vm.f(i, E_t.inst_args), vm, sp + 5)?
+        let cx = vm.f(t, 0)
+        let vs = vm.f(t, 1).keep(vm, sp + 5)
+        {
+            let t = vm.partial(fun(90352, "E_fmt.pp_print_instance"), [cx], sp + 6).keep(vm, sp + 6)
+            let t1 = vm.f(i, E_t.inst_args).keep(vm, sp + 7)
+            let t2 = Format.fprintf(ff, vm, sp + 8).keep(vm, sp + 8)
+            let _ = vm.apply5(t2, lit(90384, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 15(11(\" == \", 15(17(0, 0)..."), vm.closure(144130, "pp_print_defn_fun", [nm, vs], sp + 9), t1, t, i, sp + 9)?
+        }
+        ncx
+    } else {
+        let nm = vm.f(core, 0)
+        let shp = vm.f(core, 1).keep(vm, sp + 2)
+        let t = adj(cx, nm, vm, sp + 3)?
+        let ncx = vm.f(t, 0).keep(vm, sp + 3)
+        let nm = vm.f(t, 1).keep(vm, sp + 4)
+        let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(90424, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 11(\"NEW CONSTANT \", 2(0, ..."), nm, fun(89598, "E_fmt.pp_print_shape"), shp, sp + 5)?
+        ncx
+    }
+}
+
+@overflow(wrap) pub fn E_fmt.pp_print_instance_pp_print_subst(ff: V, p: V, cx: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    let v = vm.f(p, 0).keep(vm, sp + 1)
+    let e = vm.f(p, 1).keep(vm, sp + 2)
+    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 3).keep(vm, sp + 3)
+    let t1 = vm.f(v, Property.core).keep(vm, sp + 4)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 5), lit(90460, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 2(0, 11(\" <- \", 15(17(0, ..."), t1, t, e, sp + 5)?
+}
+@overflow(wrap) pub fn E_fmt.pp_print_instance_fun(ff: V, subs: V, pp_print_subst: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, subs)
+    if subs == NIL { return }
+    let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, pp_print_subst], sp + 2).keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(90494, "(17((\"@ \", 1, 0), 11(\"WITH\", 17((\"@ \", 1, 0), 15(0)))), \"..."), t, subs, sp + 3)?
+}
+// pp_print_instance : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.instance -> unit
+@overflow(wrap) pub fn E_fmt.pp_print_instance(cx: V, ff: V, i: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, i)
+    let pp_print_subst = vm.closure(144386, "pp_print_instance_pp_print_subst", [cx], sp + 2).keep(vm, sp + 2)
+    let t = vm.f(i, E_t.inst_sub).keep(vm, sp + 3)
+    let t1 = vm.f(i, E_t.inst_mod).keep(vm, sp + 4)
+    let t2 = Format.fprintf(ff, vm, sp + 5).keep(vm, sp + 5)
+    let _ = vm.apply4(t2, lit(90526, "(18(1((11(\"<b2>\", 0), \"<b2>\")), 11(\"INSTANCE \", 2(0, 15(1..."), t1, vm.closure(144642, "pp_print_instance_fun", [pp_print_subst], sp + 6), t, sp + 6)?
+}
+
+// pp_print_defns : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.defn list -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx
+pub fn E_fmt.pp_print_defns(cx: V, ff: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    loop (cx: V = cx, p: V = p) {
+        if p == NIL { return cx } else {
+            let ds = vm.f(p, 1).keep(vm, sp + 1)
+            if ds == NIL {
+                let d = vm.f(p, 0)
+                return pp_print_defn(cx, ff, d, vm, sp + 2)?
+            }
+            let d = vm.f(p, 0)
+            let cx = pp_print_defn(cx, ff, d, vm, sp + 2)?.keep(vm, sp + 2)
+            Format.pp_print_cut(ff, vm, sp + 3)?
+            continue(cx, ds)
+        }
+    }
+}
+
+@overflow(wrap) pub fn E_fmt.pp_print_sequent_fun(p: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let cx = vm.f(p, 0).keep(vm, sp + 1)
+    let chs = vm.f(p, 1).keep(vm, sp + 2)
+    let ch = vm.tuple2(cx, h, sp + 3).keep(vm, sp + 3)
+    let cx = {
+        let core = vm.f(h, Property.core)
+        if vm.con(core) == E_t.Fresh || vm.con(core) == E_t.Flex || vm.con(core) == E_t.Defn && (vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Operator || vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Instance || vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Bpragma || vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Recursive) {
+            let nm = if vm.con(core) == E_t.Fresh || vm.con(core) == E_t.Flex { vm.f(core, 0) } else { vm.f(vm.f(vm.f(core, 0), Property.core), 0) }
+            vm.f(adj(cx, nm, vm, sp + 4)?, 0)
+        } else {
+            if vm.con(core) == E_t.Fact { bump(vm.f(cx, 0), vm.f(cx, 1), vm, sp + 4)? } else { fail raise(vm.tuple2(Assert_failure, lit(90532, "(\"src/expr/e_fmt.ml\", 649, 18)"), sp + 4)) }
+        }
+    }
+    vm.root(sp + 4, cx)
+    // not implemented
+    vm.tuple2(cx, vm.cons(ch, chs, sp + 5), sp + 5)
+}
+pub fn E_fmt.pp_print_sequent_fun2(cx: V, h: V, vm: VM, sp: u64) -> bool fails { Ex } {
+    !elide(h, vm, sp)?
+}
+@overflow(wrap) pub fn E_fmt.pp_print_sequent_fun3(ff: V, p: V, temp: bool, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    let cx = vm.f(p, 0).keep(vm, sp + 1)
+    let h = vm.f(p, 1).keep(vm, sp + 2)
+    let _ = pp_print_hyp(vm.some(V.bool(temp), sp + 3), cx, ff, h, vm, sp + 3)?
+}
+// pp_print_sequent : ?temp:bool -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.sequent -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx
+@overflow(wrap) pub fn E_fmt.pp_print_sequent(temp_opt: V, cx: V, ff: V, sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, ff)
+    vm.root(sp + 2, sq)
+    let temp = if temp_opt == NONE { false } else { vm.f(temp_opt, 0).b() }
+    let x = Deque.null(vm.f(sq, E_t.context), vm)
+    if x {
+        pp_print_expr(NONE, cx, ff, vm.f(sq, E_t.active), vm, sp + 3)?
+        return cx
+    }
+    let t = Deque.fold_left(fun(90540, "E_fmt.pp_print_sequent_fun"), vm.tuple2(cx, NIL, sp + 3), vm.f(sq, E_t.context), vm, sp + 3)?
+    let cx = vm.f(t, 0).keep(vm, sp + 3)
+    let chs = vm.f(t, 1)
+    let chs = List.find_all(fun(90544, "E_fmt.pp_print_sequent_fun2"), List.rev(chs, vm, sp + 4), vm, sp + 4)?.keep(vm, sp + 4)
+    if List.length(chs, vm) > 0 {
+        let _ = vm.apply1(Format.fprintf(ff, vm, sp + 5), lit(90572, "(18(1((11(\"<v0>\", 0), \"<v0>\")), 11(\"ASSUME \", 18(1((11(\"<..."), sp + 5)?
+        Fmtutil.pp_print_delimited(NONE, vm.closure(145154, "pp_print_sequent_fun3", [V.bool(temp)], sp + 5), ff, chs, vm, sp + 5)?
+        let t = vm.f(sq, E_t.active).keep(vm, sp + 5)
+        let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 6), cx], sp + 6).keep(vm, sp + 6)
+        let _ = vm.apply3(Format.fprintf(ff, vm, sp + 7), lit(90606, "(17(0, 17(3, 11(\"PROVE  \", 15(17(0, 0))))), \"@]@\\nPROVE  ..."), t1, t, sp + 7)?
+    } else { pp_print_expr(vm.some(V.bool(temp), sp + 5), cx, ff, vm.f(sq, E_t.active), vm, sp + 5)? }
+    cx
+}
+
+// pp_print_time : bool -> Format.formatter -> Tlapm_lib__.E_t.time -> unit
+pub fn E_fmt.pp_print_time(bg: bool, ff: V, tm: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if bg {
+        if tm.v == E_t.Now {
+            let _ = vm.apply2(Format.fprintf(ff, vm, sp), lit(90644, "(11(\"(* \", 2(0, 11(\" *)\", 0))), \"(* %s *)\")"), lit(90650, "non-[]"), sp)?
+            return
+        }
+    }
+    let _ = vm.apply1(Format.fprintf(ff, vm, sp), lit(89882, "(0, \"\")"), sp)?
+}
+
+// pp_print_hyp : ?temp:bool -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx -> Format.formatter -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * int Tlapm_lib__.Ctx.ctx
+@overflow(wrap) pub fn E_fmt.pp_print_hyp(temp_opt: V, cx: V, ff: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, ff)
+    vm.root(sp + 2, h)
+    let temp = if temp_opt == NONE { false } else { vm.f(temp_opt, 0).b() }
+    if Params.debugging(lit(87348, "hidden"), vm, sp + 3)? {
+        if is_hidden(h, vm) {
+            let _ = vm.apply1(Format.fprintf(ff, vm, sp + 3), lit(90678, "(11(\"(* hidden *)\", 17(3, 0)), \"(* hidden *)@\\n\")"), sp + 3)?
+        }
+    }
+    let core = vm.f(h, Property.core)
+    match vm.con(core) {
+        E_t.Fresh => {
+            let nm = vm.f(core, 0)
+            let shp = vm.f(core, 1).keep(vm, sp + 3)
+            let lc = vm.f(core, 2).keep(vm, sp + 4)
+            let b = vm.f(core, 3).keep(vm, sp + 5)
+            // minus hack
+            let t = adj(cx, nm, vm, sp + 6)?
+            let ncx = vm.f(t, 0).keep(vm, sp + 6)
+            let nm = vm.f(t, 1).keep(vm, sp + 7)
+            {
+                let t = match lc.v {
+                    E_t.Constant => { lit(90684, "CONSTANT") }
+                    E_t.State => { lit(90690, "STATE") }
+                    E_t.Action => { lit(90694, "ACTION") }
+                    E_t.Temporal => { lit(90698, "TEMPORAL") }
+                    _ => { lit(90704, "UNKNOWN") } // E_t.Unknown
+                }
+                vm.root(sp + 8, t)
+                let _ = vm.apply5(Format.fprintf(ff, vm, sp + 9), lit(90736, "(11(\"NEW \", 2(0, 12(32, 2(0, 15(0))))), \"NEW %s %s%a\")"), t, nm, fun(89598, "E_fmt.pp_print_shape"), shp, sp + 9)?
+            }
+            if b.v == E_t.Unbounded || vm.con(b) == E_t.Bounded && vm.f(b, 1).v == E_t.Hidden {} else {
+                let b = vm.f(b, 0).keep(vm, sp + 8)
+                let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 9), cx], sp + 9).keep(vm, sp + 9)
+                let _ = vm.apply3(Format.fprintf(ff, vm, sp + 10), lit(90752, "(11(\" \\\\in \", 15(0)), \" \\\\in %a\")"), t, b, sp + 10)?
+            }
+            ncx
+        }
+        E_t.FreshTuply => { fail raise(vm.tuple2(Assert_failure, lit(90758, "(\"src/expr/e_fmt.ml\", 687, 22)"), sp + 3)) }
+        E_t.Flex => {
+            let nm = vm.f(core, 0)
+            // not implemented
+            let t = adj(cx, nm, vm, sp + 3)?
+            let ncx = vm.f(t, 0).keep(vm, sp + 3)
+            let nm = vm.f(t, 1).keep(vm, sp + 4)
+            let _ = vm.apply2(Format.fprintf(ff, vm, sp + 5), lit(90784, "(11(\"NEW VARIABLE \", 2(0, 0)), \"NEW VARIABLE %s\")"), nm, sp + 5)?
+            ncx
+        }
+        E_t.Defn => {
+            let d = vm.f(core, 0).keep(vm, sp + 3)
+            let wd = vm.f(core, 1).keep(vm, sp + 4)
+            if Params.debugging(lit(87352, "alldefs"), vm, sp + 5)? {
+                let t = loop {
+                    if wd.v == E_t.Builtin { break lit(90808, "(11(\"(* builtin *)\", 17(3, 0)), \"(* builtin *)@\\n\")") } else if vm.con(wd) == E_t.Proof { break lit(90836, "(11(\"(* from proof *)\", 17(3, 0)), \"(* from proof *)@\\n\")") }
+                    break lit(89882, "(0, \"\")")
+                }
+                vm.root(sp + 5, t)
+                let _ = vm.apply1(Format.fprintf(ff, vm, sp + 6), t, sp + 6)?
+            }
+            pp_print_defn(cx, ff, d, vm, sp + 5)?
+        }
+        _ => {
+            let e = vm.f(core, 0).keep(vm, sp + 3)
+            let tm = vm.f(core, 2).keep(vm, sp + 4)
+            let ncx = bump(vm.f(cx, 0), vm.f(cx, 1), vm, sp + 5)?.keep(vm, sp + 5)
+            {
+                let t = vm.partial(fun(90842, "E_fmt.pp_print_time"), [V.bool(temp)], sp + 6).keep(vm, sp + 6)
+                let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [vm.some(V.bool(temp), sp + 7), cx], sp + 7).keep(vm, sp + 7)
+                let _ = vm.apply5(Format.fprintf(ff, vm, sp + 8), lit(90862, "(18(1((11(\"<h>\", 0), \"<h>\")), 15(12(32, 15(17(0, 0))))), ..."), t1, e, t, tm, sp + 8)?
+            }
+            ncx
+        } // E_t.Fact
+    }
+}
+
+// string_of_expr : Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq -> Tlapm_lib__.E_t.expr -> string
+@overflow(wrap) pub fn E_fmt.string_of_expr(cx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, e)
+    let b = Buffer.create(10, vm, sp + 2)?.keep(vm, sp + 2)
+    let fmt = Format.formatter_of_buffer(b, vm, sp + 3).keep(vm, sp + 3)
+    Format.pp_set_max_indent(fmt, 35, vm, sp + 4)?
+    Format.pp_set_max_boxes(fmt, 12, vm)
+    Format.pp_set_ellipsis_text(fmt, lit(90868, "..."), vm)
+    pp_print_expr(NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 4), fmt, e, vm, sp + 4)?
+    Format.pp_print_flush(fmt, vm, sp + 4)?
+    Buffer.contents(b, vm, sp + 4)?
+}

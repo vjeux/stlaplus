@@ -1,0 +1,165 @@
+namespace tlapm
+
+// Translated from src/module/m_flatten.ml
+
+// Flatten modules (i.e., remove `EXTENDS` statements).
+//
+// Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// let debug = Printf.eprintf
+pub fn M_flatten.exports_spin(body: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (body: V = body, p: V = p) {
+        vm.root(sp, body)
+        if p == NIL { return List.rev(body, vm, sp + 1) } else {
+            let mu = vm.f(p, 0).keep(vm, sp + 1)
+            let mus = vm.f(p, 1).keep(vm, sp + 2)
+            let core = vm.f(mu, Property.core)
+            match vm.con(core) {
+                M_t.Constants | M_t.Recursives | M_t.Variables | M_t.Axiom | M_t.Anoninst => { continue(vm.cons(mu, body, sp + 3), mus) }
+                M_t.Definition => {
+                    let df = vm.f(core, 0)
+                    let wd = vm.f(core, 1)
+                    let vis = vm.f(core, 2)
+                    let ex = vm.f(core, 3)
+                    let wd = if ex == V.int(0) { V.int(0) } else { wd }
+                    let mu = Property.op_at_at(vm.new4(M_t.Definition, df, wd, vis, ex, sp + 3), mu, vm, sp + 3)
+                    continue(vm.cons(mu, body, sp + 3), mus)
+                }
+                M_t.Mutate => { continue(body, mus) }
+                M_t.Theorem => {
+                    let nm = vm.f(core, 0).keep(vm, sp + 3)
+                    let sq = vm.f(core, 1).keep(vm, sp + 4)
+                    let naxs: i64 = vm.f(core, 2).i()
+                    let prf_orig = vm.f(core, 4).keep(vm, sp + 5)
+                    let summ = vm.f(core, 5).keep(vm, sp + 6)
+                    let prf = Property.op_at_at(vm.tuple1(vm.tuple1(Util.get_locus(mu, vm, sp + 7)?, sp + 7), sp + 7), mu, vm, sp + 7)
+                    let mu = Property.op_at_at(vm.new6(M_t.Theorem, nm, sq, V.int(naxs), prf, prf_orig, summ, sp + 7), mu, vm, sp + 7)
+                    continue(vm.cons(mu, body, sp + 7), mus)
+                }
+                _ => {
+                    let m = vm.f(core, 0).keep(vm, sp + 3)
+                    let t1 = {
+                        let init = vm.f(m, Property.core).keep(vm, sp + 4)
+                        let t2 = vm.f(init, M_t.important).keep(vm, sp + 5)
+                        let t3 = vm.f(init, M_t.stage).keep(vm, sp + 6)
+                        vm.tuple7(vm.f(init, M_t.name), vm.f(init, M_t.extendees), vm.f(init, M_t.instancees), exports(m, vm, sp + 7)?, vm.f(init, M_t.defdepth), t3, t2, sp + 7)
+                    }
+                    let m = Property.op_at_at(t1, m, vm, sp + 4)
+                    let mu = Property.op_at_at(vm.new1(M_t.Submod, m, sp + 4), mu, vm, sp + 4)
+                    continue(vm.cons(mu, body, sp + 4), mus)
+                } // M_t.Submod
+            }
+        }
+    }
+}
+// exports : Tlapm_lib__.M_t.mule -> Tlapm_lib__.M_t.modunit list
+pub fn M_flatten.exports(m: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let stage = vm.f(vm.f(m, Property.core), M_t.stage)
+    if vm.con(stage) == M_t.Final {
+        let fin = vm.f(stage, 0)
+        return exports_spin(NIL, vm.f(fin, M_t.final_named), vm, sp)?
+    }
+    exports_spin(NIL, vm.f(vm.f(m, Property.core), M_t.body), vm, sp)?
+}
+
+pub fn M_flatten.flatten_fun(ex: V, mcx: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.apply2(vm.f(Util.Coll.Sm(vm), 18), vm.f(ex, Property.core), mcx, sp)?.b()
+}
+@overflow(wrap) pub fn M_flatten.flatten_f(p: V, ex: V, mcx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ex)
+    vm.root(sp + 1, mcx)
+    let acc = vm.f(p, 0).keep(vm, sp + 2)
+    let seen = vm.f(p, 1).keep(vm, sp + 3)
+    if vm.apply2(vm.f(Util.Coll.Ss(vm), 19), vm.f(ex, Property.core), seen, sp + 4)?.b() { vm.tuple2(acc, seen, sp + 4) } else {
+        let exm = vm.apply2(vm.f(Util.Coll.Sm(vm), 8), vm.f(ex, Property.core), mcx, sp + 4)?
+        let t = flatten(mcx, exm, seen, vm, sp + 4)?
+        let exmf = vm.f(t, 0).keep(vm, sp + 4)
+        let seen = vm.f(t, 1)
+        let t1 = vm.apply2(vm.f(Util.Coll.Ss(vm), 3), vm.f(ex, Property.core), seen, sp + 5)?.keep(vm, sp + 5)
+        vm.tuple2(vm.cons(exports(exmf, vm, sp + 6)?, acc, sp + 6), t1, sp + 6)
+    }
+}
+// flatten : Tlapm_lib__.M_t.modctx -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Util.Coll.Ss.t -> Tlapm_lib__.M_t.mule * Tlapm_lib__.Util.Coll.Ss.t
+@overflow(wrap) pub fn M_flatten.flatten(mcx: V, m: V, seen: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mcx)
+    vm.root(sp + 1, m)
+    vm.root(sp + 2, seen)
+    // * preconditions:
+    // *
+    // * 1. all m.core.extendees are defined in mcx
+    // * 2. if any ex in m.core.extendees is final, it has defdepth 0
+    if List.for_all(vm.closure(467713, "flatten_fun", [mcx], sp + 3), vm.f(vm.f(m, Property.core), M_t.extendees), vm, sp + 3)? {} else { fail raise(vm.tuple2(Assert_failure, lit(149792, "(\"src/module/m_flatten.ml\", 54, 2)"), sp + 3)) }
+    let t = {
+        let f = vm.closure(222210, "flatten_f", [mcx], sp + 3).keep(vm, sp + 3)
+        List.fold_left(f, vm.tuple2(NIL, seen, sp + 4), vm.f(vm.f(m, Property.core), M_t.extendees), vm, sp + 4)?
+    }
+    let exbods = vm.f(t, 0)
+    let seen = vm.f(t, 1).keep(vm, sp + 3)
+    let extension = List.flatten(List.rev(exbods, vm, sp + 4), vm, sp + 4)
+    let t1 = {
+        let init = vm.f(m, Property.core).keep(vm, sp + 4)
+        let t2 = vm.f(init, M_t.important).keep(vm, sp + 5)
+        let t3 = vm.f(init, M_t.stage).keep(vm, sp + 6)
+        vm.tuple7(vm.f(init, M_t.name), vm.f(init, M_t.extendees), vm.f(init, M_t.instancees), Stdlib.op_at(extension, vm.f(vm.f(m, Property.core), M_t.body), vm, sp + 7), vm.f(init, M_t.defdepth), t3, t2, sp + 7)
+    }
+    let m = Property.op_at_at(t1, m, vm, sp + 4)
+    vm.tuple2(flatten_body(mcx, m, vm, sp + 4)?, seen, sp + 4)
+}
+
+@overflow(wrap) pub fn M_flatten.flatten_body_emit(mu: V, prefix: V, vm: VM, sp: u64) {
+    vm.root(sp, prefix)
+    vm.set(prefix, 0, Deque.snoc(vm.f(prefix, 0), mu, vm, sp + 1))
+}
+@overflow(wrap) pub fn M_flatten.flatten_body_spin(mcx: V, p: V, prefix: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, prefix)
+    loop (mcx: V = mcx, p: V = p) {
+        vm.root(sp + 1, mcx)
+        if p == NIL { return } else {
+            let mu = vm.f(p, 0).keep(vm, sp + 2)
+            let mus = vm.f(p, 1).keep(vm, sp + 3)
+            let core = vm.f(mu, Property.core)
+            if vm.con(core) == M_t.Submod {
+                let m = vm.f(core, 0)
+                let t = flatten(mcx, m, vm.f(Util.Coll.Ss(vm), 16), vm, sp + 4)?
+                let m = vm.f(t, 0).keep(vm, sp + 4)
+                let m = {
+                    let stage = vm.f(vm.f(m, Property.core), M_t.stage)
+                    loop {
+                        if stage.v == M_t.Parsed || stage.v == M_t.Flat {
+                            let t1 = {
+                                let init = vm.f(m, Property.core)
+                                vm.tuple7(vm.f(init, M_t.name), vm.f(init, M_t.extendees), vm.f(init, M_t.instancees), vm.f(init, M_t.body), vm.f(init, M_t.defdepth), V.con(M_t.Flat), vm.f(init, M_t.important), sp + 5)
+                            }
+                            break Property.op_at_at(t1, m, vm, sp + 5)
+                        }
+                        fail raise(vm.tuple2(Assert_failure, lit(149800, "(\"src/module/m_flatten.ml\", 79, 21)"), sp + 5))
+                    }
+                }
+                vm.root(sp + 5, m)
+                let t1 = {
+                    let init = vm.f(m, Property.core)
+                    vm.tuple7(vm.f(init, M_t.name), vm.f(init, M_t.extendees), vm.f(init, M_t.instancees), vm.f(init, M_t.body), V.int(Deque.size(vm.f(prefix, 0), vm)), vm.f(init, M_t.stage), vm.f(init, M_t.important), sp + 6)
+                }
+                let m = Property.op_at_at(t1, m, vm, sp + 6).keep(vm, sp + 6)
+                let mcx = vm.apply3(vm.f(Util.Coll.Sm(vm), 7), vm.f(vm.f(vm.f(m, Property.core), M_t.name), Property.core), m, mcx, sp + 7)?.keep(vm, sp + 7)
+                flatten_body_emit(Property.op_at_at(vm.new1(M_t.Submod, m, sp + 8), mu, vm, sp + 8), prefix, vm, sp + 8)
+                continue(mcx, mus)
+            }
+            flatten_body_emit(mu, prefix, vm, sp + 4)
+            continue(mcx, mus)
+        }
+    }
+}
+// flatten_body : Tlapm_lib__.M_t.modctx -> Tlapm_lib__.M_t.mule_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.M_t.mule
+@overflow(wrap) pub fn M_flatten.flatten_body(mcx: V, m: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, mcx)
+    vm.root(sp + 1, m)
+    let prefix = vm.new_ref(Deque.empty, sp + 2).keep(vm, sp + 2)
+    flatten_body_spin(mcx, vm.f(vm.f(m, Property.core), M_t.body), prefix, vm, sp + 3)?
+    let t1 = {
+        let init = vm.f(m, Property.core).keep(vm, sp + 3)
+        let t2 = vm.f(init, M_t.important).keep(vm, sp + 4)
+        vm.tuple7(vm.f(init, M_t.name), vm.f(init, M_t.extendees), vm.f(init, M_t.instancees), Deque.to_list(vm.f(prefix, 0), vm, sp + 5)?, vm.f(init, M_t.defdepth), V.con(M_t.Flat), t2, sp + 5)
+    }
+    Property.op_at_at(t1, m, vm, sp + 3)
+}

@@ -11,7 +11,9 @@ and iter_sub f e =
   let g = iter_exp f in
   match e.d with
   | Var _ | Unit | Int _ | Char _ | Bool _ | Float _ | Const _ | Glob _ | FnVal _ | Trap _ -> ()
-  | Named (_, a) -> g a
+  | Named (_, a) | Object (a, _) | Ivar (a, _) -> g a
+  | Methods l -> List.iter (fun (_, a) -> g a) l
+  | SetIvar (a, _, b) -> g a; g b
   | Call (_, l) | Op (_, l) | Block (_, _, l) -> List.iter g l
   | Apply (a, l) | Send (a, _, l) | List (l, a) -> g a; List.iter g l
   | Let (_, a, b) | Seq (a, b) | And (a, b) | Or (a, b) | While (a, b) | Try (a, _, b) -> g a; g b
@@ -73,6 +75,10 @@ let rec clean e =
     | Raise a -> Raise (c a)
     | Conv a -> Conv (c a)
     | SetGlob (g, a) -> SetGlob (g, c a)
+    | Methods l -> Methods (List.map (fun (n, a) -> n, c a) l)
+    | Object (a, l) -> Object (c a, l)
+    | Ivar (a, n) -> Ivar (c a, n)
+    | SetIvar (a, n, b) -> SetIvar (c a, n, c b)
     | Test (a, l) -> Test (c a, l)
     | LetRec (l, b) -> LetRec (List.map (fun (v, n, a) -> v, n, c a) l, c b)
     | If (a, b, d) -> If (c a, c b, c d)
@@ -216,6 +222,7 @@ and eff0 e =
       | V, F -> join { pure with vm = true } (eff a)
       | _ -> eff a)
   | SetGlob (_, a) -> join { pure with vm = true; wr = true } (eff a)
+  | Methods _ | Object _ | Ivar _ | SetIvar _ -> assert false (* gone, see [Program.classes] *)
   | Test (a, ls) -> join (if List.exists (function Lcon (_, k) -> k land 1 = 0 | Lvariant _ -> true | _ -> false) ls then { pure with vm = true } else pure) (eff a)
 
 and eff_steps l = List.fold_left (fun x s -> join x (eff_step s)) pure l
@@ -364,6 +371,7 @@ let rec live self ~tail e after =
       if a.r = F && e.r = V then mark after;
       live_ a after
   | SetGlob (_, a) | Test (a, _) -> live_ a after
+  | Methods _ | Object _ | Ivar _ | SetIvar _ -> assert false
   | Cases l -> steps self ~tail l after S.empty
 
 and steps self ~tail l after fall =

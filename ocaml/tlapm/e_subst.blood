@@ -1,0 +1,1143 @@
+namespace tlapm
+
+// Translated from src/expr/e_subst.ml
+
+// Substitution within expressions.
+//
+// Copyright (C) 2008-2019  INRIA and Microsoft Corporation
+
+// type sub =
+// | Shift of int
+// | Cons of expr * sub
+// | Compose of sub * sub
+// | Bump of int * sub
+pub const E_subst.Shift: u64 = 0
+pub const E_subst.Cons: u64 = 2
+pub const E_subst.Compose: u64 = 4
+pub const E_subst.Bump: u64 = 6
+
+// shift : int -> sub
+pub fn E_subst.shift(n: i64, vm: VM, sp: u64) -> V {
+    vm.new1(E_subst.Shift, V.int(n), sp)
+}
+
+// scons : Tlapm_lib__.E_t.expr -> sub -> sub
+pub fn E_subst.scons(e: V, s: V, vm: VM, sp: u64) -> V {
+    vm.new2(E_subst.Cons, e, s, sp)
+}
+
+// ssnoc : sub -> Tlapm_lib__.E_t.expr -> sub
+pub fn E_subst.ssnoc(s: V, e: V, vm: VM, sp: u64) -> V {
+    vm.new2(E_subst.Cons, e, s, sp)
+}
+
+// compose : sub -> sub -> sub
+pub fn E_subst.compose(s: V, t: V, vm: VM, sp: u64) -> V {
+    vm.new2(E_subst.Compose, s, t, sp)
+}
+
+// bumpn : int -> sub -> sub
+pub fn E_subst.bumpn(n: i64, s: V, vm: VM, sp: u64) -> V {
+    if vm.con(s) == E_subst.Bump {
+        let k: i64 = vm.f(s, 0).i()
+        let s = vm.f(s, 1)
+        return vm.new2(E_subst.Bump, V.int(i63(k + n)), s, sp)
+    }
+    vm.new2(E_subst.Bump, V.int(n), s, sp)
+}
+
+// bump_1 : sub -> sub
+pub fn E_subst.bump_1(s: V, vm: VM, sp: u64) -> V {
+    bumpn(1, s, vm, sp)
+}
+
+@overflow(wrap) pub fn E_subst.app_expr_fun(v: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.tuple2(v, app_expr(s, e, vm, sp + 1)?, sp + 1)
+}
+@overflow(wrap) pub fn E_subst.app_expr_fun2(v: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.tuple2(v, app_expr(s, e, vm, sp + 1)?, sp + 1)
+}
+@overflow(wrap) pub fn E_subst.app_expr_fun3(e: V, f: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, s)
+    let t1 = app_expr(s, f, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.tuple2(app_expr(s, e, vm, sp + 3)?, t1, sp + 3)
+}
+// app_expr : sub -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_subst.app_expr(s: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, oe)
+    let core = vm.f(oe, Property.core)
+    match vm.con(core) {
+        E_t.Internal | E_t.Opaque | E_t.String | E_t.Num | E_t.At => { oe }
+        E_t.Ix => {
+            let n: i64 = vm.f(core, 0).i()
+            app_ix(s, Property.op_at_at(V.int(n), oe, vm, sp + 2), vm, sp + 2)?
+        }
+        E_t.Apply => {
+            let op = vm.f(core, 0).keep(vm, sp + 2)
+            let fs = vm.f(core, 1)
+            let t1 = app_exprs(s, fs, vm, sp + 3)?.keep(vm, sp + 3)
+            Property.op_at_at(normalize(NONE, app_expr(s, op, vm, sp + 4)?, t1, vm, sp + 4)?, oe, vm, sp + 4)
+        }
+        E_t.Bang => {
+            let e = vm.f(core, 0).keep(vm, sp + 2)
+            let sels = vm.f(core, 1).keep(vm, sp + 3)
+            let t1 = Ext.List.map(vm.partial(fun(90872, "E_subst.app_sel"), [s], sp + 4), sels, vm, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Bang, app_expr(s, e, vm, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Lambda => {
+            let vs = vm.f(core, 0).keep(vm, sp + 2)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.Lambda, vs, app_expr(bumpn(List.length(vs, vm), s, vm, sp + 4), e, vm, sp + 4)?, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Let => {
+            let ds = vm.f(core, 0)
+            let e = vm.f(core, 1).keep(vm, sp + 2)
+            let t = app_defns(s, ds, vm, sp + 3)?
+            let s = vm.f(t, 0)
+            let ds = vm.f(t, 1).keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.Let, ds, app_expr(s, e, vm, sp + 4)?, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Sequent => {
+            let sq = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Sequent, app_sequent(s, sq, vm, sp + 2)?, sp + 2), oe, vm, sp + 2)
+        }
+        E_t.With => {
+            let e = vm.f(core, 0)
+            let meth = vm.f(core, 1).keep(vm, sp + 2)
+            Property.op_at_at(vm.new2(E_t.With, app_expr(s, e, vm, sp + 3)?, meth, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.If => {
+            let e = vm.f(core, 0).keep(vm, sp + 2)
+            let f = vm.f(core, 1).keep(vm, sp + 3)
+            let g = vm.f(core, 2)
+            let t1 = app_expr(s, g, vm, sp + 4)?.keep(vm, sp + 4)
+            let t2 = app_expr(s, f, vm, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.If, app_expr(s, e, vm, sp + 6)?, t2, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.List => {
+            let q = vm.f(core, 0).keep(vm, sp + 2)
+            let es = vm.f(core, 1)
+            Property.op_at_at(vm.new2(E_t.List, q, app_exprs(s, es, vm, sp + 3)?, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Quant => {
+            let q = vm.f(core, 0).keep(vm, sp + 2)
+            let bs = vm.f(core, 1)
+            let e = vm.f(core, 2).keep(vm, sp + 3)
+            let t = app_bounds(s, bs, vm, sp + 4)?
+            let s = vm.f(t, 0)
+            let bs = vm.f(t, 1).keep(vm, sp + 4)
+            Property.op_at_at(vm.new3(E_t.Quant, q, bs, app_expr(s, e, vm, sp + 5)?, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Tquant => {
+            let q = vm.f(core, 0).keep(vm, sp + 2)
+            let vs = vm.f(core, 1).keep(vm, sp + 3)
+            let e = vm.f(core, 2).keep(vm, sp + 4)
+            Property.op_at_at(vm.new3(E_t.Tquant, q, vs, app_expr(bumpn(List.length(vs, vm), s, vm, sp + 5), e, vm, sp + 5)?, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Choose => {
+            let v = vm.f(core, 0).keep(vm, sp + 2)
+            let optdom = vm.f(core, 1).keep(vm, sp + 3)
+            let e = vm.f(core, 2).keep(vm, sp + 4)
+            let optdom = Ext.Option.map(vm.partial(fun(90876, "E_subst.app_expr"), [s], sp + 5), optdom, vm, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.Choose, v, optdom, app_expr(bump_1(s, vm, sp + 6), e, vm, sp + 6)?, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.SetSt => {
+            let v = vm.f(core, 0).keep(vm, sp + 2)
+            let dom = vm.f(core, 1).keep(vm, sp + 3)
+            let e = vm.f(core, 2).keep(vm, sp + 4)
+            let t1 = app_expr(bump_1(s, vm, sp + 5), e, vm, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.SetSt, v, app_expr(s, dom, vm, sp + 6)?, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.SetOf => {
+            let e = vm.f(core, 0).keep(vm, sp + 2)
+            let bs = vm.f(core, 1)
+            let t = app_bounds(s, bs, vm, sp + 3)?
+            let s = vm.f(t, 0)
+            let bs = vm.f(t, 1).keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.SetOf, app_expr(s, e, vm, sp + 4)?, bs, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.SetEnum => {
+            let es = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.SetEnum, app_exprs(s, es, vm, sp + 2)?, sp + 2), oe, vm, sp + 2)
+        }
+        E_t.Arrow => {
+            let a = vm.f(core, 0).keep(vm, sp + 2)
+            let b = vm.f(core, 1)
+            let t1 = app_expr(s, b, vm, sp + 3)?.keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.Arrow, app_expr(s, a, vm, sp + 4)?, t1, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Fcn => {
+            let bs = vm.f(core, 0)
+            let e = vm.f(core, 1).keep(vm, sp + 2)
+            let t = app_bounds(s, bs, vm, sp + 3)?
+            let s = vm.f(t, 0)
+            let bs = vm.f(t, 1).keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.Fcn, bs, app_expr(s, e, vm, sp + 4)?, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.FcnApp => {
+            let f = vm.f(core, 0).keep(vm, sp + 2)
+            let es = vm.f(core, 1)
+            let t1 = app_exprs(s, es, vm, sp + 3)?.keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.FcnApp, app_expr(s, f, vm, sp + 4)?, t1, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Product => {
+            let es = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Product, app_exprs(s, es, vm, sp + 2)?, sp + 2), oe, vm, sp + 2)
+        }
+        E_t.Tuple => {
+            let es = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Tuple, app_exprs(s, es, vm, sp + 2)?, sp + 2), oe, vm, sp + 2)
+        }
+        E_t.Rect => {
+            let fs = vm.f(core, 0).keep(vm, sp + 2)
+            Property.op_at_at(vm.new1(E_t.Rect, Ext.List.map(vm.closure(299777, "app_expr_fun", [s], sp + 3), fs, vm, sp + 3)?, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Record => {
+            let fs = vm.f(core, 0).keep(vm, sp + 2)
+            Property.op_at_at(vm.new1(E_t.Record, Ext.List.map(vm.closure(300033, "app_expr_fun2", [s], sp + 3), fs, vm, sp + 3)?, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Except => {
+            let e = vm.f(core, 0).keep(vm, sp + 2)
+            let xs = vm.f(core, 1)
+            let t1 = app_xs(s, xs, vm, sp + 3)?.keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.Except, app_expr(s, e, vm, sp + 4)?, t1, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Dot => {
+            let e = vm.f(core, 0)
+            let f = vm.f(core, 1).keep(vm, sp + 2)
+            Property.op_at_at(vm.new2(E_t.Dot, app_expr(s, e, vm, sp + 3)?, f, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Sub => {
+            let m = vm.f(core, 0).keep(vm, sp + 2)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let f = vm.f(core, 2)
+            let t1 = app_expr(s, f, vm, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new3(E_t.Sub, m, app_expr(s, e, vm, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Tsub => {
+            let m = vm.f(core, 0).keep(vm, sp + 2)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let f = vm.f(core, 2)
+            let t1 = app_expr(s, f, vm, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new3(E_t.Tsub, m, app_expr(s, e, vm, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Fair => {
+            let m = vm.f(core, 0).keep(vm, sp + 2)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let f = vm.f(core, 2)
+            let t1 = app_expr(s, f, vm, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new3(E_t.Fair, m, app_expr(s, e, vm, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Case => {
+            let arms = vm.f(core, 0).keep(vm, sp + 2)
+            let oth = vm.f(core, 1).keep(vm, sp + 3)
+            let t1 = Ext.Option.map(vm.partial(fun(90876, "E_subst.app_expr"), [s], sp + 4), oth, vm, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Case, Ext.List.map(vm.closure(300289, "app_expr_fun3", [s], sp + 5), arms, vm, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Parens => {
+            let e = vm.f(core, 0)
+            let rig = vm.f(core, 1).keep(vm, sp + 2)
+            Property.op_at_at(vm.new2(E_t.Parens, app_expr(s, e, vm, sp + 3)?, rig, sp + 3), oe, vm, sp + 3)
+        }
+        _ => { fail raise(vm.tuple2(Assert_failure, lit(90888, "(\"src/expr/e_subst.ml\", 100, 18)"), sp + 2)) } // E_t.QuantTuply | E_t.ChooseTuply | E_t.SetStTuply | E_t.SetOfTuply | E_t.FcnTuply
+    }
+}
+
+pub fn E_subst.app_exprs_fun(e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    app_expr(s, e, vm, sp)?
+}
+// app_exprs : sub -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped list -> Tlapm_lib__.E_t.expr list
+@overflow(wrap) pub fn E_subst.app_exprs(s: V, es: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, es)
+    Ext.List.map(vm.closure(300545, "app_exprs_fun", [s], sp + 1), es, vm, sp + 1)?
+}
+
+// normalize : ?cx:Tlapm_lib__.E_t.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.expr list -> Tlapm_lib__.E_t.expr_
+@overflow(wrap) pub fn E_subst.normalize(cx_opt: V, op: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    vm.root(sp + 1, args)
+    let cx = (if cx_opt == NONE { Deque.empty } else { vm.f(cx_opt, 0) }).keep(vm, sp + 2)
+    let core = vm.f(op, Property.core)
+    if vm.con(core) == E_t.Lambda {
+        let vs = vm.f(core, 0)
+        let e = vm.f(core, 1).keep(vm, sp + 3)
+        if List.length(vs, vm) != List.length(args, vm) {
+            Errors.set(op, lit(90896, "Arity mismatch"), vm, sp + 4)?
+            {
+                let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 4)], sp + 4)], sp + 4).keep(vm, sp + 4)
+                let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 5)], sp + 5).keep(vm, sp + 5)
+                let t2 = vm.some(op, sp + 6)
+                let _ = vm.apply4(Util.eprintf(NONE, t2, NONE, NONE, lit(91062, "(18(1((11(\"<v0>\", 0), \"<v0>\")), 11(\"Arity mismatch:\", 17(..."), vm, sp + 6)?, t1, op, t, args, sp + 6)?
+            }
+            return Stdlib.failwith(lit(91068, "Expr.Subst.normalize"), vm, sp + 4)?
+        } else {
+            let sub = List.fold_left(fun(91076, "E_subst.ssnoc"), shift(0, vm, sp + 4), args, vm, sp + 4)?
+            return vm.f(app_expr(sub, e, vm, sp + 4)?, Property.core)
+        }
+    } else if vm.con(core) == E_t.Apply {
+        let op = vm.f(core, 0).keep(vm, sp + 3)
+        let oargs = vm.f(core, 1)
+        return vm.new2(E_t.Apply, op, Stdlib.op_at(oargs, args, vm, sp + 4), sp + 4)
+    }
+    if args == NIL { return vm.f(op, Property.core) }
+    vm.new2(E_t.Apply, op, args, sp + 3)
+}
+
+// app_sel : sub -> Tlapm_lib__.E_t.sel -> Tlapm_lib__.E_t.sel
+pub fn E_subst.app_sel(s: V, sel: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(sel) == E_t.Sel_inst {
+        let args = vm.f(sel, 0)
+        return vm.new1(E_t.Sel_inst, app_exprs(s, args, vm, sp)?, sp)
+    } else if vm.con(sel) == E_t.Sel_lab {
+        let l = vm.f(sel, 0).keep(vm, sp)
+        let args = vm.f(sel, 1)
+        return vm.new2(E_t.Sel_lab, l, app_exprs(s, args, vm, sp + 1)?, sp + 1)
+    }
+    sel
+}
+
+// app_bdom : sub -> Tlapm_lib__.E_t.bound_domain -> Tlapm_lib__.E_t.bound_domain
+pub fn E_subst.app_bdom(s: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(d) == E_t.Domain {
+        let d = vm.f(d, 0)
+        return vm.new1(E_t.Domain, app_expr(s, d, vm, sp)?, sp)
+    }
+    d
+}
+
+@overflow(wrap) pub fn E_subst.app_bounds_fun(v: V, k: V, dom: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.root(sp + 1, k)
+    if vm.con(dom) == E_t.Domain {
+        let d = vm.f(dom, 0)
+        return vm.tuple3(v, k, vm.new1(E_t.Domain, app_expr(s, d, vm, sp + 2)?, sp + 2), sp + 2)
+    }
+    vm.tuple3(v, k, dom, sp + 2)
+}
+// app_bounds : sub -> Tlapm_lib__.E_t.bounds -> sub * Tlapm_lib__.E_t.bounds
+@overflow(wrap) pub fn E_subst.app_bounds(s: V, bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, bs)
+    let bs = Ext.List.map(vm.closure(300801, "app_bounds_fun", [s], sp + 2), bs, vm, sp + 2)?.keep(vm, sp + 2)
+    let s = bumpn(List.length(bs, vm), s, vm, sp + 3)
+    vm.tuple2(s, bs, sp + 3)
+}
+
+// app_bound : sub -> Tlapm_lib__.E_t.bound -> sub * Tlapm_lib__.E_t.bound
+@overflow(wrap) pub fn E_subst.app_bound(s: V, b: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let x = app_bounds(s, vm.cons(b, NIL, sp + 1), vm, sp + 1)?
+    let x1 = vm.f(x, 1)
+    if x1 != NIL {
+        let x2 = vm.f(x1, 1)
+        if x2 == NIL {
+            let s = vm.f(x, 0)
+            let b = vm.f(x1, 0)
+            return vm.tuple2(s, b, sp + 1)
+        }
+    }
+    fail raise(vm.tuple2(Assert_failure, lit(91080, "(\"src/expr/e_subst.ml\", 149, 9)"), sp + 1))
+}
+
+pub fn E_subst.app_xs_fun(x: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    app_x(s, x, vm, sp)?
+}
+// app_xs : sub -> Tlapm_lib__.E_t.exspec list -> Tlapm_lib__.E_t.exspec list
+@overflow(wrap) pub fn E_subst.app_xs(s: V, xs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, xs)
+    Ext.List.map(vm.closure(301057, "app_xs_fun", [s], sp + 1), xs, vm, sp + 1)?
+}
+
+pub fn E_subst.app_x_fun(p: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == E_t.Except_dot {
+        let s = vm.f(p, 0)
+        vm.new1(E_t.Except_dot, s, sp)
+    } else {
+        let e = vm.f(p, 0)
+        vm.new1(E_t.Except_apply, app_expr(s, e, vm, sp)?, sp)
+    }
+}
+// app_x : sub -> Tlapm_lib__.E_t.exspec -> Tlapm_lib__.E_t.exspec
+@overflow(wrap) pub fn E_subst.app_x(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let trail = vm.f(p, 0).keep(vm, sp + 1)
+    let res = vm.f(p, 1)
+    let t1 = app_expr(s, res, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.tuple2(Ext.List.map(vm.closure(301313, "app_x_fun", [s], sp + 3), trail, vm, sp + 3)?, t1, sp + 3)
+}
+
+// [PERF] this is the hottest function in the PM (ignoring GC)
+// app_ix : sub -> int Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped
+pub fn E_subst.app_ix(s: V, n: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (s: V = s, n: V = n) {
+        vm.root(sp, n)
+        match vm.con(s) {
+            E_subst.Shift => {
+                let m: i64 = vm.f(s, 0).i()
+                return Property.op_at_at(vm.new1(E_t.Ix, V.int(i63(m + vm.f(n, Property.core).i())), sp + 1), n, vm, sp + 1)
+            }
+            E_subst.Cons => {
+                let op = vm.f(s, 0)
+                if vm.f(n, Property.core).i() == 1 { return Property.op_at_at(vm.f(op, Property.core), n, vm, sp + 1) }
+                let s = vm.f(s, 1).keep(vm, sp + 1)
+                // app_ix Cons(op, s) (1 @@ oe) = op.core @@ oe
+                continue(s, Property.op_at_at(V.int(i63(vm.f(n, Property.core).i() - 1)), n, vm, sp + 2))
+            }
+            E_subst.Compose => {
+                let ss = vm.f(s, 0).keep(vm, sp + 1)
+                let tt = vm.f(s, 1)
+                // app_ix Cons(op, s) (i @@ oe) = app_ix s ((i - 1) @@ oe)
+                return app_expr(ss, app_ix(tt, n, vm, sp + 2)?, vm, sp + 2)?
+            }
+            _ => {
+                let k: i64 = vm.f(s, 0).i()
+                // `app_ix` returns `Ix` so could call `app_ix` directly,
+                // instead of `app_expr`
+                if vm.f(n, Property.core).i() <= k { return Property.op_at_at(vm.new1(E_t.Ix, vm.f(n, Property.core), sp + 1), n, vm, sp + 1) }
+                let k: i64 = vm.f(s, 0).i()
+                let ss = vm.f(s, 1).keep(vm, sp + 1)
+                let t1 = app_ix(ss, Property.op_at_at(V.int(i63(vm.f(n, Property.core).i() - k)), n, vm, sp + 2), vm, sp + 2)?.keep(vm, sp + 2)
+                return app_expr(vm.new1(E_subst.Shift, V.int(k), sp + 3), t1, vm, sp + 3)?
+            } // E_subst.Bump
+        }
+    }
+}
+
+// could call `app_ix` directly, instead of `app_expr`
+// app_defn : sub -> Tlapm_lib__.E_t.defn_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.E_t.defn_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_subst.app_defn(s: V, d: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, d)
+    vm.tuple2(app_defn_(s, vm.f(d, Property.core), vm, sp + 1)?, vm.f(d, Property.props), sp + 1)
+}
+
+// app_defn_ : sub -> Tlapm_lib__.E_t.defn_ -> Tlapm_lib__.E_t.defn_
+pub fn E_subst.app_defn_(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(p) {
+        E_t.Recursive => {
+            let nm = vm.f(p, 0)
+            let shp = vm.f(p, 1)
+            vm.new2(E_t.Recursive, nm, shp, sp)
+        }
+        E_t.Operator => {
+            let nm = vm.f(p, 0).keep(vm, sp)
+            let e = vm.f(p, 1)
+            vm.new2(E_t.Operator, nm, app_expr(s, e, vm, sp + 1)?, sp + 1)
+        }
+        E_t.Instance => {
+            let nm = vm.f(p, 0).keep(vm, sp)
+            let inst = vm.f(p, 1)
+            vm.new2(E_t.Instance, nm, app_instance(s, inst, vm, sp + 1)?, sp + 1)
+        }
+        _ => {
+            let nm = vm.f(p, 0).keep(vm, sp)
+            let e = vm.f(p, 1)
+            let l = vm.f(p, 2).keep(vm, sp + 1)
+            vm.new3(E_t.Bpragma, nm, app_expr(s, e, vm, sp + 2)?, l, sp + 2)
+        } // E_t.Bpragma
+    }
+}
+
+// app_defns : sub -> Tlapm_lib__.E_t.defn list -> sub * Tlapm_lib__.E_t.defn list
+pub fn E_subst.app_defns(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    if p == NIL { vm.tuple2(s, NIL, sp + 1) } else {
+        let d = vm.f(p, 0)
+        let ds = vm.f(p, 1).keep(vm, sp + 1)
+        let d = app_defn(s, d, vm, sp + 2)?.keep(vm, sp + 2)
+        let t = app_defns(bump_1(s, vm, sp + 3), ds, vm, sp + 3)?
+        let s = vm.f(t, 0).keep(vm, sp + 3)
+        let ds = vm.f(t, 1)
+        vm.tuple2(s, vm.cons(d, ds, sp + 4), sp + 4)
+    }
+}
+
+@overflow(wrap) pub fn E_subst.app_instance_fun(v: V, e: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.tuple2(v, app_expr(s, e, vm, sp + 1)?, sp + 1)
+}
+// app_instance : sub -> Tlapm_lib__.E_t.instance -> Tlapm_lib__.E_t.instance
+@overflow(wrap) pub fn E_subst.app_instance(s: V, i: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, i)
+    let s = bumpn(List.length(vm.f(i, E_t.inst_args), vm), s, vm, sp + 1)
+    vm.tuple3(vm.f(i, E_t.inst_args), vm.f(i, E_t.inst_mod), Ext.List.map(vm.closure(301569, "app_instance_fun", [s], sp + 1), vm.f(i, E_t.inst_sub), vm, sp + 1)?, sp + 1)
+}
+
+// app_sequent : sub -> Tlapm_lib__.E_t.sequent -> Tlapm_lib__.E_t.sequent
+@overflow(wrap) pub fn E_subst.app_sequent(s: V, sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    let t = app_hyps(s, vm.f(sq, E_t.context), vm, sp + 1)?
+    let s = vm.f(t, 0)
+    let cx = vm.f(t, 1).keep(vm, sp + 1)
+    vm.tuple2(cx, app_expr(s, vm.f(sq, E_t.active), vm, sp + 2)?, sp + 2)
+}
+
+// app_hyps : sub -> Tlapm_lib__.E_t.hyp Tlapm_lib__.Util.Deque.dq -> sub * Tlapm_lib__.E_t.hyp Tlapm_lib__.Util.Deque.dq
+@overflow(wrap) pub fn E_subst.app_hyps(s: V, cs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    let x = Deque.front(cs, vm, sp + 1)?
+    if x == NONE { vm.tuple2(s, Deque.empty, sp + 1) } else {
+        let c = vm.f(vm.f(x, 0), 0)
+        let cs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 1)
+        let c = app_hyp(s, c, vm, sp + 2)?.keep(vm, sp + 2)
+        let t = app_hyps(bump_1(s, vm, sp + 3), cs, vm, sp + 3)?
+        let s = vm.f(t, 0).keep(vm, sp + 3)
+        let cs = vm.f(t, 1)
+        vm.tuple2(s, Deque.cons(c, cs, vm, sp + 4), sp + 4)
+    }
+}
+
+// app_hyp : sub -> Tlapm_lib__.E_t.hyp -> Tlapm_lib__.E_t.hyp
+pub fn E_subst.app_hyp(s: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let core = vm.f(h, Property.core)
+    match vm.con(core) {
+        E_t.Fresh => {
+            let x = vm.f(core, 0).keep(vm, sp + 1)
+            let shp = vm.f(core, 1).keep(vm, sp + 2)
+            let lv = vm.f(core, 2).keep(vm, sp + 3)
+            let b = vm.f(core, 3)
+            Property.op_at_at(vm.new4(E_t.Fresh, x, shp, lv, app_dom(s, b, vm, sp + 4)?, sp + 4), h, vm, sp + 4)
+        }
+        E_t.FreshTuply => { fail raise(vm.tuple2(Assert_failure, lit(91088, "(\"src/expr/e_subst.ml\", 205, 20)"), sp + 1)) }
+        E_t.Flex => {
+            let v = vm.f(core, 0)
+            // not implemented
+            Property.op_at_at(vm.new1(E_t.Flex, v, sp + 1), h, vm, sp + 1)
+        }
+        E_t.Defn => {
+            let d = vm.f(core, 0)
+            let wd = vm.f(core, 1).keep(vm, sp + 1)
+            let us = vm.f(core, 2).keep(vm, sp + 2)
+            let ex = vm.f(core, 3).keep(vm, sp + 3)
+            Property.op_at_at(vm.new4(E_t.Defn, app_defn(s, d, vm, sp + 4)?, wd, us, ex, sp + 4), h, vm, sp + 4)
+        }
+        _ => {
+            let e = vm.f(core, 0)
+            let us = vm.f(core, 1).keep(vm, sp + 1)
+            let tm = vm.f(core, 2).keep(vm, sp + 2)
+            Property.op_at_at(vm.new3(E_t.Fact, app_expr(s, e, vm, sp + 3)?, us, tm, sp + 3), h, vm, sp + 3)
+        } // E_t.Fact
+    }
+}
+
+// app_dom : sub -> Tlapm_lib__.E_t.hdom -> Tlapm_lib__.E_t.hdom
+pub fn E_subst.app_dom(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p.v == E_t.Unbounded { V.con(E_t.Unbounded) } else {
+        let dom = vm.f(p, 0)
+        let vis = vm.f(p, 1).keep(vm, sp)
+        vm.new2(E_t.Bounded, app_expr(s, dom, vm, sp + 1)?, vis, sp + 1)
+    }
+}
+
+// app_spine : sub -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped list -> Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped list
+pub fn E_subst.app_spine(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    if p == NIL { NIL } else {
+        let e = vm.f(p, 0).keep(vm, sp + 1)
+        let es = vm.f(p, 1).keep(vm, sp + 2)
+        let t1 = app_spine(bump_1(s, vm, sp + 3), es, vm, sp + 3)?.keep(vm, sp + 3)
+        vm.cons(app_expr(s, e, vm, sp + 4)?, t1, sp + 4)
+    }
+}
+
+@overflow(wrap) pub fn E_subst.pp_print_sub_handle(ff: V, s: V, cx: V, handle: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, handle)
+    loop (s: V = s) {
+        match vm.con(s) {
+            E_subst.Shift => {
+                let n: i64 = vm.f(s, 0).i()
+                let _ = vm.apply2(Format.fprintf(ff, vm, sp + 3), lit(91116, "(12(94, 4(0, 0, 0, 0)), \"^%d\")"), V.int(n), sp + 3)?
+                return
+            }
+            E_subst.Cons => {
+                let op = vm.f(s, 0)
+                let s = vm.f(s, 1).keep(vm, sp + 3)
+                E_fmt.pp_print_expr(NONE, cx, ff, op, vm, sp + 4)?
+                Format.pp_print_string(ff, lit(91122, " ."), vm, sp + 4)?
+                Format.pp_print_space(ff, vm, sp + 4)?
+                continue(s)
+            }
+            E_subst.Compose => {
+                let s1 = vm.f(s, 0).keep(vm, sp + 3)
+                let t = vm.f(s, 1).keep(vm, sp + 4)
+                let _ = vm.apply5(Format.fprintf(ff, vm, sp + 5), lit(91162, "(12(40, 15(11(\") o (\", 15(12(41, 0))))), \"(%a) o (%a)\")"), handle, s1, handle, t, sp + 5)?
+                return
+            }
+            _ => {
+                let n: i64 = vm.f(s, 0).i()
+                let s = vm.f(s, 1).keep(vm, sp + 3)
+                let _ = vm.apply4(Format.fprintf(ff, vm, sp + 4), lit(91188, "(4(0, 0, 0, 12(40, 15(12(41, 0)))), \"%d(%a)\")"), V.int(n), handle, s, sp + 4)?
+                return
+            } // E_subst.Bump
+        }
+    }
+}
+// pp_print_sub : Tlapm_lib__.E_fmt.ctx -> Format.formatter -> sub -> unit
+@overflow(wrap) pub fn E_subst.pp_print_sub(cx: V, ff: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    let handle = vm.closure(146690, "pp_print_sub_handle", [cx, UNIT], sp + 1).keep(vm, sp + 1)
+    vm.patch(handle, 2, handle)
+    vm.apply2(Format.fprintf(ff, vm, sp + 2), lit(91248, "(18(1((11(\"<b1>\", 0), \"<b1>\")), 12(91, 15(12(93, 17(0, 0)..."), handle, sp + 2)?
+}
+
+@overflow(wrap) pub fn E_subst.extract_scan(n: i64, hs: V, k: i64, prefix: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, prefix)
+    loop (n: i64 = n, hs: V = hs) {
+        let x = Deque.front(hs, vm, sp + 1)?
+        if x == NONE { return Stdlib.failwith(lit(91254, "scan"), vm, sp + 1)? } else {
+            let h = vm.f(vm.f(x, 0), 0)
+            let hs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 1)
+            if n == k { return vm.tuple2(h, hs, sp + 2) } else {
+                vm.set(prefix, 0, Deque.snoc(vm.f(prefix, 0), h, vm, sp + 2))
+                continue(i63(n + 1), hs)
+            }
+        }
+    }
+}
+// extract : Tlapm_lib__.E_t.sequent -> int -> (Tlapm_lib__.E_t.sequent * Tlapm_lib__.E_t.expr_ Tlapm_lib__.Property.wrapped) option
+@overflow(wrap) pub fn E_subst.extract(sq: V, k: i64, vm: VM, sp: u64) -> V needs { Os } {
+    vm.root(sp, sq)
+    let prefix = vm.new_ref(Deque.empty, sp + 1).keep(vm, sp + 1)
+    try {
+        let t = extract_scan(0, vm.f(sq, E_t.context), k, prefix, vm, sp + 2)?
+        let h = vm.f(t, 0)
+        let hs = vm.f(t, 1).keep(vm, sp + 2)
+        let e = {
+            let core = vm.f(h, Property.core)
+            loop {
+                if vm.con(core) == E_t.Fact {
+                    let e = vm.f(core, 0).keep(vm, sp + 3)
+                    break app_expr(shift(Deque.size(hs, vm), vm, sp + 4), e, vm, sp + 4)?
+                }
+                break Stdlib.failwith(lit(91258, "exprtract"), vm, sp + 3)?
+            }
+        }
+        vm.root(sp + 3, e)
+        let t = app_hyps(shift(-1, vm, sp + 4), hs, vm, sp + 4)?
+        let s = vm.f(t, 0)
+        let hs = vm.f(t, 1).keep(vm, sp + 4)
+        let t1 = app_expr(s, vm.f(sq, E_t.active), vm, sp + 5)?.keep(vm, sp + 5)
+        let sq = vm.tuple2(Deque.append(vm.f(prefix, 0), hs, vm, sp + 6), t1, sp + 6)
+        vm.some(vm.tuple2(sq, e, sp + 5), sp + 5)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            NONE
+        }
+    }
+}
+
+// bump : sub -> sub
+pub fn E_subst.bump(s: V, vm: VM, sp: u64) -> V {
+    bumpn(1, s, vm, sp)
+}
+
+// distinguish from `E_fmt.bump`
+// class map = object (self : 'self)
+// (* Apply a substitution to an expression.
+//
+// This class is equivalent to the recursive functions defined above.
+// It allows subclassing to modify methods for those pattern cases needed.
+// *)
+
+@overflow(wrap) pub fn E_subst.map.expr_fun(v: V, e: V, self_: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.tuple2(v, vm.send2(self_, M.expr, s, e, sp + 1)?, sp + 1)
+}
+@overflow(wrap) pub fn E_subst.map.expr_fun2(v: V, e: V, self_: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.tuple2(v, vm.send2(self_, M.expr, s, e, sp + 1)?, sp + 1)
+}
+@overflow(wrap) pub fn E_subst.map.expr_fun3(e: V, f: V, self_: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, self_)
+    vm.root(sp + 2, s)
+    let t1 = vm.send2(self_, M.expr, s, f, sp + 3)?.keep(vm, sp + 3)
+    vm.tuple2(vm.send2(self_, M.expr, s, e, sp + 4)?, t1, sp + 4)
+}
+// expr : sub -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.expr
+@overflow(wrap) pub fn E_subst.map.expr(self_: V, s: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, s)
+    vm.root(sp + 2, oe)
+    let core = vm.f(oe, Property.core)
+    match vm.con(core) {
+        E_t.Ix => {
+            let n: i64 = vm.f(core, 0).i()
+            E_subst.app_ix(s, Property.op_at_at(V.int(n), oe, vm, sp + 3), vm, sp + 3)?
+        }
+        E_t.Internal => {
+            let b = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Internal, b, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Opaque => {
+            let o = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Opaque, o, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Bang => {
+            let e = vm.f(core, 0).keep(vm, sp + 3)
+            let sels = vm.f(core, 1)
+            let t1 = vm.send2(self_, M.sels, s, sels, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Bang, vm.send2(self_, M.expr, s, e, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Lambda => {
+            let vs = vm.f(core, 0).keep(vm, sp + 3)
+            let e = vm.f(core, 1).keep(vm, sp + 4)
+            let s = E_subst.bumpn(List.length(vs, vm), s, vm, sp + 5)
+            Property.op_at_at(vm.new2(E_t.Lambda, vs, vm.send2(self_, M.expr, s, e, sp + 5)?, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.String => {
+            let t = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.String, t, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Num => {
+            let m = vm.f(core, 0)
+            let n = vm.f(core, 1)
+            Property.op_at_at(vm.new2(E_t.Num, m, n, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Apply => {
+            let op = vm.f(core, 0).keep(vm, sp + 3)
+            let es = vm.f(core, 1)
+            let t1 = vm.send2(self_, M.exprs, s, es, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.send3(self_, M.normalize, NONE, vm.send2(self_, M.expr, s, op, sp + 5)?, t1, sp + 5)?, oe, vm, sp + 5)
+        }
+        E_t.Sequent => {
+            let sq = vm.f(core, 0)
+            let t = vm.send2(self_, M.sequent, s, sq, sp + 3)?
+            let sq = vm.f(t, 1)
+            Property.op_at_at(vm.new1(E_t.Sequent, sq, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.With => {
+            let e = vm.f(core, 0)
+            let m = vm.f(core, 1).keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.With, vm.send2(self_, M.expr, s, e, sp + 4)?, m, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Let => {
+            let ds = vm.f(core, 0)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let t = vm.send2(self_, M.defns, s, ds, sp + 4)?
+            let s = vm.f(t, 0)
+            let ds = vm.f(t, 1).keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Let, ds, vm.send2(self_, M.expr, s, e, sp + 5)?, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.If => {
+            let e = vm.f(core, 0).keep(vm, sp + 3)
+            let f = vm.f(core, 1).keep(vm, sp + 4)
+            let g = vm.f(core, 2)
+            let t1 = vm.send2(self_, M.expr, s, g, sp + 5)?.keep(vm, sp + 5)
+            let t2 = vm.send2(self_, M.expr, s, f, sp + 6)?.keep(vm, sp + 6)
+            Property.op_at_at(vm.new3(E_t.If, vm.send2(self_, M.expr, s, e, sp + 7)?, t2, t1, sp + 7), oe, vm, sp + 7)
+        }
+        E_t.List => {
+            let q = vm.f(core, 0).keep(vm, sp + 3)
+            let es = vm.f(core, 1)
+            Property.op_at_at(vm.new2(E_t.List, q, vm.send2(self_, M.exprs, s, es, sp + 4)?, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Quant => {
+            let q = vm.f(core, 0).keep(vm, sp + 3)
+            let bs = vm.f(core, 1)
+            let e = vm.f(core, 2).keep(vm, sp + 4)
+            let t = vm.send2(self_, M.bounds, s, bs, sp + 5)?
+            let s = vm.f(t, 0)
+            let bs = vm.f(t, 1).keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.Quant, q, bs, vm.send2(self_, M.expr, s, e, sp + 6)?, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.Tquant => {
+            let q = vm.f(core, 0).keep(vm, sp + 3)
+            let vs = vm.f(core, 1).keep(vm, sp + 4)
+            let e = vm.f(core, 2).keep(vm, sp + 5)
+            let s = E_subst.bumpn(List.length(vs, vm), s, vm, sp + 6)
+            Property.op_at_at(vm.new3(E_t.Tquant, q, vs, vm.send2(self_, M.expr, s, e, sp + 6)?, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.Choose => {
+            let v = vm.f(core, 0).keep(vm, sp + 3)
+            let optdom = vm.f(core, 1).keep(vm, sp + 4)
+            let e = vm.f(core, 2).keep(vm, sp + 5)
+            let optdom = Ext.Option.map(vm.send1(self_, M.expr, s, sp + 6)?, optdom, vm, sp + 6)?.keep(vm, sp + 6)
+            let s = E_subst.bump(s, vm, sp + 7)
+            let e = vm.send2(self_, M.expr, s, e, sp + 7)?
+            Property.op_at_at(vm.new3(E_t.Choose, v, optdom, e, sp + 7), oe, vm, sp + 7)
+        }
+        E_t.SetSt => {
+            let v = vm.f(core, 0).keep(vm, sp + 3)
+            let dom = vm.f(core, 1)
+            let expr = vm.f(core, 2).keep(vm, sp + 4)
+            let dom = vm.send2(self_, M.expr, s, dom, sp + 5)?.keep(vm, sp + 5)
+            let s = E_subst.bump(s, vm, sp + 6)
+            let e = vm.send2(self_, M.expr, s, expr, sp + 6)?
+            Property.op_at_at(vm.new3(E_t.SetSt, v, dom, e, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.SetOf => {
+            let e = vm.f(core, 0).keep(vm, sp + 3)
+            let bs = vm.f(core, 1)
+            let t = vm.send2(self_, M.bounds, s, bs, sp + 4)?
+            let s = vm.f(t, 0)
+            let bs = vm.f(t, 1).keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.SetOf, vm.send2(self_, M.expr, s, e, sp + 5)?, bs, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.SetEnum => {
+            let es = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.SetEnum, vm.send2(self_, M.exprs, s, es, sp + 3)?, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Fcn => {
+            let bs = vm.f(core, 0)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let t = vm.send2(self_, M.bounds, s, bs, sp + 4)?
+            let s = vm.f(t, 0)
+            let bs = vm.f(t, 1).keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Fcn, bs, vm.send2(self_, M.expr, s, e, sp + 5)?, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.FcnApp => {
+            let f = vm.f(core, 0).keep(vm, sp + 3)
+            let es = vm.f(core, 1)
+            let t1 = vm.send2(self_, M.exprs, s, es, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.FcnApp, vm.send2(self_, M.expr, s, f, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Arrow => {
+            let a = vm.f(core, 0).keep(vm, sp + 3)
+            let b = vm.f(core, 1)
+            let t1 = vm.send2(self_, M.expr, s, b, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Arrow, vm.send2(self_, M.expr, s, a, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        E_t.Product => {
+            let es = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Product, vm.send2(self_, M.exprs, s, es, sp + 3)?, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Tuple => {
+            let es = vm.f(core, 0)
+            Property.op_at_at(vm.new1(E_t.Tuple, vm.send2(self_, M.exprs, s, es, sp + 3)?, sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Rect => {
+            let fs = vm.f(core, 0).keep(vm, sp + 3)
+            Property.op_at_at(vm.new1(E_t.Rect, Ext.List.map(vm.closure(302081, "expr_fun", [self_, s], sp + 4), fs, vm, sp + 4)?, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Record => {
+            let fs = vm.f(core, 0).keep(vm, sp + 3)
+            Property.op_at_at(vm.new1(E_t.Record, Ext.List.map(vm.closure(302337, "expr_fun2", [self_, s], sp + 4), fs, vm, sp + 4)?, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Except => {
+            let e = vm.f(core, 0).keep(vm, sp + 3)
+            let xs = vm.f(core, 1).keep(vm, sp + 4)
+            let t1 = Ext.List.map(vm.send1(self_, M.exspec, s, sp + 5)?, xs, vm, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new2(E_t.Except, vm.send2(self_, M.expr, s, e, sp + 6)?, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.Dot => {
+            let e = vm.f(core, 0)
+            let f = vm.f(core, 1).keep(vm, sp + 3)
+            Property.op_at_at(vm.new2(E_t.Dot, vm.send2(self_, M.expr, s, e, sp + 4)?, f, sp + 4), oe, vm, sp + 4)
+        }
+        E_t.Sub => {
+            let modal_op = vm.f(core, 0).keep(vm, sp + 3)
+            let e = vm.f(core, 1).keep(vm, sp + 4)
+            let f = vm.f(core, 2)
+            let t1 = vm.send2(self_, M.expr, s, f, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.Sub, modal_op, vm.send2(self_, M.expr, s, e, sp + 6)?, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.Tsub => {
+            let modal_op = vm.f(core, 0).keep(vm, sp + 3)
+            let e = vm.f(core, 1).keep(vm, sp + 4)
+            let f = vm.f(core, 2)
+            let t1 = vm.send2(self_, M.expr, s, f, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.Tsub, modal_op, vm.send2(self_, M.expr, s, e, sp + 6)?, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.Fair => {
+            let fop = vm.f(core, 0).keep(vm, sp + 3)
+            let e = vm.f(core, 1).keep(vm, sp + 4)
+            let f = vm.f(core, 2)
+            let t1 = vm.send2(self_, M.expr, s, f, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new3(E_t.Fair, fop, vm.send2(self_, M.expr, s, e, sp + 6)?, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.Case => {
+            let arms = vm.f(core, 0).keep(vm, sp + 3)
+            let oth = vm.f(core, 1).keep(vm, sp + 4)
+            let t1 = Ext.Option.map(vm.send1(self_, M.expr, s, sp + 5)?, oth, vm, sp + 5)?.keep(vm, sp + 5)
+            Property.op_at_at(vm.new2(E_t.Case, Ext.List.map(vm.closure(302593, "expr_fun3", [self_, s], sp + 6), arms, vm, sp + 6)?, t1, sp + 6), oe, vm, sp + 6)
+        }
+        E_t.At => {
+            let b = vm.f(core, 0).b()
+            Property.op_at_at(vm.new1(E_t.At, V.bool(b), sp + 3), oe, vm, sp + 3)
+        }
+        E_t.Parens => {
+            let e = vm.f(core, 0).keep(vm, sp + 3)
+            let pf = vm.f(core, 1)
+            let t1 = vm.send2(self_, M.pform, s, pf, sp + 4)?.keep(vm, sp + 4)
+            Property.op_at_at(vm.new2(E_t.Parens, vm.send2(self_, M.expr, s, e, sp + 5)?, t1, sp + 5), oe, vm, sp + 5)
+        }
+        _ => { fail raise(vm.tuple2(Assert_failure, lit(91264, "(\"src/expr/e_subst.ml\", 360, 20)"), sp + 3)) } // E_t.QuantTuply | E_t.ChooseTuply | E_t.SetStTuply | E_t.SetOfTuply | E_t.FcnTuply
+    }
+}
+
+// not implemented
+// exprs : sub -> Tlapm_lib__.E_t.expr list -> Tlapm_lib__.E_t.expr list
+@overflow(wrap) pub fn E_subst.map.exprs(self_: V, s: V, es: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, es)
+    Ext.List.map(vm.send1(self_, M.expr, s, sp + 1)?, es, vm, sp + 1)?
+}
+
+// pform : sub -> Tlapm_lib__.E_t.pform -> Tlapm_lib__.E_t.pform
+pub fn E_subst.map.pform(self_: V, s: V, pf: V) -> V {
+    pf
+}
+
+// sels : sub -> Tlapm_lib__.E_t.sel list -> Tlapm_lib__.E_t.sel list
+@overflow(wrap) pub fn E_subst.map.sels(self_: V, s: V, sels: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sels)
+    Ext.List.map(vm.send1(self_, M.sel, s, sp + 1)?, sels, vm, sp + 1)?
+}
+
+// sel : sub -> Tlapm_lib__.E_t.sel -> Tlapm_lib__.E_t.sel
+pub fn E_subst.map.sel(self_: V, s: V, sel: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(sel) == E_t.Sel_inst {
+        let args = vm.f(sel, 0)
+        return vm.new1(E_t.Sel_inst, vm.send2(self_, M.exprs, s, args, sp)?, sp)
+    } else if vm.con(sel) == E_t.Sel_lab {
+        let l = vm.f(sel, 0).keep(vm, sp)
+        let args = vm.f(sel, 1)
+        return vm.new2(E_t.Sel_lab, l, vm.send2(self_, M.exprs, s, args, sp + 1)?, sp + 1)
+    }
+    sel
+}
+
+// sequent : sub -> Tlapm_lib__.E_t.sequent -> sub * Tlapm_lib__.E_t.sequent
+@overflow(wrap) pub fn E_subst.map.sequent(self_: V, s: V, sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, sq)
+    let t = vm.send2(self_, M.hyps, s, vm.f(sq, E_t.context), sp + 2)?
+    let s = vm.f(t, 0).keep(vm, sp + 2)
+    let hyps = vm.f(t, 1).keep(vm, sp + 3)
+    vm.tuple2(s, vm.tuple2(hyps, vm.send2(self_, M.expr, s, vm.f(sq, E_t.active), sp + 4)?, sp + 4), sp + 4)
+}
+
+// defn : sub -> Tlapm_lib__.E_t.defn_ Tlapm_lib__.Property.wrapped -> sub * Tlapm_lib__.E_t.defn_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_subst.map.defn(self_: V, s: V, df: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, df)
+    let df = {
+        let core = vm.f(df, Property.core)
+        match vm.con(core) {
+            E_t.Recursive => { df }
+            E_t.Operator => {
+                let nm = vm.f(core, 0).keep(vm, sp + 2)
+                let e = vm.f(core, 1)
+                vm.tuple2(vm.new2(E_t.Operator, nm, vm.send2(self_, M.expr, s, e, sp + 3)?, sp + 3), vm.f(df, Property.props), sp + 3)
+            }
+            E_t.Instance => {
+                let nm = vm.f(core, 0).keep(vm, sp + 2)
+                let i = vm.f(core, 1)
+                vm.tuple2(vm.new2(E_t.Instance, nm, vm.send2(self_, M.instance, s, i, sp + 3)?, sp + 3), vm.f(df, Property.props), sp + 3)
+            }
+            _ => {
+                let nm = vm.f(core, 0).keep(vm, sp + 2)
+                let e = vm.f(core, 1)
+                let l = vm.f(core, 2).keep(vm, sp + 3)
+                vm.tuple2(vm.new3(E_t.Bpragma, nm, vm.send2(self_, M.expr, s, e, sp + 4)?, l, sp + 4), vm.f(df, Property.props), sp + 4)
+            } // E_t.Bpragma
+        }
+    }
+    vm.root(sp + 2, df)
+    // incremental bumping
+    vm.tuple2(E_subst.bump(s, vm, sp + 3), df, sp + 3)
+}
+
+// defns : sub -> Tlapm_lib__.E_t.defn list -> sub * Tlapm_lib__.E_t.defn list
+pub fn E_subst.map.defns(self_: V, s: V, dfs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    if dfs == NIL { vm.tuple2(s, NIL, sp + 1) } else {
+        let df = vm.f(dfs, 0)
+        let dfs = vm.f(dfs, 1).keep(vm, sp + 1)
+        let t = vm.send2(self_, M.defn, s, df, sp + 2)?
+        let s = vm.f(t, 0)
+        let df = vm.f(t, 1).keep(vm, sp + 2)
+        let t = vm.send2(self_, M.defns, s, dfs, sp + 3)?
+        let s = vm.f(t, 0).keep(vm, sp + 3)
+        let dfs = vm.f(t, 1)
+        vm.tuple2(s, vm.cons(df, dfs, sp + 4), sp + 4)
+    }
+}
+
+// bounds : sub -> Tlapm_lib__.E_t.bounds -> sub * Tlapm_lib__.E_t.bounds
+@overflow(wrap) pub fn E_subst.map.bounds(self_: V, s: V, bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, bs)
+    let bs = Ext.List.map(vm.send1(self_, M.bound, s, sp + 2)?, bs, vm, sp + 2)?.keep(vm, sp + 2)
+    let n: i64 = List.length(bs, vm)
+    let s = E_subst.bumpn(n, s, vm, sp + 3)
+    vm.tuple2(s, bs, sp + 3)
+}
+
+// bound : sub -> Tlapm_lib__.E_t.bound -> Tlapm_lib__.Util.hint * Tlapm_lib__.E_t.kind * Tlapm_lib__.E_t.bound_domain
+@overflow(wrap) pub fn E_subst.map.bound(self_: V, s: V, b: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = b
+    let v = vm.f(t, 0).keep(vm, sp)
+    let k = vm.f(t, 1).keep(vm, sp + 1)
+    let dom = vm.f(t, 2)
+    let dom = loop {
+        if vm.con(dom) == E_t.Domain {
+            let d = vm.f(dom, 0)
+            break vm.new1(E_t.Domain, vm.send2(self_, M.expr, s, d, sp + 2)?, sp + 2)
+        }
+        break dom
+    }
+    vm.tuple3(v, k, dom, sp + 2)
+}
+
+pub fn E_subst.map.exspec_do_trail(p: V, self_: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if vm.con(p) == E_t.Except_dot {
+        let s = vm.f(p, 0)
+        vm.new1(E_t.Except_dot, s, sp)
+    } else {
+        let e = vm.f(p, 0)
+        vm.new1(E_t.Except_apply, vm.send2(self_, M.expr, s, e, sp)?, sp)
+    }
+}
+// exspec : sub -> Tlapm_lib__.E_t.exspec -> Tlapm_lib__.E_t.expoint list * Tlapm_lib__.E_t.expr
+@overflow(wrap) pub fn E_subst.map.exspec(self_: V, s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, s)
+    let trail = vm.f(p, 0).keep(vm, sp + 2)
+    let res = vm.f(p, 1).keep(vm, sp + 3)
+    let do_trail = vm.closure(302849, "exspec_do_trail", [self_, s], sp + 4).keep(vm, sp + 4)
+    let t1 = vm.send2(self_, M.expr, s, res, sp + 5)?.keep(vm, sp + 5)
+    vm.tuple2(Ext.List.map(do_trail, trail, vm, sp + 6)?, t1, sp + 6)
+}
+
+@overflow(wrap) pub fn E_subst.map.instance_fun(v: V, e: V, self_: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, v)
+    vm.tuple2(v, vm.send2(self_, M.expr, s, e, sp + 1)?, sp + 1)
+}
+// instance : sub -> Tlapm_lib__.E_t.instance -> Tlapm_lib__.E_t.instance
+@overflow(wrap) pub fn E_subst.map.instance(self_: V, s: V, i: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, i)
+    let s = E_subst.bumpn(List.length(vm.f(i, E_t.inst_args), vm), s, vm, sp + 2)
+    vm.tuple3(vm.f(i, E_t.inst_args), vm.f(i, E_t.inst_mod), Ext.List.map(vm.closure(303105, "instance_fun", [self_, s], sp + 2), vm.f(i, E_t.inst_sub), vm, sp + 2)?, sp + 2)
+}
+
+// hyp : sub -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped -> sub * Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_subst.map.hyp(self_: V, s: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, h)
+    let h = {
+        let core = vm.f(h, Property.core)
+        match vm.con(core) {
+            E_t.Fresh => {
+                let nm = vm.f(core, 0).keep(vm, sp + 2)
+                let shp = vm.f(core, 1).keep(vm, sp + 3)
+                let lc = vm.f(core, 2).keep(vm, sp + 4)
+                let dom = vm.f(core, 3)
+                let dom = if dom.v == E_t.Unbounded { V.con(E_t.Unbounded) } else {
+                    let r = vm.f(dom, 0)
+                    let rvis = vm.f(dom, 1).keep(vm, sp + 5)
+                    vm.new2(E_t.Bounded, vm.send2(self_, M.expr, s, r, sp + 6)?, rvis, sp + 6)
+                }
+                Property.op_at_at(vm.new4(E_t.Fresh, nm, shp, lc, dom, sp + 5), h, vm, sp + 5)
+            }
+            E_t.FreshTuply => { fail raise(vm.tuple2(Assert_failure, lit(91272, "(\"src/expr/e_subst.ml\", 436, 22)"), sp + 2)) }
+            E_t.Flex => {
+                let v = vm.f(core, 0)
+                // not implemented
+                Property.op_at_at(vm.new1(E_t.Flex, v, sp + 2), h, vm, sp + 2)
+            }
+            E_t.Defn => {
+                let df = vm.f(core, 0)
+                let wd = vm.f(core, 1).keep(vm, sp + 2)
+                let vis = vm.f(core, 2).keep(vm, sp + 3)
+                let ex = vm.f(core, 3).keep(vm, sp + 4)
+                let t = vm.send2(self_, M.defn, s, df, sp + 5)?
+                let s_ = vm.f(t, 0).keep(vm, sp + 5)
+                let df = vm.f(t, 1).keep(vm, sp + 6)
+                if vm.equal(s_, E_subst.bump(s, vm, sp + 7))? {} else { fail raise(vm.tuple2(Assert_failure, lit(91280, "(\"src/expr/e_subst.ml\", 440, 8)"), sp + 7)) }
+                Property.op_at_at(vm.new4(E_t.Defn, df, wd, vis, ex, sp + 7), h, vm, sp + 7)
+            }
+            _ => {
+                let e = vm.f(core, 0)
+                let vis = vm.f(core, 1).keep(vm, sp + 2)
+                let tm = vm.f(core, 2).keep(vm, sp + 3)
+                Property.op_at_at(vm.new3(E_t.Fact, vm.send2(self_, M.expr, s, e, sp + 4)?, vis, tm, sp + 4), h, vm, sp + 4)
+            } // E_t.Fact
+        }
+    }
+    vm.root(sp + 2, h)
+    // incremental bumping, as in `self#defn`
+    vm.tuple2(E_subst.bump(s, vm, sp + 3), h, sp + 3)
+}
+
+// hyps : sub -> Tlapm_lib__.E_t.hyp Tlapm_lib__.Util.Deque.dq -> sub * Tlapm_lib__.E_t.hyp Tlapm_lib__.Util.Deque.dq
+@overflow(wrap) pub fn E_subst.map.hyps(self_: V, s: V, hs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, s)
+    let x = Deque.front(hs, vm, sp + 2)?
+    if x == NONE { vm.tuple2(s, Deque.empty, sp + 2) } else {
+        let h = vm.f(vm.f(x, 0), 0)
+        let hs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+        let t = vm.send2(self_, M.hyp, s, h, sp + 3)?
+        let s = vm.f(t, 0)
+        let h = vm.f(t, 1).keep(vm, sp + 3)
+        let t = vm.send2(self_, M.hyps, s, hs, sp + 4)?
+        let s = vm.f(t, 0).keep(vm, sp + 4)
+        let hs = vm.f(t, 1)
+        vm.tuple2(s, Deque.cons(h, hs, vm, sp + 5), sp + 5)
+    }
+}
+
+// normalize : ?cx:Tlapm_lib__.E_t.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__.E_t.expr -> Tlapm_lib__.E_t.expr list -> Tlapm_lib__.E_t.expr_
+@overflow(wrap) pub fn E_subst.map.normalize(self_: V, cx_opt: V, op: V, args: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, op)
+    vm.root(sp + 2, args)
+    let cx = (if cx_opt == NONE { Deque.empty } else { vm.f(cx_opt, 0) }).keep(vm, sp + 3)
+    let core = vm.f(op, Property.core)
+    if vm.con(core) == E_t.Lambda {
+        let vs = vm.f(core, 0)
+        let e = vm.f(core, 1).keep(vm, sp + 4)
+        if List.length(vs, vm) != List.length(args, vm) {
+            Errors.set(op, lit(90896, "Arity mismatch"), vm, sp + 5)?
+            {
+                let t = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 5)], sp + 5)], sp + 5).keep(vm, sp + 5)
+                let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 6)], sp + 6).keep(vm, sp + 6)
+                let t2 = vm.some(op, sp + 7)
+                let _ = vm.apply4(Util.eprintf(NONE, t2, NONE, NONE, lit(91062, "(18(1((11(\"<v0>\", 0), \"<v0>\")), 11(\"Arity mismatch:\", 17(..."), vm, sp + 7)?, t1, op, t, args, sp + 7)?
+            }
+            return Stdlib.failwith(lit(91288, "Expr.Subst.map#normalize"), vm, sp + 5)?
+        } else {
+            let sub = List.fold_left(fun(91076, "E_subst.ssnoc"), E_subst.shift(0, vm, sp + 5), args, vm, sp + 5)?
+            return vm.f(vm.send2(self_, M.expr, sub, e, sp + 5)?, Property.core)
+        }
+    } else if vm.con(core) == E_t.Apply {
+        let op = vm.f(core, 0).keep(vm, sp + 4)
+        let oargs = vm.f(core, 1)
+        return vm.new2(E_t.Apply, op, Stdlib.op_at(oargs, args, vm, sp + 5), sp + 5)
+    }
+    if args == NIL { return vm.f(op, Property.core) }
+    vm.new2(E_t.Apply, op, args, sp + 4)
+}
+pub fn E_subst.map.new(vm: VM, sp: u64) -> V {
+    vm.object(lit(91358, "(E_subst.map.bound, E_subst.map.bounds, E_subst.map.defn,..."), 0, sp)
+}
+
+// class map_visible_hyp = object (self: 'self)
+// inherit map as super
+// (* Apply a substitution to an expression,
+// visiting only visible hypotheses in a sequent's context.
+// *)
+
+// hyp : sub -> Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped -> sub * Tlapm_lib__.E_t.hyp_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_subst.map_visible_hyp.hyp(self_: V, s: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let core = vm.f(h, Property.core)
+    if vm.con(core) == E_t.Fresh || vm.con(core) == E_t.Flex { return E_subst.map.hyp(self_, s, h, vm, sp + 1)? } else if vm.con(core) == E_t.FreshTuply { fail raise(vm.tuple2(Assert_failure, lit(91390, "(\"src/expr/e_subst.ml\", 489, 24)"), sp + 1)) }
+    if vm.con(core) == E_t.Defn && vm.f(core, 2).v == E_t.Hidden || vm.con(core) == E_t.Fact && vm.f(core, 1).v == E_t.Hidden {
+        // not implemented
+        return vm.tuple2(E_subst.bump(s, vm, sp + 1), h, sp + 1)
+    }
+    E_subst.map.hyp(self_, s, h, vm, sp + 1)?
+}
+pub fn E_subst.map_visible_hyp.new(vm: VM, sp: u64) -> V {
+    vm.object(lit(91402, "(E_subst.map.bound, E_subst.map.bounds, E_subst.map.defn,..."), 0, sp)
+}

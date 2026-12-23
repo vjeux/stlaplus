@@ -1,0 +1,1657 @@
+namespace tlapm
+
+// Translated from src/expr/e_t.ml
+
+// Syntax tree for expressions, and relevant functions.
+//
+// Copyright (C) 2008-2019  INRIA and Microsoft Corporation
+
+// Type of bulleted lists.
+// [And] and [Or] are the standard TLA+
+// bulleted lists of 1 or more arguments.
+// [Refs] represents a generic conjunction
+// that can take 0, 1 or many arguments.
+//
+// The 0-argument case is treated as similaar
+// (but not identical) to TRUE,
+// the 1-argument case as the same as
+// no conjunction, and the many-argument case
+// as similar to [And].
+// type bullet  = And | Or | Refs
+pub const E_t.And: u64 = 1
+pub const E_t.Or: u64 = 3
+pub const E_t.Refs: u64 = 5
+
+// type quantifier = Forall | Exists
+pub const E_t.Forall: u64 = 1
+pub const E_t.Exists: u64 = 3
+
+// type modal_op = Box | Dia [@@deriving show]
+pub const E_t.Box: u64 = 1
+pub const E_t.Dia: u64 = 3
+
+pub fn E_t.I_.do_fun(p: V) {
+}
+pub fn E_t.I_.do() {
+}
+
+pub fn E_t.I_.pp_modal_op_fun(fmt: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    if p.v == E_t.Box { Format.pp_print_string(fmt, lit(78766, "E_t.Box"), vm, sp)? } else { Format.pp_print_string(fmt, lit(78770, "E_t.Dia"), vm, sp)? }
+}
+pub fn E_t.I_.do2() {
+}
+
+// show_modal_op : modal_op -> Ppx_deriving_runtime.string
+@overflow(wrap) pub fn E_t.I_.show_modal_op(x: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, x)
+    vm.apply2(Format.asprintf(lit(78782, "(15(0), \"%a\")"), vm, sp + 1)?, fun(78788, "E_t.I_.pp_modal_op_fun"), x, sp + 1)?
+}
+
+pub fn E_t.I_.do3() {
+}
+
+// type fairness_op  = Weak | Strong
+pub const E_t.Weak: u64 = 1
+pub const E_t.Strong: u64 = 3
+
+// Type representing arguments to operators.
+// [Shape_op] represents an operator
+// argument of specified arity (>= 1).
+// [Shape_expr] represents an
+// expression argument.
+// type shape =
+// | Shape_expr
+// | Shape_op of int
+pub const E_t.Shape_expr: u64 = 1
+pub const E_t.Shape_op: u64 = 0
+
+// An "expression" is either
+// a TLA+ expression,
+// an operator, or
+// a sequent
+// type expr = expr_ wrapped
+// and expr_ =
+//     (* operators *)
+//     (* de Bruijn index *)
+//   | Ix of int
+//     (* identifier name *)
+//   | Opaque of string
+//     (* builtin operator *)
+//   | Internal of Builtin.builtin
+//     (* `LAMBDA` and
+//     signatures of operator definitions *)
+//   | Lambda of (hint * shape) list * expr
+//     (* sequents (`ASSUME`/`PROVE` with
+//     definitions from module scope) *)
+//   | Sequent of sequent
+//     (* unified module and
+//     subexpression references (Foo!Op) *)
+//   | Bang of expr * sel list
+//     (* ordinary TLA+ expressions *)
+//     (* operator application `Op(arg1, arg2)` *)
+//   | Apply of expr * expr list
+//     (* Expression annotated with
+//     prover directive. *)
+//   | With of expr * Method.t
+//     (* Ternary conditional `IF P THEN A ELSE B` *)
+//   | If of expr * expr * expr
+//     (* Conjunction and disjunction lists *)
+//   | List of bullet * expr list
+//     (* `LET` *)
+//   | Let of defn list * expr
+//     (* rigid quantification `\E` or `\A` *)
+//   | Quant of quantifier * bounds * expr
+//   | QuantTuply of quantifier * tuply_bounds * expr
+//     (* temporal quantification `\EE` or `\AA` *)
+//   | Tquant of quantifier * hints * expr
+//     (* Two cases (unbounded and bounded `CHOOSE`):
+//
+//     - `CHOOSE x:  pred`, for example:
+//        ```ocaml
+//        let x = noprops "x" in
+//        Choose (x, None, pred)
+//        ```
+//
+//     - `CHOOSE x \in S:  pred`, for example:
+//       ```ocaml
+//       let x = noprops "x" in
+//       Choose (x, Some S, pred)
+//       ```
+//     *)
+//   | Choose of hint * expr option * expr
+//     (* Two cases (unbounded and bounded `CHOOSE`
+//     with tuple declaration):
+//
+//     - `CHOOSE <<x, ..., y>>:  pred`, for example:
+//       ```ocaml
+//       let x = noprops "x" in
+//       let y = noprops "y" in
+//       let names = [x; y] in
+//       Choose (names, None, pred)
+//       ```
+//
+//     - `CHOOSE <<x, ..., y>> \in S:  pred`,
+//       for example:
+//       ```ocaml
+//       let x = noprops "x" in
+//       let y = noprops "y" in
+//       let names = [x; y] in
+//       Choose (names, Some S, pred)
+//       ```
+//
+//     Use this constructor *only* when
+//     tuply declarations are present.
+//     Otherwise, use the constructor `Choose`.
+//     *)
+//   | ChooseTuply of
+//         hints * expr option * expr
+//     (* `{x \in S:  P(x)}`
+//     axiom scheme of separation
+//
+//     Section 16.1.6 on pages 299--301 of
+//     the book "Specifying Systems",
+//     specifically page 301.
+//
+//     Elements:
+//     1. declared identifier (`x` above),
+//     2. set (`S` above) that bounds the
+//        values of the identifier
+//     3. predicate (`P(x)` above)
+//     *)
+//   | SetSt of hint * expr * expr
+//     (* `{<<x, ..., y>> \in S:  P(x)}`
+//
+//     Elements:
+//     1. list of declared identifiers
+//        (`x`, ..., `y` above),
+//     2. set (`S` above) that bounds the
+//        values of the tuple of identifiers
+//     3. predicate (`P(x)` above)
+//     *)
+//   | SetStTuply of hints * expr * expr
+//     (* `{f(x):  x \in S}`
+//     axiom scheme of replacement
+//
+//     Section 16.1.6 on pages 299--301 of
+//     the book "Specifying Systems",
+//     specifically page 301.
+//     *)
+//   | SetOf of expr * bounds
+//   | SetOfTuply of expr * tuply_bounds
+//     (* `{1, 2}`
+//     set enumeration
+//
+//     Section 16.1.6 on pages 299--301 of
+//     the book "Specifying Systems",
+//     specifically page 300.
+//     *)
+//   | SetEnum of expr list
+//     (* Cartesian product *)
+//   | Product of expr list
+//     (* `<<1, 2>>` *)
+//   | Tuple of expr list
+//     (* Function constructor `[x \in S |-> e]` *)
+//   | Fcn of bounds * expr
+//   | FcnTuply of tuply_bounds * expr
+//     (* `f[x]` *)
+//   | FcnApp of expr * expr list
+//     (* Set of functions `[A -> B]` *)
+//   | Arrow of expr * expr
+//   (* [h: S, ...] *)
+//   | Rect of (string * expr) list
+//   (* [h |-> v, ...] *)
+//   | Record of (string * expr) list
+//   | Except of expr * exspec list
+//   | Dot of expr * string
+//     (* Subscripted (action) expressions:
+//     `[A]_v` and `<< A >>_v` *)
+//   | Sub of modal_op * expr * expr
+//     (* Temporal subscripted expressions:
+//     `[][A]_v` and `<><< A >>_v` *)
+//   | Tsub of modal_op * expr * expr
+//     (* `WF_` and `SF_` *)
+//   | Fair of fairness_op * expr * expr
+//     (* `CASE` *)
+//   | Case of (expr * expr) list * expr option
+//   | String of string
+//   | Num of string * string
+//   | At of bool  (* where:
+//       `true` means `@` from `EXCEPT`, and
+//       `false` means `@` from a proof step. *)
+//   | Parens of expr * pform
+//
+// and pform = pform_ wrapped
+// and pform_ =
+//   | Syntax
+//       (** actual parens in source syntax *)
+//   | Nlabel of string * hints
+//       (** named label *)
+//   | Xlabel of string * (hint * int) list
+//       (** indexed label *)
+//
+// (** subexpression selectors *)
+// and sel =
+//   | Sel_down
+//   | Sel_num of int
+//   | Sel_left
+//   | Sel_right
+//   | Sel_at
+//   | Sel_inst of expr list
+//   | Sel_lab of string * expr list
+//
+// (** Except specification *)
+// and exspec = expoint list * expr
+// and expoint =
+//   | Except_dot of string
+//   | Except_apply of expr
+//
+// (** Bound variables *)
+// and bounds = bound list
+// and bound = hint * kind * bound_domain
+// and tuply_bounds = tuply_bound list
+// and tuply_bound =
+//     tuply_name * bound_domain
+// and tuply_name =
+//   | Bound_name of hint
+//   | Bound_names of hints
+// and bound_domain =
+//   | No_domain
+//   | Domain of expr
+//   | Ditto
+//
+// (** Definitions
+//
+// - Used in LET scope.
+// - Used within Defn when in antecedents.
+// *)
+// and defn = defn_ wrapped
+// and defn_ =
+//     (* recursive operator definition
+//     Results by expanding in the
+//     function `hyps_of_modunit`
+//     a `RECURSIVE` section represented
+//     by `Module.T.Recursives`.
+//     *)
+//   | Recursive of hint * shape
+//     (*
+//     operator definition:
+//     - name `hint`
+//     - body `expr`:
+//       - if arity is <_, ... >,
+//         then a `Lambda (args, expr)`, with:
+//         - `args`: the signature of
+//           the operator definition
+//         - `expr`: the expression of
+//           the body of the operator definition.
+//       - if arity is _, then the expression
+//         of the definition body.
+//     *)
+//   | Operator of hint * expr
+//     (* parameter substitution for instantiation *)
+//   | Instance of hint * instance
+//   | Bpragma of
+//         hint * expr * (
+//             (hint * backend_args) list list)
+//
+// (* Instance *)
+// and instance = {
+//   (** arguments of the statement `INSTANCE`,
+//   for example:
+//
+//     let wrap (x: string): hint = noprops x in
+//     List.map wrap ["x"; "y"]
+//   *)
+//   inst_args : hints ;
+//
+//   (* name of the instantiated module *)
+//   inst_mod  : string ;
+//
+//   (** substitution defined by the
+//   statement `INSTANCE`, for example:
+//
+//     let wrap (x: string): hint = noprops x in
+//     let expr1 = noprops (Opaque "p")
+//     let expr2 =
+//         let op = noprops (Internal Builtin.Plus) in
+//         let arg1 = noprops (Opaque "q") in
+//         let arg2 = noprops (Opaque "r") in
+//         noprops (op [arg1; arg2])
+//     in
+//
+//     [ (wrap("x"), expr1);
+//       (wrap("y"), expr2) ]
+//   *)
+//   inst_sub  : (hint * expr) list ;
+// }
+//
+// (** The [sequent] type represents
+// (a generalisation of) TLA+
+// ASSUME/PROVE forms *)
+// and sequent = {
+//   (* antecedents:
+//   These include all definitions from module scope.
+//   The definitions are annotated as
+//   `Visible` or `Hidden` (see the component
+//   `visibility` of the constructor `Defn` of
+//   the type `hyp_` below).
+//
+//   Proof obligations are sequents.
+//   Visible definitions in a proof obligation
+//   are expanded in `backends/prep.ml`.
+//   Hidden definitions remain in the
+//   sequent's context.
+//   *)
+//   context : hyp Deque.dq ;
+//
+//   (** succeedent (always a TLA+ expression) *)
+//   active  : expr ;
+// }
+//
+// and kind =
+//   | Constant | State | Action | Temporal | Unknown
+//
+// and backend_args =
+//   | Bdef
+//   | Bstring of string
+//   | Bfloat of float
+//
+// and backend_info =
+//   | Bwhich | Btimeout | Btactic
+//
+// and backend_action =
+//   | All | Once
+//
+// (** Antecedents of a sequent *)
+// and ctx = hyp Deque.dq
+// and hyp = hyp_ wrapped
+// and hyp_ =
+//     (* declared identifier with:
+//       - name `hint.core`
+//       - arity `shape`
+//       - level `kind` (unspecified level if
+//         `kind` is `Unknown`)
+//       - domain bound `hdom`
+//     *)
+//   | Fresh of hint * shape * kind * hdom
+//     (* "tuple" of declared identifiers
+//
+//     <<x, ..., y>> \in S
+//
+//     where:
+//     - x, ..., y are stored in the `hints`, and
+//     - S is stored in `hdom`
+//     *)
+//   | FreshTuply of hints * hdom
+//     (* declared variable named `hint.core` *)
+//   | Flex of hint
+//     (* operator definition in module or `LET` scope *)
+//   | Defn of defn * wheredef * visibility * export
+//     (* theorem when it appears as hypothesis *)
+//   | Fact of expr * visibility * time
+//
+// and hdom = Unbounded | Bounded of expr * visibility
+//
+// and wheredef = Builtin | Proof of time | User
+//
+// and export = Local | Export
+//
+// and visibility = Visible | Hidden
+//
+// and time = Now | Always | NotSet
+pub const E_t.Ix: u64 = 0
+pub const E_t.Opaque: u64 = 2
+pub const E_t.Internal: u64 = 4
+pub const E_t.Lambda: u64 = 6
+pub const E_t.Sequent: u64 = 8
+pub const E_t.Bang: u64 = 10
+pub const E_t.Apply: u64 = 12
+pub const E_t.With: u64 = 14
+pub const E_t.If: u64 = 16
+pub const E_t.List: u64 = 18
+pub const E_t.Let: u64 = 20
+pub const E_t.Quant: u64 = 22
+pub const E_t.QuantTuply: u64 = 24
+pub const E_t.Tquant: u64 = 26
+pub const E_t.Choose: u64 = 28
+pub const E_t.ChooseTuply: u64 = 30
+pub const E_t.SetSt: u64 = 32
+pub const E_t.SetStTuply: u64 = 34
+pub const E_t.SetOf: u64 = 36
+pub const E_t.SetOfTuply: u64 = 38
+pub const E_t.SetEnum: u64 = 40
+pub const E_t.Product: u64 = 42
+pub const E_t.Tuple: u64 = 44
+pub const E_t.Fcn: u64 = 46
+pub const E_t.FcnTuply: u64 = 48
+pub const E_t.FcnApp: u64 = 50
+pub const E_t.Arrow: u64 = 52
+pub const E_t.Rect: u64 = 54
+pub const E_t.Record: u64 = 56
+pub const E_t.Except: u64 = 58
+pub const E_t.Dot: u64 = 60
+pub const E_t.Sub: u64 = 62
+pub const E_t.Tsub: u64 = 64
+pub const E_t.Fair: u64 = 66
+pub const E_t.Case: u64 = 68
+pub const E_t.String: u64 = 70
+pub const E_t.Num: u64 = 72
+pub const E_t.At: u64 = 74
+pub const E_t.Parens: u64 = 76
+pub const E_t.Syntax: u64 = 1
+pub const E_t.Nlabel: u64 = 0
+pub const E_t.Xlabel: u64 = 2
+pub const E_t.Sel_down: u64 = 1
+pub const E_t.Sel_num: u64 = 0
+pub const E_t.Sel_left: u64 = 3
+pub const E_t.Sel_right: u64 = 5
+pub const E_t.Sel_at: u64 = 7
+pub const E_t.Sel_inst: u64 = 2
+pub const E_t.Sel_lab: u64 = 4
+pub const E_t.Except_dot: u64 = 0
+pub const E_t.Except_apply: u64 = 2
+pub const E_t.Bound_name: u64 = 0
+pub const E_t.Bound_names: u64 = 2
+pub const E_t.No_domain: u64 = 1
+pub const E_t.Domain: u64 = 0
+pub const E_t.Ditto: u64 = 3
+pub const E_t.Recursive: u64 = 0
+pub const E_t.Operator: u64 = 2
+pub const E_t.Instance: u64 = 4
+pub const E_t.Bpragma: u64 = 6
+pub const E_t.inst_args: u64 = 0
+pub const E_t.inst_mod: u64 = 1
+pub const E_t.inst_sub: u64 = 2
+pub const E_t.context: u64 = 0
+pub const E_t.active: u64 = 1
+pub const E_t.Constant: u64 = 1
+pub const E_t.State: u64 = 3
+pub const E_t.Action: u64 = 5
+pub const E_t.Temporal: u64 = 7
+pub const E_t.Unknown: u64 = 9
+pub const E_t.Bdef: u64 = 1
+pub const E_t.Bstring: u64 = 0
+pub const E_t.Bfloat: u64 = 2
+pub const E_t.Bwhich: u64 = 1
+pub const E_t.Btimeout: u64 = 3
+pub const E_t.Btactic: u64 = 5
+pub const E_t.All: u64 = 1
+pub const E_t.Once: u64 = 3
+pub const E_t.Fresh: u64 = 0
+pub const E_t.FreshTuply: u64 = 2
+pub const E_t.Flex: u64 = 4
+pub const E_t.Defn: u64 = 6
+pub const E_t.Fact: u64 = 8
+pub const E_t.Unbounded: u64 = 1
+pub const E_t.Bounded: u64 = 0
+pub const E_t.Builtin: u64 = 1
+pub const E_t.Proof: u64 = 0
+pub const E_t.User: u64 = 3
+pub const E_t.Local: u64 = 1
+pub const E_t.Export: u64 = 3
+pub const E_t.Visible: u64 = 1
+pub const E_t.Hidden: u64 = 3
+pub const E_t.Now: u64 = 1
+pub const E_t.Always: u64 = 3
+pub const E_t.NotSet: u64 = 5
+
+// this value
+// exists because when we create facts,
+// we need to wait for later normalization,
+// in order to know if the terms are
+// constants or not
+pub fn E_t.unditto_is_dom(p: V, vm: VM, sp: u64) fails { Ex } {
+    if vm.con(p) == E_t.Domain {} else { fail raise(vm.tuple2(Assert_failure, lit(78798, "(\"src/expr/e_t.ml\", 406, 31)"), sp)) }
+}
+@overflow(wrap) pub fn E_t.unditto_unditto_recurse(b: V, bs: V, prevdom: V, out: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, bs)
+    vm.root(sp + 1, prevdom)
+    let out = vm.cons(b, out, sp + 2)
+    unditto_unditto(out, prevdom, bs, vm, sp + 2)?
+}
+@overflow(wrap) pub fn E_t.unditto_unditto(out: V, prevdom: V, bs: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, out)
+    vm.root(sp + 1, prevdom)
+    if bs != NIL {
+        let prevdom1 = vm.f(vm.f(bs, 0), 2)
+        match vm.con(prevdom1) {
+            E_t.Domain => {
+                let b = vm.f(bs, 0)
+                let bs = vm.f(bs, 1)
+                unditto_unditto_recurse(b, bs, prevdom1, out, vm, sp + 2)?
+            }
+            E_t.Ditto => {
+                let v = vm.f(vm.f(bs, 0), 0).keep(vm, sp + 2)
+                let k = vm.f(vm.f(bs, 0), 1).keep(vm, sp + 3)
+                let bs = vm.f(bs, 1).keep(vm, sp + 4)
+                unditto_is_dom(prevdom, vm, sp + 5)?
+                let b = vm.tuple3(v, k, prevdom, sp + 5)
+                unditto_unditto_recurse(b, bs, prevdom, out, vm, sp + 5)?
+            }
+            _ => {
+                let b = vm.f(bs, 0)
+                let bs = vm.f(bs, 1)
+                unditto_unditto_recurse(b, bs, prevdom, out, vm, sp + 2)?
+            } // E_t.No_domain
+        }
+    } else { List.rev(out, vm, sp + 2) }
+}
+// unditto : bounds -> bounds
+pub fn E_t.unditto(bounds: V, vm: VM, sp: u64) -> V fails { Ex } {
+    // Repeat domain bounds where dittos occur.
+    //
+    // Caution: This function does *not* adjust
+    // the positional indices inside the duplicated
+    // bounds. This is correct for so long as
+    // these items remain inside a list of bounds,
+    // because all bounds attached to the same
+    // syntactic construct have the same context.
+    //
+    // However, as soon as these domain bounds
+    // are converted to hypotheses in a context
+    // (e.g., during syntax-tree traversal),
+    // they become declarations or definitions
+    // within a sequence of positional declarations.
+    //
+    // When this happens, any positional indices
+    // within the expressions of domain bounds
+    // need to be shifted according to their
+    // position.
+    //
+    // The function
+    // `Expr.Visit.hyps_of_bounds_unditto`
+    // applies this shifting.
+    unditto_unditto(NIL, V.con(E_t.No_domain), bounds, vm, sp)?
+}
+
+@overflow(wrap) pub fn E_t.unditto_tuply_unditto_recurse(b: V, bs: V, prevdom: V, out: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, bs)
+    vm.root(sp + 1, prevdom)
+    let out = vm.cons(b, out, sp + 2)
+    unditto_tuply_unditto(out, prevdom, bs, vm, sp + 2)
+}
+@overflow(wrap) pub fn E_t.unditto_tuply_unditto(out: V, prevdom: V, bs: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, out)
+    vm.root(sp + 1, prevdom)
+    if bs != NIL {
+        let prevdom1 = vm.f(vm.f(bs, 0), 1)
+        match vm.con(prevdom1) {
+            E_t.Domain => {
+                let b = vm.f(bs, 0)
+                let bs = vm.f(bs, 1)
+                unditto_tuply_unditto_recurse(b, bs, prevdom1, out, vm, sp + 2)
+            }
+            E_t.Ditto => {
+                let v = vm.f(vm.f(bs, 0), 0)
+                let bs = vm.f(bs, 1).keep(vm, sp + 2)
+                let b = vm.tuple2(v, prevdom, sp + 3)
+                unditto_tuply_unditto_recurse(b, bs, prevdom, out, vm, sp + 3)
+            }
+            _ => {
+                let b = vm.f(bs, 0)
+                let bs = vm.f(bs, 1)
+                unditto_tuply_unditto_recurse(b, bs, prevdom, out, vm, sp + 2)
+            } // E_t.No_domain
+        }
+    } else { List.rev(out, vm, sp + 2) }
+}
+// unditto_tuply : tuply_bounds -> tuply_bounds
+pub fn E_t.unditto_tuply(bounds: V, vm: VM, sp: u64) -> V {
+    unditto_tuply_unditto(NIL, V.con(E_t.No_domain), bounds, vm, sp)
+}
+
+// name_of_tuply : tuply_name -> Tlapm_lib__.Util.hint
+pub fn E_t.name_of_tuply(t: V, vm: VM, sp: u64) -> V fails { Ex } {
+    if vm.con(t) == E_t.Bound_name {
+        let name = vm.f(t, 0)
+        name
+    } else { fail raise(vm.tuple2(Assert_failure, lit(78806, "(\"src/expr/e_t.ml\", 448, 23)"), sp)) }
+}
+
+// name_of_bound : bound -> Tlapm_lib__.Util.hint
+pub fn E_t.name_of_bound(name: V, p: V, p1: V) -> V {
+    name
+}
+
+pub fn E_t.names_of_bounds_f(name: V, p: V, p1: V) -> V {
+    name
+}
+// names_of_bounds : bounds -> Tlapm_lib__.Util.hints
+pub fn E_t.names_of_bounds(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(fun(78814, "E_t.names_of_bounds_f"), bs, vm, sp)?
+}
+
+// string_of_bound : bound -> string
+pub fn E_t.string_of_bound(name: V, p: V, p1: V, vm: VM) -> V {
+    vm.f(name, Property.core)
+}
+
+// strings_of_bounds : bounds -> string list
+pub fn E_t.strings_of_bounds(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(fun(78818, "E_t.string_of_bound"), bs, vm, sp)?
+}
+
+// This function is used in module `E_deref`.
+pub fn E_t.bounds_of_variables_f(name: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(name, V.con(E_t.State), V.con(E_t.No_domain), sp)
+}
+// bounds_of_variables : Tlapm_lib__.Util.hints -> bounds
+pub fn E_t.bounds_of_variables(var_names: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(fun(78822, "E_t.bounds_of_variables_f"), var_names, vm, sp)?
+}
+
+// This function is used in module `E_deref`.
+pub fn E_t.bounds_of_parameters_f(name: V, p: V, vm: VM, sp: u64) -> V {
+    vm.tuple3(name, V.con(E_t.Unknown), V.con(E_t.No_domain), sp)
+}
+// bounds_of_parameters : (Tlapm_lib__.Util.hint * shape) list -> bounds
+pub fn E_t.bounds_of_parameters(param_names: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(fun(78826, "E_t.bounds_of_parameters_f"), param_names, vm, sp)?
+}
+
+// type meta = {
+//   hkind : hyp_kind ;
+//   name : string ;
+// }
+// and hyp_kind = Axiom | Hypothesis | Goal
+pub const E_t.hkind: u64 = 0
+pub const E_t.name: u64 = 1
+pub const E_t.Axiom: u64 = 1
+pub const E_t.Hypothesis: u64 = 3
+pub const E_t.Goal: u64 = 5
+
+pub fn E_t.meta_prop_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(407, Property.make(NONE, lit(78830, "Expr.T.meta_prop"), vm, sp)?)
+}
+@inline(always) pub fn E_t.meta_prop(vm: VM) -> V { vm.global(407) }
+
+// type pat = expr list
+
+pub fn E_t.pattern_prop_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(408, Property.make(NONE, lit(78838, "Expr.T.pattern_prop"), vm, sp)?)
+}
+@inline(always) pub fn E_t.pattern_prop(vm: VM) -> V { vm.global(408) }
+
+// add_pats : 'a Tlapm_lib__.Property.wrapped -> pat list -> 'a Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_t.add_pats(oe: V, pats: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, oe)
+    vm.root(sp + 1, pats)
+    let x = Property.query(oe, pattern_prop(vm), vm, sp + 2)?
+    if x != NONE {
+        let pats_ = vm.f(x, 0)
+        Property.assign(oe, pattern_prop(vm), Stdlib.op_at(pats, pats_, vm, sp + 2), vm, sp + 2)?
+    } else { Property.assign(oe, pattern_prop(vm), pats, vm, sp + 2)? }
+}
+
+// remove_pats : 'a Tlapm_lib__.Property.wrapped -> 'a Tlapm_lib__.Property.wrapped
+pub fn E_t.remove_pats(oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Property.remove(oe, pattern_prop(vm), vm, sp)?
+}
+
+// map_pats : (pat -> pat) -> 'a Tlapm_lib__.Property.wrapped -> 'a Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn E_t.map_pats(f: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, oe)
+    let x = Property.query(oe, pattern_prop(vm), vm, sp + 2)?
+    if x == NONE { oe } else {
+        let pats = vm.f(x, 0)
+        Property.assign(oe, pattern_prop(vm), Ext.List.map(f, pats, vm, sp + 2)?, vm, sp + 2)?
+    }
+}
+
+// fold_pats : (pat -> 'a -> 'a) -> 'b Tlapm_lib__.Property.wrapped -> 'a -> 'a
+@overflow(wrap) pub fn E_t.fold_pats(f: V, oe: V, a: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, a)
+    let x = Property.query(oe, pattern_prop(vm), vm, sp + 2)?
+    if x == NONE { a } else {
+        let pats = vm.f(x, 0)
+        List.fold_right(f, pats, a, vm, sp + 2)?
+    }
+}
+
+// The `make_*` functions create
+// syntax-tree nodes without
+// properties (read `Property.wrapped`).
+//
+// This is the most common use case
+// for programmatic node creation,
+// because the created nodes do not
+// have a source location.
+//
+// Annotating autogenerated nodes
+// with the source location of
+// the source element from which
+// they originate can cause confusion.
+//
+// For cases where annotation of
+// autogenerated nodes is needed
+// (location information, or more
+// commonly expression levels,
+// type-synthesis information, etc),
+// the operator `$$` is useful.
+// type t = N.t
+pub fn E_t.Make_node_factory.hint_of(x: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.apply1(vm.f(n_, 0), x, sp)?
+}
+pub fn E_t.Make_node_factory.string_of(x: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.f(hint_of(x, n_, vm, sp)?, Property.core)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.key_to_string(a: V, b: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, b)
+    vm.tuple2(string_of(a, n_, vm, sp + 1)?, b, sp + 1)
+}
+pub fn E_t.Make_node_factory.make_ix(index: i64, vm: VM, sp: u64) -> V {
+    let index_ = vm.new1(E_t.Ix, V.int(index), sp)
+    Property.noprops(index_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_opaque(name: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let name = string_of(name, n_, vm, sp)?
+    let opaque_ = vm.new1(E_t.Opaque, name, sp)
+    Property.noprops(opaque_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_internal(builtin_op: V, vm: VM, sp: u64) -> V {
+    Property.noprops(vm.new1(E_t.Internal, builtin_op, sp), vm, sp)
+}
+pub fn E_t.Make_node_factory.make_arg(arg_name: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Nullary argument.
+    let arg_name = hint_of(arg_name, n_, vm, sp)?
+    vm.tuple2(arg_name, V.con(E_t.Shape_expr), sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_lambda(arg_names: V, expr: V, make_arg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expr)
+    let arg_names = Ext.List.map(make_arg, arg_names, vm, sp + 1)?
+    let lambda_ = vm.new2(E_t.Lambda, arg_names, expr, sp + 1)
+    Property.noprops(lambda_, vm, sp + 1)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_def(op_name: V, expr: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expr)
+    let op_name = hint_of(op_name, n_, vm, sp + 1)?
+    let op_defn_ = vm.new2(E_t.Operator, op_name, expr, sp + 1)
+    Property.noprops(op_defn_, vm, sp + 1)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_def_with_args(op_name: V, arg_names: V, expr: V, n_: V, make_arg: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, op_name)
+    vm.root(sp + 1, n_)
+    // First-order definition.
+    //
+    // This function defines
+    // a first-order operator.
+    // Second-order operators
+    // can be defined by
+    // directly constructing
+    // the syntax-tree nodes
+    // that are needed for
+    // the definition.
+    let lambda = make_lambda(arg_names, expr, make_arg, vm, sp + 2)?
+    make_def(op_name, lambda, n_, vm, sp + 2)?
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_recursive_def(op_name: V, shape: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, shape)
+    let op_name = hint_of(op_name, n_, vm, sp + 1)?
+    let op_defn_ = vm.new2(E_t.Recursive, op_name, shape, sp + 1)
+    Property.noprops(op_defn_, vm, sp + 1)
+}
+pub fn E_t.Make_node_factory.make_sequent(context: V, goal: V, vm: VM, sp: u64) -> V {
+    let sequent = vm.tuple2(context, goal, sp)
+    let sq_ = vm.new1(E_t.Sequent, sequent, sp)
+    Property.noprops(sq_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_bang(expr: V, selectors: V, vm: VM, sp: u64) -> V {
+    let bang_ = vm.new2(E_t.Bang, expr, selectors, sp)
+    Property.noprops(bang_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_apply(op: V, args: V, vm: VM, sp: u64) -> V {
+    let apply_ = vm.new2(E_t.Apply, op, args, sp)
+    Property.noprops(apply_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_with(expr: V, method_: V, vm: VM, sp: u64) -> V {
+    let with_ = vm.new2(E_t.With, expr, method_, sp)
+    Property.noprops(with_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_if(predicate: V, then_: V, else_: V, vm: VM, sp: u64) -> V {
+    let if_node_ = vm.new3(E_t.If, predicate, then_, else_, sp)
+    Property.noprops(if_node_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_junction(op: V, exprs: V, vm: VM, sp: u64) -> V {
+    let junction_ = vm.new2(E_t.List, op, exprs, sp)
+    Property.noprops(junction_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_disjunction(disjuncts: V, vm: VM, sp: u64) -> V {
+    make_junction(V.con(E_t.Or), disjuncts, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_conjunction(conjuncts: V, vm: VM, sp: u64) -> V {
+    make_junction(V.con(E_t.And), conjuncts, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_let(defs: V, expr: V, vm: VM, sp: u64) -> V {
+    let letin_ = vm.new2(E_t.Let, defs, expr, sp)
+    Property.noprops(letin_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_quantifier(quantifier: V, bounds: V, predicate: V, vm: VM, sp: u64) -> V {
+    let quant_ = vm.new3(E_t.Quant, quantifier, bounds, predicate, sp)
+    Property.noprops(quant_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_exists(bounds: V, predicate: V, vm: VM, sp: u64) -> V {
+    // `\E <bounds>:  expr`.
+    make_quantifier(V.con(E_t.Exists), bounds, predicate, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_forall(bounds: V, predicate: V, vm: VM, sp: u64) -> V {
+    // `\A <bounds>:  expr`.
+    make_quantifier(V.con(E_t.Forall), bounds, predicate, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_tuply_quantifier(quantifier: V, bounds: V, predicate: V, vm: VM, sp: u64) -> V {
+    let quant_ = vm.new3(E_t.QuantTuply, quantifier, bounds, predicate, sp)
+    Property.noprops(quant_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_tuply_exists(bounds: V, predicate: V, vm: VM, sp: u64) -> V {
+    make_tuply_quantifier(V.con(E_t.Exists), bounds, predicate, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_tuply_forall(bounds: V, predicate: V, vm: VM, sp: u64) -> V {
+    make_tuply_quantifier(V.con(E_t.Forall), bounds, predicate, vm, sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_temporal_quantifier(quantifier: V, names: V, predicate: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, quantifier)
+    vm.root(sp + 1, predicate)
+    let names = Ext.List.map(hint_of, names, vm, sp + 2)?
+    let tquant_ = vm.new3(E_t.Tquant, quantifier, names, predicate, sp + 2)
+    Property.noprops(tquant_, vm, sp + 2)
+}
+pub fn E_t.Make_node_factory.make_temporal_exists(names: V, predicate: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_temporal_quantifier(V.con(E_t.Exists), names, predicate, hint_of, vm, sp)?
+}
+pub fn E_t.Make_node_factory.make_temporal_forall(names: V, predicate: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_temporal_quantifier(V.con(E_t.Forall), names, predicate, hint_of, vm, sp)?
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_choose(name: V, predicate: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, predicate)
+    let name = hint_of(name, n_, vm, sp + 1)?
+    let choose_ = vm.new3(E_t.Choose, name, NONE, predicate, sp + 1)
+    Property.noprops(choose_, vm, sp + 1)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_choose(name: V, bound: V, predicate: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bound)
+    vm.root(sp + 1, predicate)
+    let name = hint_of(name, n_, vm, sp + 2)?.keep(vm, sp + 2)
+    let choose_ = vm.new3(E_t.Choose, name, vm.some(bound, sp + 3), predicate, sp + 3)
+    Property.noprops(choose_, vm, sp + 3)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_tuply_choose(names: V, predicate: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, predicate)
+    let names = Ext.List.map(hint_of, names, vm, sp + 1)?
+    let choose_ = vm.new3(E_t.ChooseTuply, names, NONE, predicate, sp + 1)
+    Property.noprops(choose_, vm, sp + 1)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_tuply_choose(names: V, bound: V, predicate: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bound)
+    vm.root(sp + 1, predicate)
+    let names = Ext.List.map(hint_of, names, vm, sp + 2)?.keep(vm, sp + 2)
+    let choose_ = vm.new3(E_t.ChooseTuply, names, vm.some(bound, sp + 3), predicate, sp + 3)
+    Property.noprops(choose_, vm, sp + 3)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_setst(name: V, bound: V, predicate: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bound)
+    vm.root(sp + 1, predicate)
+    let name = hint_of(name, n_, vm, sp + 2)?
+    let setst_ = vm.new3(E_t.SetSt, name, bound, predicate, sp + 2)
+    Property.noprops(setst_, vm, sp + 2)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_tuply_setst(names: V, bound: V, predicate: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bound)
+    vm.root(sp + 1, predicate)
+    let names = Ext.List.map(hint_of, names, vm, sp + 2)?
+    let setst_ = vm.new3(E_t.SetStTuply, names, bound, predicate, sp + 2)
+    Property.noprops(setst_, vm, sp + 2)
+}
+pub fn E_t.Make_node_factory.make_setof(expr: V, bounds: V, vm: VM, sp: u64) -> V {
+    let setof_ = vm.new2(E_t.SetOf, expr, bounds, sp)
+    Property.noprops(setof_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_tuply_setof(expr: V, bounds: V, vm: VM, sp: u64) -> V {
+    let setof_ = vm.new2(E_t.SetOfTuply, expr, bounds, sp)
+    Property.noprops(setof_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_setenum(exprs: V, vm: VM, sp: u64) -> V {
+    let setenum_ = vm.new1(E_t.SetEnum, exprs, sp)
+    Property.noprops(setenum_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_product(exprs: V, vm: VM, sp: u64) -> V {
+    let product_ = vm.new1(E_t.Product, exprs, sp)
+    Property.noprops(product_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_tuple(exprs: V, vm: VM, sp: u64) -> V {
+    let tuple_ = vm.new1(E_t.Tuple, exprs, sp)
+    Property.noprops(tuple_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_fcn(bounds: V, value: V, vm: VM, sp: u64) -> V {
+    let func_ = vm.new2(E_t.Fcn, bounds, value, sp)
+    Property.noprops(func_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_tuply_fcn(bounds: V, value: V, vm: VM, sp: u64) -> V {
+    let func_ = vm.new2(E_t.FcnTuply, bounds, value, sp)
+    Property.noprops(func_, vm, sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_fcn_domain(func: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, func)
+    // Return `DOMAIN fcn`.
+    let domain = make_internal(V.con(Builtin.DOMAIN), vm, sp + 1).keep(vm, sp + 1)
+    make_apply(domain, vm.cons(func, NIL, sp + 2), vm, sp + 2)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_fcn_app(func: V, arg: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, func)
+    // Return `func[arg]`.
+    //
+    // Relevant function:
+    //     `make_fcn_app_commas`
+    let fcn_app_ = vm.new2(E_t.FcnApp, func, vm.cons(arg, NIL, sp + 1), sp + 1)
+    Property.noprops(fcn_app_, vm, sp + 1)
+}
+pub fn E_t.Make_node_factory.make_fcn_app_commas(func: V, args: V, vm: VM, sp: u64) -> V {
+    // Return `func[*args]`.
+    //
+    // The asterisk in `*args`
+    // denotes (syntactic) unpacking,
+    // and is notation borrowed
+    // from Python.
+    //
+    // Relevant function:
+    //     `make_fcn_app`
+    let fcn_app_ = vm.new2(E_t.FcnApp, func, args, sp)
+    Property.noprops(fcn_app_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_fcn_set(domain: V, range: V, vm: VM, sp: u64) -> V {
+    let arrow_ = vm.new2(E_t.Arrow, domain, range, sp)
+    Property.noprops(arrow_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_record_set(key_domains: V, key_to_string: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let key_domains = Ext.List.map(key_to_string, key_domains, vm, sp)?
+    let rect_ = vm.new1(E_t.Rect, key_domains, sp)
+    Property.noprops(rect_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_record(key_values: V, key_to_string: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let key_values = Ext.List.map(key_to_string, key_values, vm, sp)?
+    let record_ = vm.new1(E_t.Record, key_values, sp)
+    Property.noprops(record_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_except(expr: V, updates: V, vm: VM, sp: u64) -> V {
+    let except_ = vm.new2(E_t.Except, expr, updates, sp)
+    Property.noprops(except_, vm, sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_dot(expr: V, s: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, expr)
+    let s = string_of(s, n_, vm, sp + 1)?
+    let dot_ = vm.new2(E_t.Dot, expr, s, sp + 1)
+    Property.noprops(dot_, vm, sp + 1)
+}
+pub fn E_t.Make_node_factory.make_subscripted_action(modal_op: V, action: V, subscript: V, vm: VM, sp: u64) -> V {
+    let sub_ = vm.new3(E_t.Sub, modal_op, action, subscript, sp)
+    Property.noprops(sub_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_square_action(action: V, subscript: V, vm: VM, sp: u64) -> V {
+    make_subscripted_action(V.con(E_t.Box), action, subscript, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_angle_action(action: V, subscript: V, vm: VM, sp: u64) -> V {
+    make_subscripted_action(V.con(E_t.Dia), action, subscript, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_temporal_subscripted(modal_op: V, action: V, subscript: V, vm: VM, sp: u64) -> V {
+    let tsub_ = vm.new3(E_t.Tsub, modal_op, action, subscript, sp)
+    Property.noprops(tsub_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_subscripted_always(action: V, subscript: V, vm: VM, sp: u64) -> V {
+    make_temporal_subscripted(V.con(E_t.Box), action, subscript, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_subscripted_eventually(action: V, subscript: V, vm: VM, sp: u64) -> V {
+    make_temporal_subscripted(V.con(E_t.Dia), action, subscript, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_fairness(fairness_op: V, action: V, subscript: V, vm: VM, sp: u64) -> V {
+    let fair_ = vm.new3(E_t.Fair, fairness_op, action, subscript, sp)
+    Property.noprops(fair_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_weak_fairness(action: V, subscript: V, vm: VM, sp: u64) -> V {
+    make_fairness(V.con(E_t.Weak), action, subscript, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_strong_fairness(action: V, subscript: V, vm: VM, sp: u64) -> V {
+    make_fairness(V.con(E_t.Strong), action, subscript, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_case(guard_cases: V, other: V, vm: VM, sp: u64) -> V {
+    let case_node_ = vm.new2(E_t.Case, guard_cases, other, sp)
+    Property.noprops(case_node_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_string(s: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let s = string_of(s, n_, vm, sp)?
+    let s_ = vm.new1(E_t.String, s, sp)
+    Property.noprops(s_, vm, sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_number(integral: V, fractional: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, integral)
+    vm.root(sp + 1, n_)
+    let t1 = string_of(fractional, n_, vm, sp + 2)?.keep(vm, sp + 2)
+    let num_ = vm.new2(E_t.Num, string_of(integral, n_, vm, sp + 3)?, t1, sp + 3)
+    Property.noprops(num_, vm, sp + 2)
+}
+pub fn E_t.Make_node_factory.make_at(b: bool, vm: VM, sp: u64) -> V {
+    Property.noprops(vm.new1(E_t.At, V.bool(b), sp), vm, sp)
+}
+pub fn E_t.Make_node_factory.make_parens(expr: V, form: V, vm: VM, sp: u64) -> V {
+    let parens_ = vm.new2(E_t.Parens, expr, form, sp)
+    Property.noprops(parens_, vm, sp)
+}
+pub fn E_t.Make_node_factory.make_const_decl(name: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Return unbounded declaration.
+    //
+    // `name` is the identifier
+    // of the constant.
+    let name = hint_of(name, n_, vm, sp)?
+    vm.tuple3(name, V.con(E_t.Constant), V.con(E_t.No_domain), sp)
+}
+pub fn E_t.Make_node_factory.make_const_decls(names: V, make_const_decl: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(make_const_decl, names, vm, sp)?
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_const_decl(name: V, domain: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, domain)
+    let name = hint_of(name, n_, vm, sp + 1)?.keep(vm, sp + 1)
+    vm.tuple3(name, V.con(E_t.Constant), vm.new1(E_t.Domain, domain, sp + 2), sp + 2)
+}
+pub fn E_t.Make_node_factory.make_bounded_const_decls_mk(name: V, domain: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    make_bounded_const_decl(name, domain, n_, vm, sp)?
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_const_decls(name_domains: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name_domains)
+    let mk = vm.closure(251649, "make_bounded_const_decls_mk", [n_], sp + 1)
+    Ext.List.map(mk, name_domains, vm, sp + 1)?
+}
+pub fn E_t.Make_node_factory.make_param_decl(name: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let name = hint_of(name, n_, vm, sp)?
+    vm.tuple3(name, V.con(E_t.Unknown), V.con(E_t.No_domain), sp)
+}
+pub fn E_t.Make_node_factory.make_param_decls(names: V, make_param_decl: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Ext.List.map(make_param_decl, names, vm, sp)?
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_unbounded(name: V, kind: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, kind)
+    let name = hint_of(name, n_, vm, sp + 1)?
+    vm.tuple3(name, kind, V.con(E_t.No_domain), sp + 1)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded(name: V, kind: V, bound: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, kind)
+    vm.root(sp + 1, bound)
+    let name = hint_of(name, n_, vm, sp + 2)?.keep(vm, sp + 2)
+    vm.tuple3(name, kind, vm.new1(E_t.Domain, bound, sp + 3), sp + 3)
+}
+pub fn E_t.Make_node_factory.make_unbounded_name_decl(name: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let name = hint_of(name, n_, vm, sp)?
+    vm.tuple2(vm.new1(E_t.Bound_name, name, sp), V.con(E_t.No_domain), sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_name_decl(name: V, domain: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, domain)
+    let name = hint_of(name, n_, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = vm.new1(E_t.Domain, domain, sp + 2).keep(vm, sp + 2)
+    vm.tuple2(vm.new1(E_t.Bound_name, name, sp + 3), t1, sp + 3)
+}
+pub fn E_t.Make_node_factory.make_tuply_decl(names: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let names = Ext.List.map(hint_of, names, vm, sp)?
+    vm.tuple2(vm.new1(E_t.Bound_names, names, sp), V.con(E_t.No_domain), sp)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_tuply_decl(names: V, domain: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, domain)
+    let names = Ext.List.map(hint_of, names, vm, sp + 1)?.keep(vm, sp + 1)
+    let t1 = vm.new1(E_t.Domain, domain, sp + 2).keep(vm, sp + 2)
+    vm.tuple2(vm.new1(E_t.Bound_names, names, sp + 3), t1, sp + 3)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_fresh(name: V, kind: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, kind)
+    // Unbounded declaration.
+    //
+    // Related functions:
+    // - `make_bounded_fresh`
+    // - `make_fresh_with_arity`
+    let name = hint_of(name, n_, vm, sp + 1)?.keep(vm, sp + 1)
+    let fresh = vm.new4(E_t.Fresh, name, V.con(E_t.Shape_expr), kind, V.con(E_t.Unbounded), sp + 2)
+    Property.op_at_at(fresh, name, vm, sp + 2)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_fresh(name: V, domain: V, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, domain)
+    // With visible domain.
+    //
+    // Return declaration with
+    // visible domain.
+    //
+    // To create a declaration
+    // with a hidden domain-bound,
+    // use the relevant
+    // data constructors.
+    //
+    // The declared identifier
+    // is `CONSTANT`.
+    //
+    // Related function:
+    // - `make_fresh`
+    // - `make_fresh_with_arity`
+    let name = hint_of(name, n_, vm, sp + 1)?.keep(vm, sp + 1)
+    let d = vm.new2(E_t.Bounded, domain, V.con(E_t.Visible), sp + 2)
+    let fresh = vm.new4(E_t.Fresh, name, V.con(E_t.Shape_expr), V.con(E_t.Constant), d, sp + 2)
+    Property.op_at_at(fresh, name, vm, sp + 2)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_fresh_with_arity(name: V, kind: V, arity: i64, n_: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, name)
+    vm.root(sp + 1, kind)
+    vm.root(sp + 2, n_)
+    // Operator declaration.
+    //
+    // @param arity: int >= 0
+    //
+    // Related functions:
+    // - `make_fresh`
+    // - `make_bounded_fresh`
+    if arity < 0 {
+        let _ = Stdlib.failwith(vm.concat(lit(78854, "expected "), vm.concat(lit(78846, "arity >= 0, got "), Stdlib.string_of_int(arity, vm, sp + 3), sp + 3), sp + 3), vm, sp + 3)?
+    }
+    let name = hint_of(name, n_, vm, sp + 3)?.keep(vm, sp + 3)
+    let fresh = vm.new4(E_t.Fresh, name, vm.new1(E_t.Shape_op, V.int(arity), sp + 4), kind, V.con(E_t.Unbounded), sp + 4)
+    Property.op_at_at(fresh, name, vm, sp + 4)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_tuply_fresh(names: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Return tuply declaration.
+    //
+    // WARNING: The properties of the
+    // *first* item of `names` are
+    // copied to the returned
+    // hypothesis.
+    let names = Ext.List.map(hint_of, names, vm, sp)?.keep(vm, sp)
+    let fresh = vm.new2(E_t.FreshTuply, names, V.con(E_t.Unbounded), sp + 1).keep(vm, sp + 1)
+    let h = List.hd(names, vm, sp + 2)?
+    Property.op_at_at(fresh, h, vm, sp + 2)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory.make_bounded_tuply_fresh(names: V, domain: V, hint_of: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, domain)
+    // Bounded declaration.
+    //
+    // The declaration is tuply,
+    // in that multiple
+    // identifiers are declared,
+    // as a tuple, with the
+    // meaning this has in
+    // TLA+ syntax.
+    //
+    // The returned declaration
+    // has visible domain-bound.
+    // To create a declaration
+    // with hidden domain-bound,
+    // use the relevant
+    // data constructors.
+    //
+    // WARNING: The properties
+    // of the *first* item of
+    // `names` are copied to
+    // the returned hypothesis.
+    let names = Ext.List.map(hint_of, names, vm, sp + 1)?.keep(vm, sp + 1)
+    let d = vm.new2(E_t.Bounded, domain, V.con(E_t.Visible), sp + 2)
+    let fresh = vm.new2(E_t.FreshTuply, names, d, sp + 2).keep(vm, sp + 2)
+    let h = List.hd(names, vm, sp + 3)?
+    Property.op_at_at(fresh, h, vm, sp + 3)
+}
+@overflow(wrap) pub fn E_t.Make_node_factory(n_: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, n_)
+    let hint_of = vm.closure(246529, "hint_of", [n_], sp + 1).keep(vm, sp + 1)
+    let string_of = vm.closure(246785, "string_of", [n_], sp + 2).keep(vm, sp + 2)
+    let key_to_string = vm.closure(247041, "key_to_string", [n_], sp + 3).keep(vm, sp + 3)
+    let make_opaque = vm.closure(247553, "make_opaque", [n_], sp + 4).keep(vm, sp + 4)
+    let make_arg = vm.closure(248065, "make_arg", [n_], sp + 5).keep(vm, sp + 5)
+    let make_lambda = vm.closure(119298, "make_lambda", [make_arg], sp + 6).keep(vm, sp + 6)
+    let make_def = vm.closure(119554, "make_def", [n_], sp + 7).keep(vm, sp + 7)
+    let make_def_with_args = vm.closure(35075, "make_def_with_args", [n_, make_arg], sp + 8).keep(vm, sp + 8)
+    let make_recursive_def = vm.closure(119810, "make_recursive_def", [n_], sp + 9).keep(vm, sp + 9)
+    let make_temporal_quantifier = vm.closure(36099, "make_temporal_quantifier", [hint_of], sp + 10).keep(vm, sp + 10)
+    let make_temporal_exists = vm.closure(122626, "make_temporal_exists", [hint_of], sp + 11).keep(vm, sp + 11)
+    let make_temporal_forall = vm.closure(122882, "make_temporal_forall", [hint_of], sp + 12).keep(vm, sp + 12)
+    let make_choose = vm.closure(123138, "make_choose", [n_], sp + 13).keep(vm, sp + 13)
+    let make_bounded_choose = vm.closure(36355, "make_bounded_choose", [n_], sp + 14).keep(vm, sp + 14)
+    let make_tuply_choose = vm.closure(123394, "make_tuply_choose", [hint_of], sp + 15).keep(vm, sp + 15)
+    let make_bounded_tuply_choose = vm.closure(36611, "make_bounded_tuply_choose", [hint_of], sp + 16).keep(vm, sp + 16)
+    let make_setst = vm.closure(36867, "make_setst", [n_], sp + 17).keep(vm, sp + 17)
+    let make_tuply_setst = vm.closure(37123, "make_tuply_setst", [hint_of], sp + 18).keep(vm, sp + 18)
+    let make_record_set = vm.closure(249857, "make_record_set", [key_to_string], sp + 19).keep(vm, sp + 19)
+    let make_record = vm.closure(250113, "make_record", [key_to_string], sp + 20).keep(vm, sp + 20)
+    let make_dot = vm.closure(125698, "make_dot", [n_], sp + 21).keep(vm, sp + 21)
+    let make_string = vm.closure(250369, "make_string", [n_], sp + 22).keep(vm, sp + 22)
+    let make_number = vm.closure(127746, "make_number", [n_], sp + 23).keep(vm, sp + 23)
+    let make_const_decl = vm.closure(250881, "make_const_decl", [n_], sp + 24).keep(vm, sp + 24)
+    let make_const_decls = vm.closure(251137, "make_const_decls", [make_const_decl], sp + 25).keep(vm, sp + 25)
+    let make_bounded_const_decl = vm.closure(128258, "make_bounded_const_decl", [n_], sp + 26).keep(vm, sp + 26)
+    let make_bounded_const_decls = vm.closure(251393, "make_bounded_const_decls", [n_], sp + 27).keep(vm, sp + 27)
+    let make_param_decl = vm.closure(251905, "make_param_decl", [n_], sp + 28).keep(vm, sp + 28)
+    let make_param_decls = vm.closure(252161, "make_param_decls", [make_param_decl], sp + 29).keep(vm, sp + 29)
+    let make_unbounded = vm.closure(128514, "make_unbounded", [n_], sp + 30).keep(vm, sp + 30)
+    let make_bounded = vm.closure(38147, "make_bounded", [n_], sp + 31).keep(vm, sp + 31)
+    let make_unbounded_name_decl = vm.closure(252417, "make_unbounded_name_decl", [n_], sp + 32).keep(vm, sp + 32)
+    let make_bounded_name_decl = vm.closure(128770, "make_bounded_name_decl", [n_], sp + 33).keep(vm, sp + 33)
+    let make_tuply_decl = vm.closure(252673, "make_tuply_decl", [hint_of], sp + 34).keep(vm, sp + 34)
+    let make_bounded_tuply_decl = vm.closure(129026, "make_bounded_tuply_decl", [hint_of], sp + 35).keep(vm, sp + 35)
+    let make_fresh = vm.closure(129282, "make_fresh", [n_], sp + 36).keep(vm, sp + 36)
+    let make_bounded_fresh = vm.closure(129538, "make_bounded_fresh", [n_], sp + 37).keep(vm, sp + 37)
+    let make_fresh_with_arity = vm.closure(38403, "make_fresh_with_arity", [n_], sp + 38).keep(vm, sp + 38)
+    let make_tuply_fresh = vm.closure(252929, "make_tuply_fresh", [hint_of], sp + 39).keep(vm, sp + 39)
+    let make_bounded_tuply_fresh = vm.closure(129794, "make_bounded_tuply_fresh", [hint_of], sp + 40)
+    vm.new(0, [hint_of, string_of, key_to_string, fun(78860, "E_t.Make_node_factory.make_ix"), make_opaque, fun(78864, "E_t.Make_node_factory.make_internal"), make_arg, make_lambda, make_def, make_def_with_args, make_recursive_def, fun(78868, "E_t.Make_node_factory.make_sequent"), fun(78872, "E_t.Make_node_factory.make_bang"), fun(78876, "E_t.Make_node_factory.make_apply"), fun(78880, "E_t.Make_node_factory.make_with"), fun(78884, "E_t.Make_node_factory.make_if"), fun(78888, "E_t.Make_node_factory.make_junction"), fun(78892, "E_t.Make_node_factory.make_disjunction"), fun(78896, "E_t.Make_node_factory.make_conjunction"), fun(78900, "E_t.Make_node_factory.make_let"), fun(78904, "E_t.Make_node_factory.make_quantifier"), fun(78908, "E_t.Make_node_factory.make_exists"), fun(78912, "E_t.Make_node_factory.make_forall"), fun(78916, "E_t.Make_node_factory.make_tuply_quantifier"), fun(78920, "E_t.Make_node_factory.make_tuply_exists"), fun(78924, "E_t.Make_node_factory.make_tuply_forall"), make_temporal_quantifier, make_temporal_exists, make_temporal_forall, make_choose, make_bounded_choose, make_tuply_choose, make_bounded_tuply_choose, make_setst, make_tuply_setst, fun(78928, "E_t.Make_node_factory.make_setof"), fun(78932, "E_t.Make_node_factory.make_tuply_setof"), fun(78936, "E_t.Make_node_factory.make_setenum"), fun(78940, "E_t.Make_node_factory.make_product"), fun(78944, "E_t.Make_node_factory.make_tuple"), fun(78948, "E_t.Make_node_factory.make_fcn"), fun(78952, "E_t.Make_node_factory.make_tuply_fcn"), fun(78956, "E_t.Make_node_factory.make_fcn_domain"), fun(78960, "E_t.Make_node_factory.make_fcn_app"), fun(78964, "E_t.Make_node_factory.make_fcn_app_commas"), fun(78968, "E_t.Make_node_factory.make_fcn_set"), make_record_set, make_record, fun(78972, "E_t.Make_node_factory.make_except"), make_dot, fun(78976, "E_t.Make_node_factory.make_subscripted_action"), fun(78980, "E_t.Make_node_factory.make_square_action"), fun(78984, "E_t.Make_node_factory.make_angle_action"), fun(78988, "E_t.Make_node_factory.make_temporal_subscripted"), fun(78992, "E_t.Make_node_factory.make_subscripted_always"), fun(78996, "E_t.Make_node_factory.make_subscripted_eventually"), fun(79000, "E_t.Make_node_factory.make_fairness"), fun(79004, "E_t.Make_node_factory.make_weak_fairness"), fun(79008, "E_t.Make_node_factory.make_strong_fairness"), fun(79012, "E_t.Make_node_factory.make_case"), make_string, make_number, fun(79016, "E_t.Make_node_factory.make_at"), fun(79020, "E_t.Make_node_factory.make_parens"), make_const_decl, make_const_decls, make_bounded_const_decl, make_bounded_const_decls, make_param_decl, make_param_decls, make_unbounded, make_bounded, make_unbounded_name_decl, make_bounded_name_decl, make_tuply_decl, make_bounded_tuply_decl, make_fresh, make_bounded_fresh, make_fresh_with_arity, make_tuply_fresh, make_bounded_tuply_fresh], sp + 40)
+}
+
+// type t = string
+pub fn E_t.From_string_hint_of(x: V, vm: VM, sp: u64) -> V {
+    Property.noprops(x, vm, sp)
+}
+pub fn E_t.From_string_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.tuple1(fun(79024, "E_t.From_string_hint_of"), sp)
+    }
+    vm.set_global(409, Make_node_factory(t1, vm, sp))
+}
+@inline(always) pub fn E_t.From_string(vm: VM) -> V { vm.global(409) }
+
+// type t = hint
+pub fn E_t.From_hint_hint_of(x: V) -> V {
+    x
+}
+pub fn E_t.From_hint_init(vm: VM, sp: u64) {
+    let t1 = {
+        vm.tuple1(fun(79028, "E_t.From_hint_hint_of"), sp)
+    }
+    vm.set_global(410, Make_node_factory(t1, vm, sp))
+}
+@inline(always) pub fn E_t.From_hint(vm: VM) -> V { vm.global(410) }
+
+// context helper function
+// get_val_from_id : 'a Tlapm_lib__.Util.Deque.dq -> int -> 'a
+@overflow(wrap) pub fn E_t.get_val_from_id(cx: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    let item = Deque.nth(lit(79032, "(1)"), cx, i63(n - 1), vm, sp)?
+    if item != NONE {
+        let e = vm.f(item, 0)
+        e
+    } else { Stdlib.failwith(lit(79036, "unknown bound variable"), vm, sp)? }
+}
+
+// name_of_ix : int -> ctx -> Tlapm_lib__.Util.hint
+@overflow(wrap) pub fn E_t.name_of_ix(index: i64, cx: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, cx)
+    // Return name of positional index.
+    //
+    // @param index: positional index `n >= 1`
+    // @param cx: context, with length `>= n`
+    // @return: name that corresponds to
+    //     `index` in the context `cx`
+    if index < 1 {
+        let _ = Stdlib.failwith(vm.concat(lit(79048, "positional index `= "), vm.concat(Stdlib.string_of_int(index, vm, sp + 1), lit(79044, " < 1`"), sp + 1), sp + 1), vm, sp + 1)?
+    }
+    if index >= 1 {} else { fail raise(vm.tuple2(Assert_failure, lit(79056, "(\"src/expr/e_t.ml\", 1621, 4)"), sp + 1)) }
+    let hyp = get_val_from_id(cx, index, vm, sp + 1)?
+    let core = vm.f(hyp, Property.core)
+    if vm.con(core) == E_t.Flex || vm.con(core) == E_t.Fresh {
+        let name = vm.f(core, 0)
+        return name
+    }
+    match vm.con(core) {
+        E_t.Defn => {
+            let df = vm.f(core, 0)
+            let core = vm.f(df, Property.core)
+            if vm.con(core) == E_t.Operator || vm.con(core) == E_t.Bpragma || vm.con(core) == E_t.Instance {
+                let name = vm.f(core, 0)
+                return name
+            }
+            Stdlib.failwith(lit(79064, "`RECURSIVE`declaration found"), vm, sp + 1)?
+        }
+        E_t.FreshTuply => {
+            Stdlib.failwith(lit(79074, "Found positional index that refers to tuply declaration."), vm, sp + 1)?
+        }
+        _ => { Stdlib.failwith(lit(79092, "Found positional index that refers to Fact."), vm, sp + 1)? } // E_t.Fact
+    }
+}
+
+@overflow(wrap) pub fn E_t.pformat_tuply_step(accum: V, name: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, accum)
+    vm.concat(accum, vm.concat(lit(79106, ", "), vm.f(name, Property.core), sp + 1), sp + 1)
+}
+// pformat_tuply : Tlapm_lib__.Util.hints -> string
+pub fn E_t.pformat_tuply(names: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // String of `names` with TLA+ tuple syntax.
+    let accum = lit(79110, "<<")
+    let accum = List.fold_left(fun(79114, "E_t.pformat_tuply_step"), accum, names, vm, sp)?
+    vm.concat(accum, lit(79118, ">>"), sp)
+}
+
+// hyp_hint : hyp_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Util.hint
+pub fn E_t.hyp_hint(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let core = vm.f(h, Property.core)
+    if vm.con(core) == E_t.Fresh || vm.con(core) == E_t.Flex || vm.con(core) == E_t.Defn && (vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Operator || vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Instance || vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Bpragma || vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Recursive) {
+        let nm = if vm.con(core) == E_t.Fresh || vm.con(core) == E_t.Flex { vm.f(core, 0) } else { vm.f(vm.f(vm.f(core, 0), Property.core), 0) }
+        return nm
+    }
+    if vm.con(core) == E_t.FreshTuply {
+        let names = vm.f(core, 0)
+        Property.op_percent_percent(pformat_tuply(names, vm, sp)?, NIL, vm, sp)
+    } else { Property.op_percent_percent(lit(79122, "??? FACT ???"), NIL, vm, sp) }
+}
+
+// hyp_name : hyp_ Tlapm_lib__.Property.wrapped -> string
+pub fn E_t.hyp_name(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.f(hyp_hint(h, vm, sp)?, Property.core)
+}
+
+// visibility_to_string : visibility -> string
+pub fn E_t.visibility_to_string(p: V) -> V {
+    if p.v == E_t.Visible { lit(79128, "visible") } else { lit(79132, "hidden") }
+}
+
+// visibility_of_domain : hdom -> string
+pub fn E_t.visibility_of_domain(p: V, vm: VM) -> V {
+    if vm.con(p) == E_t.Bounded {
+        let visibility = vm.f(p, 1)
+        visibility_to_string(visibility)
+    } else { lit(79136, "no domain") }
+}
+
+// describe_domain_bound : hdom -> string
+pub fn E_t.describe_domain_bound(p: V, vm: VM, sp: u64) -> V {
+    if vm.con(p) == E_t.Bounded {
+        let visibility = vm.f(p, 1)
+        let visible = visibility_to_string(visibility)
+        vm.concat(lit(79148, "with "), vm.concat(visible, lit(79142, " domain-bound"), sp), sp)
+    } else { lit(79152, "without domain-bound") }
+}
+
+@overflow(wrap) pub fn E_t.print_cx_print_hyp(i: i64, hyp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, hyp)
+    let idx = Stdlib.string_of_int(i, vm, sp + 1)
+    Stdlib.print_string(vm.concat(lit(79164, "\nHypothesis with index "), vm.concat(idx, lit(79160, " :\n"), sp + 1), sp + 1), vm, sp + 1)?
+    let msg = {
+        let core = vm.f(hyp, Property.core)
+        match vm.con(core) {
+            E_t.Flex => {
+                let name = vm.f(core, 0)
+                vm.concat(lit(79176, "Variable `"), vm.concat(vm.f(name, Property.core), lit(79172, "`\n"), sp + 1), sp + 1)
+            }
+            E_t.Fresh => {
+                let name = vm.f(core, 0).keep(vm, sp + 1)
+                let dom = vm.f(core, 3)
+                let visible = describe_domain_bound(dom, vm, sp + 2)
+                vm.concat(lit(79190, "Constant operator `"), vm.concat(vm.f(name, Property.core), vm.concat(lit(79186, "` ("), vm.concat(visible, lit(79182, ")\n"), sp + 2), sp + 2), sp + 2), sp + 2)
+            }
+            E_t.FreshTuply => {
+                let names = vm.f(core, 0)
+                let dom = vm.f(core, 1).keep(vm, sp + 1)
+                let tuply = pformat_tuply(names, vm, sp + 2)?.keep(vm, sp + 2)
+                let visible = describe_domain_bound(dom, vm, sp + 3)
+                vm.concat(lit(79198, "Constant tuply declaration of "), vm.concat(tuply, vm.concat(lit(79186, "` ("), vm.concat(visible, lit(79182, ")\n"), sp + 3), sp + 3), sp + 3), sp + 3)
+            }
+            E_t.Defn => {
+                let df = vm.f(core, 0)
+                let visibility = vm.f(core, 2)
+                let visible = visibility_to_string(visibility).keep(vm, sp + 1)
+                let prefix = {
+                    let core = vm.f(df, Property.core)
+                    match vm.con(core) {
+                        E_t.Operator => {
+                            let name = vm.f(core, 0)
+                            vm.concat(lit(79208, "Defined operator `"), vm.f(name, Property.core), sp + 2)
+                        }
+                        E_t.Bpragma => {
+                            let name = vm.f(core, 0)
+                            vm.concat(lit(79216, "Backend pragma `"), vm.f(name, Property.core), sp + 2)
+                        }
+                        E_t.Instance => {
+                            let name = vm.f(core, 0)
+                            vm.concat(lit(79224, "INSTANCE `"), vm.f(name, Property.core), sp + 2)
+                        }
+                        _ => {
+                            let name = vm.f(core, 0)
+                            vm.concat(lit(79230, "`RECURSIVE` declaration of `"), vm.f(name, Property.core), sp + 2)
+                        } // E_t.Recursive
+                    }
+                }
+                vm.root(sp + 2, prefix)
+                vm.concat(prefix, vm.concat(lit(79186, "` ("), vm.concat(visible, lit(79182, ")\n"), sp + 3), sp + 3), sp + 3)
+            }
+            _ => {
+                let visibility = vm.f(core, 1)
+                let visible = visibility_to_string(visibility)
+                vm.concat(lit(79240, "Fact ("), vm.concat(visible, lit(79182, ")\n"), sp + 1), sp + 1)
+            } // E_t.Fact
+        }
+    }
+    Stdlib.print_string(msg, vm, sp + 1)?
+}
+// print_cx : hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Util.Deque.dq -> unit
+@overflow(wrap) pub fn E_t.print_cx(cx: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    // Print the hypotheses of context `cx`.
+    Stdlib.print_string(lit(79244, "\nContext of sequent (hypotheses):\n"), vm, sp + 1)?
+    Deque.iter(fun(79256, "E_t.print_cx_print_hyp"), cx, vm, sp + 1)?
+}
+
+// cx_front : 'a Tlapm_lib__.Util.Deque.dq -> int -> 'a Tlapm_lib__.Util.Deque.dq
+@overflow(wrap) pub fn E_t.cx_front(cx: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    // Omit `n` last elements of deque `cx`.
+    let k: i64 = i63(Deque.size(cx, vm) - n)
+    Deque.first_n(cx, k, vm, sp)?
+}
+
+// scx_front : 'a * 'b Tlapm_lib__.Util.Deque.dq -> int -> 'a * 'b Tlapm_lib__.Util.Deque.dq
+@overflow(wrap) pub fn E_t.scx_front(scx: V, n: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, scx)
+    // Omit `n` last elements from deque `snd scx`.
+    //
+    // Returns `scx` with the `n` last elements
+    // omitted from `snd scx`.
+    let cx = vm.f(scx, 1)
+    let new_cx = cx_front(cx, n, vm, sp + 1)?
+    vm.tuple2(vm.f(scx, 0), new_cx, sp + 1)
+}
+
+@overflow(wrap) pub fn E_t.find_hyp_named_name_test(hyp: V, name: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, name)
+    vm.str_equal(name, hyp_name(hyp, vm, sp + 1)?)
+}
+// find_hyp_named : hyp Tlapm_lib__.Util.Deque.dq -> string -> int * hyp
+@overflow(wrap) pub fn E_t.find_hyp_named(cx: V, name: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    // Return the depth in the context `cx` of
+    // the hypothesis with `name`, and
+    // the hypothesis expression.
+    if !vm.is(name, "??? FACT ???") {} else { fail raise(vm.tuple2(Assert_failure, lit(79260, "(\"src/expr/e_t.ml\", 1763, 4)"), sp + 1)) }
+    let name_test = vm.closure(253697, "find_hyp_named_name_test", [name], sp + 1)
+    let pair = Deque.find(lit(79032, "(1)"), cx, name_test, vm, sp + 1)?
+    let pair = Ext.Option.get(pair, vm)?
+    let t = pair
+    let depth: i64 = vm.f(t, 0).i()
+    let expr = vm.f(t, 1)
+    vm.tuple2(V.int(depth), expr, sp + 1)
+}
+
+// expr_locus : 'a Tlapm_lib__.Property.wrapped -> string option
+pub fn E_t.expr_locus(expr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = Util.query_locus(expr, vm, sp)?
+    if x == NONE { NONE } else {
+        let loc = vm.f(x, 0)
+        let loc_str = Loc.string_of_locus(lit(79032, "(1)"), loc, vm, sp)?
+        vm.some(loc_str, sp)
+    }
+}
+
+// format_locus : 'a Tlapm_lib__.Property.wrapped -> string
+pub fn E_t.format_locus(expr: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let x = expr_locus(expr, vm, sp)?
+    if x == NONE { lit(79268, "<unknown location>") } else {
+        let loc_str = vm.f(x, 0)
+        loc_str
+    }
+}
+
+// exprify_sequent : sequent -> expr_
+pub fn E_t.exprify_sequent(sq: V, vm: VM, sp: u64) -> V {
+    if Deque.null(vm.f(sq, E_t.context), vm) { vm.f(vm.f(sq, E_t.active), Property.core) } else { vm.new1(E_t.Sequent, sq, sp) }
+}
+
+// shape_to_arity : shape -> int
+pub fn E_t.shape_to_arity(shape: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    // Return arity that corresponds to `shape`.
+    //
+    // The arity is of an operator.
+    let arity: i64 = if shape.v == E_t.Shape_expr { 0 } else {
+        let arity: i64 = vm.f(shape, 0).i()
+        if arity >= 1 {} else { fail raise(vm.tuple2(Assert_failure, lit(79276, "(\"src/expr/e_t.ml\", 1801, 12)"), sp)) }
+        arity
+    }
+    if arity >= 0 {} else { fail raise(vm.tuple2(Assert_failure, lit(79284, "(\"src/expr/e_t.ml\", 1804, 4)"), sp)) }
+    arity
+}
+
+// type hyp_numbers = {
+// n_variables: int;
+// n_constants: int;
+// n_visible_defs: int;
+// n_hidden_defs: int;
+// n_visible_facts: int;
+// n_hidden_facts: int;
+// visible_definition_names: string list;
+// hidden_definition_names: string list;
+// visible_fact_names: expr list;
+// hidden_fact_names: expr list}
+pub const E_t.n_variables: u64 = 0
+pub const E_t.n_constants: u64 = 1
+pub const E_t.n_visible_defs: u64 = 2
+pub const E_t.n_hidden_defs: u64 = 3
+pub const E_t.n_visible_facts: u64 = 4
+pub const E_t.n_hidden_facts: u64 = 5
+pub const E_t.visible_definition_names: u64 = 6
+pub const E_t.hidden_definition_names: u64 = 7
+pub const E_t.visible_fact_names: u64 = 8
+pub const E_t.hidden_fact_names: u64 = 9
+
+@overflow(wrap) pub fn E_t.number_of_hyp_recurse(hyps: V, n_variables: V, n_constants: V, n_visible_defs: V, n_hidden_defs: V, n_visible_facts: V, n_hidden_facts: V, visible_definition_names: V, hidden_definition_names: V, visible_fact_names: V, hidden_fact_names: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, n_variables)
+    vm.root(sp + 1, n_constants)
+    vm.root(sp + 2, n_visible_defs)
+    vm.root(sp + 3, n_hidden_defs)
+    vm.root(sp + 4, n_visible_facts)
+    vm.root(sp + 5, n_hidden_facts)
+    vm.root(sp + 6, visible_definition_names)
+    vm.root(sp + 7, hidden_definition_names)
+    vm.root(sp + 8, visible_fact_names)
+    vm.root(sp + 9, hidden_fact_names)
+    loop (hyps: V = hyps) {
+        let x = Deque.front(hyps, vm, sp + 10)?
+        if x == NONE { return } else {
+            let h = vm.f(vm.f(x, 0), 0)
+            let hs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 10)
+            {
+                let core = vm.f(h, Property.core)
+                loop {
+                    if vm.con(core) == E_t.Fresh {
+                        vm.incr(n_constants, 1)
+                        break
+                    } else if vm.con(core) == E_t.Flex {
+                        vm.incr(n_variables, 1)
+                        break
+                    }
+                    if vm.con(core) == E_t.Defn && vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Operator && vm.f(core, 2).v == E_t.Visible || vm.con(core) == E_t.Defn && vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Bpragma && vm.f(core, 2).v == E_t.Visible {
+                        let name = vm.f(vm.f(vm.f(core, 0), Property.core), 0)
+                        vm.incr(n_visible_defs, 1)
+                        vm.set(visible_definition_names, 0, vm.cons(vm.f(name, Property.core), vm.f(visible_definition_names, 0), sp + 11))
+                        break
+                    }
+                    if vm.con(core) == E_t.Defn && vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Operator && vm.f(core, 2).v == E_t.Hidden || vm.con(core) == E_t.Defn && vm.con(vm.f(vm.f(core, 0), Property.core)) == E_t.Bpragma && vm.f(core, 2).v == E_t.Hidden {
+                        let name = vm.f(vm.f(vm.f(core, 0), Property.core), 0)
+                        vm.incr(n_hidden_defs, 1)
+                        vm.set(hidden_definition_names, 0, vm.cons(vm.f(name, Property.core), vm.f(hidden_definition_names, 0), sp + 11))
+                        break
+                    }
+                    if vm.con(core) == E_t.Fact {
+                        let x = vm.f(core, 1)
+                        if x.v == E_t.Hidden {
+                            let expr = vm.f(core, 0)
+                            vm.incr(n_hidden_facts, 1)
+                            vm.set(visible_fact_names, 0, vm.cons(expr, vm.f(visible_fact_names, 0), sp + 11))
+                            break
+                        } else {
+                            let expr = vm.f(core, 0)
+                            vm.incr(n_visible_facts, 1)
+                            vm.set(hidden_fact_names, 0, vm.cons(expr, vm.f(hidden_fact_names, 0), sp + 11))
+                            break
+                        }
+                    }
+                    fail raise(vm.tuple2(Assert_failure, lit(79292, "(\"src/expr/e_t.ml\", 1866, 19)"), sp + 11))
+                }
+            }
+            continue(hs)
+        }
+    }
+}
+// number_of_hyp : ctx -> hyp_numbers
+@overflow(wrap) pub fn E_t.number_of_hyp(hyps: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, hyps)
+    let n_variables = vm.new_ref(V.int(0), sp + 1).keep(vm, sp + 1)
+    let n_constants = vm.new_ref(V.int(0), sp + 2).keep(vm, sp + 2)
+    let n_visible_defs = vm.new_ref(V.int(0), sp + 3).keep(vm, sp + 3)
+    let n_hidden_defs = vm.new_ref(V.int(0), sp + 4).keep(vm, sp + 4)
+    let n_visible_facts = vm.new_ref(V.int(0), sp + 5).keep(vm, sp + 5)
+    let n_hidden_facts = vm.new_ref(V.int(0), sp + 6).keep(vm, sp + 6)
+    let visible_definition_names = vm.new_ref(NIL, sp + 7).keep(vm, sp + 7)
+    let hidden_definition_names = vm.new_ref(NIL, sp + 8).keep(vm, sp + 8)
+    let visible_fact_names = vm.new_ref(NIL, sp + 9).keep(vm, sp + 9)
+    let hidden_fact_names = vm.new_ref(NIL, sp + 10).keep(vm, sp + 10)
+    number_of_hyp_recurse(hyps, n_variables, n_constants, n_visible_defs, n_hidden_defs, n_visible_facts, n_hidden_facts, visible_definition_names, hidden_definition_names, visible_fact_names, hidden_fact_names, vm, sp + 11)?
+    vm.new(0, [vm.f(n_variables, 0), vm.f(n_constants, 0), vm.f(n_visible_defs, 0), vm.f(n_hidden_defs, 0), vm.f(n_visible_facts, 0), vm.f(n_hidden_facts, 0), vm.f(visible_definition_names, 0), vm.f(hidden_definition_names, 0), vm.f(visible_fact_names, 0), vm.f(hidden_fact_names, 0)], sp + 11)
+}
+
+// sequent_stats : sequent -> int
+@overflow(wrap) pub fn E_t.sequent_stats(sq: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    // Count and print numbers of hypotheses.
+    //
+    // Each kind of hypothesis is counted
+    // separately.
+    let n_hyp: i64 = Deque.size(vm.f(sq, E_t.context), vm)
+    let nums = number_of_hyp(vm.f(sq, E_t.context), vm, sp)?.keep(vm, sp)
+    let t8 = vm.concat(lit(79312, "\nHidden definition names:\n"), vm.concat(String.concat(lit(79300, "\n"), vm.f(nums, E_t.hidden_definition_names), vm, sp + 1)?, lit(79304, "\nVisible fact names:\n"), sp + 1), sp + 1).keep(vm, sp + 1)
+    let t7 = vm.concat(lit(79332, "\n\n"), vm.concat(lit(79322, "\nVisible definition names:\n"), vm.concat(String.concat(lit(79300, "\n"), vm.f(nums, E_t.visible_definition_names), vm, sp + 2)?, t8, sp + 2), sp + 2), sp + 2).keep(vm, sp + 1)
+    let t6 = vm.concat(lit(79336, "\nNumber of hidden facts: "), vm.concat(Stdlib.string_of_int(vm.f(nums, E_t.n_hidden_facts).i(), vm, sp + 2), t7, sp + 2), sp + 2).keep(vm, sp + 1)
+    let t5 = vm.concat(lit(79346, "\nNumber of visible facts: "), vm.concat(Stdlib.string_of_int(vm.f(nums, E_t.n_visible_facts).i(), vm, sp + 2), t6, sp + 2), sp + 2).keep(vm, sp + 1)
+    let t4 = vm.concat(lit(79356, "\nNumber of hidden definitions: "), vm.concat(Stdlib.string_of_int(vm.f(nums, E_t.n_hidden_defs).i(), vm, sp + 2), t5, sp + 2), sp + 2).keep(vm, sp + 1)
+    let t3 = vm.concat(lit(79366, "\nNumber of visible definitions: "), vm.concat(Stdlib.string_of_int(vm.f(nums, E_t.n_visible_defs).i(), vm, sp + 2), t4, sp + 2), sp + 2).keep(vm, sp + 1)
+    let t2 = vm.concat(lit(79378, "\nNumber of variables: "), vm.concat(Stdlib.string_of_int(vm.f(nums, E_t.n_variables).i(), vm, sp + 2), t3, sp + 2), sp + 2).keep(vm, sp + 1)
+    let t1 = vm.concat(lit(79386, "\nNumber of constants: "), vm.concat(Stdlib.string_of_int(vm.f(nums, E_t.n_constants).i(), vm, sp + 2), t2, sp + 2), sp + 2).keep(vm, sp + 1)
+    let msg = vm.concat(lit(79394, "\nNumber of sequent hypotheses: "), vm.concat(Stdlib.string_of_int(n_hyp, vm, sp + 2), t1, sp + 2), sp + 2).keep(vm, sp + 1)
+    let _ = vm.apply1(Util.printf(NONE, NONE, lit(79410, "(\"[INFO]: \")"), NONE, lit(79424, "(2(0, 0), \"%s\")"), vm, sp + 2)?, msg, sp + 2)?
+    // let print_fact e =
+    //     let print = Expr.Fmt.pp_print_expr in
+    //     let cx = (Deque.empty, Ctx.dot) in
+    //     let fmt = Format.std_formatter in
+    //     print cx fmt e
+    //     in
+    // List.iter print_fact nums.visible_fact_names;
+    // print_string "Hidden fact names:\n";
+    // List.iter print_fact nums.hidden_fact_names;
+    n_hyp
+}
+
+pub fn E_t.enabledaxioms_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(411, Property.make(NONE, lit(79430, "Module.Elab.enabledaxioms"), vm, sp)?)
+}
+@inline(always) pub fn E_t.enabledaxioms(vm: VM) -> V { vm.global(411) }
+
+// has_enabledaxioms : 'a Tlapm_lib__.Property.wrapped -> bool
+pub fn E_t.has_enabledaxioms(x: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    Property.has(x, enabledaxioms(vm), vm, sp)?
+}
+
+// get_enabledaxioms : 'a Tlapm_lib__.Property.wrapped -> bool
+pub fn E_t.get_enabledaxioms(x: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    Property.get(x, enabledaxioms(vm), vm, sp)?.b()
+}
+
+// What runs when the program starts, in order.
+pub fn E_t.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    E_t.I_.do()
+    E_t.I_.do2()
+    E_t.I_.do3()
+    E_t.meta_prop_init(vm, sp)?
+    E_t.pattern_prop_init(vm, sp)?
+    E_t.From_string_init(vm, sp)
+    E_t.From_hint_init(vm, sp)
+    E_t.enabledaxioms_init(vm, sp)?
+}

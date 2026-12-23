@@ -1,0 +1,880 @@
+namespace tlapm
+
+// Translated from src/encode/n_flatten.ml
+
+// * encode/flatten.ml --- eliminate second-order features
+// *
+// *
+// * Copyright (C) 2022  INRIA and Microsoft Corporation
+
+pub fn N_flatten.subst_init(vm: VM) {
+    vm.set_global(649, N_subst.subst(vm))
+}
+@inline(always) pub fn N_flatten.subst(vm: VM) -> V { vm.global(649) }
+
+// Outline of the algorithm:
+//
+// Facts in a sequent are treated one by one, starting from the end.  For each
+// fact, the expression is parsed until a HO application is found.  If one is
+// found, it is treated immediately (the current fact is updated, and new
+// hypotheses are inserted above it), then the fact is parsed again.  If no
+// HO application is found, then the algorithm continues with the next fact.
+//
+// For this module, it is relevant to know which part of a context is global
+// (hypotheses of the sequent), and which part is local (quantified variables,
+// let definitions, etc.)
+//
+// Let [gtx] and [ltx] denote the global and local parts of some context, and
+// assume the following HO application occurs in that context:
+//
+//     F(e1, G, e2, LAMBDA x : x \in Int /\ x # y, e3)
+//
+// Where [e1], [e2] and [e3] are expressions, [G] is an operator identifier,
+// and [y] is a variable that is bound locally (in [ltx]).  The blueprint
+// for that application would contain:
+//   - The index of [F], that must be bound in [gtx];
+//   - The HO arguments, here [G] and [LAMBDA x : x \in Int /\ x # y];
+//   - The local free variables in those arguments, here just [y];
+//   - The context itself (otherwise the expressions cannot be made sense of).
+// The blueprint is put on [F] as an annotation for later.
+//
+// (Note that [Int] and [y] are both internally represented by indexes, but
+// only [y] is bound locally.  Note also that locally bound variables cannot
+// refer to operators, which are only declared globally.)
+//
+// In the next step, a declaration for the replacement operator is prepared.
+// This can be done systematically from the type of [F]: every first-order
+// argument is kept, all HO arguments are discarded, and every local variable
+// of the HO arguments leads to a new argument.  In that case, the generated
+// declaration is:
+//
+//     NEW F_flat(_, _, _, _)                                      (H)
+//
+// The first three arguments correspond to [e1], [e2] and [e3], the fourth is
+// for the variable [y].
+//
+// There may be axioms attached to [F].  Suppose the only one is:
+//
+//     ASSUME NEW H(_),
+//            NEW P(_),
+//            NEW a,
+//            NEW b,
+//            NEW c
+//     PROVE F(a, H, b, P, c) = { x \in H(a) : P(b) /\ c }         (A)
+//
+// It is assumed all axioms are sequents, of which the first parameters are
+// operator parameters that correspond to the HO arguments of the HO operator,
+// in the same order (first the leftmost argument, etc.)
+//
+// (A) must be instantiated with the relevant HO arguments.  Since these
+// arguments contain variables bound locally in the original expressions,
+// quantifiers must also be appended on top of (A) to recover the relevant
+// variables of [ltx].  The result is:
+//
+//     ASSUME NEW y,
+//            NEW a,
+//            NEW b,
+//            NEW c
+//     PROVE F(a, G, b, LAMBDA x : x \in Int /\ x # y, c)
+//               = { x \in G(a) : b \in Int /\ b # y /\ c }        (A')
+//
+// Now, (A') still contains an occurrence of [F], which is similar to the one
+// that was encountered in the original expression.  That [F] is annotated
+// with the same blueprint.
+//
+// What remains to be done is insert (H) and (A') below [gtx], and rewrite the
+// applications of [F] inside (A') and the original expression.  Since
+// inserting hypotheses in [gtx] modifies the context, the blueprints
+// annotations contain deprecated information.  This is not a problem, because
+// the only relevant information to perform rewritings is a reference to
+// [F_flat]; which arguments are first-order (easy to determine from the type
+// of [F]); and the local variables of HO arguments, which are bound locally,
+// so modifying [gtx] does not affect them.
+//
+// Now every occurrence of [F] applied is of the form:
+//
+//     F(E1, G, E2, LAMBDA x : x \in Int /\ x # y, E3)
+//
+// With [F] annotated with a blueprint.  They are all rewritten:
+//
+//     F_flat(E1, E2, E3, y)
+// {3 Helpers}
+// error : ?at:'a -> string -> 'b
+pub fn N_flatten.error(at: V, mssg: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let mssg = vm.concat(lit(161214, "Encode.Flatten: "), mssg, sp)
+    // Errors.bug ?at mssg
+    Stdlib.failwith(mssg, vm, sp)?
+}
+
+pub fn N_flatten.is_sndord_fun(p: V, vm: VM) -> bool {
+    let x = vm.f(p, 0)
+    if x == NIL { return false }
+    true
+}
+// is_sndord : Tlapm_lib__.Type.T.ty2 -> bool
+pub fn N_flatten.is_sndord(p: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    let ty1s = vm.f(p, 0)
+    List.exists(fun(161222, "N_flatten.is_sndord_fun"), ty1s, vm, sp)?
+}
+
+// get_hyp : 'a * 'b Tlapm_lib__.Deque.dq -> int -> 'b
+@overflow(wrap) pub fn N_flatten.get_hyp(ctx: V, ix: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    Ext.Option.get(Deque.nth(lit(161226, "(1)"), vm.f(ctx, 1), i63(ix - 1), vm, sp)?, vm)?
+}
+
+// get_ty2 : Tlapm_lib__.Expr.T.hyp -> Tlapm_lib__.Type.T.ty2
+@overflow(wrap) pub fn N_flatten.get_ty2(h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let v = E_t.hyp_hint(h, vm, sp + 1)?.keep(vm, sp + 1)
+    if Property.has(v, T_t.Props.ty2_prop(vm), vm, sp + 2)? { Property.get(v, T_t.Props.ty2_prop(vm), vm, sp + 2)? } else if Property.has(v, T_t.Props.ty1_prop(vm), vm, sp + 2)? { T_t.upcast_ty2(Property.get(v, T_t.Props.ty1_prop(vm), vm, sp + 2)?, vm, sp + 2)? } else if Property.has(v, T_t.Props.ty0_prop(vm), vm, sp + 2)? {
+        T_t.upcast_ty2(T_t.upcast_ty1(Property.get(v, T_t.Props.ty0_prop(vm), vm, sp + 2)?, vm, sp + 2), vm, sp + 2)?
+    } else {
+        let mssg = vm.concat(lit(161234, "Missing type annotation on '"), vm.concat(E_t.hyp_name(h, vm, sp + 2)?, lit(161230, "'"), sp + 2), sp + 2).keep(vm, sp + 2)
+        error(vm.some(h, sp + 3), mssg, vm, sp + 3)?
+    }
+}
+
+// {3 Context}
+// NOTE Contexts are implemented in such a way that {!Expr.Visit.adj} appends
+// * hypotheses in the local part of the context.  Therefore, the methods of
+// * {!Expr.Visit} need not be reimplemented if visitors are only used on
+// * individual facts (not used to parse a top context).
+// type ctx = int Expr.Visit.scx
+
+pub fn N_flatten.init_ctx_init(vm: VM, sp: u64) {
+    vm.set_global(650, vm.tuple2(V.int(0), Deque.empty, sp))
+}
+@inline(always) pub fn N_flatten.init_ctx(vm: VM) -> V { vm.global(650) }
+
+// sz : 'a * 'b Tlapm_lib__.Deque.dq -> int
+pub fn N_flatten.sz(p: V, cx: V, vm: VM) -> i64 {
+    Deque.size(cx, vm)
+}
+
+// global_sz : 'a * 'b -> 'a
+pub fn N_flatten.global_sz(k: V, p: V) -> V {
+    k
+}
+
+// local_sz : int * 'a Tlapm_lib__.Deque.dq -> int
+@overflow(wrap) pub fn N_flatten.local_sz(ctx: V, vm: VM) -> i64 {
+    i63(sz(vm.f(ctx, 0), vm.f(ctx, 1), vm) - global_sz(vm.f(ctx, 0), vm.f(ctx, 1)).i())
+}
+
+// global_adj : int * Tlapm_lib__.Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__.Expr.T.hyp -> int * Tlapm_lib__.Expr.T.hyp Tlapm_lib__.Deque.dq
+pub fn N_flatten.global_adj(ctx: V, h: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let k: i64 = vm.f(ctx, 0).i()
+    let cx = vm.f(ctx, 1)
+    if local_sz(ctx, vm) == 0 { vm.tuple2(V.int(i63(k + 1)), Deque.snoc(cx, h, vm, sp), sp) } else {
+        let mssg = lit(161244, "Cannot append in global context from a local context").keep(vm, sp)
+        error(vm.some(h, sp + 1), mssg, vm, sp + 1)?
+    }
+}
+
+// For debugging
+pub fn N_flatten.pp_print_ctx_fun_fun(eta: V, vm: VM, sp: u64) -> V {
+    vm.partial(fun(161260, "E_fmt.pp_print_hyp"), [NONE, eta], sp)
+}
+@overflow(wrap) pub fn N_flatten.pp_print_ctx_fun(ff: V, a: V, cx: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, a)
+    let _ = Fmtutil.pp_print_delimited_fold(NONE, fun(161264, "N_flatten.pp_print_ctx_fun_fun"), vm.tuple2(cx, Ctx.dot(vm), sp + 2), ff, a, vm, sp + 2)?
+}
+// pp_print_ctx : Format.formatter -> int * Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> unit
+@overflow(wrap) pub fn N_flatten.pp_print_ctx(ff: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    let k: i64 = vm.f(p, 0).i()
+    let cx = vm.f(p, 1).keep(vm, sp + 1)
+    let t = Deque.to_list(cx, vm, sp + 2)?.keep(vm, sp + 2)
+    let t1 = Format.fprintf(ff, vm, sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply4(t1, lit(161310, "(12(40, 4(0, 0, 0, 11(\", \", 15(12(41, 0))))), \"(%d, %a)\")"), V.int(k), vm.closure(232962, "pp_print_ctx_fun", [cx], sp + 4), t, sp + 4)?
+}
+
+// {3 Blueprints}
+// A blueprint is a record of all information relevant
+// to an application that is to be flattened.
+// type bp =
+// { bp_id : int             (** Identifier for the blueprint *)
+// ; bp_ctx : ctx            (** Context of the rewritten application *)
+// ; bp_orig_ix : int        (** Index of the original operator (must be declared) *)
+// ; bp_ho_args : expr list  (** The original HO arguments in the order they appear *)
+// ; bp_lf_vars : int list   (** The local free variables of all HO arguments (no duplicates) *)
+// }
+pub const N_flatten.bp_id: u64 = 0
+pub const N_flatten.bp_ctx: u64 = 1
+pub const N_flatten.bp_orig_ix: u64 = 2
+pub const N_flatten.bp_ho_args: u64 = 3
+pub const N_flatten.bp_lf_vars: u64 = 4
+
+pub fn N_flatten.bp_prop_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(651, Property.make(NONE, lit(161316, "Encode.Flatten.bp_prop"), vm, sp)?)
+}
+@inline(always) pub fn N_flatten.bp_prop(vm: VM) -> V { vm.global(651) }
+
+pub fn N_flatten.bp_count_init(vm: VM, sp: u64) {
+    vm.set_global(652, vm.new_ref(V.int(0), sp))
+}
+@inline(always) pub fn N_flatten.bp_count(vm: VM) -> V { vm.global(652) }
+
+// init_bp_count : unit -> unit
+pub fn N_flatten.init_bp_count(vm: VM) {
+    vm.seti(bp_count(vm), 0, V.int(0))
+}
+
+// new_bp_id : unit -> int
+pub fn N_flatten.new_bp_id(vm: VM) -> i64 {
+    vm.incr(bp_count(vm), 1)
+    vm.f(bp_count(vm), 0).i()
+}
+
+// For debugging
+// pp_print_bp : Format.formatter -> bp -> unit
+@overflow(wrap) pub fn N_flatten.pp_print_bp(ff: V, bp: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, bp)
+    let t = vm.f(bp, N_flatten.bp_lf_vars).keep(vm, sp + 2)
+    let t1 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, fun(18480, "Format.pp_print_int")], sp + 3).keep(vm, sp + 3)
+    let t2 = vm.f(bp, N_flatten.bp_ho_args).keep(vm, sp + 4)
+    let t3 = vm.partial(fun(87682, "Fmtutil.pp_print_delimited"), [NONE, vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(vm.f(vm.f(bp, N_flatten.bp_ctx), 1), Ctx.dot(vm), sp + 5)], sp + 5)], sp + 5).keep(vm, sp + 5)
+    let t4 = vm.f(bp, N_flatten.bp_orig_ix).keep(vm, sp + 6)
+    let t5 = vm.f(bp, N_flatten.bp_ctx).keep(vm, sp + 7)
+    let t6 = vm.f(bp, N_flatten.bp_id).keep(vm, sp + 8)
+    let _ = vm.apply9(Format.fprintf(ff, vm, sp + 9), lit(161488, "(11(\"{ bp_id = \", 4(0, 0, 0, 17((\"@ \", 1, 0), 11(\"; bp_ct..."), t6, fun(161494, "N_flatten.pp_print_ctx"), t5, t4, t3, t2, t1, t, sp + 9)?
+}
+
+// {3 Functions}
+// is_sndord_hyp : Tlapm_lib__.Expr.T.hyp_ Tlapm_lib__.Property.wrapped -> bool
+pub fn N_flatten.is_sndord_hyp(h: V, vm: VM) -> bool {
+    let core = vm.f(h, Property.core)
+    if vm.con(core) == 0 {
+        let x = vm.f(core, 1)
+        if vm.con(x) == 0 { return true }
+    }
+    false
+}
+
+@overflow(wrap) pub fn N_flatten.find_hoapp_visitor.expr_fun(p: V, e: V, self_: V, ctx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let obp = vm.f(p, 0)
+    let r_es = vm.f(p, 1).keep(vm, sp)
+    let t = vm.send3(self_, M.expr, ctx, obp, e, sp + 1)?
+    let obp = vm.f(t, 0).keep(vm, sp + 1)
+    let e = vm.f(t, 1)
+    vm.tuple2(obp, vm.cons(e, r_es, sp + 2), sp + 2)
+}
+@overflow(wrap) pub fn N_flatten.find_hoapp_visitor.expr_fun2(obp: V, r_es: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, obp)
+    vm.tuple2(obp, List.rev(r_es, vm, sp + 1), sp + 1)
+}
+pub fn N_flatten.find_hoapp_visitor.expr_fun3(e: V, p: V, vm: VM, sp: u64) -> V {
+    let x = vm.f(p, 0)
+    if x == NIL { return NONE }
+    vm.some(e, sp)
+}
+pub fn N_flatten.find_hoapp_visitor.expr_is_local(ix: i64, ctx: V, vm: VM) -> bool {
+    ix <= N_flatten.local_sz(ctx, vm)
+}
+pub fn N_flatten.find_hoapp_visitor.expr_fun4(i: i64, j: i64) -> i64 {
+    V.cmp(j, i)
+}
+@overflow(wrap) pub fn N_flatten.find_hoapp_visitor.expr_fun5(vs: V, e: V, is_local: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, vs)
+    vm.root(sp + 1, is_local)
+    let vs_e = E_collect.fvs(NONE, e, vm, sp + 2)?
+    let vs_e = vm.apply2(vm.f(Util.Coll.Is(vm), 35), is_local, vs_e, sp + 2)?
+    vm.apply2(vm.f(Util.Coll.Is(vm), 21), vs, vs_e, sp + 2)?
+}
+@overflow(wrap) pub fn N_flatten.find_hoapp_visitor.expr(self_: V, ctx: V, obp: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, ctx)
+    vm.root(sp + 2, obp)
+    vm.root(sp + 3, oe)
+    if Ext.Option.is_some(obp, vm) { vm.tuple2(obp, oe, sp + 4) } else {
+        let core = vm.f(oe, Property.core)
+        if vm.con(core) == 12 {
+            let core1 = vm.f(vm.f(core, 0), Property.core)
+            if vm.con(core1) == 0 {
+                let op = vm.f(core, 0).keep(vm, sp + 4)
+                let es = vm.f(core, 1).keep(vm, sp + 5)
+                let n: i64 = vm.f(core1, 0).i()
+                let t = {
+                    let t1 = vm.tuple2(obp, NIL, sp + 6).keep(vm, sp + 6)
+                    let t = List.fold_left(vm.closure(233218, "expr_fun", [self_, ctx], sp + 7), t1, es, vm, sp + 7)?
+                    expr_fun2(vm.f(t, 0), vm.f(t, 1), vm, sp + 6)
+                }
+                let obp = vm.f(t, 0).keep(vm, sp + 6)
+                let es = vm.f(t, 1).keep(vm, sp + 7)
+                if Ext.Option.is_some(obp, vm) {
+                    return vm.tuple2(obp, Property.op_at_at(vm.new2(12, Property.op_at_at(vm.tuple1(V.int(n), sp + 8), op, vm, sp + 8), es, sp + 8), oe, vm, sp + 8), sp + 8)
+                } else {
+                    let h = N_flatten.get_hyp(ctx, n, vm, sp + 8)?
+                    let ty2 = N_flatten.get_ty2(h, vm, sp + 8)?.keep(vm, sp + 8)
+                    if !N_flatten.is_sndord(ty2, vm, sp + 9)? {
+                        return vm.tuple2(obp, Property.op_at_at(vm.new2(12, Property.op_at_at(vm.tuple1(V.int(n), sp + 9), op, vm, sp + 9), es, sp + 9), oe, vm, sp + 9), sp + 9)
+                    } else {
+                        let ty1s = vm.f(ty2, 0).keep(vm, sp + 9)
+                        let t2 = vm.partial(fun(161498, "Ext.List.filter_map"), [fun(161502, "N_flatten.find_hoapp_visitor.expr_fun3")], sp + 10).keep(vm, sp + 10)
+                        let ho_args = vm.apply1(t2, List.combine(es, ty1s, vm, sp + 11)?, sp + 11)?.keep(vm, sp + 10)
+                        let is_local = vm.closure(493313, "expr_is_local", [ctx], sp + 11).keep(vm, sp + 11)
+                        let t3 = Ext.List.sort(vm.some(fun(161506, "N_flatten.find_hoapp_visitor.expr_fun4"), sp + 12), vm, sp + 12).keep(vm, sp + 12)
+                        let lf_vars = vm.apply1(t3, vm.apply1(vm.f(Util.Coll.Is(vm), 39), List.fold_left(vm.closure(233730, "expr_fun5", [is_local], sp + 13), vm.f(Util.Coll.Is(vm), 16), ho_args, vm, sp + 13)?, sp + 13)?, sp + 13)?
+                        let bp = vm.tuple5(V.int(N_flatten.new_bp_id(vm)), ctx, V.int(n), ho_args, lf_vars, sp + 12).keep(vm, sp + 12)
+                        let op = Property.assign(Property.op_at_at(vm.tuple1(V.int(n), sp + 13), op, vm, sp + 13), N_flatten.bp_prop(vm), bp, vm, sp + 13)?
+                        let t4 = Property.op_at_at(vm.new2(12, op, es, sp + 13), oe, vm, sp + 13).keep(vm, sp + 13)
+                        return vm.tuple2(vm.some(bp, sp + 14), t4, sp + 14)
+                    }
+                }
+            }
+        } else if vm.con(core) == 8 {
+            let sq = vm.f(core, 0).keep(vm, sp + 4)
+            if Ext.Option.is_some(Deque.find(NONE, vm.f(sq, 0), fun(161510, "N_flatten.is_sndord_hyp"), vm, sp + 5)?, vm) { return vm.tuple2(obp, Property.op_at_at(vm.new1(8, sq, sp + 5), oe, vm, sp + 5), sp + 5) }
+        }
+        E_visit.foldmap.expr(self_, ctx, obp, oe, vm, sp + 4)?
+    }
+}
+pub fn N_flatten.find_hoapp_visitor_init(vm: VM, sp: u64) {
+    vm.set_global(653, vm.object(lit(161562, "(E_visit.foldmap.bound, E_visit.foldmap.bounds, E_visit.f..."), 0, sp))
+}
+@inline(always) pub fn N_flatten.find_hoapp_visitor(vm: VM) -> V { vm.global(653) }
+
+pub fn N_flatten.find_hoapp_fun(bp: V, e: V, vm: VM, sp: u64) -> V {
+    vm.tuple2(bp, e, sp)
+}
+// find_hoapp : int Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib__Expr.T.expr -> (bp * Tlapm_lib__Expr.T.expr) option
+@overflow(wrap) pub fn N_flatten.find_hoapp(gtx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let t = vm.send3(find_hoapp_visitor(vm), M.expr, gtx, NONE, e, sp)?
+    let obp = vm.f(t, 0).keep(vm, sp)
+    let e = vm.f(t, 1)
+    Ext.Option.map(vm.closure(493569, "find_hoapp_fun", [e], sp + 1), obp, vm, sp + 1)?
+}
+
+// mk_flat_declaration : bp -> Tlapm_lib__.Expr.T.hyp_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn N_flatten.mk_flat_declaration(bp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bp)
+    let h = get_hyp(vm.f(bp, N_flatten.bp_ctx), vm.f(bp, N_flatten.bp_orig_ix).i(), vm, sp + 1)?.keep(vm, sp + 1)
+    let x = get_ty2(h, vm, sp + 2)?
+    let ty1s = vm.f(x, 0)
+    let ty0 = vm.f(x, 1).keep(vm, sp + 2)
+    let ty0s_1 = Ext.List.filter_map(fun(161588, "T_t.safe_downcast_ty0"), ty1s, vm, sp + 3)?.keep(vm, sp + 3)
+    let t1 = vm.partial(fun(75680, "Ext.List.map"), [fun(148152, "T_t.downcast_ty0")], sp + 4).keep(vm, sp + 4)
+    let t2 = vm.partial(fun(75680, "Ext.List.map"), [fun(161592, "T_t.downcast_ty1")], sp + 5).keep(vm, sp + 5)
+    let t3 = vm.partial(fun(75680, "Ext.List.map"), [fun(161596, "N_flatten.get_ty2")], sp + 6).keep(vm, sp + 6)
+    let ty0s_2 = vm.apply1(t1, vm.apply1(t2, vm.apply1(t3, vm.apply1(vm.partial(fun(75680, "Ext.List.map"), [vm.partial(fun(161600, "N_flatten.get_hyp"), [vm.f(bp, N_flatten.bp_ctx)], sp + 7)], sp + 7), vm.f(bp, N_flatten.bp_lf_vars), sp + 7)?, sp + 7)?, sp + 7)?, sp + 7)?
+    let ty1 = vm.tuple2(Stdlib.op_at(ty0s_1, ty0s_2, vm, sp + 4), ty0, sp + 4).keep(vm, sp + 4)
+    let t4 = vm.concat(lit(161604, "_flatnd_"), Stdlib.string_of_int(vm.f(bp, N_flatten.bp_id).i(), vm, sp + 5), sp + 5).keep(vm, sp + 5)
+    let s = vm.concat(E_t.hyp_name(h, vm, sp + 6)?, t4, sp + 6)
+    let v = Property.assign(Property.op_percent_percent(s, NIL, vm, sp + 5), T_t.Props.ty1_prop(vm), ty1, vm, sp + 5)?
+    // let n = List.length ty0s_1 + List.length ty0s_2 in
+    // if n = 0 then Shape_expr
+    // else Shape_op n
+    let shp = lit(161610, "(0)")
+    Property.op_percent_percent(vm.tuple4(v, shp, V.int(0), V.int(0), sp + 5), NIL, vm, sp + 5)
+}
+
+@overflow(wrap) pub fn N_flatten.find_axms_fun(p: V, h: V, smb: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, smb)
+    let es = vm.f(p, 0).keep(vm, sp + 1)
+    let i: i64 = vm.f(p, 1).i()
+    let t = vm.f(h, Property.core).keep(vm, sp + 2)
+    let t1 = Property.query(h, N_smb.smb_prop(vm), vm, sp + 3)?
+    if t1 != NONE {
+        if vm.con(t) == 8 {
+            let x = vm.f(t, 1)
+            if x.v == 1 {
+                let smb_ = vm.f(t1, 0)
+                let e = vm.f(t, 0).keep(vm, sp + 3)
+                if N_smb.equal_smb(smb, smb_, vm) {
+                    return vm.tuple2(vm.cons(vm.send2(subst(vm), M.expr, E_subst.shift(i, vm, sp + 4), e, sp + 4)?, es, sp + 4), V.int(i63(i + 1)), sp + 4)
+                }
+            }
+        }
+    }
+    vm.tuple2(es, V.int(i63(i + 1)), sp + 3)
+}
+// find_axms : bp -> Tlapm_lib__Expr.T.expr list
+@overflow(wrap) pub fn N_flatten.find_axms(bp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let ctx = vm.f(bp, N_flatten.bp_ctx).keep(vm, sp)
+    let h = get_hyp(ctx, vm.f(bp, N_flatten.bp_orig_ix).i(), vm, sp + 1)?.keep(vm, sp + 1)
+    if !Property.has(h, N_smb.smb_prop(vm), vm, sp + 2)? { NIL } else {
+        let smb = Property.get(h, N_smb.smb_prop(vm), vm, sp + 2)?.keep(vm, sp + 2)
+        let t1 = vm.partial(fun(161614, "Ext.List.split_nth"), [V.int(local_sz(ctx, vm))], sp + 3).keep(vm, sp + 3)
+        let gtx = vm.f(vm.apply1(t1, List.rev(Deque.to_list(vm.f(ctx, 1), vm, sp + 4)?, vm, sp + 4), sp + 4)?, 1).keep(vm, sp + 3)
+        vm.f(List.fold_left(vm.closure(233986, "find_axms_fun", [smb], sp + 4), lit(161618, "(0, 1)"), gtx, vm, sp + 4)?, 0)
+    }
+}
+
+@overflow(wrap) pub fn N_flatten.mark_visitor.expr_fun(i: i64, m: i64) -> i64 {
+    i63(m - i)
+}
+@overflow(wrap) pub fn N_flatten.mark_visitor.expr(self_: V, scx: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, oe)
+    let bp = vm.f(scx, 0).keep(vm, sp + 3)
+    let cx = vm.f(scx, 1).keep(vm, sp + 4)
+    // Dirty hack: setup the lf_vars field for rewriting.
+    // * The lf_vars indexes are very different in the axioms compared to
+    // * the original application.
+    let t1 = vm.partial(fun(161110, "E_t.map_pats"), [vm.partial(fun(75680, "Ext.List.map"), [vm.send1(self_, M.expr, scx, sp + 5)?], sp + 5)], sp + 5).keep(vm, sp + 5)
+    let t2 = {
+        let core = vm.f(oe, Property.core)
+        loop {
+            if vm.con(core) == 12 {
+                let core1 = vm.f(vm.f(core, 0), Property.core)
+                if vm.con(core1) == 0 {
+                    let op = vm.f(core, 0).keep(vm, sp + 6)
+                    let es = vm.f(core, 1).keep(vm, sp + 7)
+                    let n: i64 = vm.f(core1, 0).i()
+                    if i63(n - Deque.size(cx, vm)) == i63(vm.f(bp, N_flatten.bp_orig_ix).i() - N_flatten.local_sz(vm.f(bp, N_flatten.bp_ctx), vm)) {
+                        let es = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 8)?, es, vm, sp + 8)?.keep(vm, sp + 8)
+                        let m: i64 = Deque.size(cx, vm)
+                        let lf_vars_ = Ext.List.init(List.length(vm.f(bp, N_flatten.bp_lf_vars), vm), vm.closure(493825, "expr_fun", [V.int(m)], sp + 9), vm, sp + 9)?
+                        let bp_ = vm.tuple5(vm.f(bp, N_flatten.bp_id), vm.f(bp, N_flatten.bp_ctx), vm.f(bp, N_flatten.bp_orig_ix), vm.f(bp, N_flatten.bp_ho_args), lf_vars_, sp + 9)
+                        let op = Property.assign(op, N_flatten.bp_prop(vm), bp_, vm, sp + 9)?
+                        break Property.op_at_at(vm.new2(12, op, es, sp + 9), oe, vm, sp + 9)
+                    }
+                }
+            }
+            break E_visit.map.expr(self_, scx, oe, vm, sp + 6)?
+        }
+    }
+    vm.apply1(t1, t2, sp + 6)?
+}
+pub fn N_flatten.mark_visitor_init(vm: VM, sp: u64) {
+    vm.set_global(654, vm.object(lit(161628, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp))
+}
+@inline(always) pub fn N_flatten.mark_visitor(vm: VM) -> V { vm.global(654) }
+
+@overflow(wrap) pub fn N_flatten.instantiate_fun(i: i64) -> i64 {
+    i63(i + 1)
+}
+pub fn N_flatten.instantiate_fun2_fun(p: V, i: i64, lf_vars: V, dummy: V, vm: VM, sp: u64) -> V fails { Ex } {
+    let j: i64 = vm.f(p, 0).i()
+    let maptos = vm.f(p, 1).keep(vm, sp)
+    if List.mem(V.int(i), lf_vars, vm)? {
+        let j_: i64 = i63(j + 1)
+        let e = Property.op_percent_percent(vm.tuple1(V.int(j_), sp + 1), NIL, vm, sp + 1)
+        vm.tuple2(V.int(j_), vm.cons(e, maptos, sp + 1), sp + 1)
+    } else {
+        let e = dummy
+        vm.tuple2(V.int(j), vm.cons(e, maptos, sp + 1), sp + 1)
+    }
+}
+@overflow(wrap) pub fn N_flatten.instantiate_fun2(l: V, lf_vars: V, dummy: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    // fold left to iterate left-to-right
+    List.rev(vm.f(List.fold_left(vm.closure(234242, "instantiate_fun2_fun", [lf_vars, dummy], sp + 1), lit(161658, "[0]"), l, vm, sp + 1)?, 1), vm, sp + 1)
+}
+@overflow(wrap) pub fn N_flatten.instantiate_fun3(hs: V, p: V, e: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, e)
+    let x = Deque.front(hs, vm, sp + 1)?
+    if x != NONE {
+        let hs = vm.f(vm.f(x, 0), 1)
+        hs
+    } else { error(vm.some(e, sp + 1), lit(161664, "Not enough parameters to instantiate"), vm, sp + 1)? }
+}
+pub fn N_flatten.instantiate_fun4(ix: i64, ctx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let h = get_hyp(ctx, ix, vm, sp)?
+    let v = E_t.hyp_hint(h, vm, sp)?
+    vm.tuple3(v, V.int(0), V.int(0), sp)
+}
+pub fn N_flatten.instantiate_fun5(v: V, k: V, p: V, vm: VM, sp: u64) -> V {
+    Property.op_percent_percent(vm.tuple4(v, V.int(0), k, V.int(0), sp), NIL, vm, sp)
+}
+// instantiate : bp -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__Expr.T.expr
+@overflow(wrap) pub fn N_flatten.instantiate(bp: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bp)
+    vm.root(sp + 1, e)
+    let ho_args = vm.f(bp, N_flatten.bp_ho_args).keep(vm, sp + 2)
+    let lf_vars = vm.f(bp, N_flatten.bp_lf_vars).keep(vm, sp + 3)
+    let ctx = vm.f(bp, N_flatten.bp_ctx).keep(vm, sp + 4)
+    // If the local context has depth 5, but only the vars 2 and 4 occur
+    // * in the HO argument, then the following mapping is applied to it:
+    //   * 1 |-> X
+    //   * 2 |-> 1
+    //   * 3 |-> X
+    //   * 4 |-> 2
+    //   * 5 |-> X
+    //   * 6 |-> 3
+    //   * 7 |-> 4
+    //   * ...
+    //   * n |-> n-3
+    // * Where 'X' is a dummy expression
+    // * Other representation:
+    //   * cons(X, cons(1, cons(X, cons(2, cons(X, cons(3, cons(4, ..)))))))
+    // NOTE For safety, best to use a dummy that SMT does not support,
+    // * in case it ends up in the final output
+    let dummy = Property.op_percent_percent(vm.new2(10, Property.op_percent_percent(lit(161682, "1(\"IAmError\")"), NIL, vm, sp + 5), NIL, sp + 5), NIL, vm, sp + 5).keep(vm, sp + 5)
+    let maptos = instantiate_fun2(Ext.List.init(local_sz(ctx, vm), fun(161686, "N_flatten.instantiate_fun"), vm, sp + 6)?, lf_vars, dummy, vm, sp + 6)?.keep(vm, sp + 6)
+    let shift = E_subst.shift(List.length(lf_vars, vm), vm, sp + 7).keep(vm, sp + 7)
+    let squash = List.fold_right(fun(161690, "E_subst.scons"), maptos, shift, vm, sp + 8)?
+    let ho_args = Ext.List.map(vm.send1(subst(vm), M.expr, squash, sp + 8)?, ho_args, vm, sp + 8)?.keep(vm, sp + 8)
+    let inst = List.fold_right(fun(161690, "E_subst.scons"), ho_args, shift, vm, sp + 9)?.keep(vm, sp + 9)
+    let e = {
+        let core = vm.f(e, Property.core)
+        loop {
+            if vm.con(core) == 8 {
+                let hs = vm.f(vm.f(core, 0), 0).keep(vm, sp + 10)
+                let g = vm.f(vm.f(core, 0), 1).keep(vm, sp + 11)
+                let hs = List.fold_left(vm.closure(234498, "instantiate_fun3", [e], sp + 12), hs, ho_args, vm, sp + 12)?
+                if Deque.null(hs, vm) { break Property.op_dollar_dollar(g, e, vm, sp + 12)? } else { break Property.op_at_at(vm.new1(8, vm.tuple2(hs, g, sp + 12), sp + 12), e, vm, sp + 12) }
+            }
+            break error(vm.some(e, sp + 10), lit(161694, "Expected a sequent expression"), vm, sp + 10)?
+        }
+    }
+    let e = vm.send2(subst(vm), M.expr, inst, e, sp + 10)?.keep(vm, sp + 10)
+    // lf_vars set in decreasing order
+    let bs = Ext.List.map(vm.closure(494337, "instantiate_fun4", [ctx], sp + 11), lf_vars, vm, sp + 11)?
+    let e = {
+        let t = vm.f(e, Property.core)
+        loop {
+            if bs == NIL { break e }
+            if vm.con(t) == 22 {
+                let x = vm.f(t, 0)
+                if x.v == 1 {
+                    let bs_ = vm.f(t, 1)
+                    let e_ = vm.f(t, 2).keep(vm, sp + 11)
+                    break Property.op_at_at(vm.new3(22, V.int(0), Stdlib.op_at(bs, bs_, vm, sp + 12), e_, sp + 12), e, vm, sp + 12)
+                }
+            } else if vm.con(t) == 8 {
+                let hs = vm.f(vm.f(t, 0), 0).keep(vm, sp + 11)
+                let e_ = vm.f(vm.f(t, 0), 1).keep(vm, sp + 12)
+                let bs = Ext.List.map(fun(161704, "N_flatten.instantiate_fun5"), bs, vm, sp + 13)?
+                let hs = Deque.prepend_list(bs, hs, vm, sp + 13)
+                break Property.op_at_at(vm.new1(8, vm.tuple2(hs, e_, sp + 13), sp + 13), e, vm, sp + 13)
+            }
+            break Property.op_percent_percent(vm.new3(22, V.int(0), bs, e, sp + 11), NIL, vm, sp + 11)
+        }
+    }
+    vm.root(sp + 11, e)
+    vm.send2(mark_visitor(vm), M.expr, vm.tuple2(bp, Deque.empty, sp + 12), e, sp + 12)?
+}
+
+// test_bp_id : bp -> 'a Tlapm_lib__.Property.wrapped -> bool
+@overflow(wrap) pub fn N_flatten.test_bp_id(bp: V, a: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, bp)
+    let x = Property.query(a, bp_prop(vm), vm, sp + 1)?
+    if x == NONE { false } else {
+        let bp_ = vm.f(x, 0)
+        vm.f(bp, N_flatten.bp_id) == vm.f(bp_, N_flatten.bp_id)
+    }
+}
+
+pub fn N_flatten.rewrite_expr_visitor.expr_fun(e: V, p: V, vm: VM, sp: u64) -> V {
+    let x = vm.f(p, 0)
+    if x == NIL { return vm.some(e, sp) }
+    NONE
+}
+pub fn N_flatten.rewrite_expr_visitor.expr_fun2(i: i64, vm: VM, sp: u64) -> V {
+    Property.op_percent_percent(vm.tuple1(V.int(i), sp), NIL, vm, sp)
+}
+@overflow(wrap) pub fn N_flatten.rewrite_expr_visitor.expr(self_: V, scx: V, oe: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, oe)
+    let s: i64 = vm.f(vm.f(scx, 0), 0).i()
+    let bp = vm.f(vm.f(scx, 0), 1).keep(vm, sp + 3)
+    let hx = vm.f(scx, 1).keep(vm, sp + 4)
+    // size(hx) is the depth of the local context.
+    // * s is the additionnal shift corresponding to the declaration
+    // * in the top context.
+    // Dirty hack (see mark_visitor above)
+    let t1 = vm.partial(fun(161110, "E_t.map_pats"), [vm.partial(fun(75680, "Ext.List.map"), [vm.send1(self_, M.expr, scx, sp + 5)?], sp + 5)], sp + 5).keep(vm, sp + 5)
+    let t2 = {
+        let core = vm.f(oe, Property.core)
+        loop {
+            if vm.con(core) == 12 {
+                let op = vm.f(core, 0).keep(vm, sp + 6)
+                let es = vm.f(core, 1).keep(vm, sp + 7)
+                if N_flatten.test_bp_id(bp, op, vm, sp + 8)? {
+                    let op_ = Property.op_percent_percent(vm.tuple1(V.int(i63(Deque.size(hx, vm) + s)), sp + 8), NIL, vm, sp + 8).keep(vm, sp + 8)
+                    let h = N_flatten.get_hyp(vm.f(bp, N_flatten.bp_ctx), vm.f(bp, N_flatten.bp_orig_ix).i(), vm, sp + 9)?
+                    let x = N_flatten.get_ty2(h, vm, sp + 9)?
+                    let ty1s = vm.f(x, 0).keep(vm, sp + 9)
+                    let t3 = vm.partial(fun(161498, "Ext.List.filter_map"), [fun(161708, "N_flatten.rewrite_expr_visitor.expr_fun")], sp + 10).keep(vm, sp + 10)
+                    let es_1_ = vm.apply1(t3, List.combine(es, ty1s, vm, sp + 11)?, sp + 11)?.keep(vm, sp + 10)
+                    let bp_ = Property.get(op, N_flatten.bp_prop(vm), vm, sp + 11)?.keep(vm, sp + 11)
+                    let es_2_ = vm.apply1(vm.partial(fun(75680, "Ext.List.map"), [fun(161712, "N_flatten.rewrite_expr_visitor.expr_fun2")], sp + 12), vm.f(bp_, N_flatten.bp_lf_vars), sp + 12)?
+                    break Property.op_at_at(vm.new2(12, op_, Stdlib.op_at(es_1_, es_2_, vm, sp + 12), sp + 12), oe, vm, sp + 12)
+                }
+            }
+            break E_visit.map.expr(self_, scx, oe, vm, sp + 6)?
+        }
+    }
+    vm.apply1(t1, t2, sp + 6)?
+}
+pub fn N_flatten.rewrite_expr_visitor_init(vm: VM, sp: u64) {
+    vm.set_global(655, vm.object(lit(161720, "(E_visit.map.bound, E_visit.map.bounds, E_visit.map.defn,..."), 0, sp))
+}
+@inline(always) pub fn N_flatten.rewrite_expr_visitor(vm: VM) -> V { vm.global(655) }
+
+// rewrite_expr : bp -> int -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__Expr.T.expr
+@overflow(wrap) pub fn N_flatten.rewrite_expr(bp: V, s: i64, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    let scx = vm.tuple2(vm.tuple2(V.int(s), bp, sp + 1), Deque.empty, sp + 1)
+    vm.send2(rewrite_expr_visitor(vm), M.expr, scx, e, sp + 1)?
+}
+
+// {3 Main}
+@overflow(wrap) pub fn N_flatten.compare_expr_comp(s: i64, e1: V, e2: V, bp1: V, bp2: V, lsz1: i64, lsz2: i64, comp: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, bp1)
+    vm.root(sp + 1, bp2)
+    vm.root(sp + 2, comp)
+    loop (s: i64 = s, e1: V = e1, e2: V = e2) {
+        let t = vm.f(e2, Property.core)
+        let t1 = vm.f(e1, Property.core)
+        match vm.con(t1) {
+            0 => {
+                if vm.con(t) == 0 {
+                    let m: i64 = vm.f(t1, 0).i()
+                    let n: i64 = vm.f(t, 0).i()
+                    if m <= s && n <= s { return m == n } else if m > s && (i63(m - s) <= lsz1 && (n > s && i63(n - s) <= lsz2)) { return true } else if m > s && (i63(m - s) > lsz1 && (n > s && i63(n - s) > lsz2)) {
+                        let h1 = get_hyp(vm.f(bp1, N_flatten.bp_ctx), i63(m - s), vm, sp + 3)?.keep(vm, sp + 3)
+                        let h2 = get_hyp(vm.f(bp2, N_flatten.bp_ctx), i63(n - s), vm, sp + 4)?
+                        let t2 = E_t.hyp_name(h2, vm, sp + 4)?.keep(vm, sp + 4)
+                        return vm.str_equal(E_t.hyp_name(h1, vm, sp + 5)?, t2)
+                    } else { return false }
+                }
+            }
+            2 => {
+                if vm.con(t) == 2 {
+                    let s1 = vm.f(t1, 0)
+                    let s2 = vm.f(t, 0)
+                    return vm.str_equal(s1, s2)
+                }
+            }
+            12 => {
+                if vm.con(t) == 12 {
+                    let op1 = vm.f(t1, 0)
+                    let es1 = vm.f(t1, 1).keep(vm, sp + 3)
+                    let op2 = vm.f(t, 0)
+                    let es2 = vm.f(t, 1).keep(vm, sp + 4)
+                    return compare_expr_comp(s, op1, op2, bp1, bp2, lsz1, lsz2, comp, vm, sp + 5)? && (List.length(es1, vm) == List.length(es2, vm) && List.for_all2(vm.partial(comp, [V.int(s)], sp + 5), es1, es2, vm, sp + 5)?)
+                }
+            }
+            4 => {
+                if vm.con(t) == 4 {
+                    let b1 = vm.f(t1, 0)
+                    let b2 = vm.f(t, 0)
+                    return vm.equal(b1, b2)?
+                }
+            }
+            6 => {
+                if vm.con(t) == 6 {
+                    let vs1 = vm.f(t1, 0)
+                    let e1 = vm.f(t1, 1)
+                    let vs2 = vm.f(t, 0)
+                    let e2 = vm.f(t, 1)
+                    if List.length(vs1, vm) == List.length(vs2, vm) { continue(i63(s + List.length(vs1, vm)), e1, e2) }
+                }
+            }
+            18 => {
+                if vm.con(t) == 18 {
+                    let bl1 = vm.f(t1, 0)
+                    let es1 = vm.f(t1, 1).keep(vm, sp + 3)
+                    let bl2 = vm.f(t, 0)
+                    let es2 = vm.f(t, 1).keep(vm, sp + 4)
+                    return bl1 == bl2 && (List.length(es1, vm) == List.length(es2, vm) && List.for_all2(vm.partial(comp, [V.int(s)], sp + 5), es1, es2, vm, sp + 5)?)
+                }
+            }
+            _ => {}
+        }
+        return false
+    }
+}
+// compare_expr : bp -> bp -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> bool
+@overflow(wrap) pub fn N_flatten.compare_expr(bp1: V, bp2: V, e1: V, e2: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, bp1)
+    vm.root(sp + 1, bp2)
+    vm.root(sp + 2, e1)
+    vm.root(sp + 3, e2)
+    // Compare e1 and e2 in their respective original contexts bp1 and bp2
+    // * (field bp_ctx).
+    // * Global variables must match, but since the contexts are desynchronized,
+    // * only the names are compared (same for function {!same_app} below.)
+    // * Variables that are bound locally in bp1 or bp2 do not need to match.
+    let lsz1: i64 = local_sz(vm.f(bp1, N_flatten.bp_ctx), vm)
+    let lsz2: i64 = local_sz(vm.f(bp2, N_flatten.bp_ctx), vm)
+    let comp = vm.closure(94467, "compare_expr_comp", [bp1, bp2, V.int(lsz1), V.int(lsz2), UNIT], sp + 4)
+    vm.patch(comp, 5, comp)
+    compare_expr_comp(0, e1, e2, bp1, bp2, lsz1, lsz2, comp, vm, sp + 4)?
+}
+
+// same_app : bp -> bp -> bool
+@overflow(wrap) pub fn N_flatten.same_app(bp_: V, bp: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, bp_)
+    vm.root(sp + 1, bp)
+    let h1 = get_hyp(vm.f(bp_, N_flatten.bp_ctx), vm.f(bp_, N_flatten.bp_orig_ix).i(), vm, sp + 2)?.keep(vm, sp + 2)
+    let h2 = get_hyp(vm.f(bp, N_flatten.bp_ctx), vm.f(bp, N_flatten.bp_orig_ix).i(), vm, sp + 3)?
+    let t1 = E_t.hyp_name(h2, vm, sp + 3)?.keep(vm, sp + 3)
+    vm.str_equal(E_t.hyp_name(h1, vm, sp + 4)?, t1) && List.for_all2(vm.partial(fun(161750, "N_flatten.compare_expr"), [bp_, bp], sp + 4), vm.f(bp_, N_flatten.bp_ho_args), vm.f(bp, N_flatten.bp_ho_args), vm, sp + 4)?
+}
+
+// match_previous_bp : bp list -> bp -> bp option
+pub fn N_flatten.match_previous_bp(bps: V, bp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bp)
+    loop (bps: V = bps) {
+        if bps == NIL { return NONE } else {
+            let bp_ = vm.f(bps, 0).keep(vm, sp + 1)
+            let bps = vm.f(bps, 1).keep(vm, sp + 2)
+            if same_app(bp_, bp, vm, sp + 3)? { return vm.some(bp_, sp + 3) } else { continue(bps) }
+        }
+    }
+}
+
+@overflow(wrap) pub fn N_flatten.treat_expr_spin_fun(h: V, bp_: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    vm.root(sp, bp_)
+    let x = Property.query(h, bp_prop(vm), vm, sp + 1)?
+    if x == NONE { false } else {
+        let bp = vm.f(x, 0)
+        vm.f(bp, N_flatten.bp_id) == vm.f(bp_, N_flatten.bp_id)
+    }
+}
+@overflow(wrap) pub fn N_flatten.treat_expr_spin_instantiate_fun(e: V, m: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, m)
+    Property.assign(e, E_t.meta_prop(vm), vm.tuple2(vm.f(m, 0), vm.concat(vm.f(m, 1), vm.concat(lit(161754, " "), E_t.hyp_name(h, vm, sp + 2)?, sp + 2), sp + 2), sp + 2), vm, sp + 2)?
+}
+@overflow(wrap) pub fn N_flatten.treat_expr_spin_instantiate(bp: V, e: V, h: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bp)
+    vm.root(sp + 1, e)
+    vm.root(sp + 2, h)
+    let t1 = Property.query(e, E_t.meta_prop(vm), vm, sp + 3)?.keep(vm, sp + 3)
+    let t2 = instantiate(bp, e, vm, sp + 4)?.keep(vm, sp + 4)
+    Ext.Option.fold(vm.closure(235010, "treat_expr_spin_instantiate_fun", [h], sp + 5), t2, t1, vm, sp + 5)?
+}
+@overflow(wrap) pub fn N_flatten.treat_expr_spin_fun2(i: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.send1(subst(vm), M.expr, E_subst.shift(i63(i + 1), vm, sp), sp)?
+}
+@overflow(wrap) pub fn N_flatten.treat_expr_spin_fun3(i: i64, bp: V, vm: VM, sp: u64) -> V {
+    vm.partial(fun(161758, "N_flatten.rewrite_expr"), [bp, V.int(i63(i + 1))], sp)
+}
+pub fn N_flatten.treat_expr_spin_fun4(e: V, vm: VM, sp: u64) -> V {
+    Property.op_percent_percent(vm.new3(8, e, V.int(0), V.int(2), sp), NIL, vm, sp)
+}
+@overflow(wrap) pub fn N_flatten.treat_expr_spin(gtx_: V, bps: V, acc: V, e: V, gtx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, gtx)
+    loop (gtx_: V = gtx_, bps: V = bps, acc: V = acc, e: V = e) {
+        vm.root(sp + 1, gtx_)
+        vm.root(sp + 2, bps)
+        vm.root(sp + 3, acc)
+        vm.root(sp + 4, e)
+        let x = find_hoapp(gtx_, e, vm, sp + 5)?
+        if x == NONE { return vm.tuple4(gtx, bps, acc, e, sp + 5) } else {
+            let bp = vm.f(vm.f(x, 0), 0).keep(vm, sp + 5)
+            let e_ = vm.f(vm.f(x, 0), 1).keep(vm, sp + 6)
+            let x = match_previous_bp(bps, bp, vm, sp + 7)?
+            if x != NONE {
+                let bp_ = vm.f(x, 0)
+                // The declaration from a previous call can be recycled
+                let t1 = vm.closure(495361, "treat_expr_spin_fun", [bp_], sp + 7)
+                let t = Ext.Option.get(Deque.find(lit(161226, "(1)"), vm.f(gtx_, 1), t1, vm, sp + 7)?, vm)?
+                let n: i64 = vm.f(t, 0).i()
+                let e_ = rewrite_expr(bp, i63(n + 1), e_, vm, sp + 7)?
+                continue(gtx_, bps, acc, e_)
+            } else {
+                let h = mk_flat_declaration(bp, vm, sp + 7)?
+                let h = Property.assign(h, bp_prop(vm), bp, vm, sp + 7)?.keep(vm, sp + 7)
+                // to find this hyp again later
+                let axms = find_axms(bp, vm, sp + 8)?.keep(vm, sp + 8)
+                let instantiate = vm.closure(234754, "treat_expr_spin_instantiate", [h], sp + 9)
+                let axms = Ext.List.map(vm.partial(instantiate, [bp], sp + 9), axms, vm, sp + 9)?
+                // So far the variables of axms and e' are calibrated for the same
+                // * context gtx.  We need to shift all of them to setup the new context:
+                // *    gtx, h, axm1, .., axm2, e'
+                // * After this step, the blueprint annotations in axms and e' will be
+                // * partially deprecated.
+                let n: i64 = List.length(axms, vm)
+                let axms = Ext.List.mapi(fun(161762, "N_flatten.treat_expr_spin_fun2"), axms, vm, sp + 9)?.keep(vm, sp + 9)
+                let e_ = vm.send2(subst(vm), M.expr, E_subst.shift(i63(n + 1), vm, sp + 10), e_, sp + 10)?.keep(vm, sp + 10)
+                let axms = Ext.List.mapi(vm.closure(495873, "treat_expr_spin_fun3", [bp], sp + 11), axms, vm, sp + 11)?.keep(vm, sp + 11)
+                let e_ = rewrite_expr(bp, i63(n + 1), e_, vm, sp + 12)?.keep(vm, sp + 12)
+                let axms = Ext.List.map(fun(161766, "N_flatten.treat_expr_spin_fun4"), axms, vm, sp + 13)?
+                let hs_ = vm.cons(h, axms, sp + 13).keep(vm, sp + 13)
+                let gtx_ = List.fold_left(fun(161770, "N_flatten.global_adj"), gtx_, hs_, vm, sp + 14)?.keep(vm, sp + 14)
+                let acc_ = Deque.append_list(acc, hs_, vm, sp + 15).keep(vm, sp + 15)
+                continue(gtx_, vm.cons(bp, bps, sp + 16), acc_, e_)
+            }
+        }
+    }
+}
+// treat_expr : bp list -> int Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib__Expr.T.expr -> int Tlapm_lib__.Expr.Visit.scx * bp list * Tlapm_lib__.Expr.T.hyp_ Tlapm_lib__.Property.wrapped Tlapm_lib__.Deque.dq * Tlapm_lib__Expr.T.expr
+pub fn N_flatten.treat_expr(bps: V, gtx: V, e: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    treat_expr_spin(gtx, bps, Deque.empty, e, gtx, vm, sp)?
+}
+
+@overflow(wrap) pub fn N_flatten.main__spin(bps: V, gtx: V, hs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    loop (bps: V = bps, gtx: V = gtx, hs: V = hs) {
+        vm.root(sp, bps)
+        vm.root(sp + 1, gtx)
+        let x = Deque.front(hs, vm, sp + 2)?
+        if x == NONE { return vm.f(gtx, 1) } else {
+            let core = vm.f(vm.f(vm.f(x, 0), 0), Property.core)
+            if vm.con(core) == 8 {
+                let x1 = vm.f(core, 1)
+                if x1.v == 1 {
+                    let h = vm.f(vm.f(x, 0), 0).keep(vm, sp + 2)
+                    let hs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 3)
+                    let e = vm.f(core, 0)
+                    let tm = vm.f(core, 2).keep(vm, sp + 4)
+                    let t = treat_expr(bps, gtx, e, vm, sp + 5)?
+                    let gtx = vm.f(t, 0).keep(vm, sp + 5)
+                    let bps = vm.f(t, 1).keep(vm, sp + 6)
+                    let hs_ = vm.f(t, 2).keep(vm, sp + 7)
+                    let e = vm.f(t, 3)
+                    let h = Property.op_at_at(vm.new3(8, e, V.int(0), tm, sp + 8), h, vm, sp + 8).keep(vm, sp + 8)
+                    let gtx = Deque.fold_left(fun(161770, "N_flatten.global_adj"), gtx, hs_, vm, sp + 9)?
+                    let gtx = global_adj(gtx, h, vm, sp + 9)?.keep(vm, sp + 9)
+                    let shift = E_subst.shift(Deque.size(hs_, vm), vm, sp + 10)
+                    let hs = vm.f(vm.send2(subst(vm), M.hyps, shift, hs, sp + 10)?, 1)
+                    continue(bps, gtx, hs)
+                }
+            }
+            let h = vm.f(vm.f(x, 0), 0)
+            let hs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+            let gtx = global_adj(gtx, h, vm, sp + 3)?
+            continue(bps, gtx, hs)
+        }
+    }
+}
+// main_ : Tlapm_lib__.Expr.T.sequent -> Tlapm_lib__.Expr.T.sequent
+@overflow(wrap) pub fn N_flatten.main_(sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    init_bp_count(vm)
+    let hs = Deque.snoc(vm.f(sq, 0), Property.op_percent_percent(vm.new3(8, vm.f(sq, 1), V.int(0), V.int(2), sp + 1), NIL, vm, sp + 1), vm, sp + 1)
+    let gtx = init_ctx(vm)
+    let hs = main__spin(NIL, gtx, hs, vm, sp + 1)?
+    let t = {
+        let x = Deque.rear(hs, vm, sp + 1)?
+        loop {
+            if x != NONE {
+                let core = vm.f(vm.f(vm.f(x, 0), 1), Property.core)
+                if vm.con(core) == 8 {
+                    let x1 = vm.f(core, 1)
+                    if x1.v == 1 {
+                        let x1 = vm.f(core, 2)
+                        if x1.v == 5 {
+                            let hs = vm.f(vm.f(x, 0), 0)
+                            let e = vm.f(core, 0)
+                            break vm.tuple2(hs, e, sp + 1)
+                        }
+                    }
+                }
+            }
+            break error(NONE, lit(161774, "Internal error"), vm, sp + 1)?
+        }
+    }
+    let hs = vm.f(t, 0)
+    let e = vm.f(t, 1)
+    vm.tuple2(hs, e, sp + 1)
+}
+
+// What runs when the program starts, in order.
+pub fn N_flatten.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    N_flatten.subst_init(vm)
+    N_flatten.init_ctx_init(vm, sp)
+    N_flatten.bp_prop_init(vm, sp)?
+    N_flatten.bp_count_init(vm, sp)
+    N_flatten.find_hoapp_visitor_init(vm, sp)
+    N_flatten.mark_visitor_init(vm, sp)
+    N_flatten.rewrite_expr_visitor_init(vm, sp)
+}

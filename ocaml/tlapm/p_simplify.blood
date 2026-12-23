@@ -1,0 +1,984 @@
+namespace tlapm
+
+// Translated from src/proof/p_simplify.ml
+
+// * proof/simplify.ml --- simplify proofs
+// *
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+pub fn P_simplify.at_nowhere_init(vm: VM, sp: u64) {
+    vm.set_global(548, Property.op_at_at(lit(135306, "37(0)"), Property.nowhere(vm), vm, sp))
+}
+@inline(always) pub fn P_simplify.at_nowhere(vm: VM) -> V { vm.global(548) }
+
+// hyps_of : Tlapm_lib__Expr.T.bounds -> Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq
+pub fn P_simplify.hyps_of(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let hyps = E_visit.hyps_of_bounds_unditto(bs, vm, sp)?
+    Deque.of_list(hyps, vm, sp)
+}
+
+// the following at_expand function is not efficient because it reparses the proof tree
+pub fn P_simplify.Gac_init(vm: VM) {
+    vm.define(P_simplify.Gac)
+}
+pub const P_simplify.Gac: V = V { v: 135320 }
+
+// get_assert_active : Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Expr.T.expr
+pub fn P_simplify.get_assert_active(step: V, vm: VM) -> V fails { Ex } {
+    let core = vm.f(step, Property.core)
+    if vm.con(core) == P_t.Assert {
+        let s = vm.f(core, 0)
+        return vm.f(s, 1)
+    }
+    fail raise(Gac)
+}
+
+// replace_in_core : Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped -> (Tlapm_lib__.Expr.T.expr -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped) -> Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped
+pub fn P_simplify.replace_in_core(step: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, step)
+    let core = vm.f(step, Property.core)
+    if vm.con(core) == P_t.Assert {
+        let s = vm.f(core, 0).keep(vm, sp + 1)
+        let p = vm.f(core, 1).keep(vm, sp + 2)
+        let newcore = vm.f(vm.apply1(f, vm.f(s, 1), sp + 3)?, Property.core)
+        let s = vm.tuple2(vm.f(s, 0), Property.op_at_at(newcore, vm.f(s, 1), vm, sp + 3), sp + 3)
+        return Property.op_at_at(vm.new2(P_t.Assert, s, p, sp + 3), step, vm, sp + 3)
+    }
+    fail raise(Gac)
+}
+
+pub fn P_simplify.empty_init(vm: VM, sp: u64) {
+    vm.set_global(549, vm.tuple2(V.int(0), Deque.empty, sp))
+}
+@inline(always) pub fn P_simplify.empty(vm: VM) -> V { vm.global(549) }
+
+@overflow(wrap) pub fn P_simplify.replace_at_fun(e: V, prev: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    let t1 = E_elab.get_at(get_assert_active(List.hd(prev, vm, sp + 1)?, vm)?, vm, sp + 1)?.keep(vm, sp + 1)
+    E_elab.replace_at(empty(vm), e, E_subst.app_expr(E_subst.shift(2, vm, sp + 2), t1, vm, sp + 2)?, vm, sp + 2)?
+}
+// replace_at : Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped list -> Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped list -> 'a -> Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped list
+@overflow(wrap) pub fn P_simplify.replace_at(l: V, prev: V, prf: V, vm: VM, sp: u64) -> V needs { Os } {
+    vm.root(sp, prf)
+    loop (l: V = l, prev: V = prev) {
+        vm.root(sp + 1, prev)
+        if l == NIL { return List.rev(prev, vm, sp + 2) } else {
+            let st = vm.f(l, 0).keep(vm, sp + 2)
+            let ll = vm.f(l, 1).keep(vm, sp + 3)
+            let replaced = try {
+                replace_in_core(st, vm.closure(384001, "replace_at_fun", [prev], sp + 4), vm, sp + 4)?
+            } catch {
+                caught => {
+                    let exn = V.of(caught)
+                    // shift 2 comes from the fact that both the previous proof-step and the negation of the current proof-step have been added to the context
+                    st
+                }
+            }
+            continue(ll, vm.cons(replaced, prev, sp + 4))
+        }
+    }
+}
+
+// at_expand : Tlapm_lib__.P_t.proof_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.P_t.proof_ Tlapm_lib__.Property.wrapped
+pub fn P_simplify.at_expand(prf: V, vm: VM, sp: u64) -> V needs { Os } {
+    vm.root(sp, prf)
+    let core = vm.f(prf, Property.core)
+    if vm.con(core) == P_t.Obvious || vm.con(core) == P_t.Omitted || vm.con(core) == P_t.By || vm.con(core) == P_t.Error { prf } else {
+        let inits = vm.f(core, 0)
+        let qed = vm.f(core, 1).keep(vm, sp + 1)
+        Property.op_at_at(vm.new2(P_t.Steps, replace_at(inits, NIL, prf, vm, sp + 2), qed, sp + 2), prf, vm, sp + 2)
+    }
+}
+
+@overflow(wrap) pub fn P_simplify.simplify_fun(n: i64, f: V, prf: V, suppress: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, f)
+    vm.root(sp + 1, prf)
+    let fact = E_subst.app_expr(E_subst.shift(n, vm, sp + 2), f, vm, sp + 2)?.keep(vm, sp + 2)
+    let fact = Property.assign(fact, P_t.Props.use_location(vm), Util.get_locus(prf, vm, sp + 3)?, vm, sp + 3)?
+    let st = Property.op_at_at(vm.new2(P_t.Use, vm.tuple2(vm.cons(fact, NIL, sp + 3), NIL, sp + 3), V.int(0), sp + 3), f, vm, sp + 3)
+    if suppress { Property.assign(st, P_t.Props.supp(vm), V.int(0), vm, sp + 3)? } else { st }
+}
+@overflow(wrap) pub fn P_simplify.simplify_assign_number(thing: V, sn: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, thing)
+    Property.assign(thing, P_t.Props.step(vm), vm.new3(P_t.Named, V.int(sn), vm.concat(lit(135326, "_a"), Stdlib.string_of_int(vm.apply1(Ext.Std.unique(vm), V.int(0), sp + 1)?.i(), vm, sp + 1), sp + 1), V.int(1), sp + 1), vm, sp + 1)?
+}
+// simplify : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__.P_t.proof_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.Expr.T.time -> Tlapm_lib__.P_t.proof
+@overflow(wrap) pub fn P_simplify.simplify(cx: V, goal: V, prf: V, time_flag: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, goal)
+    vm.root(sp + 2, prf)
+    vm.root(sp + 3, time_flag)
+    {
+        let t = vm.partial(fun(135330, "P_fmt.pp_print_proof"), [vm.tuple2(cx, Ctx.dot(vm), sp + 4)], sp + 4).keep(vm, sp + 4)
+        let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 5)], sp + 5).keep(vm, sp + 5)
+        let t2 = vm.some(prf, sp + 6)
+        let _ = vm.apply4(Util.eprintf(lit(135338, "(\"simpl\")"), t2, NONE, NONE, lit(135438, "(11(\"simplify\", 17(4, 11(\"  \", 15(17(4, 11(\"  \", 18(1((0,..."), vm, sp + 6)?, t1, goal, t, prf, sp + 6)?
+    }
+    let prf = at_expand(prf, vm, sp + 4).keep(vm, sp + 4)
+    let sprf = {
+        let core = vm.f(prf, Property.core)
+        match vm.con(core) {
+            P_t.Obvious | P_t.Omitted | P_t.Error => { prf }
+            P_t.By => {
+                let us = vm.f(core, 0).keep(vm, sp + 5)
+                let onl = vm.f(core, 1).b()
+                let use_defs = (if vm.f(us, P_t.defs) == NIL { NIL } else { vm.cons(Property.op_at_at(vm.new2(P_t.Use, vm.tuple2(NIL, vm.f(us, P_t.defs), sp + 6), V.int(0), sp + 6), prf, vm, sp + 6), NIL, sp + 6) }).keep(vm, sp + 6)
+                let suppress = Property.has(prf, P_t.Props.supp(vm), vm, sp + 7)?
+                let use_facts = Ext.List.mapi(vm.closure(172290, "simplify_fun", [prf, V.bool(suppress)], sp + 7), vm.f(us, P_t.facts), vm, sp + 7)?.keep(vm, sp + 7)
+                let forget = if onl { vm.cons(Property.op_at_at(vm.new1(P_t.Forget, V.int(List.length(vm.f(us, P_t.facts), vm)), sp + 8), prf, vm, sp + 8), NIL, sp + 8) } else { NIL }
+                let inits = Stdlib.op_at(use_defs, Stdlib.op_at(use_facts, forget, vm, sp + 8), vm, sp + 8).keep(vm, sp + 8)
+                let qed_prf = Property.op_at_at(V.con(P_t.Obvious), prf, vm, sp + 9).keep(vm, sp + 9)
+                let sn: i64 = {
+                    let x = Property.get(prf, P_t.Props.step(vm), vm, sp + 10)?
+                    vm.f(x, 0).i()
+                }
+                let assign_number = vm.closure(384257, "simplify_assign_number", [V.int(sn)], sp + 10)
+                let inits = Ext.List.map(assign_number, inits, vm, sp + 10)?.keep(vm, sp + 10)
+                let qed_prf = simplify_assign_number(qed_prf, sn, vm, sp + 11)?.keep(vm, sp + 11)
+                Property.assign(Property.op_at_at(vm.new2(P_t.Steps, inits, vm.tuple2(vm.new1(P_t.Qed, qed_prf, sp + 12), vm.f(qed_prf, Property.props), sp + 12), sp + 12), prf, vm, sp + 12), P_t.Props.orig_proof(vm), prf, vm, sp + 12)?
+            }
+            _ => {
+                let inits = vm.f(core, 0)
+                let qed = vm.f(core, 1).keep(vm, sp + 5)
+                let t = simplify_steps(cx, goal, inits, time_flag, vm, sp + 6)?
+                let cx = vm.f(t, 0)
+                let goal = vm.f(t, 1)
+                let inits = vm.f(t, 2).keep(vm, sp + 6)
+                let time_flag = vm.f(t, 3)
+                let qed_prf = simplify(cx, goal, P_t.get_qed_proof(qed, vm), time_flag, vm, sp + 7)?
+                Property.op_at_at(vm.new2(P_t.Steps, inits, vm.tuple2(vm.new1(P_t.Qed, qed_prf, sp + 7), vm.f(qed, Property.props), sp + 7), sp + 7), prf, vm, sp + 7)
+            } // P_t.Steps
+        }
+    }
+    vm.root(sp + 5, sprf)
+    {
+        let t = vm.partial(fun(135330, "P_fmt.pp_print_proof"), [vm.tuple2(cx, Ctx.dot(vm), sp + 6)], sp + 6).keep(vm, sp + 6)
+        let t1 = vm.partial(fun(135330, "P_fmt.pp_print_proof"), [vm.tuple2(cx, Ctx.dot(vm), sp + 7)], sp + 7).keep(vm, sp + 7)
+        let t2 = vm.some(prf, sp + 8)
+        let _ = vm.apply4(Util.eprintf(lit(135338, "(\"simpl\")"), t2, NONE, NONE, lit(135536, "(11(\"simplify (result)\", 17(3, 18(1((11(\"<hv2>\", 0), \"<hv..."), vm, sp + 8)?, t1, prf, t, sprf, sp + 8)?
+    }
+    sprf
+}
+
+// simplify_steps : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__.P_t.step list -> Tlapm_lib__.Expr.T.time -> Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq * Tlapm_lib__Expr.T.expr * Tlapm_lib__.P_t.step list * Tlapm_lib__.Expr.T.time
+pub fn P_simplify.simplify_steps(cx: V, goal: V, inits: V, time_flag: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if inits == NIL { vm.tuple4(cx, goal, NIL, time_flag, sp) } else {
+        let st = vm.f(inits, 0)
+        let inits = vm.f(inits, 1).keep(vm, sp)
+        let t = simplify_step(cx, goal, st, time_flag, vm, sp + 1)?
+        let cx = vm.f(t, 0)
+        let goal = vm.f(t, 1)
+        let st = vm.f(t, 2).keep(vm, sp + 1)
+        let time_flag = vm.f(t, 3)
+        let t = simplify_steps(cx, goal, inits, time_flag, vm, sp + 2)?
+        let cx = vm.f(t, 0).keep(vm, sp + 2)
+        let goal = vm.f(t, 1).keep(vm, sp + 3)
+        let inits = vm.f(t, 2)
+        let time_flag = vm.f(t, 3).keep(vm, sp + 4)
+        vm.tuple4(cx, goal, Stdlib.op_at(st, inits, vm, sp + 5), time_flag, sp + 5)
+    }
+}
+
+@overflow(wrap) pub fn P_simplify.simplify_step_fun(ff: V, cx: V, st: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, st)
+    let _ = P_fmt.pp_print_step(vm.tuple2(cx, Ctx.dot(vm), sp + 2), ff, st, vm, sp + 2)?
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_salt(nacl: V, x: V, stepno: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, nacl)
+    vm.root(sp + 1, x)
+    let t1 = if vm.con(stepno) == P_t.Named {
+        let sn: i64 = vm.f(stepno, 0).i()
+        let sl = vm.f(stepno, 1).keep(vm, sp + 2)
+        vm.new3(P_t.Named, V.int(sn), vm.concat(sl, vm.concat(nacl, Stdlib.string_of_int(vm.apply1(Ext.Std.unique(vm), V.int(0), sp + 3)?.i(), vm, sp + 3), sp + 3), sp + 3), V.int(0), sp + 3)
+    } else {
+        let sn: i64 = vm.f(stepno, 0).i()
+        vm.new3(P_t.Named, V.int(sn), vm.concat(lit(135326, "_a"), vm.concat(nacl, Stdlib.string_of_int(vm.apply1(Ext.Std.unique(vm), V.int(0), sp + 2)?.i(), vm, sp + 2), sp + 2), sp + 2), V.int(0), sp + 2)
+    }
+    Property.assign(x, P_t.Props.step(vm), t1, vm, sp + 2)?
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_assume(vis_opt: V, cx: V, p: V, st: V, time_flag: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, cx)
+    vm.root(sp + 1, st)
+    let vis = if vis_opt == NONE { V.int(0) } else { vm.f(vis_opt, 0) }
+    Deque.snoc(cx, Property.op_at_at(vm.new3(8, at_nowhere(vm), vis, time_flag, sp + 2), st, vm, sp + 2), vm, sp + 2)
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_set_vis_fun(h: V, st: V, vis: V, ud: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, st)
+    vm.root(sp + 1, ud)
+    let core = vm.f(h, Property.core)
+    if vm.con(core) == 6 {
+        let df = vm.f(core, 0)
+        let wd = vm.f(core, 1)
+        let ex = vm.f(core, 3)
+        return Property.op_at_at(vm.new4(6, df, wd, vis, ex, sp + 2), st, vm, sp + 2)
+    }
+    let hn = E_t.hyp_name(h, vm, sp + 2)?.keep(vm, sp + 2)
+    Errors.set(ud, vm.concat(lit(135560, "USE DEF "), vm.concat(hn, vm.concat(lit(135552, " invalid because "), vm.concat(hn, lit(135542, " is not a defined operator"), sp + 3), sp + 3), sp + 3), sp + 3), vm, sp + 3)?
+    {
+        // not necessary -> already handled by SANY from the Toolbox
+        let t = vm.some(ud, sp + 3)
+        let _ = vm.apply2(Util.eprintf(NONE, t, NONE, NONE, lit(135628, "(11(\"USE DEF \", 2(0, 11(\" invalid because \", 2(0, 11(\" is..."), vm, sp + 3)?, hn, hn, sp + 3)?
+    }
+    Stdlib.failwith(lit(135634, "Proof.Simplify.set_visibility"), vm, sp + 3)?
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_set_vis(vis: V, cx: V, ud: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    let core = vm.f(ud, Property.core)
+    if vm.con(core) == P_t.Dx {
+        let n: i64 = vm.f(core, 0).i()
+        return Deque.alter(lit(135644, "(1)"), cx, i63(n - 1), vm.closure(384769, "simplify_step_set_vis_fun", [st, vis, ud], sp + 1), vm, sp + 1)?
+    }
+    Errors.bug(vm.some(st, sp + 1), lit(135648, "set_vis"), vm, sp + 1)?
+}
+pub fn P_simplify.simplify_step_fun2(eta: V, assume: V, vm: VM, sp: u64) -> V {
+    vm.partial(assume, [NONE, eta], sp)
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_fun3(cx: V, df: V, st: V, time_flag: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, cx)
+    vm.root(sp + 1, df)
+    vm.root(sp + 2, st)
+    Deque.snoc(cx, Property.op_at_at(vm.new4(6, df, vm.tuple1(time_flag, sp + 3), V.int(0), V.int(0), sp + 3), st, vm, sp + 3), vm, sp + 3)
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_strip_fun(b: V, shf: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, b)
+    vm.f(E_subst.app_bound(E_subst.shift(shf, vm, sp + 1), b, vm, sp + 1)?, 1)
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_strip(shf: i64, aux: V, goal: V, p: V, cx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    loop (shf: i64 = shf, aux: V = aux, goal: V = goal, p: V = p) {
+        vm.root(sp + 1, aux)
+        vm.root(sp + 2, goal)
+        if p == NIL { return vm.tuple2(aux, goal, sp + 3) } else {
+            let b = vm.f(p, 0).keep(vm, sp + 3)
+            let bs = vm.f(p, 1).keep(vm, sp + 4)
+            let goal1 = expose_connective(cx, goal, vm, sp + 5)?.keep(vm, sp + 5)
+            let core = vm.f(goal1, Property.core)
+            if vm.con(core) == 22 {
+                let x = vm.f(core, 0)
+                if x.v == 1 {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let ge = vm.f(core, 2).keep(vm, sp + 6)
+                        let gb = vm.f(x, 0).keep(vm, sp + 7)
+                        let gbs = vm.f(x, 1)
+                        let gbs = List.tl(expand_dittoes(vm.cons(gb, gbs, sp + 8), vm, sp + 8)?, vm, sp + 8)?.keep(vm, sp + 8)
+                        let aux = {
+                            let x = vm.f(b, 2)
+                            loop {
+                                if x.v == 1 {
+                                    let x = vm.f(gb, 2)
+                                    if x.v == 1 { break aux }
+                                } else if vm.con(x) == 0 {
+                                    let x1 = vm.f(gb, 2)
+                                    if vm.con(x1) == 0 {
+                                        let v = vm.f(b, 0).keep(vm, sp + 9)
+                                        let dom = vm.f(x, 0).keep(vm, sp + 10)
+                                        let gdom = vm.f(x1, 0).keep(vm, sp + 11)
+                                        if E_eq.expr(dom, gdom, vm, sp + 12)? { break aux } else {
+                                            let t1 = vm.list([gdom, dom], NIL, sp + 12).keep(vm, sp + 12)
+                                            let sub = Property.op_at_at(vm.new2(12, Property.op_at_at(lit(135652, "2(14)"), v, vm, sp + 13), t1, sp + 13), v, vm, sp + 13)
+                                            break vm.cons(sub, aux, sp + 12)
+                                        }
+                                    }
+                                }
+                                if x.v == 1 {
+                                    let x = vm.f(gb, 2)
+                                    if vm.con(x) == 0 {
+                                        let v = vm.f(b, 0).keep(vm, sp + 9)
+                                        let gv = vm.f(gb, 0).keep(vm, sp + 10)
+                                        let gdom = vm.f(x, 0).keep(vm, sp + 11)
+                                        let msg = {
+                                            let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 12)], sp + 12).keep(vm, sp + 12)
+                                            let t1 = vm.f(gv, Property.core).keep(vm, sp + 13)
+                                            let t2 = vm.f(v, Property.core).keep(vm, sp + 14)
+                                            vm.apply6(Util.sprintf(NONE, NONE, NONE, NONE, lit(135778, "(17(4, 18(1((11(\"<b0>\", 0), \"<b0>\")), 2(0, 11(\" (\", 2(0, ..."), vm, sp + 15)?, lit(135784, "Error: the TAKE argument"), t2, lit(135794, "does not match the pattern"), t1, t, gdom, sp + 15)?
+                                        }
+                                        break Stdlib.failwith(msg, vm, sp + 12)?
+                                    }
+                                } else if vm.con(x) == 0 {
+                                    let x1 = vm.f(gb, 2)
+                                    if x1.v == 1 {
+                                        let v = vm.f(b, 0).keep(vm, sp + 9)
+                                        let gv = vm.f(gb, 0)
+                                        let dom = vm.f(x, 0).keep(vm, sp + 10)
+                                        let msg = {
+                                            let t = vm.f(gv, Property.core).keep(vm, sp + 11)
+                                            let t1 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 12)], sp + 12).keep(vm, sp + 12)
+                                            let t2 = vm.f(v, Property.core).keep(vm, sp + 13)
+                                            vm.apply6(Util.sprintf(NONE, NONE, NONE, NONE, lit(135886, "(17(4, 18(1((11(\"<b0>\", 0), \"<b0>\")), 2(0, 11(\" (\", 2(0, ..."), vm, sp + 14)?, lit(135784, "Error: the TAKE argument"), t2, t1, dom, lit(135794, "does not match the pattern"), t, sp + 14)?
+                                        }
+                                        break Stdlib.failwith(msg, vm, sp + 11)?
+                                    }
+                                }
+                                fail raise(vm.tuple2(Assert_failure, lit(135900, "(\"src/proof/p_simplify.ml\", 262, 28)"), sp + 9))
+                            }
+                        }
+                        vm.root(sp + 9, aux)
+                        // cannot have a Ditto here
+                        let t = loop {
+                            if gbs == NIL { break vm.tuple2(ge, V.int(1), sp + 10) }
+                            let gbs = loop {
+                                if bs == NIL {
+                                    break Ext.List.map(vm.closure(385281, "simplify_step_strip_fun", [V.int(shf)], sp + 10), gbs, vm, sp + 10)?
+                                }
+                                break gbs
+                            }
+                            break vm.tuple2(Property.op_at_at(vm.new3(22, V.int(0), gbs, ge, sp + 10), goal1, vm, sp + 10), V.int(i63(shf + 1)), sp + 10)
+                        }
+                        let goal = vm.f(t, 0)
+                        let shf: i64 = vm.f(t, 1).i()
+                        continue(shf, aux, goal, bs)
+                    }
+                }
+            } else if vm.con(core) == 24 {
+                let x = vm.f(core, 0)
+                if x.v == 1 {
+                    fail raise(vm.tuple2(Assert_failure, lit(135908, "(\"src/proof/p_simplify.ml\", 278, 18)"), sp + 6))
+                }
+            }
+            // tuple declarations
+            // have been translated earlier
+            let msg = {
+                let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 6)], sp + 6).keep(vm, sp + 6)
+                vm.apply4(Util.sprintf(NONE, NONE, NONE, NONE, lit(136010, "(17(4, 18(1((11(\"<v2>\", 0), \"<v2>\")), 18(1((11(\"<b0>\", 0)..."), vm, sp + 7)?, lit(136016, "Error: this TAKE step is applied to the following goal,"), lit(136032, "which is not a universal formula:"), t, goal, sp + 7)?
+            }
+            return Stdlib.failwith(msg, vm, sp + 6)?
+        }
+    }
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_instantiate(aux: V, err: V, goal: V, p: V, cx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    loop (aux: V = aux, err: V = err, goal: V = goal, p: V = p) {
+        vm.root(sp + 1, aux)
+        vm.root(sp + 2, err)
+        vm.root(sp + 3, goal)
+        if p == NIL { return vm.tuple3(aux, err, goal, sp + 4) } else {
+            let e = vm.f(p, 0).keep(vm, sp + 4)
+            let es = vm.f(p, 1).keep(vm, sp + 5)
+            let goal1 = expose_connective(cx, goal, vm, sp + 6)?.keep(vm, sp + 6)
+            let core = vm.f(goal1, Property.core)
+            if vm.con(core) == 22 {
+                let x = vm.f(core, 0)
+                if x.v == 3 {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let ge = vm.f(core, 2).keep(vm, sp + 7)
+                        let x1 = vm.f(vm.f(x, 0), 0).keep(vm, sp + 8)
+                        let dom = vm.f(vm.f(x, 0), 2).keep(vm, sp + 9)
+                        let bs = vm.f(x, 1).keep(vm, sp + 10)
+                        let goal = loop {
+                            if bs == NIL { break ge }
+                            let t = E_subst.app_bounds(E_subst.shift(1, vm, sp + 11), bs, vm, sp + 11)?
+                            let bs = vm.f(t, 1)
+                            let bs = loop {
+                                if bs != NIL {
+                                    let x = vm.f(vm.f(bs, 0), 2)
+                                    if x.v == 3 {
+                                        let v = vm.f(vm.f(bs, 0), 0).keep(vm, sp + 11)
+                                        let k = vm.f(vm.f(bs, 0), 1).keep(vm, sp + 12)
+                                        let bs = vm.f(bs, 1).keep(vm, sp + 13)
+                                        break vm.cons(vm.tuple3(v, k, E_subst.app_bdom(E_subst.shift(1, vm, sp + 14), dom, vm, sp + 14)?, sp + 14), bs, sp + 14)
+                                    }
+                                }
+                                break bs
+                            }
+                            break Property.op_at_at(vm.new3(22, V.int(1), bs, ge, sp + 11), goal, vm, sp + 11)
+                        }
+                        vm.root(sp + 11, goal)
+                        let t = loop {
+                            if dom.v == 1 { break vm.tuple3(e, aux, err, sp + 12) } else if vm.con(dom) == 0 {
+                                let dom = vm.f(dom, 0).keep(vm, sp + 12)
+                                let e = expose_connective(cx, e, vm, sp + 13)?.keep(vm, sp + 13)
+                                let core = vm.f(e, Property.core)
+                                if vm.con(core) == 12 {
+                                    let core1 = vm.f(vm.f(core, 0), Property.core)
+                                    if vm.con(core1) == 4 {
+                                        let x = vm.f(core1, 0)
+                                        if x.v == Builtin.Mem {
+                                            let x = vm.f(core, 1)
+                                            if x != NIL {
+                                                let x1 = vm.f(x, 1)
+                                                if x1 != NIL {
+                                                    let x2 = vm.f(x1, 1)
+                                                    if x2 == NIL {
+                                                        let t = vm.f(x, 0).keep(vm, sp + 14)
+                                                        let tdom = vm.f(x1, 0).keep(vm, sp + 15)
+                                                        let aux = if E_eq.expr(tdom, dom, vm, sp + 16)? { aux } else {
+                                                            let t1 = vm.list([tdom, dom], NIL, sp + 16).keep(vm, sp + 16)
+                                                            vm.cons(Property.op_at_at(vm.new2(12, Property.op_at_at(lit(135652, "2(14)"), tdom, vm, sp + 17), t1, sp + 17), tdom, vm, sp + 17), aux, sp + 17)
+                                                        }
+                                                        break vm.tuple3(t, vm.cons(e, aux, sp + 16), err, sp + 16)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let cx = vm.tuple2(cx, Ctx.dot(vm), sp + 14).keep(vm, sp + 14)
+                                let msg = {
+                                    let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 15).keep(vm, sp + 15)
+                                    let t1 = vm.f(x1, Property.core).keep(vm, sp + 16)
+                                    let t2 = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, cx], sp + 17).keep(vm, sp + 17)
+                                    vm.apply7(Util.sprintf(NONE, NONE, NONE, NONE, lit(136084, "(17(4, 18(1((11(\"<b0>\", 0), \"<b0>\")), 2(0, 11(\" (\", 15(12..."), vm, sp + 18)?, lit(136090, "Error: the WITNESS argument"), t2, e, lit(135794, "does not match the pattern"), t1, t, dom, sp + 18)?
+                                }
+                                break vm.tuple3(e, aux, if vm.is(err, "") { msg } else { err }, sp + 15)
+                            }
+                            fail raise(vm.tuple2(Assert_failure, lit(136100, "(\"src/proof/p_simplify.ml\", 357, 27)"), sp + 12))
+                        }
+                        let e = vm.f(t, 0).keep(vm, sp + 12)
+                        let aux = vm.f(t, 1).keep(vm, sp + 13)
+                        let err = vm.f(t, 2).keep(vm, sp + 14)
+                        // first domain can't be Ditto
+                        let t1 = vm.cons(e, NIL, sp + 15).keep(vm, sp + 15)
+                        let e = Property.op_at_at(vm.new2(12, Property.op_at_at(lit(136108, "2(68)"), e, vm, sp + 16), t1, sp + 16), e, vm, sp + 16).keep(vm, sp + 15)
+                        let goal = E_subst.app_expr(E_subst.scons(e, E_subst.shift(0, vm, sp + 16), vm, sp + 16), goal, vm, sp + 16)?
+                        continue(aux, err, goal, es)
+                    }
+                }
+            } else if vm.con(core) == 24 {
+                let x = vm.f(core, 0)
+                if x.v == 3 {
+                    fail raise(vm.tuple2(Assert_failure, lit(136112, "(\"src/proof/p_simplify.ml\", 363, 18)"), sp + 7))
+                }
+            }
+            // tuple declarations
+            // have been translated earlier
+            let msg = {
+                let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 7)], sp + 7).keep(vm, sp + 7)
+                vm.apply4(Util.sprintf(NONE, NONE, NONE, NONE, lit(136010, "(17(4, 18(1((11(\"<v2>\", 0), \"<v2>\")), 18(1((11(\"<b0>\", 0)..."), vm, sp + 8)?, lit(136120, "Error: this WITNESS step is applied to the following goal,"), lit(136138, "which is not an existential formula:"), t, goal1, sp + 8)?
+            }
+            return vm.tuple3(aux, if vm.is(err, "") { msg } else { err }, goal1, sp + 7)
+        }
+    }
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_fun4(n: i64, e: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, e)
+    vm.root(sp + 1, st)
+    let ass = vm.tuple2(Deque.empty, E_subst.app_expr(E_subst.shift(i63(2 * n + 2), vm, sp + 2), e, vm, sp + 2)?, sp + 2).keep(vm, sp + 2)
+    let prf = Property.op_at_at(vm.new2(P_t.By, vm.tuple2(vm.cons(E_subst.app_expr(E_subst.shift(3, vm, sp + 3), vm.f(ass, 1), vm, sp + 3)?, NIL, sp + 3), NIL, sp + 3), V.int(0), sp + 3), e, vm, sp + 3).keep(vm, sp + 3)
+    let prf = {
+        let x = Property.query(st, P_t.Props.meth(vm), vm, sp + 4)?
+        loop {
+            if x != NONE {
+                let meth = vm.f(x, 0)
+                break Property.assign(prf, P_t.Props.meth(vm), meth, vm, sp + 4)?
+            }
+            break prf
+        }
+    }
+    Property.op_at_at(vm.new2(P_t.Assert, ass, prf, sp + 4), e, vm, sp + 4)
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_fun5(n: i64, p: V, st: V, aux_len: i64, vm: VM, sp: u64) -> V {
+    vm.root(sp, st)
+    Property.op_at_at(vm.tuple1(V.int(i63(2 * (aux_len - n))), sp + 1), st, vm, sp + 1)
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_fun6(ff: V, cx: V, st: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, st)
+    let _ = P_fmt.pp_print_step(vm.tuple2(cx, Ctx.dot(vm), sp + 2), ff, st, vm, sp + 2)?
+}
+@overflow(wrap) pub fn P_simplify.simplify_step_fun7(ff: V, cx: V, st: V, sts: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    vm.root(sp + 1, cx)
+    vm.root(sp + 2, st)
+    vm.root(sp + 3, sts)
+    let t1 = Property.op_at_at(vm.new2(P_t.Steps, sts, vm.tuple2(vm.new1(P_t.Qed, Property.op_at_at(lit(136150, "(0)"), st, vm, sp + 4), sp + 4), vm.f(st, Property.props), sp + 4), sp + 4), st, vm, sp + 4).keep(vm, sp + 4)
+    P_fmt.pp_print_proof(vm.tuple2(cx, Ctx.dot(vm), sp + 5), ff, t1, vm, sp + 5)?
+}
+// simplify_step : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__.P_t.step -> Tlapm_lib__.Expr.T.time -> Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq * Tlapm_lib__Expr.T.expr * Tlapm_lib__.P_t.step list * Tlapm_lib__.Expr.T.time
+@overflow(wrap) pub fn P_simplify.simplify_step(cx: V, goal: V, st: V, time_flag: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    vm.root(sp + 1, goal)
+    vm.root(sp + 2, st)
+    vm.root(sp + 3, time_flag)
+    {
+        let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 4)], sp + 4).keep(vm, sp + 4)
+        let t1 = vm.some(st, sp + 5)
+        let t2 = Util.eprintf(lit(135338, "(\"simpl\")"), t1, NONE, NONE, lit(136216, "(11(\"simplify_step\", 17(4, 11(\"  \", 15(17(4, 11(\"  \", 18(..."), vm, sp + 5)?.keep(vm, sp + 5)
+        let _ = vm.apply3(t2, t, goal, vm.closure(384513, "simplify_step_fun", [cx, st], sp + 6), sp + 6)?
+    }
+    let stepno = Property.get(st, P_t.Props.step(vm), vm, sp + 4)?.keep(vm, sp + 4)
+    let assume = vm.closure(80899, "simplify_step_assume", [st, time_flag], sp + 5).keep(vm, sp + 5)
+    let set_vis = vm.closure(81155, "simplify_step_set_vis", [st], sp + 6)
+    // let anonymize x = assign x Props.step (Named (step_number stepno, "_a" ^ string_of_int (Std.unique ()), true)) in
+    let disable = vm.partial(set_vis, [V.int(1)], sp + 6)
+    let t = {
+        let core = vm.f(st, Property.core)
+        match vm.con(core) {
+            P_t.Forget => { vm.tuple4(cx, goal, vm.cons(st, NIL, sp + 6), time_flag, sp + 6) }
+            P_t.Assert => {
+                let sq = vm.f(core, 0).keep(vm, sp + 6)
+                let prf = vm.f(core, 1).keep(vm, sp + 7)
+                let prf = {
+                    let t = P_gen.prove_assertion(false, cx, goal, Property.op_at_at(sq, st, vm, sp + 8), time_flag, vm, sp + 8)?
+                    let cx = vm.f(t, 0)
+                    let goal = vm.f(t, 1)
+                    let time_flag1 = vm.f(t, 2)
+                    simplify(cx, goal, prf, time_flag1, vm, sp + 8)?
+                }
+                let st = Property.op_at_at(vm.new2(P_t.Assert, sq, prf, sp + 8), st, vm, sp + 8).keep(vm, sp + 8)
+                let t = P_gen.use_assertion(false, cx, goal, Property.op_at_at(sq, st, vm, sp + 9), time_flag, vm, sp + 9)?
+                let cx = vm.f(t, 0).keep(vm, sp + 9)
+                let goal = vm.f(t, 1).keep(vm, sp + 10)
+                vm.tuple4(cx, goal, vm.cons(st, NIL, sp + 11), time_flag, sp + 11)
+            }
+            P_t.Suffices => {
+                let sq = vm.f(core, 0).keep(vm, sp + 6)
+                let prf = vm.f(core, 1).keep(vm, sp + 7)
+                let prf = {
+                    let t = P_gen.use_assertion(true, cx, goal, Property.op_at_at(sq, st, vm, sp + 8), time_flag, vm, sp + 8)?
+                    let cx = vm.f(t, 0)
+                    let goal = vm.f(t, 1)
+                    simplify(cx, goal, prf, time_flag, vm, sp + 8)?
+                }
+                let st = Property.op_at_at(vm.new2(P_t.Suffices, sq, prf, sp + 8), st, vm, sp + 8).keep(vm, sp + 8)
+                let t = P_gen.prove_assertion(true, cx, goal, Property.op_at_at(sq, st, vm, sp + 9), time_flag, vm, sp + 9)?
+                let cx = vm.f(t, 0).keep(vm, sp + 9)
+                let goal = vm.f(t, 1).keep(vm, sp + 10)
+                let time_flag1 = vm.f(t, 2).keep(vm, sp + 11)
+                vm.tuple4(cx, goal, vm.cons(st, NIL, sp + 12), time_flag1, sp + 12)
+            }
+            P_t.Use => {
+                let us = vm.f(core, 0).keep(vm, sp + 6)
+                let onl = vm.f(core, 1).b()
+                let sts = {
+                    let core = vm.f(simplify(cx, goal, Property.op_at_at(vm.new2(P_t.By, us, V.bool(onl), sp + 7), st, vm, sp + 7), time_flag, vm, sp + 7)?, Property.core)
+                    loop {
+                        if vm.con(core) == P_t.Steps {
+                            let inits = vm.f(core, 0)
+                            // List.map (renumber_step (step_number stepno)) inits
+                            break inits
+                        }
+                        break Errors.bug(vm.some(st, sp + 7), lit(136222, "simplifying BY does not produce a non-leaf proof!"), vm, sp + 7)?
+                    }
+                }
+                vm.root(sp + 7, sts)
+                let cx = List.fold_left(vm.closure(385025, "simplify_step_fun2", [assume], sp + 8), cx, vm.f(us, P_t.facts), vm, sp + 8)?.keep(vm, sp + 8)
+                vm.tuple4(cx, E_subst.app_expr(E_subst.shift(List.length(vm.f(us, P_t.facts), vm), vm, sp + 9), goal, vm, sp + 9)?, sts, time_flag, sp + 9)
+            }
+            P_t.Hide => {
+                let us = vm.f(core, 0).keep(vm, sp + 6)
+                let cx = List.fold_left(disable, cx, vm.f(us, P_t.defs), vm, sp + 7)?.keep(vm, sp + 7)
+                vm.tuple4(cx, goal, vm.cons(Property.op_at_at(vm.new1(P_t.Hide, us, sp + 8), st, vm, sp + 8), NIL, sp + 8), time_flag, sp + 8)
+            }
+            P_t.Define => {
+                let dfs = vm.f(core, 0).keep(vm, sp + 6)
+                let cx = List.fold_left(vm.closure(172546, "simplify_step_fun3", [st, time_flag], sp + 7), cx, dfs, vm, sp + 7)?.keep(vm, sp + 7)
+                let t3 = vm.cons(Property.op_at_at(vm.new1(P_t.Define, dfs, sp + 8), st, vm, sp + 8), NIL, sp + 8).keep(vm, sp + 8)
+                vm.tuple4(cx, E_subst.app_expr(E_subst.shift(List.length(dfs, vm), vm, sp + 9), goal, vm, sp + 9)?, t3, time_flag, sp + 9)
+            }
+            P_t.Have => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let have_time = E_temporal_props.compute_time(cx, e, vm, sp + 7)?.keep(vm, sp + 7)
+                let t = {
+                    let gl = expose_connective(cx, goal, vm, sp + 8)?.keep(vm, sp + 8)
+                    let core = vm.f(gl, Property.core)
+                    loop {
+                        if vm.con(core) == 12 {
+                            let core1 = vm.f(vm.f(core, 0), Property.core)
+                            if vm.con(core1) == 4 {
+                                let x = vm.f(core1, 0)
+                                if x.v == Builtin.Implies {
+                                    let x = vm.f(core, 1)
+                                    if x != NIL {
+                                        let x = vm.f(x, 1)
+                                        if x != NIL {
+                                            let x1 = vm.f(x, 1)
+                                            if x1 == NIL {
+                                                let b = vm.f(x, 0).keep(vm, sp + 9)
+                                                let t3 = E_subst.app_expr(E_subst.shift(1, vm, sp + 10), b, vm, sp + 10)?.keep(vm, sp + 10)
+                                                let sq = vm.tuple2(Deque.of_list(vm.cons(Property.op_at_at(vm.new3(8, e, V.int(0), have_time, sp + 11), st, vm, sp + 11), NIL, sp + 11), vm, sp + 11), t3, sp + 11).keep(vm, sp + 10)
+                                                let qed = Property.op_at_at(vm.new2(P_t.By, vm.tuple2(vm.cons(Property.op_at_at(lit(136238, "(2)"), st, vm, sp + 11), NIL, sp + 11), NIL, sp + 11), V.int(1), sp + 11), st, vm, sp + 11)
+                                                break vm.tuple3(sq, qed, time_flag, sp + 11)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let sq = vm.tuple2(Deque.of_list(vm.cons(Property.op_at_at(vm.new3(8, e, V.int(0), have_time, sp + 9), st, vm, sp + 9), NIL, sp + 9), vm, sp + 9), gl, sp + 9).keep(vm, sp + 9)
+                        let msg = {
+                            let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(cx, Ctx.dot(vm), sp + 10)], sp + 10).keep(vm, sp + 10)
+                            vm.apply4(Util.sprintf(NONE, NONE, NONE, NONE, lit(136270, "(17(4, 18(1((11(\"<v2>\", 0), \"<v2>\")), 18(1((0, \"\")), 2(0,..."), vm, sp + 11)?, lit(136276, "Error: this HAVE step is applied to the following goal,"), lit(136292, "which is not an implication:"), t, goal, sp + 11)?
+                        }
+                        break vm.tuple3(sq, Property.op_at_at(vm.new1(P_t.Error, msg, sp + 10), st, vm, sp + 10), time_flag, sp + 10)
+                    }
+                }
+                let sq = vm.f(t, 0).keep(vm, sp + 8)
+                let qed = vm.f(t, 1).keep(vm, sp + 9)
+                let time_flag = vm.f(t, 2).keep(vm, sp + 10)
+                let st = Property.assign(st, P_t.Props.orig_step(vm), st, vm, sp + 11)?.keep(vm, sp + 11)
+                let suff = Property.op_at_at(vm.new2(P_t.Suffices, sq, qed, sp + 12), st, vm, sp + 12)
+                let suff = renumber_step(P_t.step_number(stepno, vm), suff, vm, sp + 12)?
+                // let suff = remove suff Props.orig_step in
+                simplify_step(cx, goal, suff, time_flag, vm, sp + 12)?
+            }
+            P_t.Take => {
+                let bs = vm.f(core, 0)
+                let oldgoal = goal.keep(vm, sp + 6)
+                let bs = expand_dittoes(bs, vm, sp + 7)?.keep(vm, sp + 7)
+                let suff = try {
+                    let t = simplify_step_strip(1, NIL, goal, bs, cx, vm, sp + 8)?
+                    let aux = vm.f(t, 0).keep(vm, sp + 8)
+                    let goal = vm.f(t, 1).keep(vm, sp + 9)
+                    let aux = Ext.List.unique(vm.some(fun(125940, "E_eq.expr"), sp + 10), aux, vm, sp + 10)?.keep(vm, sp + 10)
+                    let bcx = hyps_of(bs, vm, sp + 11)?
+                    let sq = vm.tuple2(bcx, goal, sp + 11).keep(vm, sp + 11)
+                    let t3 = Ext.List.map(vm.partial(fun(90876, "E_subst.app_expr"), [E_subst.shift(2, vm, sp + 12)], sp + 12), aux, vm, sp + 12)?.keep(vm, sp + 12)
+                    let aux = vm.cons(Property.op_at_at(lit(136238, "(2)"), st, vm, sp + 13), t3, sp + 13)
+                    let sprf = Property.op_at_at(vm.new2(P_t.By, vm.tuple2(aux, NIL, sp + 12), V.int(1), sp + 12), st, vm, sp + 12)
+                    Property.op_at_at(vm.new2(P_t.Suffices, sq, sprf, sp + 12), st, vm, sp + 12)
+                } catch {
+                    caught => {
+                        let exn = V.of(caught)
+                        if vm.f(exn, 0) == Failure {
+                            let msg = vm.f(exn, 1).keep(vm, sp + 8)
+                            let sq = vm.tuple2(Deque.of_list(vm.cons(Property.op_at_at(vm.new3(8, Property.op_at_at(lit(136302, "2(0)"), oldgoal, vm, sp + 9), V.int(0), V.int(0), sp + 9), st, vm, sp + 9), NIL, sp + 9), vm, sp + 9), oldgoal, sp + 9).keep(vm, sp + 9)
+                            Property.op_at_at(vm.new2(P_t.Suffices, sq, Property.op_at_at(vm.new1(P_t.Error, msg, sp + 10), st, vm, sp + 10), sp + 10), st, vm, sp + 10)
+                        } else { fail raise(exn) }
+                    }
+                }
+                let suff = renumber_step(P_t.step_number(stepno, vm), suff, vm, sp + 8)?
+                let suff = Property.assign(suff, P_t.Props.orig_step(vm), st, vm, sp + 8)?
+                // let suff = anonymize suff in
+                simplify_step(cx, oldgoal, suff, time_flag, vm, sp + 8)?
+            }
+            P_t.Witness => {
+                let es = vm.f(core, 0)
+                let oldgoal = goal.keep(vm, sp + 6)
+                let t = simplify_step_instantiate(NIL, lit(135352, ""), goal, es, cx, vm, sp + 7)?
+                let aux = vm.f(t, 0)
+                let err = vm.f(t, 1).keep(vm, sp + 7)
+                let goal = vm.f(t, 2).keep(vm, sp + 8)
+                let aux = List.rev(aux, vm, sp + 9).keep(vm, sp + 9)
+                let aux_len: i64 = List.length(aux, vm)
+                let sprf = {
+                    let t = Property.query(st, P_t.Props.supp(vm), vm, sp + 10)?
+                    if !vm.is(err, "") { Property.op_at_at(vm.new1(P_t.Error, err, sp + 10), st, vm, sp + 10) } else if t != NONE || t == NONE && aux == NIL { Property.op_at_at(V.con(P_t.Obvious), st, vm, sp + 10) } else {
+                        let inits = Ext.List.mapi(vm.closure(172802, "simplify_step_fun4", [st], sp + 10), aux, vm, sp + 10)?.keep(vm, sp + 10)
+                        let qed_prf = {
+                            let facts = Ext.List.mapi(vm.closure(173058, "simplify_step_fun5", [st, V.int(aux_len)], sp + 11), aux, vm, sp + 11)?.keep(vm, sp + 11)
+                            let facts = vm.cons(Property.op_at_at(vm.tuple1(V.int(i63(2 * aux_len + 2)), sp + 12), st, vm, sp + 12), facts, sp + 12)
+                            let qed_prf = Property.op_at_at(vm.new2(P_t.By, vm.tuple2(facts, NIL, sp + 12), V.int(1), sp + 12), st, vm, sp + 12)
+                            Property.remove(qed_prf, P_t.Props.meth(vm), vm, sp + 12)?
+                        }
+                        vm.root(sp + 11, qed_prf)
+                        // assign qed Props.step (Unnamed (sn + 1, Std.unique ()))
+                        Property.op_at_at(vm.new2(P_t.Steps, inits, vm.tuple2(vm.new1(P_t.Qed, qed_prf, sp + 12), vm.f(qed_prf, Property.props), sp + 12), sp + 12), st, vm, sp + 12)
+                    }
+                }
+                vm.root(sp + 10, sprf)
+                // assign stp Props.step (Named (sn, string_of_int (aux_len + 1), false))
+                let suff = {
+                    let cx = vm.tuple2(Deque.empty, goal, sp + 11)
+                    Property.op_at_at(vm.new2(P_t.Suffices, cx, sprf, sp + 11), st, vm, sp + 11)
+                }
+                let suff = renumber_step(P_t.step_number(stepno, vm), suff, vm, sp + 11)?
+                let suff = Property.assign(suff, P_t.Props.orig_step(vm), st, vm, sp + 11)?
+                // let suff = anonymize suff in
+                simplify_step(cx, oldgoal, suff, time_flag, vm, sp + 11)?
+            }
+            P_t.Pcase => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let prf = vm.f(core, 1).keep(vm, sp + 7)
+                let t3 = E_subst.app_expr(E_subst.shift(1, vm, sp + 8), goal, vm, sp + 8)?.keep(vm, sp + 8)
+                let ass = Property.op_at_at(vm.new2(P_t.Assert, vm.tuple2(Deque.of_list(vm.cons(Property.op_at_at(vm.new3(8, e, V.int(0), E_temporal_props.compute_time(cx, e, vm, sp + 9)?, sp + 9), st, vm, sp + 9), NIL, sp + 9), vm, sp + 9), t3, sp + 9), prf, sp + 9), st, vm, sp + 9)
+                let ass = Property.assign(ass, P_t.Props.orig_step(vm), st, vm, sp + 8)?
+                let ass = renumber_step(P_t.step_number(stepno, vm), ass, vm, sp + 8)?
+                simplify_step(cx, goal, ass, time_flag, vm, sp + 8)?
+            }
+            P_t.Pick => {
+                let bs = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                let prf = vm.f(core, 2).keep(vm, sp + 6)
+                let ex = Property.op_at_at(vm.new3(22, V.int(1), bs, e, sp + 7), st, vm, sp + 7).keep(vm, sp + 7)
+                let t = {
+                    let ass = Property.op_at_at(vm.new2(P_t.Assert, vm.tuple2(Deque.empty, ex, sp + 8), prf, sp + 8), st, vm, sp + 8)
+                    simplify_step(cx, goal, simplify_step_salt(lit(136306, "ex"), ass, stepno, vm, sp + 8)?, time_flag, vm, sp + 8)?
+                }
+                let cx = vm.f(t, 0).keep(vm, sp + 8)
+                let goal = vm.f(t, 1).keep(vm, sp + 9)
+                let asst = vm.f(t, 2).keep(vm, sp + 10)
+                let time_flag = vm.f(t, 3).keep(vm, sp + 11)
+                let t = {
+                    let t = {
+                        let core = vm.f(E_subst.app_expr(E_subst.shift(2, vm, sp + 12), ex, vm, sp + 12)?, Property.core)
+                        loop {
+                            if vm.con(core) == 22 {
+                                let bs = vm.f(core, 1)
+                                let e = vm.f(core, 2)
+                                break vm.tuple2(bs, e, sp + 12)
+                            }
+                            fail raise(vm.tuple2(Assert_failure, lit(136310, "(\"src/proof/p_simplify.ml\", 441, 19)"), sp + 12))
+                        }
+                    }
+                    let bs = vm.f(t, 0)
+                    let e = vm.f(t, 1).keep(vm, sp + 12)
+                    let scx = hyps_of(bs, vm, sp + 13)?.keep(vm, sp + 13)
+                    let tm = E_temporal_props.compute_time(Deque.append(cx, scx, vm, sp + 14), e, vm, sp + 14)?
+                    let scx = Deque.snoc(scx, Property.op_at_at(vm.new3(8, e, V.int(0), tm, sp + 14), e, vm, sp + 14), vm, sp + 14).keep(vm, sp + 14)
+                    let ssq = vm.tuple2(scx, E_subst.app_expr(E_subst.shift(Deque.size(scx, vm), vm, sp + 15), goal, vm, sp + 15)?, sp + 15).keep(vm, sp + 15)
+                    let sprf = Property.op_at_at(vm.new1(P_t.Omitted, vm.new1(P_t.Elsewhere, Util.get_locus(st, vm, sp + 16)?, sp + 16), sp + 16), st, vm, sp + 16)
+                    let suff = Property.op_at_at(vm.new2(P_t.Suffices, ssq, sprf, sp + 16), st, vm, sp + 16)
+                    simplify_step(cx, goal, suff, time_flag, vm, sp + 16)?
+                }
+                let cx = vm.f(t, 0).keep(vm, sp + 12)
+                let goal = vm.f(t, 1).keep(vm, sp + 13)
+                let suffst = vm.f(t, 2)
+                let time_flag = vm.f(t, 3).keep(vm, sp + 14)
+                let nsts = {
+                    let x = Stdlib.op_at(asst, suffst, vm, sp + 15)
+                    loop {
+                        if x != NIL {
+                            let nst = vm.f(x, 0)
+                            let nsts = vm.f(x, 1).keep(vm, sp + 15)
+                            break vm.cons(Property.assign(nst, P_t.Props.orig_step(vm), st, vm, sp + 16)?, nsts, sp + 16)
+                        }
+                        break Errors.bug(vm.some(st, sp + 15), lit(136318, "Proof.Simplify.simplify_step/PICK"), vm, sp + 15)?
+                    }
+                }
+                vm.tuple4(cx, goal, nsts, time_flag, sp + 15)
+            }
+            _ => { fail raise(vm.tuple2(Assert_failure, lit(136330, "(\"src/proof/p_simplify.ml\", 460, 8)"), sp + 6)) } // P_t.TakeTuply | P_t.PickTuply
+        }
+    }
+    let scx = vm.f(t, 0).keep(vm, sp + 6)
+    let sgoal = vm.f(t, 1).keep(vm, sp + 7)
+    let sts = vm.f(t, 2).keep(vm, sp + 8)
+    let time_flag = vm.f(t, 3).keep(vm, sp + 9)
+    {
+        let t = vm.some(st, sp + 10)
+        let t3 = Util.eprintf(lit(135338, "(\"simpl\")"), t, NONE, NONE, lit(136394, "(11(\"simplify_step (result)\", 17(3, 18(1((11(\"<hv2>\", 0),..."), vm, sp + 10)?.keep(vm, sp + 10)
+        let t4 = vm.closure(385793, "simplify_step_fun7", [cx, st, sts], sp + 11).keep(vm, sp + 11)
+        let _ = vm.apply2(t3, vm.closure(385537, "simplify_step_fun6", [cx, st], sp + 12), t4, sp + 12)?
+    }
+    vm.tuple4(scx, sgoal, sts, time_flag, sp + 10)
+}
+
+@overflow(wrap) pub fn P_simplify.expose_connective_prime(x: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, x)
+    let t1 = vm.cons(x, NIL, sp + 1).keep(vm, sp + 1)
+    Property.op_at_at(vm.new2(12, Property.op_at_at(lit(136400, "2(20)"), x, vm, sp + 2), t1, sp + 2), x, vm, sp + 2)
+}
+@overflow(wrap) pub fn P_simplify.expose_connective_prime_bound(e: V, vm: VM, sp: u64) -> V {
+    let h = vm.f(e, 0).keep(vm, sp)
+    let k = vm.f(e, 1).keep(vm, sp + 1)
+    let dom = vm.f(e, 2)
+    if vm.con(dom) == 0 {
+        let ee = vm.f(dom, 0)
+        return vm.tuple3(h, k, vm.tuple1(expose_connective_prime(ee, vm, sp + 2), sp + 2), sp + 2)
+    }
+    e
+}
+// expose_connective : Tlapm_lib__Expr.T.hyp Tlapm_lib__.Deque.dq -> Tlapm_lib__Expr.T.expr -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn P_simplify.expose_connective(cx: V, goal: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, cx)
+    loop (goal: V = goal) {
+        vm.root(sp + 1, goal)
+        let core = vm.f(goal, Property.core)
+        if vm.con(core) == 12 {
+            let core1 = vm.f(vm.f(core, 0), Property.core)
+            if vm.con(core1) == 0 {
+                let args = vm.f(core, 1).keep(vm, sp + 2)
+                let n: i64 = vm.f(core1, 0).i()
+                let x = Deque.nth(lit(135644, "(1)"), cx, i63(n - 1), vm, sp + 3)?
+                if x != NONE {
+                    let core = vm.f(vm.f(x, 0), Property.core)
+                    if vm.con(core) == 6 {
+                        let core = vm.f(vm.f(core, 0), Property.core)
+                        if vm.con(core) == 2 {
+                            let bod = vm.f(core, 1).keep(vm, sp + 3)
+                            let op = E_subst.app_expr(E_subst.shift(n, vm, sp + 4), bod, vm, sp + 4)?.keep(vm, sp + 4)
+                            let op = Util.set_locus(op, Util.get_locus(goal, vm, sp + 5)?, vm, sp + 5)?.keep(vm, sp + 5)
+                            let goal = Property.op_at_at(E_subst.normalize(vm.some(cx, sp + 6), op, args, vm, sp + 6)?, op, vm, sp + 6)
+                            continue(goal)
+                        }
+                    }
+                    return goal
+                }
+                return Errors.bug(vm.some(goal, sp + 3), lit(136404, "expose_connective"), vm, sp + 3)?
+            }
+        } else if vm.con(core) == 0 {
+            let n: i64 = vm.f(core, 0).i()
+            let x = Deque.nth(lit(135644, "(1)"), cx, i63(n - 1), vm, sp + 2)?
+            if x != NONE {
+                let core = vm.f(vm.f(x, 0), Property.core)
+                if vm.con(core) == 6 {
+                    let core = vm.f(vm.f(core, 0), Property.core)
+                    if vm.con(core) == 2 {
+                        let bod = vm.f(core, 1).keep(vm, sp + 2)
+                        let goal = E_subst.app_expr(E_subst.shift(n, vm, sp + 3), bod, vm, sp + 3)?
+                        continue(goal)
+                    }
+                }
+                return goal
+            }
+            return Errors.bug(vm.some(goal, sp + 2), lit(136404, "expose_connective"), vm, sp + 2)?
+        }
+        if vm.con(core) == 12 {
+            let core1 = vm.f(vm.f(core, 0), Property.core)
+            if vm.con(core1) == 4 {
+                let x = vm.f(core1, 0)
+                if x.v == Builtin.Prime {
+                    let x = vm.f(core, 1)
+                    if x != NIL {
+                        let x1 = vm.f(x, 1)
+                        if x1 == NIL {
+                            let pe = vm.f(x, 0)
+                            // we do prime normalization in the action frontend now
+                            // and this feature does not seem useful.
+                            // in case it is an important feature, it would be best to check if
+                            // the connective is either exposed or primed than to normalize
+                            // the primes as the transformation introduces new symbols for non-Leibniz
+                            // operators and can cause a problem
+                            // | Apply ({ core = Internal Builtin.Prime }, [pe]) ->
+                            // let pe = Apply (Internal Builtin.Prime @@ goal, [expose_connective cx pe]) @@ goal in
+                            // Expr.Elab.prime_normalize cx pe
+                            // NOTE: it is important to push the prime one step down because we want
+                            // to do this kind of thing:
+                            // <1> (A => B)'
+                            //   <2> HAVE A'
+                            // But indeed we should not call prime_normalize here, so we do it with
+                            // direct pattern-matching instead.
+                            let pe = expose_connective(cx, pe, vm, sp + 2)?
+                            let core = vm.f(pe, Property.core)
+                            if vm.con(core) == 22 {
+                                let q = vm.f(core, 0).keep(vm, sp + 2)
+                                let b = vm.f(core, 1).keep(vm, sp + 3)
+                                let expr = vm.f(core, 2)
+                                let t1 = expose_connective_prime(expr, vm, sp + 4).keep(vm, sp + 4)
+                                return Property.op_at_at(vm.new3(22, q, Ext.List.map(fun(136412, "P_simplify.expose_connective_prime_bound"), b, vm, sp + 5)?, t1, sp + 5), goal, vm, sp + 5)
+                            } else if vm.con(core) == 12 {
+                                let core1 = vm.f(vm.f(core, 0), Property.core)
+                                if vm.con(core1) == 4 {
+                                    let x = vm.f(core1, 0)
+                                    if x.v == Builtin.Implies || x.v == Builtin.Mem {
+                                        let x = vm.f(core, 1)
+                                        if x != NIL {
+                                            let x1 = vm.f(x, 1)
+                                            if x1 != NIL {
+                                                let x2 = vm.f(x1, 1)
+                                                if x2 == NIL {
+                                                    let op = vm.f(core, 0).keep(vm, sp + 2)
+                                                    let a = vm.f(x, 0).keep(vm, sp + 3)
+                                                    let b = vm.f(x1, 0)
+                                                    let t1 = expose_connective_prime(b, vm, sp + 4).keep(vm, sp + 4)
+                                                    return Property.op_at_at(vm.new2(12, op, vm.list([expose_connective_prime(a, vm, sp + 5), t1], NIL, sp + 5), sp + 5), goal, vm, sp + 5)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // We are only dealing with => \E \A \in. There are many more
+                            // that we could do, but none of the uses of expose_connective is
+                            // ever looking for them.
+                            return expose_connective_prime(pe, vm, sp + 2)
+                        }
+                    }
+                }
+            }
+        } else if vm.con(core) == 76 {
+            let goal = vm.f(core, 0)
+            continue(goal)
+        }
+        return goal
+    }
+}
+
+// renumber : int -> Tlapm_lib__.P_t.proof_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.P_t.proof
+@overflow(wrap) pub fn P_simplify.renumber(k: i64, prf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prf)
+    let sn = {
+        let x = Property.query(prf, P_t.Props.step(vm), vm, sp + 1)?
+        loop {
+            if x != NONE {
+                let x = vm.f(x, 0)
+                if vm.con(x) == P_t.Named {
+                    let l = vm.f(x, 1)
+                    let an = vm.f(x, 2).b()
+                    break vm.new3(P_t.Named, V.int(k), l, V.bool(an), sp + 1)
+                }
+            }
+            break vm.new3(P_t.Named, V.int(k), vm.concat(lit(135326, "_a"), Stdlib.string_of_int(vm.apply1(Ext.Std.unique(vm), V.int(0), sp + 1)?.i(), vm, sp + 1), sp + 1), V.int(1), sp + 1)
+        }
+    }
+    // let sn = Named (k, "_a" ^ string_of_int (Std.unique ()), true) in
+    let prf = Property.assign(prf, P_t.Props.step(vm), sn, vm, sp + 1)?.keep(vm, sp + 1)
+    let core = vm.f(prf, Property.core)
+    if vm.con(core) == P_t.Steps {
+        let inits = vm.f(core, 0).keep(vm, sp + 2)
+        let qed = vm.f(core, 1).keep(vm, sp + 3)
+        let inits = Ext.List.map(vm.partial(fun(136416, "P_simplify.renumber_step"), [V.int(k)], sp + 4), inits, vm, sp + 4)?.keep(vm, sp + 4)
+        let qed_prf = renumber(i63(k + 1), P_t.get_qed_proof(qed, vm), vm, sp + 5)?
+        return Property.op_at_at(vm.new2(P_t.Steps, inits, vm.tuple2(vm.new1(P_t.Qed, qed_prf, sp + 5), vm.f(qed, Property.props), sp + 5), sp + 5), prf, vm, sp + 5)
+    }
+    prf
+}
+
+// renumber_step : int -> Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.P_t.step
+@overflow(wrap) pub fn P_simplify.renumber_step(k: i64, stp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, stp)
+    let sn = {
+        let x = Property.query(stp, P_t.Props.step(vm), vm, sp + 1)?
+        loop {
+            if x != NONE {
+                let x = vm.f(x, 0)
+                if vm.con(x) == P_t.Named {
+                    let l = vm.f(x, 1)
+                    let an = vm.f(x, 2).b()
+                    break vm.new3(P_t.Named, V.int(k), l, V.bool(an), sp + 1)
+                }
+            }
+            break vm.new3(P_t.Named, V.int(k), vm.concat(lit(135326, "_a"), Stdlib.string_of_int(vm.apply1(Ext.Std.unique(vm), V.int(0), sp + 1)?.i(), vm, sp + 1), sp + 1), V.int(1), sp + 1)
+        }
+    }
+    let stp = Property.assign(stp, P_t.Props.step(vm), sn, vm, sp + 1)?.keep(vm, sp + 1)
+    let core = vm.f(stp, Property.core)
+    match vm.con(core) {
+        P_t.Assert => {
+            let sq = vm.f(core, 0).keep(vm, sp + 2)
+            let prf = vm.f(core, 1)
+            return Property.op_at_at(vm.new2(P_t.Assert, sq, renumber(i63(k + 1), prf, vm, sp + 3)?, sp + 3), stp, vm, sp + 3)
+        }
+        P_t.Suffices => {
+            let sq = vm.f(core, 0).keep(vm, sp + 2)
+            let prf = vm.f(core, 1)
+            return Property.op_at_at(vm.new2(P_t.Suffices, sq, renumber(i63(k + 1), prf, vm, sp + 3)?, sp + 3), stp, vm, sp + 3)
+        }
+        P_t.Pcase => {
+            let e = vm.f(core, 0).keep(vm, sp + 2)
+            let prf = vm.f(core, 1)
+            return Property.op_at_at(vm.new2(P_t.Pcase, e, renumber(i63(k + 1), prf, vm, sp + 3)?, sp + 3), stp, vm, sp + 3)
+        }
+        P_t.Pick => {
+            let bs = vm.f(core, 0).keep(vm, sp + 2)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let prf = vm.f(core, 2)
+            return Property.op_at_at(vm.new3(P_t.Pick, bs, e, renumber(i63(k + 1), prf, vm, sp + 4)?, sp + 4), stp, vm, sp + 4)
+        }
+        _ => {}
+    }
+    stp
+}
+
+pub fn P_simplify.expand_dittoes_fun(v: V, k: V, d: V, cdom: V, vm: VM, sp: u64) -> V {
+    if d.v == 3 { return vm.tuple3(v, k, vm.f(cdom, 0), sp) }
+    vm.set(cdom, 0, d)
+    vm.tuple3(v, k, d, sp)
+}
+// expand_dittoes : Tlapm_lib__.Expr.T.bound list -> Tlapm_lib__Expr.T.bounds
+@overflow(wrap) pub fn P_simplify.expand_dittoes(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bs)
+    let cdom = vm.new_ref(V.int(0), sp + 1)
+    Ext.List.map(vm.closure(386305, "expand_dittoes_fun", [cdom], sp + 1), bs, vm, sp + 1)?
+}
+
+// What runs when the program starts, in order.
+pub fn P_simplify.start(vm: VM, sp: u64) {
+    P_simplify.at_nowhere_init(vm, sp)
+    P_simplify.Gac_init(vm)
+    P_simplify.empty_init(vm, sp)
+}

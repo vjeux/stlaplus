@@ -205,6 +205,7 @@ pub fn caml_ml_pos_out_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_ou
     let n: i64 = 0
     loop {
         let code: i32 = 0
+        if vm.fd(ch) != -1 && vm.wait_input(vm.fd(ch)) { vm.run_signals(sp)?; continue }
         n = try { Os.read(vm.fd(ch), mut b)? } catch { std.os.Errno { code: c } => { code = c; -1 } }
         if n >= 0 { break }
         if code == 4 { continue }
@@ -295,4 +296,44 @@ pub fn caml_ml_pos_in_64(ch: V, vm: VM, sp: u64) -> V { vm.int64(caml_ml_pos_in(
     }
     // Found a newline. Return the length of the line, newline included.
     (p - vm.c(ch, C_CURR)).to_i64()
+}
+
+// Blocks of bytes for `Marshal`
+
+/// Puts all bytes (`caml_really_putblock`).
+@overflow(wrap) pub fn VM.put_block(vm: VM, ch: V, b: [u8], sp: u64) needs { Os } fails { Ex } {
+    let pos: u64 = 0
+    while pos < b.len() {
+        let curr = vm.c(ch, C_CURR)
+        let free = vm.c(ch, C_END) - curr
+        let n = b.len() - pos
+        if n < free {
+            vm.fill_bytes(ch, C_BUFF * 8 + curr, b[pos..b.len()])
+            vm.set_c(ch, C_CURR, curr + n)
+            return
+        }
+        vm.fill_bytes(ch, C_BUFF * 8 + curr, b[pos..pos + free])
+        vm.set_c(ch, C_CURR, vm.c(ch, C_END))
+        let _ = vm.flush_partial(ch, true, sp)?
+        pos += free
+    }
+}
+/// Gets as many bytes, or fewer at the end of the file (`caml_really_getblock`).
+@overflow(wrap) pub fn VM.get_block(vm: VM, ch: V, n: u64, sp: u64) -> Vec<u8> needs { Os } fails { Ex } {
+    let r: Vec<u8> = Vec.new()
+    while r.len() < n {
+        let curr = vm.c(ch, C_CURR)
+        let avail = vm.c(ch, C_MAX) - curr
+        if avail == 0 {
+            let k = vm.read_fd(ch, 0, sp)?
+            vm.set_c(ch, C_CURR, 0)
+            vm.set_c(ch, C_MAX, k)
+            if k == 0 { break }
+            continue
+        }
+        let k = std.num.min<u64>(avail, n - r.len())
+        for c in vm.text(ch, C_BUFF * 8 + curr, k) { r.push(c) }
+        vm.set_c(ch, C_CURR, curr + k)
+    }
+    r
 }

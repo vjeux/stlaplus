@@ -1,0 +1,1198 @@
+namespace tlapm
+
+// Translated from src/backend/fingerprints.ml
+
+// * fingerprints.ml --- fingerprints management
+// *
+// * Author: Denis Cousineau <denis(at)cousineau.eu>
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// type ident =
+// | No
+// | Identvari of int
+// | Identhypi of int
+// | Identvar of string
+// | Identhyp of string * string
+// | IdentBPragma of string
+pub const Fingerprints.No: u64 = 1
+pub const Fingerprints.Identvari: u64 = 0
+pub const Fingerprints.Identhypi: u64 = 2
+pub const Fingerprints.Identvar: u64 = 4
+pub const Fingerprints.Identhyp: u64 = 6
+pub const Fingerprints.IdentBPragma: u64 = 8
+
+// **********************
+// **** Stack module *****
+// **********************
+// type 'a t =  { mutable stack : 'a array ;
+// mutable length : int ;
+// ignore_levels : bool }
+pub const Fingerprints.Stack.stack: u64 = 0
+pub const Fingerprints.Stack.length: u64 = 1
+pub const Fingerprints.Stack.ignore_levels: u64 = 2
+
+// create : int -> 'a -> bool -> 'a t
+pub fn Fingerprints.Stack.create(n: i64, a: V, il: bool, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.tuple3(caml_array_make(n, a, vm, sp)?, V.int(0), V.bool(il), sp)
+}
+
+// copy_ : 'a t -> 'a t
+@overflow(wrap) pub fn Fingerprints.Stack.copy_(h: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, h)
+    let cp = Array.copy_(vm.f(h, Fingerprints.Stack.stack), vm, sp + 1)
+    vm.tuple3(cp, vm.f(h, Fingerprints.Stack.length), vm.f(h, Fingerprints.Stack.ignore_levels), sp + 1)
+}
+
+// get : 'a t -> int -> 'a
+@overflow(wrap) pub fn Fingerprints.Stack.get(h: V, i: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.aget(vm.f(h, Fingerprints.Stack.stack), i63(vm.f(h, Fingerprints.Stack.length).i() - i), sp)?
+}
+
+// set : 'a t -> int -> 'a -> unit
+@overflow(wrap) pub fn Fingerprints.Stack.set(h: V, i: i64, v: V, vm: VM) fails { Ex } {
+    vm.aset(vm.f(h, Fingerprints.Stack.stack), i63(vm.f(h, Fingerprints.Stack.length).i() - i), v)?
+}
+
+// push : 'a t -> 'a -> unit
+@overflow(wrap) pub fn Fingerprints.Stack.push(h: V, v: V, vm: VM, sp: u64) fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, v)
+    let l: i64 = vm.size(vm.f(h, Fingerprints.Stack.stack))
+    if vm.f(h, Fingerprints.Stack.length).i() == l {
+        let b = caml_array_make(2 * l, vm.aget(vm.f(h, Fingerprints.Stack.stack), 0, sp + 2)?, vm, sp + 2)?.keep(vm, sp + 2)
+        Array.blit(vm.f(h, Fingerprints.Stack.stack), 0, b, 0, l, vm, sp + 3)?
+        vm.aset(b, l, v)?
+        vm.set(h, Fingerprints.Stack.stack, b)
+        vm.seti(h, Fingerprints.Stack.length, V.int(i63(vm.f(h, Fingerprints.Stack.length).i() + 1)))
+    } else {
+        if vm.f(h, Fingerprints.Stack.length).i() < l {} else {
+            fail raise(vm.tuple2(Assert_failure, lit(149846, "(\"src/backend/fingerprints.ml\", 58, 10)"), sp + 2))
+        }
+        vm.aset(vm.f(h, Fingerprints.Stack.stack), vm.f(h, Fingerprints.Stack.length).i(), v)?
+        vm.seti(h, Fingerprints.Stack.length, V.int(i63(vm.f(h, Fingerprints.Stack.length).i() + 1)))
+    }
+}
+
+// pushn : 'a t -> 'a -> int -> 'b
+@overflow(wrap) pub fn Fingerprints.Stack.pushn(h: V, v: V, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, h)
+    vm.root(sp + 1, v)
+    loop (n: i64 = n) {
+        if endless() { return UNIT }
+        if n == 0 {} else { push(h, v, vm, sp + 2)? }
+        continue(i63(n - 1))
+    }
+}
+
+// pushl : 'a t -> 'a list -> unit
+@overflow(wrap) pub fn Fingerprints.Stack.pushl(h: V, l: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, l)
+    List.iter(vm.partial(fun(149854, "Fingerprints.Stack.push"), [h], sp + 1), l, vm, sp + 1)?
+}
+
+// pop : 'a t -> 'a
+@overflow(wrap) pub fn Fingerprints.Stack.pop(h: V, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, h)
+    let res = get(h, 1, vm, sp + 1)?
+    vm.seti(h, Fingerprints.Stack.length, V.int(i63(vm.f(h, Fingerprints.Stack.length).i() - 1)))
+    res
+}
+
+// popn : 'a t -> int -> 'a list
+@overflow(wrap) pub fn Fingerprints.Stack.popn(h: V, m: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, h)
+    let nl: i64 = i63(vm.f(h, Fingerprints.Stack.length).i() - m)
+    if nl < 0 { Stdlib.failwith(lit(149858, "Backend.Fingerprints.Stack.pop"), vm, sp + 1)? } else {
+        if m == 0 { return NIL }
+        let n: i64 = m
+        let t1 = popn(h, i63(n - 1), vm, sp + 1)?.keep(vm, sp + 1)
+        vm.cons(pop(h, vm, sp + 2)?, t1, sp + 2)
+    }
+}
+
+pub fn Fingerprints.print_stack_to_st(v: V, n: i64, l: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(v) {
+        Fingerprints.Identvari => {
+            let i: i64 = vm.f(v, 0).i()
+            let t: i64 = i63(l - n)
+            vm.apply2(Printf.sprintf(lit(149944, "(12(32, 12(64, 4(0, 0, 0, 17((\"@ \", 1, 0), 11(\"Identvari ..."), vm, sp)?, V.int(t), V.int(i), sp)?
+        }
+        Fingerprints.Identhypi => {
+            let i: i64 = vm.f(v, 0).i()
+            let t: i64 = i63(l - n)
+            vm.apply2(Printf.sprintf(lit(149998, "(12(32, 12(64, 4(0, 0, 0, 17((\"@ \", 1, 0), 11(\"Identhypi ..."), vm, sp)?, V.int(t), V.int(i), sp)?
+        }
+        Fingerprints.Identhyp => {
+            let kind = vm.f(v, 0).keep(vm, sp)
+            let s = vm.f(v, 1).keep(vm, sp + 1)
+            let t: i64 = i63(l - n)
+            vm.apply3(Printf.sprintf(lit(150070, "(12(32, 12(64, 4(0, 0, 0, 17((\"@ \", 1, 0), 11(\"Identhyp [..."), vm, sp + 2)?, V.int(t), kind, s, sp + 2)?
+        }
+        Fingerprints.Identvar => {
+            let s = vm.f(v, 0).keep(vm, sp)
+            let t: i64 = i63(l - n)
+            vm.apply2(Printf.sprintf(lit(150124, "(12(32, 12(64, 4(0, 0, 0, 17((\"@ \", 1, 0), 11(\"Identvar [..."), vm, sp + 1)?, V.int(t), s, sp + 1)?
+        }
+        Fingerprints.IdentBPragma => {
+            let s = vm.f(v, 0).keep(vm, sp)
+            vm.apply1(Printf.sprintf(lit(150150, "(11(\"Identpragma [\", 2(0, 12(93, 0))), \"Identpragma [%s]\")"), vm, sp + 1)?, s, sp + 1)?
+        }
+        _ => {
+            let t: i64 = i63(l - n)
+            vm.apply1(Printf.sprintf(lit(150200, "(12(32, 12(64, 4(0, 0, 0, 17((\"@ \", 1, 0), 11(\"[NO]\", 0))..."), vm, sp)?, V.int(t), sp)?
+        } // Fingerprints.No
+    }
+}
+@overflow(wrap) pub fn Fingerprints.print_stack_fun(i: i64, p: V, l: i64, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let v = vm.f(p, 0)
+    let r = vm.f(p, 1)
+    let t = Stdlib.string_of_bool(vm.f(r, 0).b()).keep(vm, sp)
+    let t1 = print_stack_to_st(v, i, l, vm, sp + 1)?.keep(vm, sp + 1)
+    let _ = vm.apply2(Printf.printf(lit(150244, "(2(0, 11(\" (\", 2(0, 11(\");\", 0)))), \"%s (%s);\")"), vm, sp + 2)?, t1, t, sp + 2)?
+}
+// print_stack : (ident * bool ref) Stack.t -> unit
+@overflow(wrap) pub fn Fingerprints.print_stack(h: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    let l: i64 = vm.f(h, Fingerprints.Stack.length).i()
+    let _ = vm.apply1(Printf.printf(lit(150280, "(11(\"\\n (\", 4(0, 0, 0, 12(41, 0))), \"\\n (%d)\")"), vm, sp + 1)?, V.int(l), sp + 1)?
+    let t1 = vm.f(h, Fingerprints.Stack.stack).keep(vm, sp + 1)
+    Array.iteri(vm.closure(223234, "print_stack_fun", [V.int(l)], sp + 2), t1, vm, sp + 2)?
+    let _ = Printf.printf(lit(150300, "(12(10, 10(0)), \"\\n%!\")"), vm, sp + 1)?
+}
+
+@overflow(wrap) pub fn Fingerprints.pushlvars_fun(v: V, vm: VM, sp: u64) -> V {
+    vm.root(sp, v)
+    let t1 = vm.new_ref(V.int(0), sp + 1).keep(vm, sp + 1)
+    vm.tuple2(vm.new1(Fingerprints.Identvar, v, sp + 2), t1, sp + 2)
+}
+// pushlvars : (ident * bool ref) Stack.t -> string list -> unit
+@overflow(wrap) pub fn Fingerprints.pushlvars(h: V, l: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, h)
+    // assert false;
+    let t1 = Ext.List.map(fun(150306, "Fingerprints.pushlvars_fun"), l, vm, sp + 1)?.keep(vm, sp + 1)
+    List.iter(vm.partial(fun(149854, "Fingerprints.Stack.push"), [h], sp + 2), t1, vm, sp + 2)?
+}
+
+// **********************
+// Compute fingerprints
+// **********************
+// Warning: never change the numbers.  If you add a new built-in, add it
+// at the end. Otherwise, the old fingerprints will become wrong.
+// builtin_to_int : Tlapm_lib__.Builtin.builtin -> int
+pub fn Fingerprints.builtin_to_int(bi: V, vm: VM, sp: u64) -> i64 fails { Ex } {
+    match vm.con(bi) {
+        Builtin.TRUE_ => { 0 }
+        Builtin.FALSE_ => { 1 }
+        Builtin.Implies => { 2 }
+        Builtin.Equiv => { 3 }
+        Builtin.Conj => { 4 }
+        Builtin.Disj => { 5 }
+        Builtin.Neg => { 6 }
+        Builtin.Eq => { 7 }
+        Builtin.Neq => { 8 }
+        Builtin.STRING => { 9 }
+        Builtin.BOOLEAN => { 10 }
+        Builtin.SUBSET => { 11 }
+        Builtin.UNION => { 12 }
+        Builtin.DOMAIN => { 13 }
+        Builtin.Subseteq => { 14 }
+        Builtin.Mem => { 15 }
+        Builtin.Notmem => { 16 }
+        Builtin.Setminus => { 17 }
+        Builtin.Cap => { 18 }
+        Builtin.Cup => { 19 }
+        Builtin.Prime => { 20 }
+        Builtin.StrongPrime => { 21 }
+        Builtin.Leadsto => { 22 }
+        Builtin.ENABLED => { 23 }
+        Builtin.UNCHANGED => { 24 }
+        Builtin.Cdot => { 25 }
+        Builtin.Actplus => { 26 }
+        Builtin.Box => {
+            fail raise(vm.tuple2(Assert_failure, lit(150310, "(\"src/backend/fingerprints.ml\", 139, 21)"), sp))
+        }
+        Builtin.Diamond => { 27 }
+        Builtin.Nat => { 28 }
+        Builtin.Int => { 29 }
+        Builtin.Real => { 30 }
+        Builtin.Plus => { 31 }
+        Builtin.Minus => { 32 }
+        Builtin.Uminus => { 33 }
+        Builtin.Times => { 34 }
+        Builtin.Ratio => { 35 }
+        Builtin.Quotient => { 36 }
+        Builtin.Remainder => { 37 }
+        Builtin.Exp => { 38 }
+        Builtin.Infinity => { 39 }
+        Builtin.Lteq => { 40 }
+        Builtin.Lt => { 41 }
+        Builtin.Gteq => { 42 }
+        Builtin.Gt => { 43 }
+        Builtin.Divides => { 44 }
+        Builtin.Range => { 45 }
+        Builtin.Seq => { 46 }
+        Builtin.Len => { 47 }
+        Builtin.BSeq => { 48 }
+        Builtin.Cat => { 49 }
+        Builtin.Append => { 50 }
+        Builtin.Head => { 51 }
+        Builtin.Tail => { 52 }
+        Builtin.SubSeq => { 53 }
+        Builtin.SelectSeq => { 54 }
+        Builtin.OneArg => { 55 }
+        Builtin.Extend => { 56 }
+        Builtin.Print => { 57 }
+        Builtin.PrintT => { 58 }
+        Builtin.Assert => { 59 }
+        Builtin.JavaTime => { 60 }
+        Builtin.TLCGet => { 61 }
+        Builtin.TLCSet => { 62 }
+        Builtin.Permutations => { 63 }
+        Builtin.SortSeq => { 64 }
+        Builtin.RandomElement => { 65 }
+        Builtin.Any => { 66 }
+        Builtin.ToString => { 67 }
+        Builtin.Unprimable => { 68 }
+        _ => { 69 } // Builtin.Irregular
+    }
+}
+
+// bullet_to_int : Tlapm_lib__.Expr.T.bullet -> int
+pub fn Fingerprints.bullet_to_int(b: V) -> i64 {
+    match b.v {
+        1 => { 0 }
+        3 => { 1 }
+        _ => { 2 } // 5
+    }
+}
+
+// quantifier_to_int : Tlapm_lib__.Expr.T.quantifier -> int
+pub fn Fingerprints.quantifier_to_int(q: V) -> i64 {
+    if q.v == 1 { 0 } else { 1 }
+}
+
+// modal_op_to_int : Tlapm_lib__.Expr.T.modal_op -> int
+pub fn Fingerprints.modal_op_to_int(m: V) -> i64 {
+    if m.v == 1 { 0 } else { 1 }
+}
+
+// fairness_op_to_int : Tlapm_lib__.Expr.T.fairness_op -> int
+pub fn Fingerprints.fairness_op_to_int(f: V) -> i64 {
+    if f.v == 1 { 0 } else { 1 }
+}
+
+// time_to_string : Tlapm_lib__.Expr.T.time -> string
+pub fn Fingerprints.time_to_string(p: V, vm: VM, sp: u64) -> V fails { Ex } {
+    match p.v {
+        1 => { lit(150318, "now") }
+        3 => { lit(150322, "always") }
+        _ => {
+            fail raise(vm.tuple2(Assert_failure, lit(150326, "(\"src/backend/fingerprints.ml\", 213, 14)"), sp))
+        } // 5
+    }
+}
+
+// to_string : Buffer.t -> string
+pub fn Fingerprints.to_string(fp: V, vm: VM, sp: u64) -> V fails { Ex } {
+    Digest.MD5.to_hex(Digest.MD5.string(Buffer.contents(fp, vm, sp)?, vm, sp), vm, sp)?
+}
+
+// FIXME: remove conversion to hex, watch out for FP files.
+pub fn Fingerprints.list_fun(buf_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let _ = Printf.bprintf(buf_, lit(150344, "(12(44, 0), \",\")"), vm, sp)?
+}
+// list : ?sep:(Buffer.t -> unit) -> (Buffer.t -> 'a -> unit) -> Buffer.t -> 'a list -> unit
+@overflow(wrap) pub fn Fingerprints.list(sep_opt: V, pr: V, buf_: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, pr)
+    vm.root(sp + 1, buf_)
+    loop (sep_opt: V = sep_opt, p: V = p) {
+        let sep = (if sep_opt == NONE { fun(150350, "Fingerprints.list_fun") } else { vm.f(sep_opt, 0) }).keep(vm, sp + 2)
+        if p == NIL { return } else {
+            let xs = vm.f(p, 1).keep(vm, sp + 3)
+            if xs == NIL {
+                let x = vm.f(p, 0)
+                let _ = vm.apply2(pr, buf_, x, sp + 4)?
+                return
+            }
+            let x = vm.f(p, 0)
+            let _ = vm.apply2(pr, buf_, x, sp + 4)?
+            let _ = vm.apply1(sep, buf_, sp + 4)?
+            continue(NONE, xs)
+        }
+    }
+}
+
+// fp_bin : Buffer.t -> Tlapm_lib__.Builtin.builtin -> unit
+@overflow(wrap) pub fn Fingerprints.fp_bin(buf_: V, bin: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    if vm.con(bin) == Builtin.Box {
+        let x = vm.f(bin, 0).b()
+        if !x {
+            Buffer.add_string(buf_, lit(150354, "$$FakeBox"), vm, sp + 1)?
+            return
+        } else {
+            Buffer.add_string(buf_, lit(150360, "$$Box"), vm, sp + 1)?
+            return
+        }
+    }
+    let t: i64 = builtin_to_int(bin, vm, sp + 1)?
+    let _ = vm.apply1(Printf.bprintf(buf_, lit(150384, "(12(36, 4(0, 0, 0, 0)), \"$$%d\")"), vm, sp + 1)?, V.int(t), sp + 1)?
+}
+
+pub fn Fingerprints.fp_expr_fun(a: V, p: V, vm: VM) -> V {
+    vm.f(a, Property.core)
+}
+pub fn Fingerprints.fp_expr_fun2(v: V, buf_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t: i64 = {
+        let x = vm.f(v, 0)
+        loop {
+            if vm.con(x) == Fingerprints.Identvari {
+                let i: i64 = vm.f(x, 0).i()
+                break i
+            } else if vm.con(x) == Fingerprints.Identvar { break 0 }
+            fail raise(vm.tuple2(Assert_failure, lit(150390, "(\"src/backend/fingerprints.ml\", 268, 52)"), sp))
+        }
+    }
+    let _ = vm.apply1(Printf.bprintf(buf_, lit(150418, "(4(0, 0, 0, 12(46, 0)), \"%d.\")"), vm, sp)?, V.int(t), sp)?
+}
+pub fn Fingerprints.fp_expr_fun3(a: V, vm: VM) -> V {
+    vm.f(a, Property.core)
+}
+pub fn Fingerprints.fp_expr_fun4(v: V, buf_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t: i64 = {
+        let x = vm.f(v, 0)
+        loop {
+            if vm.con(x) == Fingerprints.Identvari {
+                let i: i64 = vm.f(x, 0).i()
+                break i
+            } else if vm.con(x) == Fingerprints.Identvar { break 0 }
+            fail raise(vm.tuple2(Assert_failure, lit(150424, "(\"src/backend/fingerprints.ml\", 313, 21)"), sp))
+        }
+    }
+    let _ = vm.apply1(Printf.bprintf(buf_, lit(150418, "(4(0, 0, 0, 12(46, 0)), \"%d.\")"), vm, sp)?, V.int(t), sp)?
+}
+// fp_expr : int ref -> int ref -> (ident * bool ref) Stack.t -> Buffer.t -> Tlapm_lib__.Expr.T.expr_ Tlapm_lib__.Property.wrapped -> unit
+@overflow(wrap) pub fn Fingerprints.fp_expr(counthyp: V, countvar: V, stack: V, buf_: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, counthyp)
+    vm.root(sp + 1, countvar)
+    vm.root(sp + 2, stack)
+    vm.root(sp + 3, buf_)
+    loop (e: V = e) {
+        vm.root(sp + 4, e)
+        let fps = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 5).keep(vm, sp + 5)
+        let core = vm.f(e, Property.core)
+        match vm.con(core) {
+            0 => {
+                let n: i64 = vm.f(core, 0).i()
+                let t = Fingerprints.Stack.get(stack, n, vm, sp + 6)?
+                let c = vm.f(t, 0)
+                let r = vm.f(t, 1).keep(vm, sp + 6)
+                vm.seti(r, 0, V.int(1))
+                match vm.con(c) {
+                    Fingerprints.No => {
+                        let _ = vm.apply1(Printf.bprintf(buf_, lit(150478, "(11(\"$$V(\", 4(0, 0, 0, 11(\"SHOULD_NOT_APPEAR)\", 0))), \"$$V(..."), vm, sp + 7)?, V.int(n), sp + 7)?
+                        return
+                    }
+                    Fingerprints.Identhyp => {
+                        let kind = vm.f(c, 0).keep(vm, sp + 7)
+                        Fingerprints.Stack.set(stack, n, vm.tuple2(vm.new1(Fingerprints.Identhypi, vm.f(counthyp, 0), sp + 8), r, sp + 8), vm)?
+                        {
+                            let t = vm.f(counthyp, 0).keep(vm, sp + 8)
+                            let _ = vm.apply2(Printf.bprintf(buf_, lit(150506, "(12(36, 2(0, 12(40, 4(0, 0, 0, 12(41, 0))))), \"$$%s(%d)\")"), vm, sp + 9)?, kind, t, sp + 9)?
+                        }
+                        vm.incr(counthyp, 1)
+                        return
+                    }
+                    Fingerprints.Identvar => {
+                        Fingerprints.Stack.set(stack, n, vm.tuple2(vm.new1(Fingerprints.Identvari, vm.f(countvar, 0), sp + 7), r, sp + 7), vm)?
+                        {
+                            let t = vm.f(countvar, 0).keep(vm, sp + 7)
+                            let _ = vm.apply1(Printf.bprintf(buf_, lit(150528, "(11(\"$$PRM(\", 4(0, 0, 0, 12(41, 0))), \"$$PRM(%d)\")"), vm, sp + 8)?, t, sp + 8)?
+                        }
+                        vm.incr(countvar, 1)
+                        return
+                    }
+                    Fingerprints.Identhypi => {
+                        let i: i64 = vm.f(c, 0).i()
+                        let _ = vm.apply1(Printf.bprintf(buf_, lit(150550, "(11(\"$$HYP(\", 4(0, 0, 0, 12(41, 0))), \"$$HYP(%d)\")"), vm, sp + 7)?, V.int(i), sp + 7)?
+                        return
+                    }
+                    Fingerprints.Identvari => {
+                        let i: i64 = vm.f(c, 0).i()
+                        let _ = vm.apply1(Printf.bprintf(buf_, lit(150528, "(11(\"$$PRM(\", 4(0, 0, 0, 12(41, 0))), \"$$PRM(%d)\")"), vm, sp + 7)?, V.int(i), sp + 7)?
+                        return
+                    }
+                    _ => {
+                        let s = vm.f(c, 0).keep(vm, sp + 7)
+                        let _ = vm.apply1(Printf.bprintf(buf_, lit(150580, "(11(\"$$BPragma(\", 2(0, 12(41, 0))), \"$$BPragma(%s)\")"), vm, sp + 8)?, s, sp + 8)?
+                        return
+                    } // Fingerprints.IdentBPragma
+                }
+            }
+            2 => {
+                let s = vm.f(core, 0)
+                Buffer.add_string(buf_, s, vm, sp + 6)?
+                return
+            }
+            4 => {
+                let bin = vm.f(core, 0)
+                fp_bin(buf_, bin, vm, sp + 6)?
+                return
+            }
+            6 => {
+                let vs = vm.f(core, 0)
+                let e = vm.f(core, 1).keep(vm, sp + 6)
+                let n: i64 = List.length(vs, vm)
+                let l = Ext.List.map(fun(150586, "Fingerprints.fp_expr_fun"), vs, vm, sp + 7)?.keep(vm, sp + 7)
+                let bu = Buffer.create(17, vm, sp + 8)?.keep(vm, sp + 8)
+                pushlvars(stack, l, vm, sp + 9)?
+                {
+                    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 9).keep(vm, sp + 9)
+                    let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 10)?, t, e, sp + 10)?
+                }
+                let _ = Printf.bprintf(buf_, lit(150614, "(11(\"$$Lam(\", 0), \"$$Lam(\")"), vm, sp + 9)?
+                let vars = List.rev(Fingerprints.Stack.popn(stack, n, vm, sp + 9)?, vm, sp + 9).keep(vm, sp + 9)
+                List.iter(vm.closure(470273, "fp_expr_fun2", [buf_], sp + 10), vars, vm, sp + 10)?
+                let t = Buffer.contents(bu, vm, sp + 10)?.keep(vm, sp + 10)
+                let _ = vm.apply1(Printf.bprintf(buf_, lit(150624, "(2(0, 12(41, 0)), \"%s)\")"), vm, sp + 11)?, t, sp + 11)?
+                return
+            }
+            8 => {
+                let sq = vm.f(core, 0)
+                fp_sequent_1(stack, buf_, sq, vm, sp + 6)?
+                return
+            }
+            12 => {
+                let o = vm.f(core, 0).keep(vm, sp + 6)
+                let es = vm.f(core, 1).keep(vm, sp + 7)
+                let core = vm.f(o, Property.core)
+                if vm.con(core) == 0 {
+                    let n: i64 = vm.f(core, 0).i()
+                    let x = Fingerprints.Stack.get(stack, n, vm, sp + 8)?
+                    let x = vm.f(x, 0)
+                    if vm.con(x) == Fingerprints.IdentBPragma {
+                        let s = vm.f(x, 0).keep(vm, sp + 8)
+                        let _ = vm.apply1(Printf.bprintf(buf_, lit(150580, "(11(\"$$BPragma(\", 2(0, 12(41, 0))), \"$$BPragma(%s)\")"), vm, sp + 9)?, s, sp + 9)?
+                        return
+                    }
+                    let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 8).keep(vm, sp + 8)
+                    let _ = vm.apply4(Printf.bprintf(buf_, lit(150664, "(11(\"$$OpApp(\", 15(12(59, 15(12(41, 0))))), \"$$OpApp(%a;%a)\")"), vm, sp + 9)?, fps, o, t, es, sp + 9)?
+                    return
+                }
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 8).keep(vm, sp + 8)
+                let _ = vm.apply4(Printf.bprintf(buf_, lit(150664, "(11(\"$$OpApp(\", 15(12(59, 15(12(41, 0))))), \"$$OpApp(%a;%a)\")"), vm, sp + 9)?, fps, o, t, es, sp + 9)?
+                return
+            }
+            14 => {
+                let e = vm.f(core, 0)
+                continue(e)
+            }
+            16 => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let f = vm.f(core, 1).keep(vm, sp + 7)
+                let g = vm.f(core, 2).keep(vm, sp + 8)
+                let _ = vm.apply6(Printf.bprintf(buf_, lit(150706, "(11(\"$$If(\", 15(12(44, 15(12(44, 15(12(41, 0))))))), \"$$If(..."), vm, sp + 9)?, fps, e, fps, f, fps, g, sp + 9)?
+                return
+            }
+            18 => {
+                let q = vm.f(core, 0).keep(vm, sp + 6)
+                let es = vm.f(core, 1).keep(vm, sp + 7)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 8).keep(vm, sp + 8)
+                let t1: i64 = bullet_to_int(q)
+                let _ = vm.apply3(Printf.bprintf(buf_, lit(150738, "(11(\"$$List(\", 4(0, 0, 0, 12(59, 15(12(41, 0))))), \"$$List(..."), vm, sp + 9)?, V.int(t1), t, es, sp + 9)?
+                return
+            }
+            20 => {
+                let ds = vm.f(core, 0)
+                let e = vm.f(core, 1)
+                fp_let(counthyp, countvar, stack, buf_, ds, e, vm, sp + 6)?
+                return
+            }
+            22 => {
+                let q = vm.f(core, 0).keep(vm, sp + 6)
+                let bs = vm.f(core, 1).keep(vm, sp + 7)
+                let e = vm.f(core, 2).keep(vm, sp + 8)
+                let n: i64 = List.length(bs, vm)
+                let l = E_t.strings_of_bounds(bs, vm, sp + 9)?.keep(vm, sp + 9)
+                // let bounds = (fp_bounds count stack) bs in
+                let bu = Buffer.create(17, vm, sp + 10)?.keep(vm, sp + 10)
+                pushlvars(stack, l, vm, sp + 11)?
+                {
+                    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 11).keep(vm, sp + 11)
+                    let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 12)?, t, e, sp + 12)?
+                }
+                {
+                    let t: i64 = quantifier_to_int(q)
+                    let _ = vm.apply1(Printf.bprintf(buf_, lit(150776, "(11(\"$$Quant(\", 4(0, 0, 0, 12(59, 0))), \"$$Quant(%d;\")"), vm, sp + 11)?, V.int(t), sp + 11)?
+                }
+                let vars = Fingerprints.Stack.popn(stack, n, vm, sp + 11)?.keep(vm, sp + 11)
+                let t = Buffer.contents(bu, vm, sp + 12)?.keep(vm, sp + 12)
+                let t1 = fp_bounds(counthyp, countvar, stack, vars, bs, vm, sp + 13)?.keep(vm, sp + 13)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(150798, "(2(0, 12(46, 2(0, 12(41, 0)))), \"%s.%s)\")"), vm, sp + 14)?, t1, t, sp + 14)?
+                return
+            }
+            26 => {
+                let q = vm.f(core, 0).keep(vm, sp + 6)
+                let vs = vm.f(core, 1)
+                let e = vm.f(core, 2).keep(vm, sp + 7)
+                let n: i64 = List.length(vs, vm)
+                let l = Ext.List.map(fun(150804, "Fingerprints.fp_expr_fun3"), vs, vm, sp + 8)?.keep(vm, sp + 8)
+                let bu = Buffer.create(17, vm, sp + 9)?.keep(vm, sp + 9)
+                pushlvars(stack, l, vm, sp + 10)?
+                {
+                    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 10).keep(vm, sp + 10)
+                    let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 11)?, t, e, sp + 11)?
+                }
+                {
+                    let t: i64 = quantifier_to_int(q)
+                    let _ = vm.apply1(Printf.bprintf(buf_, lit(150826, "(11(\"$$Tquant(\", 4(0, 0, 0, 0)), \"$$Tquant(%d\")"), vm, sp + 10)?, V.int(t), sp + 10)?
+                }
+                let vars = List.rev(Fingerprints.Stack.popn(stack, n, vm, sp + 10)?, vm, sp + 10).keep(vm, sp + 10)
+                List.iter(vm.closure(470785, "fp_expr_fun4", [buf_], sp + 11), vars, vm, sp + 11)?
+                let t = Buffer.contents(bu, vm, sp + 11)?.keep(vm, sp + 11)
+                let _ = vm.apply1(Printf.bprintf(buf_, lit(150624, "(2(0, 12(41, 0)), \"%s)\")"), vm, sp + 12)?, t, sp + 12)?
+                return
+            }
+            28 => {
+                let x = vm.f(core, 1)
+                if x == NONE {
+                    let hint = vm.f(core, 0).keep(vm, sp + 6)
+                    let e = vm.f(core, 2).keep(vm, sp + 7)
+                    let bu = Buffer.create(17, vm, sp + 8)?.keep(vm, sp + 8)
+                    let t1 = vm.new_ref(V.int(0), sp + 9).keep(vm, sp + 9)
+                    Fingerprints.Stack.push(stack, vm.tuple2(vm.new1(Fingerprints.Identvar, vm.f(hint, Property.core), sp + 10), t1, sp + 10), vm, sp + 10)?
+                    {
+                        let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 9).keep(vm, sp + 9)
+                        let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 10)?, t, e, sp + 10)?
+                    }
+                    let v = Fingerprints.Stack.pop(stack, vm, sp + 9)?.keep(vm, sp + 9)
+                    let t = Buffer.contents(bu, vm, sp + 10)?.keep(vm, sp + 10)
+                    let t1: i64 = {
+                        let x = vm.f(v, 0)
+                        loop {
+                            if vm.con(x) == Fingerprints.Identvari {
+                                let i: i64 = vm.f(x, 0).i()
+                                break i
+                            } else if vm.con(x) == Fingerprints.Identvar { break 0 }
+                            fail raise(vm.tuple2(Assert_failure, lit(150832, "(\"src/backend/fingerprints.ml\", 323, 21)"), sp + 11))
+                        }
+                    }
+                    let _ = vm.apply2(Printf.bprintf(buf_, lit(150872, "(11(\"$$Ch(\", 4(0, 0, 0, 12(58, 2(0, 12(41, 0))))), \"$$Ch(%d..."), vm, sp + 11)?, V.int(t1), t, sp + 11)?
+                    return
+                } else {
+                    let hint = vm.f(core, 0).keep(vm, sp + 6)
+                    let e = vm.f(core, 2).keep(vm, sp + 7)
+                    let d = vm.f(x, 0).keep(vm, sp + 8)
+                    let bu = Buffer.create(17, vm, sp + 9)?.keep(vm, sp + 9)
+                    let t1 = vm.new_ref(V.int(0), sp + 10).keep(vm, sp + 10)
+                    Fingerprints.Stack.push(stack, vm.tuple2(vm.new1(Fingerprints.Identvar, vm.f(hint, Property.core), sp + 11), t1, sp + 11), vm, sp + 11)?
+                    {
+                        let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 10).keep(vm, sp + 10)
+                        let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 11)?, t, e, sp + 11)?
+                    }
+                    let v = Fingerprints.Stack.pop(stack, vm, sp + 10)?.keep(vm, sp + 10)
+                    let t = Buffer.contents(bu, vm, sp + 11)?.keep(vm, sp + 11)
+                    let t1 = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 12).keep(vm, sp + 12)
+                    let t2: i64 = {
+                        let x = vm.f(v, 0)
+                        loop {
+                            if vm.con(x) == Fingerprints.Identvari {
+                                let i: i64 = vm.f(x, 0).i()
+                                break i
+                            } else if vm.con(x) == Fingerprints.Identvar { break 0 }
+                            fail raise(vm.tuple2(Assert_failure, lit(150878, "(\"src/backend/fingerprints.ml\", 332, 21)"), sp + 13))
+                        }
+                    }
+                    let _ = vm.apply4(Printf.bprintf(buf_, lit(150928, "(11(\"$$Bch(\", 4(0, 0, 0, 12(58, 15(12(59, 2(0, 12(41, 0)))..."), vm, sp + 13)?, V.int(t2), t1, d, t, sp + 13)?
+                    return
+                }
+            }
+            32 => {
+                let hint = vm.f(core, 0).keep(vm, sp + 6)
+                let d = vm.f(core, 1).keep(vm, sp + 7)
+                let e = vm.f(core, 2).keep(vm, sp + 8)
+                let bu = Buffer.create(17, vm, sp + 9)?.keep(vm, sp + 9)
+                let t1 = vm.new_ref(V.int(0), sp + 10).keep(vm, sp + 10)
+                Fingerprints.Stack.push(stack, vm.tuple2(vm.new1(Fingerprints.Identvar, vm.f(hint, Property.core), sp + 11), t1, sp + 11), vm, sp + 11)?
+                {
+                    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 10).keep(vm, sp + 10)
+                    let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 11)?, t, e, sp + 11)?
+                }
+                let v = Fingerprints.Stack.pop(stack, vm, sp + 10)?.keep(vm, sp + 10)
+                let t = Buffer.contents(bu, vm, sp + 11)?.keep(vm, sp + 11)
+                let t1 = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 12).keep(vm, sp + 12)
+                let t2: i64 = {
+                    let x = vm.f(v, 0)
+                    loop {
+                        if vm.con(x) == Fingerprints.Identvari {
+                            let i: i64 = vm.f(x, 0).i()
+                            break i
+                        } else if vm.con(x) == Fingerprints.Identvar { break 0 }
+                        fail raise(vm.tuple2(Assert_failure, lit(150934, "(\"src/backend/fingerprints.ml\", 343, 21)"), sp + 13))
+                    }
+                }
+                let _ = vm.apply4(Printf.bprintf(buf_, lit(150958, "(11(\"$$SSt(\", 4(0, 0, 0, 12(58, 15(12(59, 2(0, 12(41, 0)))..."), vm, sp + 13)?, V.int(t2), t1, d, t, sp + 13)?
+                return
+            }
+            36 => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let bs = vm.f(core, 1).keep(vm, sp + 7)
+                let n: i64 = List.length(bs, vm)
+                let l = E_t.strings_of_bounds(bs, vm, sp + 8)?.keep(vm, sp + 8)
+                // let vars = String.concat "." l in
+                let bu = Buffer.create(17, vm, sp + 9)?.keep(vm, sp + 9)
+                pushlvars(stack, l, vm, sp + 10)?
+                {
+                    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 10).keep(vm, sp + 10)
+                    let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 11)?, t, e, sp + 11)?
+                }
+                let _ = Printf.bprintf(buf_, lit(150974, "(11(\"$$Sof(\", 0), \"$$Sof(\")"), vm, sp + 10)?
+                let vars = List.rev(Fingerprints.Stack.popn(stack, n, vm, sp + 10)?, vm, sp + 10).keep(vm, sp + 10)
+                let t = Buffer.contents(bu, vm, sp + 11)?.keep(vm, sp + 11)
+                let t1 = fp_bounds(counthyp, countvar, stack, vars, bs, vm, sp + 12)?.keep(vm, sp + 12)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(150798, "(2(0, 12(46, 2(0, 12(41, 0)))), \"%s.%s)\")"), vm, sp + 13)?, t1, t, sp + 13)?
+                return
+            }
+            40 => {
+                let es = vm.f(core, 0).keep(vm, sp + 6)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 7).keep(vm, sp + 7)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(150996, "(11(\"$$Set(\", 15(12(41, 0))), \"$$Set(%a)\")"), vm, sp + 8)?, t, es, sp + 8)?
+                return
+            }
+            44 => {
+                let es = vm.f(core, 0).keep(vm, sp + 6)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 7).keep(vm, sp + 7)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(151018, "(11(\"$$Tup(\", 15(12(41, 0))), \"$$Tup(%a)\")"), vm, sp + 8)?, t, es, sp + 8)?
+                return
+            }
+            42 => {
+                let es = vm.f(core, 0).keep(vm, sp + 6)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 7).keep(vm, sp + 7)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(151040, "(11(\"$$Prod(\", 15(12(41, 0))), \"$$Prod(%a)\")"), vm, sp + 8)?, t, es, sp + 8)?
+                return
+            }
+            46 => {
+                let bs = vm.f(core, 0).keep(vm, sp + 6)
+                let e = vm.f(core, 1).keep(vm, sp + 7)
+                let n: i64 = List.length(bs, vm)
+                let l = E_t.strings_of_bounds(bs, vm, sp + 8)?.keep(vm, sp + 8)
+                let bu = Buffer.create(17, vm, sp + 9)?.keep(vm, sp + 9)
+                pushlvars(stack, l, vm, sp + 10)?
+                {
+                    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 10).keep(vm, sp + 10)
+                    let _ = vm.apply2(Printf.bprintf(bu, lit(150598, "(15(0), \"%a\")"), vm, sp + 11)?, t, e, sp + 11)?
+                }
+                let _ = Printf.bprintf(buf_, lit(151056, "(11(\"$$Fcn(\", 0), \"$$Fcn(\")"), vm, sp + 10)?
+                let vars = List.rev(Fingerprints.Stack.popn(stack, n, vm, sp + 10)?, vm, sp + 10).keep(vm, sp + 10)
+                let t = Buffer.contents(bu, vm, sp + 11)?.keep(vm, sp + 11)
+                let t1 = fp_bounds(counthyp, countvar, stack, vars, bs, vm, sp + 12)?.keep(vm, sp + 12)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(150798, "(2(0, 12(46, 2(0, 12(41, 0)))), \"%s.%s)\")"), vm, sp + 13)?, t1, t, sp + 13)?
+                return
+            }
+            50 => {
+                let f = vm.f(core, 0).keep(vm, sp + 6)
+                let es = vm.f(core, 1).keep(vm, sp + 7)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, fps], sp + 8).keep(vm, sp + 8)
+                let _ = vm.apply4(Printf.bprintf(buf_, lit(151080, "(11(\"$$FcnApp(\", 15(12(59, 15(12(41, 0))))), \"$$FcnApp(%a;%..."), vm, sp + 9)?, fps, f, t, es, sp + 9)?
+                return
+            }
+            52 => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let f = vm.f(core, 1).keep(vm, sp + 7)
+                let _ = vm.apply4(Printf.bprintf(buf_, lit(151102, "(11(\"$$Arrow(\", 15(12(44, 15(12(41, 0))))), \"$$Arrow(%a,%a)\")"), vm, sp + 8)?, fps, e, fps, f, sp + 8)?
+                return
+            }
+            54 => {
+                let fs = vm.f(core, 0).keep(vm, sp + 6)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, vm.partial(fun(151108, "Fingerprints.fp_field"), [counthyp, countvar, stack], sp + 7)], sp + 7).keep(vm, sp + 7)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(151128, "(11(\"$$Rect(\", 15(12(41, 0))), \"$$Rect(%a)\")"), vm, sp + 8)?, t, fs, sp + 8)?
+                return
+            }
+            56 => {
+                let fs = vm.f(core, 0).keep(vm, sp + 6)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, vm.partial(fun(151108, "Fingerprints.fp_field"), [counthyp, countvar, stack], sp + 7)], sp + 7).keep(vm, sp + 7)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(151152, "(11(\"$$Record(\", 15(12(41, 0))), \"$$Record(%a)\")"), vm, sp + 8)?, t, fs, sp + 8)?
+                return
+            }
+            58 => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let xs = vm.f(core, 1).keep(vm, sp + 7)
+                let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, vm.partial(fun(151158, "Fingerprints.fp_exspec"), [counthyp, countvar, stack], sp + 8)], sp + 8).keep(vm, sp + 8)
+                let _ = vm.apply4(Printf.bprintf(buf_, lit(151180, "(11(\"$$Except(\", 15(12(44, 15(12(41, 0))))), \"$$Except(%a,%..."), vm, sp + 9)?, fps, e, t, xs, sp + 9)?
+                return
+            }
+            60 => {
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let f = vm.f(core, 1).keep(vm, sp + 7)
+                let _ = vm.apply3(Printf.bprintf(buf_, lit(151212, "(11(\"$$Dot(\", 15(12(44, 2(0, 12(41, 0))))), \"$$Dot(%a,%s)\")"), vm, sp + 8)?, fps, e, f, sp + 8)?
+                return
+            }
+            62 => {
+                let m = vm.f(core, 0)
+                let e = vm.f(core, 1).keep(vm, sp + 6)
+                let f = vm.f(core, 2).keep(vm, sp + 7)
+                let t: i64 = modal_op_to_int(m)
+                let _ = vm.apply5(Printf.bprintf(buf_, lit(151244, "(11(\"$$Sub(\", 4(0, 0, 0, 12(44, 15(12(44, 15(12(41, 0)))))..."), vm, sp + 8)?, V.int(t), fps, e, fps, f, sp + 8)?
+                return
+            }
+            64 => {
+                let m = vm.f(core, 0)
+                let e = vm.f(core, 1).keep(vm, sp + 6)
+                let f = vm.f(core, 2).keep(vm, sp + 7)
+                let t: i64 = modal_op_to_int(m)
+                let _ = vm.apply5(Printf.bprintf(buf_, lit(151266, "(11(\"$$Tsub(\", 4(0, 0, 0, 12(44, 15(12(44, 15(12(41, 0))))..."), vm, sp + 8)?, V.int(t), fps, e, fps, f, sp + 8)?
+                return
+            }
+            66 => {
+                let m = vm.f(core, 0)
+                let e = vm.f(core, 1).keep(vm, sp + 6)
+                let f = vm.f(core, 2).keep(vm, sp + 7)
+                let t: i64 = fairness_op_to_int(m)
+                let _ = vm.apply5(Printf.bprintf(buf_, lit(151288, "(11(\"$$Fair(\", 4(0, 0, 0, 12(44, 15(12(44, 15(12(41, 0))))..."), vm, sp + 8)?, V.int(t), fps, e, fps, f, sp + 8)?
+                return
+            }
+            68 => {
+                let x = vm.f(core, 1)
+                if x != NONE {
+                    let arms = vm.f(core, 0).keep(vm, sp + 6)
+                    let oth = vm.f(x, 0).keep(vm, sp + 7)
+                    let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, vm.partial(fun(151294, "Fingerprints.fp_arm"), [counthyp, countvar, stack], sp + 8)], sp + 8).keep(vm, sp + 8)
+                    let _ = vm.apply4(Printf.bprintf(buf_, lit(151314, "(11(\"$$Case(\", 15(12(44, 15(12(41, 0))))), \"$$Case(%a,%a)\")"), vm, sp + 9)?, t, arms, fps, oth, sp + 9)?
+                    return
+                } else {
+                    let arms = vm.f(core, 0).keep(vm, sp + 6)
+                    let t = vm.partial(fun(150630, "Fingerprints.list"), [NONE, vm.partial(fun(151294, "Fingerprints.fp_arm"), [counthyp, countvar, stack], sp + 7)], sp + 7).keep(vm, sp + 7)
+                    let _ = vm.apply2(Printf.bprintf(buf_, lit(151346, "(11(\"$$Case(\", 15(11(\",)\", 0))), \"$$Case(%a,)\")"), vm, sp + 8)?, t, arms, sp + 8)?
+                    return
+                }
+            }
+            70 => {
+                let s = vm.f(core, 0).keep(vm, sp + 6)
+                let _ = vm.apply1(Printf.bprintf(buf_, lit(151362, "(3(0, 0), \"%S\")"), vm, sp + 7)?, s, sp + 7)?
+                return
+            }
+            72 => {
+                let m = vm.f(core, 0).keep(vm, sp + 6)
+                let n = vm.f(core, 1).keep(vm, sp + 7)
+                let _ = vm.apply2(Printf.bprintf(buf_, lit(151390, "(11(\"$$Num(\", 2(0, 12(44, 2(0, 12(41, 0))))), \"$$Num(%s,%s)\")"), vm, sp + 8)?, m, n, sp + 8)?
+                return
+            }
+            74 => {
+                Buffer.add_string(buf_, lit(151396, "$$At"), vm, sp + 6)?
+                return
+            }
+            76 => {
+                let e = vm.f(core, 0)
+                continue(e)
+            }
+            10 => {
+                let _ = Errors.bug(vm.some(e, sp + 6), lit(151400, "Expr.Fingerprint: Bang"), vm, sp + 6)?
+                return
+            }
+            _ => {
+                fail raise(vm.tuple2(Assert_failure, lit(151408, "(\"src/backend/fingerprints.ml\", 412, 20)"), sp + 6))
+            } // 24 | 30 | 34 | 38 | 48
+        }
+    }
+}
+
+@overflow(wrap) pub fn Fingerprints.fp_sequent_1_spin(stack: V, cx: V, buf_: V, sq: V, counthyp: V, countvar: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, stack)
+    vm.root(sp + 1, buf_)
+    vm.root(sp + 2, sq)
+    vm.root(sp + 3, counthyp)
+    vm.root(sp + 4, countvar)
+    let x = Deque.front(cx, vm, sp + 5)?
+    if x == NONE {
+        let t = vm.f(sq, 1).keep(vm, sp + 5)
+        let t1 = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 6).keep(vm, sp + 6)
+        let _ = vm.apply2(Printf.bprintf(buf_, lit(151432, "(11(\"$$Goal(\", 15(12(41, 0))), \"$$Goal(%a)\")"), vm, sp + 7)?, t1, t, sp + 7)?
+    } else {
+        let h = vm.f(vm.f(x, 0), 0)
+        let cx = vm.f(vm.f(x, 0), 1).keep(vm, sp + 5)
+        let core = vm.f(h, Property.core)
+        if vm.con(core) == 0 {
+            let x = vm.f(core, 3)
+            if x.v == 1 {
+                let hint = vm.f(core, 0).keep(vm, sp + 6)
+                let kind = vm.f(core, 2)
+                let kind_str = match kind.v {
+                    1 => { lit(151438, "CONSTANT") }
+                    3 => { lit(151444, "STATE") }
+                    5 => { lit(151448, "ACTION") }
+                    7 => { lit(151452, "TEMPORAL") }
+                    _ => { lit(151458, "Unknown") } // 9
+                }
+                vm.root(sp + 7, kind_str)
+                let t1 = vm.new_ref(V.int(0), sp + 8).keep(vm, sp + 8)
+                Fingerprints.Stack.push(stack, vm.tuple2(vm.new2(Fingerprints.Identhyp, kind_str, vm.f(hint, Property.core), sp + 9), t1, sp + 9), vm, sp + 9)?
+                fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 8)?
+                let t = Fingerprints.Stack.pop(stack, vm, sp + 8)?
+                let r = vm.f(t, 1)
+                if vm.f(r, 0).b() {
+                    let t = vm.concat(kind_str, vm.f(hint, Property.core), sp + 8).keep(vm, sp + 8)
+                    let _ = vm.apply1(Printf.bprintf(buf_, lit(151472, "(2(0, 0), \"%s\")"), vm, sp + 9)?, t, sp + 9)?
+                    return
+                } else { return }
+            }
+        }
+        if vm.con(core) == 0 && vm.con(vm.f(core, 3)) == 0 && vm.f(vm.f(core, 3), 1).v == 3 || vm.con(core) == 6 && vm.con(vm.f(vm.f(core, 0), Property.core)) == 0 {
+            let hint = (if vm.con(core) == 0 && vm.con(vm.f(core, 3)) == 0 && vm.f(vm.f(core, 3), 1).v == 3 { vm.f(core, 0) } else { vm.f(vm.f(vm.f(core, 0), Property.core), 0) }).keep(vm, sp + 6)
+            let t1 = vm.new_ref(V.int(0), sp + 7).keep(vm, sp + 7)
+            Fingerprints.Stack.push(stack, vm.tuple2(vm.new2(Fingerprints.Identhyp, lit(151478, "CON"), vm.f(hint, Property.core), sp + 8), t1, sp + 8), vm, sp + 8)?
+            fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 7)?
+            let _ = Fingerprints.Stack.pop(stack, vm, sp + 7)?
+            return
+        }
+        match vm.con(core) {
+            4 => {
+                let hint = vm.f(core, 0).keep(vm, sp + 6)
+                let t1 = vm.new_ref(V.int(0), sp + 7).keep(vm, sp + 7)
+                Fingerprints.Stack.push(stack, vm.tuple2(vm.new2(Fingerprints.Identhyp, lit(151482, "VAR"), vm.f(hint, Property.core), sp + 8), t1, sp + 8), vm, sp + 8)?
+                fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 7)?
+                let _ = Fingerprints.Stack.pop(stack, vm, sp + 7)?
+                return
+            }
+            6 => {
+                let core1 = vm.f(vm.f(core, 0), Property.core)
+                match vm.con(core1) {
+                    2 => {
+                        let x = vm.f(core, 2)
+                        if x.v == 3 {
+                            let hint = vm.f(core1, 0).keep(vm, sp + 6)
+                            let e = vm.f(core1, 1).keep(vm, sp + 7)
+                            let t1 = vm.new_ref(V.int(0), sp + 8).keep(vm, sp + 8)
+                            Fingerprints.Stack.push(stack, vm.tuple2(vm.new2(Fingerprints.Identhyp, lit(151486, "HYP"), vm.f(hint, Property.core), sp + 9), t1, sp + 9), vm, sp + 9)?
+                            fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 8)?
+                            let t = Fingerprints.Stack.pop(stack, vm, sp + 8)?
+                            let v = vm.f(t, 0).keep(vm, sp + 8)
+                            let r = vm.f(t, 1)
+                            if vm.f(r, 0).b() {
+                                let t: i64 = if vm.f(stack, Fingerprints.Stack.ignore_levels).b() { -1 } else { E_levels.get_level(e, vm, sp + 9)? }
+                                let t1: i64 = loop {
+                                    if vm.con(v) == Fingerprints.Identhypi {
+                                        let i: i64 = vm.f(v, 0).i()
+                                        break i
+                                    }
+                                    fail raise(vm.tuple2(Assert_failure, lit(151490, "(\"src/backend/fingerprints.ml\", 451, 61)"), sp + 9))
+                                }
+                                let _ = vm.apply2(Printf.bprintf(buf_, lit(151530, "(11(\"$$Def(\", 4(0, 0, 0, 12(44, 4(0, 0, 0, 12(41, 0))))), ..."), vm, sp + 9)?, V.int(t1), V.int(t), sp + 9)?
+                                return
+                            } else { return }
+                        }
+                    }
+                    6 => {
+                        let x = vm.f(core, 2)
+                        if x.v == 3 {
+                            let nm = vm.f(core1, 0).keep(vm, sp + 6)
+                            let t1 = vm.new_ref(V.int(0), sp + 7).keep(vm, sp + 7)
+                            Fingerprints.Stack.push(stack, vm.tuple2(vm.new1(Fingerprints.IdentBPragma, vm.f(nm, Property.core), sp + 8), t1, sp + 8), vm, sp + 8)?
+                            fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 7)?
+                            let _ = Fingerprints.Stack.pop(stack, vm, sp + 7)?
+                            return
+                        }
+                    }
+                    4 => {
+                        let x = vm.f(core, 2)
+                        if x.v == 3 {
+                            fail raise(vm.tuple2(Assert_failure, lit(151536, "(\"src/backend/fingerprints.ml\", 457, 56)"), sp + 6))
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            8 => {
+                let x = vm.f(core, 1)
+                if x.v == 3 {
+                    // These include pragmas mentioned in the `BY` and made hidden
+                    // by the function `Backend.Prep.find_meth`. The function
+                    // `Backend.Prep.find_meth` has been changed to keep these facts
+                    // visible, so that proofs with identical assertions and different
+                    // `BY` statements would correspond to different fingerprints.
+                    // Util.printf ~prefix:"[DEBUG]: " "Hidden `Fact`";
+                    Fingerprints.Stack.push(stack, vm.tuple2(V.con(Fingerprints.No), vm.new_ref(V.int(0), sp + 6), sp + 6), vm, sp + 6)?
+                    // Identvar "HIDDENFACT"
+                    fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 6)?
+                    let _ = Fingerprints.Stack.pop(stack, vm, sp + 6)?
+                    return
+                }
+            }
+            0 => {
+                let x = vm.f(core, 3)
+                if vm.con(x) == 0 {
+                    let x1 = vm.f(x, 1)
+                    if x1.v == 1 {
+                        let hint = vm.f(core, 0).keep(vm, sp + 6)
+                        let e = vm.f(x, 0).keep(vm, sp + 7)
+                        let t1 = vm.new_ref(V.int(0), sp + 8).keep(vm, sp + 8)
+                        Fingerprints.Stack.push(stack, vm.tuple2(vm.new2(Fingerprints.Identhyp, lit(151478, "CON"), vm.f(hint, Property.core), sp + 9), t1, sp + 9), vm, sp + 9)?
+                        fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 8)?
+                        let t = Fingerprints.Stack.pop(stack, vm, sp + 8)?
+                        let v = vm.f(t, 0).keep(vm, sp + 8)
+                        let r = vm.f(t, 1)
+                        if vm.f(r, 0).b() {
+                            let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 9).keep(vm, sp + 9)
+                            let t1: i64 = loop {
+                                if vm.con(v) == Fingerprints.Identhypi {
+                                    let i: i64 = vm.f(v, 0).i()
+                                    break i
+                                }
+                                fail raise(vm.tuple2(Assert_failure, lit(151544, "(\"src/backend/fingerprints.ml\", 475, 56)"), sp + 10))
+                            }
+                            let _ = vm.apply3(Printf.bprintf(buf_, lit(151568, "(11(\"$$Dom(\", 4(0, 0, 0, 12(59, 15(12(41, 0))))), \"$$Dom(%d..."), vm, sp + 10)?, V.int(t1), t, e, sp + 10)?
+                            return
+                        } else {
+                            let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 9).keep(vm, sp + 9)
+                            let _ = vm.apply2(Printf.bprintf(buf_, lit(151590, "(11(\"$$Dom(_;\", 15(12(41, 0))), \"$$Dom(_;%a)\")"), vm, sp + 10)?, t, e, sp + 10)?
+                            return
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        match vm.con(core) {
+            6 => {
+                let core1 = vm.f(vm.f(core, 0), Property.core)
+                match vm.con(core1) {
+                    2 => {
+                        let x = vm.f(core, 2)
+                        let hint = vm.f(core1, 0).keep(vm, sp + 6)
+                        let e = vm.f(core1, 1).keep(vm, sp + 7)
+                        // bug 13-12-07 : must not suppress assumptions of the
+                        // form "x \in S" even if x is not used.
+                        let t1 = vm.new_ref(V.int(0), sp + 8).keep(vm, sp + 8)
+                        Fingerprints.Stack.push(stack, vm.tuple2(vm.new2(Fingerprints.Identhyp, lit(151486, "HYP"), vm.f(hint, Property.core), sp + 9), t1, sp + 9), vm, sp + 9)?
+                        fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 8)?
+                        let t = Fingerprints.Stack.pop(stack, vm, sp + 8)?
+                        let v = vm.f(t, 0).keep(vm, sp + 8)
+                        let r = vm.f(t, 1)
+                        if vm.f(r, 0).b() {
+                            let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 9).keep(vm, sp + 9)
+                            let t1: i64 = loop {
+                                if vm.con(v) == Fingerprints.Identhypi {
+                                    let i: i64 = vm.f(v, 0).i()
+                                    break i
+                                }
+                                fail raise(vm.tuple2(Assert_failure, lit(151596, "(\"src/backend/fingerprints.ml\", 487, 64)"), sp + 10))
+                            }
+                            let _ = vm.apply3(Printf.bprintf(buf_, lit(151616, "(11(\"$$Def(\", 4(0, 0, 0, 12(59, 15(12(41, 0))))), \"$$Def(%d..."), vm, sp + 10)?, V.int(t1), t, e, sp + 10)?
+                        }
+                    }
+                    6 => {
+                        let x = vm.f(core, 2)
+                        let nm = vm.f(core1, 0).keep(vm, sp + 6)
+                        let t1 = vm.new_ref(V.int(0), sp + 7).keep(vm, sp + 7)
+                        Fingerprints.Stack.push(stack, vm.tuple2(vm.new1(Fingerprints.IdentBPragma, vm.f(nm, Property.core), sp + 8), t1, sp + 8), vm, sp + 8)?
+                        fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 7)?
+                        let _ = Fingerprints.Stack.pop(stack, vm, sp + 7)?
+                    }
+                    _ => {
+                        let x = vm.f(core, 2)
+                        fail raise(vm.tuple2(Assert_failure, lit(151622, "(\"src/backend/fingerprints.ml\", 493, 57)"), sp + 6))
+                    } // 4
+                }
+            }
+            8 => {
+                let x = vm.f(core, 1)
+                let e = vm.f(core, 0).keep(vm, sp + 6)
+                let tm = vm.f(core, 2).keep(vm, sp + 7)
+                Fingerprints.Stack.push(stack, vm.tuple2(lit(151634, "3(\"HYP\", \"None\")"), vm.new_ref(V.int(0), sp + 8), sp + 8), vm, sp + 8)?
+                fp_sequent_1_spin(stack, cx, buf_, sq, counthyp, countvar, vm, sp + 8)?
+                let _ = Fingerprints.Stack.pop(stack, vm, sp + 8)?
+                // Util.printf ~prefix:"[DEBUG]: " "Visible `Fact` ";
+                // let msg = "expr:\n" in
+                // let pr_obl fmt = ignore (
+                //     let print = Expr.Fmt.pp_print_expr in
+                //     let cx = (Deque.empty, Ctx.dot) in
+                //     let fmt = Format.std_formatter in
+                //     print cx fmt e)
+                // in Util.printf ~at:e ~prefix:"[DEBUG]: "
+                //   "%s@\n  @[<b0>%t@]@." msg pr_obl;
+                let t = time_to_string(tm, vm, sp + 8)?.keep(vm, sp + 8)
+                let t1 = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 9).keep(vm, sp + 9)
+                let _ = vm.apply3(Printf.bprintf(buf_, lit(151656, "(11(\"$$Fact(\", 15(12(44, 2(0, 12(41, 0))))), \"$$Fact(%a,%s)\")"), vm, sp + 10)?, t1, e, t, sp + 10)?
+            }
+            _ => {
+                fail raise(vm.tuple2(Assert_failure, lit(151662, "(\"src/backend/fingerprints.ml\", 512, 13)"), sp + 6))
+            } // 2
+        }
+    }
+}
+// fp_sequent_1 : (ident * bool ref) Stack.t -> Buffer.t -> Tlapm_lib__.Expr.T.sequent -> unit
+@overflow(wrap) pub fn Fingerprints.fp_sequent_1(stack: V, buf_: V, sq: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, stack)
+    vm.root(sp + 1, buf_)
+    vm.root(sp + 2, sq)
+    let counthyp = vm.new_ref(V.int(1), sp + 3).keep(vm, sp + 3)
+    let countvar = vm.new_ref(V.int(1), sp + 4)
+    // unexpected case
+    fp_sequent_1_spin(stack, vm.f(sq, 0), buf_, sq, counthyp, countvar, vm, sp + 4)?
+}
+
+@overflow(wrap) pub fn Fingerprints.fp_let_spin(stack: V, p: V, counthyp: V, countvar: V, buf_: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, stack)
+    vm.root(sp + 1, counthyp)
+    vm.root(sp + 2, countvar)
+    vm.root(sp + 3, buf_)
+    vm.root(sp + 4, e)
+    if p == NIL { fp_expr(counthyp, countvar, stack, buf_, e, vm, sp + 5)? } else {
+        let d = vm.f(p, 0)
+        let ds = vm.f(p, 1).keep(vm, sp + 5)
+        let core = vm.f(d, Property.core)
+        if vm.con(core) == 2 || vm.con(core) == 6 {
+            let hint = vm.f(core, 0).keep(vm, sp + 6)
+            let e1 = vm.f(core, 1)
+            fp_expr(counthyp, countvar, stack, buf_, e1, vm, sp + 7)?
+            Buffer.add_char(buf_, '.', vm, sp + 7)?
+            let t1 = vm.new_ref(V.int(0), sp + 7).keep(vm, sp + 7)
+            Fingerprints.Stack.push(stack, vm.tuple2(vm.new1(Fingerprints.Identvar, vm.f(hint, Property.core), sp + 8), t1, sp + 8), vm, sp + 8)?
+            fp_let_spin(stack, ds, counthyp, countvar, buf_, e, vm, sp + 7)?
+            let _ = Fingerprints.Stack.pop(stack, vm, sp + 7)?
+            return
+        }
+        if vm.con(core) == 4 {
+            let _ = Errors.bug(vm.some(d, sp + 6), lit(151670, "Backend.Fingerprints.fp_let: INSTANCE 3"), vm, sp + 6)?
+            return
+        }
+        let _ = Errors.bug(vm.some(d, sp + 6), lit(151682, "Backend.Fingerprints.fp_let: other"), vm, sp + 6)?
+    }
+}
+// fp_let : int ref -> int ref -> (ident * bool ref) Stack.t -> Buffer.t -> Tlapm_lib__.Expr.T.defn_ Tlapm_lib__.Property.wrapped list -> Tlapm_lib__.Expr.T.expr -> unit
+pub fn Fingerprints.fp_let(counthyp: V, countvar: V, stack: V, buf_: V, ds: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    fp_let_spin(stack, ds, counthyp, countvar, buf_, e, vm, sp)?
+}
+
+// fp_bounds : int ref -> int ref -> (ident * bool ref) Stack.t -> (ident * bool ref) list -> Tlapm_lib__.Expr.T.bounds -> string
+@overflow(wrap) pub fn Fingerprints.fp_bounds(counthyp: V, countvar: V, stack: V, vars: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, counthyp)
+    vm.root(sp + 1, countvar)
+    vm.root(sp + 2, stack)
+    vm.root(sp + 3, vars)
+    if p == NIL { lit(151694, "") } else {
+        let bd = vm.f(vm.f(p, 0), 2)
+        let bs = vm.f(p, 1).keep(vm, sp + 4)
+        let res = loop {
+            if vm.con(bd) == 0 {
+                let d = vm.f(bd, 0).keep(vm, sp + 5)
+                let t = {
+                    let b = Buffer.create(17, vm, sp + 6)?.keep(vm, sp + 6)
+                    fp_expr(counthyp, countvar, stack, b, d, vm, sp + 7)?
+                    Buffer.contents(b, vm, sp + 7)?
+                }
+                vm.root(sp + 6, t)
+                let t1: i64 = {
+                    let x = List.hd(vars, vm, sp + 7)?
+                    let x = vm.f(x, 0)
+                    loop {
+                        if vm.con(x) == Fingerprints.Identvari {
+                            let i: i64 = vm.f(x, 0).i()
+                            break i
+                        } else if vm.con(x) == Fingerprints.Identvar { break 0 }
+                        fail raise(vm.tuple2(Assert_failure, lit(151698, "(\"src/backend/fingerprints.ml\", 543, 25)"), sp + 7))
+                    }
+                }
+                break vm.apply2(Printf.sprintf(lit(151732, "(4(0, 0, 0, 12(58, 2(0, 12(44, 0)))), \"%d:%s,\")"), vm, sp + 7)?, V.int(t1), t, sp + 7)?
+            }
+            break lit(151694, "")
+        }
+        vm.root(sp + 5, res)
+        vm.concat(res, fp_bounds(counthyp, countvar, stack, List.tl(vars, vm, sp + 6)?, bs, vm, sp + 6)?, sp + 6)
+    }
+}
+
+// fp_field : int ref -> int ref -> (ident * bool ref) Stack.t -> Buffer.t -> string * Tlapm_lib__.Expr.T.expr -> unit
+@overflow(wrap) pub fn Fingerprints.fp_field(counthyp: V, countvar: V, stack: V, buf_: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    let fld = vm.f(p, 0).keep(vm, sp + 1)
+    let e = vm.f(p, 1).keep(vm, sp + 2)
+    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 3).keep(vm, sp + 3)
+    let _ = vm.apply3(Printf.bprintf(buf_, lit(151754, "(12(40, 2(0, 12(44, 15(12(41, 0))))), \"(%s,%a)\")"), vm, sp + 4)?, fld, t, e, sp + 4)?
+}
+
+pub fn Fingerprints.fp_exspec_fun(p: V) {
+}
+// fp_exspec : int ref -> int ref -> (ident * bool ref) Stack.t -> Buffer.t -> Tlapm_lib__.Expr.T.exspec -> unit
+@overflow(wrap) pub fn Fingerprints.fp_exspec(counthyp: V, countvar: V, stack: V, buf_: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, counthyp)
+    vm.root(sp + 1, countvar)
+    vm.root(sp + 2, stack)
+    vm.root(sp + 3, buf_)
+    let trail = vm.f(p, 0).keep(vm, sp + 4)
+    let e = vm.f(p, 1).keep(vm, sp + 5)
+    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 6).keep(vm, sp + 6)
+    let t1 = vm.partial(fun(151760, "Fingerprints.fp_expoint"), [counthyp, countvar, stack], sp + 7).keep(vm, sp + 7)
+    let t1 = vm.partial(fun(150630, "Fingerprints.list"), [vm.some(fun(151764, "Fingerprints.fp_exspec_fun"), sp + 8), t1], sp + 8).keep(vm, sp + 7)
+    let _ = vm.apply4(Printf.bprintf(buf_, lit(151788, "(12(40, 15(12(61, 15(12(41, 0))))), \"(%a=%a)\")"), vm, sp + 8)?, t1, trail, t, e, sp + 8)?
+}
+
+// fp_expoint : int ref -> int ref -> (ident * bool ref) Stack.t -> Buffer.t -> Tlapm_lib__.Expr.T.expoint -> unit
+pub fn Fingerprints.fp_expoint(counthyp: V, countvar: V, stack: V, buf_: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, buf_)
+    if vm.con(p) == 0 {
+        let s = vm.f(p, 0).keep(vm, sp + 1)
+        let _ = vm.apply1(Printf.bprintf(buf_, lit(151804, "(12(46, 2(0, 0)), \".%s\")"), vm, sp + 2)?, s, sp + 2)?
+    } else {
+        let e = vm.f(p, 0).keep(vm, sp + 1)
+        let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 2).keep(vm, sp + 2)
+        let _ = vm.apply2(Printf.bprintf(buf_, lit(151820, "(12(46, 15(0)), \".%a\")"), vm, sp + 3)?, t, e, sp + 3)?
+    }
+}
+
+// fp_arm : int ref -> int ref -> (ident * bool ref) Stack.t -> Buffer.t -> Tlapm_lib__.Expr.T.expr * Tlapm_lib__.Expr.T.expr -> unit
+@overflow(wrap) pub fn Fingerprints.fp_arm(counthyp: V, countvar: V, stack: V, buf_: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, counthyp)
+    vm.root(sp + 1, countvar)
+    vm.root(sp + 2, stack)
+    vm.root(sp + 3, buf_)
+    let p1 = vm.f(p, 0).keep(vm, sp + 4)
+    let e = vm.f(p, 1).keep(vm, sp + 5)
+    let t = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 6).keep(vm, sp + 6)
+    let t1 = vm.partial(fun(150432, "Fingerprints.fp_expr"), [counthyp, countvar, stack], sp + 7).keep(vm, sp + 7)
+    let _ = vm.apply4(Printf.bprintf(buf_, lit(151836, "(12(40, 15(12(44, 15(12(41, 0))))), \"(%a,%a)\")"), vm, sp + 8)?, t1, p1, t, e, sp + 8)?
+}
+
+// print_fp : Tlapm_lib__.Expr.T.sequent -> Buffer.t -> unit
+@overflow(wrap) pub fn Fingerprints.print_fp(sq: V, buf_: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    vm.root(sp + 1, buf_)
+    // Print the buffer contents, which are the string from which the
+    // fingerprint is computed.
+    Stdlib.print_string(lit(151842, "\nExpression:\n"), vm, sp + 2)?
+    let cx = Deque.empty.keep(vm, sp + 2)
+    Stdlib.print_string(E_fmt.string_of_expr(cx, Property.noprops(vm.new1(8, sq, sp + 3), vm, sp + 3), vm, sp + 3)?, vm, sp + 3)?
+    Stdlib.print_string(lit(151848, "\nString used to create fingerprint:\n"), vm, sp + 3)?
+    Buffer.output_buffer(Stdlib.stdout(vm), buf_, vm, sp + 3)?
+    Stdlib.print_string(lit(151860, "\nEnd of string used to create fingerprint\n\n"), vm, sp + 3)?
+}
+
+// fp_sequent : Tlapm_lib__.Expr.T.sequent -> bool -> Buffer.t
+@overflow(wrap) pub fn Fingerprints.fp_sequent(sq: V, ignore_levels: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    let buf_ = Buffer.create(17, vm, sp + 1)?.keep(vm, sp + 1)
+    fp_sequent_1(Fingerprints.Stack.create(5, vm.tuple2(V.con(Fingerprints.No), vm.new_ref(V.int(0), sp + 2), sp + 2), ignore_levels, vm, sp + 2)?, buf_, sq, vm, sp + 2)?
+    // print_fp sq buf;
+    buf_
+}
+
+// fingerprint : ?ignore_levels:bool -> Tlapm_lib__.Proof.T.obligation -> string
+@overflow(wrap) pub fn Fingerprints.fingerprint(ignore_levels_opt: V, ob: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ob)
+    let ignore_levels = if ignore_levels_opt == NONE { false } else { vm.f(ignore_levels_opt, 0).b() }
+    let enabledrules = (if E_t.has_enabledaxioms(vm.f(ob, 1), vm, sp + 1)? { if E_t.get_enabledaxioms(vm.f(ob, 1), vm, sp + 1)? { lit(151874, ";Level<=1") } else { lit(151880, ";Level>1") } } else { lit(151694, "") }).keep(vm, sp + 1)
+    let buf_ = fp_sequent(vm.f(vm.f(ob, 1), Property.core), ignore_levels, vm, sp + 2)?.keep(vm, sp + 2)
+    let _ = vm.apply1(Printf.bprintf(buf_, lit(151472, "(2(0, 0), \"%s\")"), vm, sp + 3)?, enabledrules, sp + 3)?
+    if ignore_levels {
+        let _ = Printf.bprintf(buf_, lit(151898, "(11(\";IgnoreLevels\", 0), \";IgnoreLevels\")"), vm, sp + 3)?
+    }
+    // Buffer.output_buffer stdout buf;
+    to_string(buf_, vm, sp + 3)?
+}
+
+// adds its fingerprint to an obligation
+// write_fingerprint : Tlapm_lib__.Proof.T.obligation -> Tlapm_lib__.Proof.T.obligation
+@overflow(wrap) pub fn Fingerprints.write_fingerprint(ob: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ob)
+    vm.tuple4(vm.f(ob, 0), vm.f(ob, 1), vm.some(fingerprint(NONE, ob, vm, sp + 1)?, sp + 1), vm.f(ob, 3), sp + 1)
+}

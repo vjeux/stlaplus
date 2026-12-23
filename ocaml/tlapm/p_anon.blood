@@ -1,0 +1,357 @@
+namespace tlapm
+
+// Translated from src/proof/p_anon.ml
+
+// * proof/anon.ml --- proofs (anonymization)
+// * anonymization is the replacement of named bounded variables with de-bruijn
+// * indicies
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+pub fn P_anon.badexp_init(vm: VM) {
+    vm.set_global(494, E_deref.badexp(vm))
+}
+@inline(always) pub fn P_anon.badexp(vm: VM) -> V { vm.global(494) }
+
+@overflow(wrap) pub fn P_anon.tuple_form_spin(cx: V, sq: V, nhyps: i64, facs: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    vm.root(sp + 1, facs)
+    loop (cx: V = cx) {
+        let x = Deque.front(cx, vm, sp + 2)?
+        if x == NONE {
+            let t1 = E_subst.app_expr(E_subst.shift(1, vm, sp + 2), vm.f(sq, 1), vm, sp + 2)?
+            vm.set(facs, 0, Deque.snoc(vm.f(facs, 0), t1, vm, sp + 2))
+            return
+        } else {
+            let h = vm.f(vm.f(x, 0), 0).keep(vm, sp + 2)
+            let cx = vm.f(vm.f(x, 0), 1).keep(vm, sp + 3)
+            let shf = E_subst.shift(i63(nhyps - Deque.size(vm.f(facs, 0), vm) + 1), vm, sp + 4).keep(vm, sp + 4)
+            let core = vm.f(h, Property.core)
+            if vm.con(core) == 8 {
+                let f = vm.f(core, 0)
+                let t1 = E_subst.app_expr(shf, f, vm, sp + 5)?
+                vm.set(facs, 0, Deque.snoc(vm.f(facs, 0), t1, vm, sp + 5))
+                continue(cx)
+            } else if vm.con(core) == 0 {
+                let x = vm.f(core, 3)
+                if vm.con(x) == 0 {
+                    let ran = vm.f(x, 0).keep(vm, sp + 5)
+                    let t1 = vm.list([Property.op_at_at(lit(132196, "(0)"), ran, vm, sp + 6), ran], NIL, sp + 6).keep(vm, sp + 6)
+                    let f = Property.op_at_at(vm.new2(12, Property.op_at_at(lit(132200, "2(15)"), ran, vm, sp + 7), t1, sp + 7), ran, vm, sp + 7)
+                    let t2 = E_subst.app_expr(shf, f, vm, sp + 6)?
+                    vm.set(facs, 0, Deque.snoc(vm.f(facs, 0), t2, vm, sp + 6))
+                    continue(cx)
+                }
+            }
+            vm.set(facs, 0, Deque.snoc(vm.f(facs, 0), badexp(vm), vm, sp + 5))
+            continue(cx)
+        }
+    }
+}
+// tuple_form : Tlapm_lib__.Expr.T.sequent -> Tlapm_lib__.Expr.T.expr_
+@overflow(wrap) pub fn P_anon.tuple_form(sq: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sq)
+    let nhyps: i64 = Deque.size(vm.f(sq, 0), vm)
+    let facs = vm.new_ref(Deque.empty, sp + 1).keep(vm, sp + 1)
+    tuple_form_spin(vm.f(sq, 0), sq, nhyps, facs, vm, sp + 2)?
+    let facs = Deque.to_list(vm.f(facs, 0), vm, sp + 2)?
+    if facs != NIL {
+        let x = vm.f(facs, 1)
+        if x == NIL {
+            let f = vm.f(facs, 0)
+            return vm.f(f, Property.core)
+        }
+    }
+    vm.new1(44, facs, sp + 2)
+}
+
+// citable : Tlapm_lib__.P_t.step_ Tlapm_lib__.Property.wrapped -> bool
+pub fn P_anon.citable(st: V, vm: VM) -> bool {
+    let core = vm.f(st, Property.core)
+    if vm.con(core) == P_t.Use || vm.con(core) == P_t.Hide || vm.con(core) == P_t.Define { return false }
+    true
+}
+
+// push_name : Tlapm_lib__.P_t.stepno -> string list * 'a -> string list * 'a
+@overflow(wrap) pub fn P_anon.push_name(sn: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    let stack = vm.f(p, 0).keep(vm, sp)
+    let cx = vm.f(p, 1).keep(vm, sp + 1)
+    vm.tuple2(vm.cons(P_t.string_of_stepno(NONE, sn, vm, sp + 2)?, stack, sp + 2), cx, sp + 2)
+}
+
+// class anon = object (self : 'self)
+// inherit [string list] P_visit.map as super
+// inherit Expr.Anon.anon
+
+// proof : string list Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib__.P_t.proof -> Tlapm_lib__.P_t.proof
+@overflow(wrap) pub fn P_anon.anon.proof(self_: V, scx: V, prf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, prf)
+    let core = vm.f(prf, Property.core)
+    if vm.con(core) == P_t.Steps {
+        let inits = vm.f(core, 0)
+        let qed = vm.f(core, 1).keep(vm, sp + 2)
+        let t = vm.send2(self_, M.steps, scx, inits, sp + 3)?
+        let scx = vm.f(t, 0).keep(vm, sp + 3)
+        let inits = vm.f(t, 1).keep(vm, sp + 4)
+        let sn = Property.get(prf, P_t.Props.step(vm), vm, sp + 5)?
+        // add QED step name to warn list, because QED steps never have
+        // assumptions
+        let scx = P_anon.push_name(sn, scx, vm, sp + 5)?
+        let qed_prf = vm.send2(self_, M.proof, scx, P_t.get_qed_proof(qed, vm), sp + 5)?
+        return Property.op_at_at(vm.new2(P_t.Steps, inits, vm.tuple2(vm.new1(P_t.Qed, qed_prf, sp + 5), vm.f(qed, Property.props), sp + 5), sp + 5), prf, vm, sp + 5)
+    }
+    P_visit.map.proof(self_, scx, prf, vm, sp + 2)?
+}
+
+@overflow(wrap) pub fn P_anon.anon.step_adj_step(scx: V, df: V, sn: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, scx)
+    vm.root(sp + 1, df)
+    vm.root(sp + 2, st)
+    E_visit.adj(scx, Property.op_at_at(vm.new4(6, Property.op_at_at(vm.new2(2, Property.op_at_at(P_t.string_of_stepno(NONE, sn, vm, sp + 3)?, st, vm, sp + 3), df, sp + 3), st, vm, sp + 3), lit(132204, "(1)"), V.int(0), V.int(0), sp + 3), st, vm, sp + 3), vm, sp + 3)
+}
+// step : string list Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib__.P_t.step -> string list Tlapm_lib__.Expr.Visit.scx * Tlapm_lib__.P_t.step
+@overflow(wrap) pub fn P_anon.anon.step(self_: V, scx: V, st: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, st)
+    // make all steps "named" for better reference
+    let sn = {
+        let sn = Property.get(st, P_t.Props.step(vm), vm, sp + 3)?
+        loop {
+            if vm.con(sn) == P_t.Unnamed {
+                let n: i64 = vm.f(sn, 0).i()
+                if P_anon.citable(st, vm) {
+                    break vm.new3(P_t.Named, V.int(n), vm.concat(lit(132208, "_a"), Stdlib.string_of_int(vm.apply1(Ext.Std.unique(vm), V.int(0), sp + 3)?.i(), vm, sp + 3), sp + 3), V.int(1), sp + 3)
+                }
+            }
+            break sn
+        }
+    }
+    vm.root(sp + 3, sn)
+    let st = Property.assign(st, P_t.Props.step(vm), sn, vm, sp + 4)?.keep(vm, sp + 4)
+    let core = vm.f(st, Property.core)
+    match vm.con(core) {
+        P_t.Assert => {
+            let sq = vm.f(core, 0)
+            let prf = vm.f(core, 1).keep(vm, sp + 5)
+            let t = vm.send2(self_, M.sequent, scx, sq, sp + 6)?
+            let sq = vm.f(t, 1).keep(vm, sp + 6)
+            // assumptions
+            // negation of old goal
+            // tuplified form of assertion
+            // hidden assertion that the tuple is true
+            // Add name to warn list if assumptions are empty
+            let prf = {
+                let scx = E_visit.adjs(scx, Deque.to_list(vm.f(sq, 0), vm, sp + 7)?, vm, sp + 7)
+                let scx = P_visit.bump(scx, 1, vm, sp + 7).keep(vm, sp + 7)
+                let tup = Property.op_at_at(P_anon.tuple_form(sq, vm, sp + 8)?, st, vm, sp + 8)
+                let scx = step_adj_step(scx, tup, sn, st, vm, sp + 8)?
+                let scx = P_visit.bump(scx, 1, vm, sp + 8)
+                let scx = if Deque.size(vm.f(sq, 0), vm) == 0 { P_anon.push_name(sn, scx, vm, sp + 8)? } else { scx }
+                vm.send2(self_, M.proof, scx, prf, sp + 8)?
+            }
+            let st1 = Property.op_at_at(vm.new2(P_t.Assert, sq, prf, sp + 7), st, vm, sp + 7).keep(vm, sp + 7)
+            // step name defn.
+            let scx = step_adj_step(scx, Property.op_at_at(E_t.exprify_sequent(sq, vm, sp + 8), st1, vm, sp + 8), sn, st, vm, sp + 8)?
+            // fact that it is true
+            let scx = P_visit.bump(scx, 1, vm, sp + 8)
+            return vm.tuple2(scx, st1, sp + 8)
+        }
+        P_t.Pcase => {
+            let e = vm.f(core, 0)
+            let prf = vm.f(core, 1).keep(vm, sp + 5)
+            let e = vm.send2(self_, M.expr, scx, e, sp + 6)?.keep(vm, sp + 6)
+            // negation of old goal + new assumption
+            // assertion
+            // hidden assertion that the tuple is true
+            let prf = {
+                let scx = P_visit.bump(scx, 2, vm, sp + 7).keep(vm, sp + 7)
+                let tup = Property.op_at_at(vm.new1(44, vm.cons(E_subst.app_expr(E_subst.shift(2, vm, sp + 8), e, vm, sp + 8)?, NIL, sp + 8), sp + 8), st, vm, sp + 8)
+                let scx = step_adj_step(scx, tup, sn, st, vm, sp + 8)?
+                let scx = P_visit.bump(scx, 1, vm, sp + 8)
+                vm.send2(self_, M.proof, scx, prf, sp + 8)?
+            }
+            let st1 = Property.op_at_at(vm.new2(P_t.Pcase, e, prf, sp + 7), st, vm, sp + 7).keep(vm, sp + 7)
+            // step name defn
+            let scx = step_adj_step(scx, Property.op_at_at(vm.new1(44, vm.cons(e, NIL, sp + 8), sp + 8), st1, vm, sp + 8), sn, st, vm, sp + 8)?
+            // fact that it is true
+            let scx = P_visit.bump(scx, 1, vm, sp + 8)
+            return vm.tuple2(scx, st1, sp + 8)
+        }
+        P_t.Suffices => {
+            let sq = vm.f(core, 0)
+            let prf = vm.f(core, 1).keep(vm, sp + 5)
+            let t = vm.send2(self_, M.sequent, scx, sq, sp + 6)?
+            let sq = vm.f(t, 1).keep(vm, sp + 6)
+            // step name definition
+            // step name fact
+            let prf = {
+                let fac = Property.op_at_at(vm.new1(44, vm.cons(Property.op_at_at(E_t.exprify_sequent(sq, vm, sp + 7), st, vm, sp + 7), NIL, sp + 7), sp + 7), st, vm, sp + 7)
+                let scx = step_adj_step(scx, fac, sn, st, vm, sp + 7)?
+                let scx = P_visit.bump(scx, 1, vm, sp + 7)
+                vm.send2(self_, M.proof, scx, prf, sp + 7)?
+            }
+            let st1 = Property.op_at_at(vm.new2(P_t.Suffices, sq, prf, sp + 7), st, vm, sp + 7).keep(vm, sp + 7)
+            // assumptions
+            let scx = E_visit.adjs(scx, Deque.to_list(vm.f(sq, 0), vm, sp + 8)?, vm, sp + 8)
+            // negation of old goal
+            let scx = P_visit.bump(scx, 1, vm, sp + 8).keep(vm, sp + 8)
+            // tuplified form of assertion
+            let tup = Property.op_at_at(vm.new1(44, vm.cons(Property.op_at_at(P_anon.tuple_form(sq, vm, sp + 9)?, st1, vm, sp + 9), NIL, sp + 9), sp + 9), st1, vm, sp + 9)
+            let scx = step_adj_step(scx, tup, sn, st, vm, sp + 9)?
+            // hidden assertion that the tuple is true
+            let scx = P_visit.bump(scx, 1, vm, sp + 9)
+            return vm.tuple2(scx, st1, sp + 9)
+        }
+        P_t.Have => {
+            let e = vm.f(core, 0)
+            let e = vm.send2(self_, M.expr, scx, e, sp + 5)?.keep(vm, sp + 5)
+            let st1 = Property.op_at_at(vm.new1(P_t.Have, e, sp + 6), st, vm, sp + 6).keep(vm, sp + 6)
+            // new assumption + negation of old goal
+            let scx = P_visit.bump(scx, 2, vm, sp + 7).keep(vm, sp + 7)
+            // tuplified form of assertion
+            let tup = Property.op_at_at(vm.new1(44, vm.cons(E_subst.app_expr(E_subst.shift(2, vm, sp + 8), e, vm, sp + 8)?, NIL, sp + 8), sp + 8), st1, vm, sp + 8)
+            let scx = step_adj_step(scx, tup, sn, st, vm, sp + 8)?
+            // hidden assertion that the tuple is true
+            let scx = P_visit.bump(scx, 1, vm, sp + 8)
+            return vm.tuple2(scx, st1, sp + 8)
+        }
+        P_t.Take => {
+            let bs = vm.f(core, 0)
+            // new declarations
+            let t = vm.send2(self_, M.bounds, scx, bs, sp + 5)?
+            let scx = vm.f(t, 0).keep(vm, sp + 5)
+            let bs = vm.f(t, 1).keep(vm, sp + 6)
+            let st1 = Property.op_at_at(vm.new1(P_t.Take, bs, sp + 7), st, vm, sp + 7).keep(vm, sp + 7)
+            // negation of old goal
+            let scx = P_visit.bump(scx, 1, vm, sp + 8).keep(vm, sp + 8)
+            // equivalent universal for naming
+            let unv = Property.op_at_at(vm.new3(22, V.int(0), bs, P_anon.badexp(vm), sp + 9), st1, vm, sp + 9)
+            let scx = step_adj_step(scx, unv, sn, st, vm, sp + 9)?
+            // hidden assertion that the tuple is true
+            let scx = P_visit.bump(scx, 1, vm, sp + 9)
+            return vm.tuple2(scx, st1, sp + 9)
+        }
+        P_t.Witness => {
+            let es = vm.f(core, 0).keep(vm, sp + 5)
+            let es = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 6)?, es, vm, sp + 6)?.keep(vm, sp + 6)
+            let st1 = Property.op_at_at(vm.new1(P_t.Witness, es, sp + 7), st, vm, sp + 7).keep(vm, sp + 7)
+            // no new assumptions
+            // negation of old goal
+            let scx = P_visit.bump(scx, 1, vm, sp + 8).keep(vm, sp + 8)
+            // tuplified form of assumption
+            let tup = Property.op_at_at(vm.new1(44, es, sp + 9), st1, vm, sp + 9)
+            let scx = step_adj_step(scx, tup, sn, st, vm, sp + 9)?
+            // hidden assertion that the tuple is true
+            let scx = P_visit.bump(scx, 1, vm, sp + 9)
+            return vm.tuple2(scx, st1, sp + 9)
+        }
+        P_t.Pick => {
+            let bs = vm.f(core, 0)
+            let e = vm.f(core, 1).keep(vm, sp + 5)
+            let prf = vm.f(core, 2).keep(vm, sp + 6)
+            let t = {
+                let t = vm.send2(self_, M.bounds, scx, bs, sp + 7)?
+                let scx = vm.f(t, 0)
+                let bs = vm.f(t, 1).keep(vm, sp + 7)
+                let e = vm.send2(self_, M.expr, scx, e, sp + 8)?
+                vm.tuple2(bs, e, sp + 8)
+            }
+            let bs = vm.f(t, 0).keep(vm, sp + 7)
+            let e = vm.f(t, 1).keep(vm, sp + 8)
+            // I only have a faint idea of what I'm doing here -- Damien
+            let prf = {
+                let scx = P_visit.bump(scx, 1, vm, sp + 9).keep(vm, sp + 9)
+                let ex = Property.op_at_at(vm.new3(22, V.int(1), bs, e, sp + 10), st, vm, sp + 10)
+                let scx = step_adj_step(scx, ex, sn, st, vm, sp + 10)?
+                let scx = P_visit.bump(scx, 1, vm, sp + 10)
+                let scx = P_anon.push_name(sn, scx, vm, sp + 10)?
+                vm.send2(self_, M.proof, scx, prf, sp + 10)?
+            }
+            let st1 = Property.op_at_at(vm.new3(P_t.Pick, bs, e, prf, sp + 9), st, vm, sp + 9).keep(vm, sp + 9)
+            // step name + fact for existential
+            let scx = P_visit.bump(scx, 2, vm, sp + 10).keep(vm, sp + 10)
+            // there is a SUFFICES here
+            // ... so add assumptions for the new identifiers
+            let hyps = E_visit.hyps_of_bounds(bs, vm, sp + 11)?
+            let scx = E_visit.adjs(scx, hyps, vm, sp + 11)
+            // ... then add assumption about the body of the PICK
+            // ... then add the negation of the old goal
+            let scx = P_visit.bump(scx, 2, vm, sp + 11).keep(vm, sp + 11)
+            // ... then the step name definition for the SUFFICES
+            let t1 = Property.op_at_at(vm.new3(22, V.int(1), bs, e, sp + 12), st1, vm, sp + 12).keep(vm, sp + 12)
+            let ex = E_subst.app_expr(E_subst.shift(i63(4 + List.length(bs, vm)), vm, sp + 13), t1, vm, sp + 13)?
+            let scx = step_adj_step(scx, ex, sn, st, vm, sp + 12)?
+            // ... then the conjunction of the nondom facts in the SUFFICES
+            let scx = P_visit.bump(scx, 1, vm, sp + 12)
+            // finally, we are in the next step
+            return vm.tuple2(scx, st1, sp + 12)
+        }
+        _ => {}
+    }
+    P_visit.map.step(self_, scx, st, vm, sp + 5)?
+}
+
+@overflow(wrap) pub fn P_anon.anon.usable_usdef(dw: V, self_: V, scx: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dw)
+    vm.root(sp + 1, self_)
+    vm.root(sp + 2, scx)
+    let core = vm.f(dw, Property.core)
+    if vm.con(core) == P_t.Dvar {
+        let v = vm.f(core, 0).keep(vm, sp + 3)
+        let opaque = Property.op_at_at(vm.new1(2, v, sp + 4), dw, vm, sp + 4)
+        let opaque = vm.send2(self_, M.expr, scx, opaque, sp + 4)?
+        let core = vm.f(opaque, Property.core)
+        if vm.con(core) == 0 {
+            let n: i64 = vm.f(core, 0).i()
+            // The name is in scope, but a DEF clause may only cite a
+            // * definition. If it resolves to a declaration
+            // * (CONSTANT/VARIABLE/NEW), reject it here with a located
+            // * error instead of crashing later in `Proof.Gen.set_defn`
+            // * (see issue #280).
+            let x = Deque.nth(lit(132204, "(1)"), vm.f(scx, 1), i63(n - 1), vm, sp + 4)?
+            if x != NONE {
+                let core = vm.f(vm.f(x, 0), Property.core)
+                if vm.con(core) == 6 { return vm.cons(Property.op_at_at(vm.new1(P_t.Dx, V.int(n), sp + 4), dw, vm, sp + 4), NIL, sp + 4) }
+            }
+            {
+                let t = vm.some(dw, sp + 4)
+                let _ = vm.apply1(Errors.err(t, lit(132260, "(3(0, 11(\" is not a definition and cannot be used in a DE..."), vm, sp + 4)?, v, sp + 4)?
+            }
+            return NIL
+        }
+        {
+            let t = vm.some(dw, sp + 4)
+            let _ = vm.apply1(Errors.warn(t, lit(132316, "(11(\"Ignored unexpandable identifier \", 3(0, 11(\" in BY D..."), vm, sp + 4)?, v, sp + 4)?
+        }
+        NIL
+    } else {
+        let n: i64 = vm.f(core, 0).i()
+        vm.cons(vm.tuple2(vm.new1(P_t.Dx, V.int(n), sp + 3), vm.f(dw, Property.props), sp + 3), NIL, sp + 3)
+    }
+}
+// usable : string list Tlapm_lib__.Expr.Visit.scx -> Tlapm_lib__.P_t.usable -> Tlapm_lib__.P_t.usable
+@overflow(wrap) pub fn P_anon.anon.usable(self_: V, scx: V, usables: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scx)
+    vm.root(sp + 2, usables)
+    let usdef = vm.closure(371201, "usable_usdef", [self_, scx], sp + 3).keep(vm, sp + 3)
+    let facts = Ext.List.map(vm.send1(self_, M.expr, scx, sp + 4)?, vm.f(usables, P_t.facts), vm, sp + 4)?.keep(vm, sp + 4)
+    let defs = List.flatten(Ext.List.map(usdef, vm.f(usables, P_t.defs), vm, sp + 5)?, vm, sp + 5)
+    vm.tuple2(facts, defs, sp + 5)
+}
+pub fn P_anon.anon.new(vm: VM, sp: u64) -> V {
+    vm.object(lit(132338, "(E_visit.map.bound, E_visit.map.bounds, E_anon.anon_sg.de..."), 0, sp)
+}
+
+pub fn P_anon.anon_init(vm: VM, sp: u64) {
+    vm.set_global(495, P_anon.anon.new(vm, sp))
+}
+@inline(always) pub fn P_anon.anon(vm: VM) -> V { vm.global(495) }
+
+// What runs when the program starts, in order.
+pub fn P_anon.start(vm: VM, sp: u64) {
+    P_anon.badexp_init(vm)
+    P_anon.anon_init(vm, sp)
+}

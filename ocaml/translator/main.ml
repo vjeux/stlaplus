@@ -9,7 +9,8 @@
                            the text says where they come from
      program NAME DIR      the units that follow belong to this program and go to this directory
      unit FILE.cmt [SOURCE]
-     module FILE.cmt NAME  a unit that is replaced: it gets the name *)
+     instead NAME FILE.ml  this source of our own stands for the unit NAME, wherever it comes from
+     leave_out NAME        calls of functions of this unit at the toplevel are not translated *)
 
 open Lower
 
@@ -43,8 +44,14 @@ let find_source cmt_file (c : Cmt_format.cmt_infos) =
       let there = if Filename.is_relative s then Filename.concat c.cmt_builddir s else s in
       List.find_opt Sys.file_exists (here :: there :: List.map (fun r -> Filename.concat r s) !roots)
 
-let make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
+(** Units that a source of our own stands for. *)
+let own : (string, string) Hashtbl.t = Hashtbl.create 10
+
+let rec make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
   let c = Load.read file in
+  match Hashtbl.find_opt own c.cmt_modname with
+  | Some f -> own_source ~library ~space ~dir c.cmt_modname f
+  | None ->
   let uname = c.cmt_modname in
   let short = Names.short_unit uname in
   let key = space ^ "." ^ short in
@@ -55,10 +62,19 @@ let make_source ~library ~space ~dir ?source ?origin ?(about = "") file =
   let shown = if Filename.check_suffix shown ".pp.ml" then Filename.chop_suffix shown ".pp.ml" ^ ".ml" else shown in
   let comments = if text = "" then [||] else Load.comments_of shown text in
   {
-    Load.uname; space; short; library; cmt = c; text; comments; taken = Array.make (Array.length comments) false;
+    Load.uname; space; short; library; tree = c.cmt_annots; text; comments; taken = Array.make (Array.length comments) false;
     out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood");
     origin = (match origin with Some o -> o | None -> shown) ^ (if about = "" then "" else " " ^ about);
   }
+
+and own_source ~library ~space ~dir uname file =
+  let short = Names.short_unit uname in
+  Hashtbl.replace shorts (space ^ "." ^ short) uname;
+  let text = Load.read_file file in
+  let tree = Load.typed file uname in
+  let comments = Load.comments_of (Filename.basename file) text in
+  { Load.uname; space; short; library; tree; text; comments; taken = Array.make (Array.length comments) false;
+    out = Filename.concat dir (String.uncapitalize_ascii short ^ ".blood"); origin = Filename.basename (Filename.dirname file) ^ "/" ^ Filename.basename file ^ ", which stands for a module of the original" }
 
 let rec add_unit (src : Load.source) : Program.unit_out =
   Hashtbl.replace loading src.uname ();
@@ -81,6 +97,7 @@ and load name =
   let file = String.uncapitalize_ascii name in
   let find ext = List.find_map (fun p -> match Hashtbl.find_opt p.files (file ^ ext) with Some f -> Some (f, p) | None -> Option.map (fun f -> f, p) (Hashtbl.find_opt p.files (name ^ ext))) !searches in
   match (match find ".cmt" with Some x -> Some x | None -> find ".cmti") with
+  | None when Hashtbl.mem own name -> add_unit (own_source ~library:true ~space:"" ~dir:"own" name (Hashtbl.find own name))
   | None -> failwith ("no typed tree for the module " ^ name)
   | Some (f, p) ->
       if !verbose then prerr_endline ("  needs " ^ name);
@@ -108,6 +125,8 @@ let instruction l =
       let u = add_unit (make_source ~library:false ~space:!program ~dir:!program_dir ?source:(match rest with s :: _ -> Some s | [] -> None) ?origin:(match rest with _ :: o :: _ -> Some o | _ -> None) f) in
       let l = List.assoc !program !programs in
       l := !l @ [ u ]
+  | "instead" :: n :: f :: _ -> Hashtbl.replace own n f
+  | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
 
 let () =
@@ -146,6 +165,7 @@ let () =
   List.iter (fun u -> List.iter (fun (e : entry) -> List.iter (fun (f : Ir.fn) -> Hashtbl.replace Program.space_of f.fid u.Program.src.Load.space) (e.fns @ match e.item with Function f -> [ f ] | _ -> [])) u.Program.entries) us;
   Analyze.lift live;
   phase "lifted";
+  Program.classes live;
   Analyze.effects live;
   phase "effects";
   List.iter Analyze.roots live;
@@ -185,7 +205,15 @@ let () =
   Buffer.add_string b (Printf.sprintf "pub const PROGRAMS: [str; %d] = [%s]\n" (List.length !programs) (String.concat ", " (List.map (fun (n, _) -> Printf.sprintf "\"%s\"" n) !programs)));
   Buffer.add_string b "// Numbers of the polymorphic variants.\n";
   List.iter (fun (n, k) -> Buffer.add_string b (Printf.sprintf "pub const Q.%s: i64 = %d\n" n k)) (List.sort_uniq compare (Hashtbl.fold (fun n k l -> (n, k) :: l) Lower.variants []));
+  let places p title table base =
+    let l = Hashtbl.fold (fun n k l -> (n, k) :: l) table [] in
+    if l <> [] then Buffer.add_string b title;
+    List.iter (fun (n, k) -> Buffer.add_string b (Printf.sprintf "pub const %s.%s: u64 = %d\n" p (Names.ident n) (base + k))) (List.sort compare l)
+  in
+  places "M" "// Places of the methods in the tables of the classes.\n" Program.methods 0;
+  places "I" "// Places of the instance variables in the objects.\n" Program.variables 2;
   Program.write_file (Filename.concat !out "gen/programs.blood") (Buffer.contents b);
   let missing = List.sort compare (Hashtbl.fold (fun k () l -> k :: l) Emit.missing []) in
   if missing <> [] then prerr_endline ("not in the runtime: " ^ String.concat " " missing);
+  Hashtbl.iter (fun n k -> if !k > 0 then Printf.eprintf "left out: %d calls of %s\n" !k n) left_out;
   phase "done"

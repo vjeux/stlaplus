@@ -89,6 +89,51 @@ let reach () =
       f.body
   done
 
+(* ---------------------------------------------------------------- objects *)
+
+let methods : (string, int) Hashtbl.t = Hashtbl.create 100
+let variables : (string, int) Hashtbl.t = Hashtbl.create 10
+
+(** Gives names numbers so that the names of a group differ. *)
+let color table groups =
+  let count = Hashtbl.create 100 in
+  List.iter (List.iter (fun n -> Hashtbl.replace count n (1 + try Hashtbl.find count n with Not_found -> 0))) groups;
+  let names = List.sort (fun (a, n) (b, m) -> compare (m, a) (n, b)) (Hashtbl.fold (fun n k l -> (n, k) :: l) count []) in
+  List.iter
+    (fun (n, _) ->
+      let taken = List.concat_map (fun g -> if List.mem n g then List.filter_map (Hashtbl.find_opt table) g else []) groups in
+      let rec free k = if List.mem k taken then free (k + 1) else k in
+      Hashtbl.replace table n (free 0))
+    names
+
+(** The place of each method in the tables of the classes, and of each instance variable in the objects. A name has the
+    same place everywhere. *)
+let classes (fs : fn list) =
+  let ms = ref [] and vs = ref [] in
+  List.iter (fun f -> Analyze.iter_exp (fun e -> match e.d with Methods l -> ms := List.map fst l :: !ms | Object (_, l) -> vs := l :: !vs | Send (_, n, _) -> ms := [ n ] :: !ms (* it may be virtual everywhere *) | _ -> ()) f.body) fs;
+  color methods (List.sort_uniq compare !ms);
+  color variables (List.sort_uniq compare !vs);
+  let place n = 2 + Hashtbl.find variables n in
+  let size table l = List.fold_left (fun m n -> max m (1 + Hashtbl.find table n)) 0 l in
+  let name n = "I." ^ Names.ident n in
+  List.iter
+    (fun f ->
+      f.body <-
+        Ir.map
+          (fun e ->
+            match e.d with
+            | Methods l ->
+                let at = List.map (fun (n, x) -> Hashtbl.find methods n, x) l in
+                let xs = List.init (size methods (List.map fst l)) (fun i -> match List.assoc_opt i at with Some x -> x | None -> mk V (Const (Cint 0))) in
+                let known = List.for_all (fun x -> match x.d with FnVal g -> g.free = [] | _ -> true) xs in
+                if known then { e with d = Const (Cblock (0, List.map (fun x -> match x.d with FnVal g -> Cfn g | _ -> Cint 0) xs)) } else { e with d = Block (0, "", xs) }
+            | Object (m, l) -> { (Prims.app (Prims.op ~eff:Prims.allocs "object" (Printf.sprintf "vm.object(%%0, %d, sp)" (size variables l)) [ V ] V) [ m ]) with loc = e.loc }
+            | Ivar (a, n) -> { (Prims.field ~mut:true ~name:(name n) (place n) a) with loc = e.loc }
+            | SetIvar (a, n, b) -> { (Prims.set_field ~name:(name n) (place n) a b) with loc = e.loc }
+            | _ -> e)
+          f.body)
+    fs
+
 (* ---------------------------------------------------------------- calls of closures *)
 
 let arity f = if f.tupled > 0 then 1 else List.length f.params
@@ -132,7 +177,7 @@ let apply_file () =
     let fs = List.rev (try Hashtbl.find by_arity n with Not_found -> []) in
     p "\n/// Applies a function to %d argument%s.\n" n (if n = 1 then "" else "s");
     p "@overflow(wrap) pub fn VM.apply%d(vm: VM, f: V, %s, sp: u64) -> V %s {\n" n (ps n) effects;
-    p "    if vm.ld(G_PENDING) != 0 { vm.root(sp, f); %svm.run_pending(sp + %d)? }\n" (String.concat "" (List.init n (fun i -> Printf.sprintf "vm.root(sp + %d, a%d); " (i + 1) (i + 1)))) (n + 1);
+    p "    if vm.ld(G_ASK) != 0 { vm.root(sp, f); %svm.run_pending(sp + %d)? }\n" (String.concat "" (List.init n (fun i -> Printf.sprintf "vm.root(sp + %d, a%d); " (i + 1) (i + 1)))) (n + 1);
     p "    let info = vm.info(f)\n";
     p "    let takes = info & 255\n";
     p "    if takes == %d { return vm.call%d(info >> 8, %s, f, sp)? }\n" n n (xs 1 n);

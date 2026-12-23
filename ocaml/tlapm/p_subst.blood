@@ -1,0 +1,174 @@
+namespace tlapm
+
+// Translated from src/proof/p_subst.ml
+
+// * proof/subst.ml --- proofs (substitution)
+// *
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// app_proof : Tlapm_lib__.Expr.Subst.sub -> Tlapm_lib__.P_t.proof_ Tlapm_lib__.Property.wrapped -> Tlapm_lib__.P_t.proof_ Tlapm_lib__.Property.wrapped
+@overflow(wrap) pub fn P_subst.app_proof(s: V, prf: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, prf)
+    vm.tuple2(app_proof_(s, vm.f(prf, Property.core), vm, sp + 1)?, vm.f(prf, Property.props), sp + 1)
+}
+
+// app_proof_ : Tlapm_lib__.Expr.Subst.sub -> Tlapm_lib__.P_t.proof_ -> Tlapm_lib__.P_t.proof_
+pub fn P_subst.app_proof_(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    match vm.con(p) {
+        P_t.By => {
+            let us = vm.f(p, 0)
+            let onl = vm.f(p, 1).b()
+            vm.new2(P_t.By, app_usable(s, us, vm, sp)?, V.bool(onl), sp)
+        }
+        P_t.Obvious => { p }
+        P_t.Steps => {
+            let inits = vm.f(p, 0)
+            let qed = vm.f(p, 1).keep(vm, sp)
+            let t = app_inits(s, inits, vm, sp + 1)?
+            let s = vm.f(t, 0)
+            let inits = vm.f(t, 1).keep(vm, sp + 1)
+            let qed_prf = app_proof(s, P_t.get_qed_proof(qed, vm), vm, sp + 2)?
+            vm.new2(P_t.Steps, inits, vm.tuple2(vm.new1(P_t.Qed, qed_prf, sp + 2), vm.f(qed, Property.props), sp + 2), sp + 2)
+        }
+        P_t.Omitted => { p }
+        _ => { p } // P_t.Error
+    }
+}
+
+// app_inits : Tlapm_lib__.Expr.Subst.sub -> Tlapm_lib__.P_t.step list -> Tlapm_lib__.Expr.Subst.sub * Tlapm_lib__.P_t.step list
+pub fn P_subst.app_inits(s: V, p: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    if p == NIL { vm.tuple2(s, NIL, sp) } else {
+        let stp = vm.f(p, 0)
+        let is_ = vm.f(p, 1).keep(vm, sp)
+        let t = app_step(s, stp, vm, sp + 1)?
+        let s = vm.f(t, 0)
+        let stp = vm.f(t, 1).keep(vm, sp + 1)
+        let t = app_inits(s, is_, vm, sp + 2)?
+        let s = vm.f(t, 0).keep(vm, sp + 2)
+        let is_ = vm.f(t, 1)
+        vm.tuple2(s, vm.cons(stp, is_, sp + 3), sp + 3)
+    }
+}
+
+// app_step : Tlapm_lib__.Expr.Subst.sub -> Tlapm_lib__.P_t.step -> Tlapm_lib__.Expr.Subst.sub * Tlapm_lib__.P_t.step
+@overflow(wrap) pub fn P_subst.app_step(s: V, stp: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, stp)
+    let core = vm.f(stp, Property.core)
+    match vm.con(core) {
+        P_t.Forget => {
+            let k: i64 = vm.f(core, 0).i()
+            vm.tuple2(s, Property.op_at_at(vm.new1(P_t.Forget, V.int(k), sp + 2), stp, vm, sp + 2), sp + 2)
+        }
+        P_t.Hide => {
+            let us = vm.f(core, 0)
+            vm.tuple2(s, Property.op_at_at(vm.new1(P_t.Hide, app_usable(s, us, vm, sp + 2)?, sp + 2), stp, vm, sp + 2), sp + 2)
+        }
+        P_t.Define => {
+            let dfs = vm.f(core, 0)
+            let t = E_subst.app_defns(s, dfs, vm, sp + 2)?
+            let s = vm.f(t, 0).keep(vm, sp + 2)
+            let dfs = vm.f(t, 1)
+            vm.tuple2(s, Property.op_at_at(vm.new1(P_t.Define, dfs, sp + 3), stp, vm, sp + 3), sp + 3)
+        }
+        P_t.Assert => {
+            let sq = vm.f(core, 0)
+            let prf = vm.f(core, 1).keep(vm, sp + 2)
+            let sq = E_subst.app_sequent(s, sq, vm, sp + 3)?.keep(vm, sp + 3)
+            let s = E_subst.bumpn(2, s, vm, sp + 4).keep(vm, sp + 4)
+            // definition + negated original goal
+            let prf = app_proof(E_subst.bumpn(Deque.size(vm.f(sq, 0), vm), s, vm, sp + 5), prf, vm, sp + 5)?
+            vm.tuple2(s, Property.op_at_at(vm.new2(P_t.Assert, sq, prf, sp + 5), stp, vm, sp + 5), sp + 5)
+        }
+        P_t.Suffices => {
+            let sq = vm.f(core, 0)
+            let prf = vm.f(core, 1).keep(vm, sp + 2)
+            let sq = E_subst.app_sequent(s, sq, vm, sp + 3)?.keep(vm, sp + 3)
+            let s = E_subst.bumpn(2, s, vm, sp + 4).keep(vm, sp + 4)
+            // definition + negated original goal
+            let prf = app_proof(s, prf, vm, sp + 5)?
+            let t1 = Property.op_at_at(vm.new2(P_t.Suffices, sq, prf, sp + 5), stp, vm, sp + 5).keep(vm, sp + 5)
+            vm.tuple2(E_subst.bumpn(Deque.size(vm.f(sq, 0), vm), s, vm, sp + 6), t1, sp + 6)
+        }
+        P_t.Pcase => {
+            let e = vm.f(core, 0).keep(vm, sp + 2)
+            let p = vm.f(core, 1).keep(vm, sp + 3)
+            let s = E_subst.bumpn(1, s, vm, sp + 4).keep(vm, sp + 4)
+            let e = E_subst.app_expr(s, e, vm, sp + 5)?.keep(vm, sp + 5)
+            let s = E_subst.bumpn(1, s, vm, sp + 6).keep(vm, sp + 6)
+            let p = app_proof(s, p, vm, sp + 7)?
+            vm.tuple2(s, Property.op_at_at(vm.new2(P_t.Pcase, e, p, sp + 7), stp, vm, sp + 7), sp + 7)
+        }
+        P_t.Pick => {
+            let bs = vm.f(core, 0).keep(vm, sp + 2)
+            let e = vm.f(core, 1).keep(vm, sp + 3)
+            let p = vm.f(core, 2).keep(vm, sp + 4)
+            let p = app_proof(E_subst.bumpn(3, s, vm, sp + 5), p, vm, sp + 5)?.keep(vm, sp + 5)
+            let t = E_subst.app_bounds(s, bs, vm, sp + 6)?
+            let s = vm.f(t, 0).keep(vm, sp + 6)
+            let bs = vm.f(t, 1).keep(vm, sp + 7)
+            let e = E_subst.app_expr(s, e, vm, sp + 8)?
+            vm.tuple2(s, Property.op_at_at(vm.new3(P_t.Pick, bs, e, p, sp + 8), stp, vm, sp + 8), sp + 8)
+        }
+        P_t.Use => {
+            let us = vm.f(core, 0)
+            let onl = vm.f(core, 1).b()
+            vm.tuple2(s, Property.op_at_at(vm.new2(P_t.Use, app_usable(s, us, vm, sp + 2)?, V.bool(onl), sp + 2), stp, vm, sp + 2), sp + 2)
+        }
+        P_t.Have => {
+            let e = vm.f(core, 0)
+            let t1 = Property.op_at_at(vm.new1(P_t.Have, E_subst.app_expr(s, e, vm, sp + 2)?, sp + 2), stp, vm, sp + 2).keep(vm, sp + 2)
+            vm.tuple2(E_subst.bumpn(1, s, vm, sp + 3), t1, sp + 3)
+        }
+        P_t.Take => {
+            let bs = vm.f(core, 0)
+            let t = E_subst.app_bounds(s, bs, vm, sp + 2)?
+            let s = vm.f(t, 0).keep(vm, sp + 2)
+            let bs = vm.f(t, 1)
+            vm.tuple2(s, Property.op_at_at(vm.new1(P_t.Take, bs, sp + 3), stp, vm, sp + 3), sp + 3)
+        }
+        P_t.Witness => {
+            let es = vm.f(core, 0).keep(vm, sp + 2)
+            let es = Ext.List.map(vm.partial(fun(90876, "E_subst.app_expr"), [s], sp + 3), es, vm, sp + 3)?
+            vm.tuple2(s, Property.op_at_at(vm.new1(P_t.Witness, es, sp + 3), stp, vm, sp + 3), sp + 3)
+        }
+        _ => { fail raise(vm.tuple2(Assert_failure, lit(136428, "(\"src/proof/p_subst.ml\", 79, 6)"), sp + 2)) } // P_t.TakeTuply | P_t.PickTuply
+    }
+}
+
+@overflow(wrap) pub fn P_subst.app_usable_app_def(dw: V, s: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, dw)
+    vm.root(sp + 1, s)
+    let t1 = {
+        let core = vm.f(dw, Property.core)
+        if vm.con(core) == P_t.Dvar {
+            let v = vm.f(core, 0)
+            vm.new1(P_t.Dvar, v, sp + 2)
+        } else {
+            let n: i64 = vm.f(core, 0).i()
+            let e = E_subst.app_ix(s, Property.op_at_at(V.int(n), dw, vm, sp + 2), vm, sp + 2)?.keep(vm, sp + 2)
+            let core = vm.f(e, Property.core)
+            loop {
+                if vm.con(core) == 0 {
+                    let n: i64 = vm.f(core, 0).i()
+                    break vm.new1(P_t.Dx, V.int(n), sp + 3)
+                }
+                Errors.set(dw, lit(136436, "substitution produced bad definition"), vm, sp + 3)?
+                E_fmt.pp_print_expr(NONE, vm.tuple2(Deque.empty, Ctx.dot(vm), sp + 3), Format.std_formatter(vm), e, vm, sp + 3)?
+                let _ = Printf.printf(lit(136462, "(12(10, 10(0)), \"\\n%!\")"), vm, sp + 3)?
+                let _ = Util.eprintf(NONE, vm.some(dw, sp + 3), NONE, NONE, lit(136474, "(11(\"substitution produced bad definition\", 0), \"substitu..."), vm, sp + 3)?
+                break Stdlib.failwith(lit(136480, "Proof.Subst.app_usable"), vm, sp + 3)?
+            }
+        }
+    }
+    vm.tuple2(t1, vm.f(dw, Property.props), sp + 2)
+}
+// app_usable : Tlapm_lib__.Expr.Subst.sub -> Tlapm_lib__.P_t.usable -> Tlapm_lib__.P_t.usable
+@overflow(wrap) pub fn P_subst.app_usable(s: V, us: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, s)
+    vm.root(sp + 1, us)
+    let app_def = vm.closure(386561, "app_usable_app_def", [s], sp + 2)
+    let t1 = Ext.List.map(app_def, vm.f(us, P_t.defs), vm, sp + 2)?.keep(vm, sp + 2)
+    vm.tuple2(Ext.List.map(vm.partial(fun(90876, "E_subst.app_expr"), [s], sp + 3), vm.f(us, P_t.facts), vm, sp + 3)?, t1, sp + 3)
+}

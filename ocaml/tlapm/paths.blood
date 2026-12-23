@@ -1,0 +1,100 @@
+namespace tlapm
+
+// Translated from src/paths.ml
+
+// Take paths from the sites, or fallback to the the path relative to the exec.
+
+// site_paths : string list -> string list -> string list
+pub fn Paths.site_paths(sites: V, sub_path: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, sub_path)
+    if sites == NIL {
+        let bin_dir = vm.apply1(vm.f(Filename.Sysdeps(vm), 12), Sys.executable_name(vm), sp + 1)?
+        let prefix_dir = vm.apply1(vm.f(Filename.Sysdeps(vm), 12), bin_dir, sp + 1)?
+        vm.cons(List.fold_left(fun(75150, "Filename.concat"), prefix_dir, sub_path, vm, sp + 1)?, NIL, sp + 1)
+    } else { sites }
+}
+
+// A list of paths potentially containing the backend execs.
+pub fn Paths.backend_paths_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(322, site_paths(Setup_paths.Sites.backends(vm), lit(75180, "[\"lib\"; \"tlapm\"; \"backends\"]"), vm, sp)?)
+}
+@inline(always) pub fn Paths.backend_paths(vm: VM) -> V { vm.global(322) }
+
+// A list of paths potentially containing the STDLIB modules.
+pub fn Paths.stdlib_paths_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.set_global(323, site_paths(Setup_paths.Sites.stdlib(vm), lit(75202, "[\"lib\"; \"tlapm\"; \"stdlib\"]"), vm, sp)?)
+}
+@inline(always) pub fn Paths.stdlib_paths(vm: VM) -> V { vm.global(323) }
+
+pub fn Paths.backend_path_elems_site_bin(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Filename.concat(bs, lit(75208, "bin"), vm, sp)?
+}
+pub fn Paths.backend_path_elems_site_isa(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    List.fold_left(fun(75150, "Filename.concat"), bs, lit(75224, "[\"Isabelle\"; \"bin\"]"), vm, sp)?
+}
+@overflow(wrap) pub fn Paths.backend_path_elems_site_paths(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, bs)
+    let t1 = backend_path_elems_site_isa(bs, vm, sp + 1)?.keep(vm, sp + 1)
+    vm.list([backend_path_elems_site_bin(bs, vm, sp + 2)?, t1], NIL, sp + 2)
+}
+pub fn Paths.backend_path_elems_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        List.flatten(List.map(fun(75230, "Paths.backend_path_elems_site_paths"), backend_paths(vm), vm, sp)?, vm, sp)
+    }
+    vm.set_global(324, t1)
+}
+@inline(always) pub fn Paths.backend_path_elems(vm: VM) -> V { vm.global(324) }
+
+// If the backends site is not available ([]), then look for executables in the PATH,
+// otherwise we are in the dune-based build and should look for the backends in the
+// specified site locations.
+pub fn Paths.backend_path_string_site_bin(bs: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Filename.concat(bs, lit(75208, "bin"), vm, sp)?
+}
+@overflow(wrap) pub fn Paths.backend_path_string_init(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    let t1 = {
+        let path_elems = List.map(fun(75234, "Paths.backend_path_string_site_bin"), backend_paths(vm), vm, sp)?.keep(vm, sp)
+        let t = caml_sys_getenv(lit(75238, "PATH"), vm, sp + 1)?.keep(vm, sp + 1)
+        let t1 = String.concat(lit(75242, ":"), path_elems, vm, sp + 2)?.keep(vm, sp + 2)
+        vm.apply2(Printf.sprintf(lit(75268, "(2(0, 12(58, 2(0, 0))), \"%s:%s\")"), vm, sp + 3)?, t1, t, sp + 3)?
+    }
+    vm.set_global(325, t1)
+}
+@inline(always) pub fn Paths.backend_path_string(vm: VM) -> V { vm.global(325) }
+
+pub fn Paths.backend_classpath_string_fun(path: V, jar_file: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    Filename.concat(path, jar_file, vm, sp)?
+}
+// backend_classpath_string : string -> string
+@overflow(wrap) pub fn Paths.backend_classpath_string(jar_file: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, jar_file)
+    let t1 = vm.partial(fun(75274, "String.concat"), [lit(75242, ":")], sp + 1).keep(vm, sp + 1)
+    let classpath = vm.apply1(t1, List.map(vm.closure(235265, "backend_classpath_string_fun", [jar_file], sp + 2), backend_path_elems(vm), vm, sp + 2)?, sp + 2)?.keep(vm, sp + 1)
+    try {
+        let t = caml_sys_getenv(lit(75278, "CLASSPATH"), vm, sp + 2)?.keep(vm, sp + 2)
+        vm.apply2(Printf.sprintf(lit(75268, "(2(0, 12(58, 2(0, 0))), \"%s:%s\")"), vm, sp + 3)?, classpath, t, sp + 3)?
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Not_found { classpath } else { fail raise(exn) }
+        }
+    }
+}
+
+pub fn Paths.find_path_containing_find_actual(path: V, file: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    caml_sys_file_exists(Filename.concat(path, file, vm, sp)?, vm)
+}
+// find_path_containing : string list -> string -> string option
+@overflow(wrap) pub fn Paths.find_path_containing(paths: V, file: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, paths)
+    let find_actual = vm.closure(235521, "find_path_containing_find_actual", [file], sp + 1)
+    List.find_opt(find_actual, paths, vm, sp + 1)?
+}
+
+// What runs when the program starts, in order.
+pub fn Paths.start(vm: VM, sp: u64) needs { Os } fails { Ex } {
+    Paths.backend_paths_init(vm, sp)?
+    Paths.stdlib_paths_init(vm, sp)?
+    Paths.backend_path_elems_init(vm, sp)?
+    Paths.backend_path_string_init(vm, sp)?
+}

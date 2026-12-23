@@ -42,11 +42,139 @@ pub fn In_channel.with_open_fun2(f: V, ic: V, vm: VM, sp: u64) -> V needs { Os }
 @overflow(wrap) pub fn In_channel.with_open(openfun: V, s: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
     vm.root(sp, f)
     let ic = vm.apply1(openfun, s, sp + 1)?.keep(vm, sp + 1)
-    let t1 = vm.closure(36097, "with_open_fun2", [f, ic], sp + 2).keep(vm, sp + 2)
-    Fun.protect(vm.closure(35841, "with_open_fun", [ic], sp + 3), t1, vm, sp + 3)?
+    let t1 = vm.closure(39425, "with_open_fun2", [f, ic], sp + 2).keep(vm, sp + 2)
+    Fun.protect(vm.closure(39169, "with_open_fun", [ic], sp + 3), t1, vm, sp + 3)?
 }
 
 // with_open_bin : string -> (in_channel -> 'a) -> 'a
 pub fn In_channel.with_open_bin(s: V, f: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
-    with_open(fun(12006, "Stdlib.open_in_bin"), s, f, vm, sp)?
+    with_open(fun(12074, "Stdlib.open_in_bin"), s, f, vm, sp)?
+}
+
+pub fn In_channel.close_close_in(a1: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    caml_ml_close_channel(a1, vm, sp)?
+}
+pub fn In_channel.close_init(vm: VM) {
+    vm.set_global(40, fun(12078, "In_channel.close_close_in"))
+}
+@inline(always) pub fn In_channel.close(vm: VM) -> V { vm.global(40) }
+
+// Read up to [len] bytes into [buf], starting at [ofs]. Return total bytes
+// read.
+@overflow(wrap) pub fn In_channel.read_upto_loop_(ofs: i64, len: i64, ic: V, buf_: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    vm.root(sp + 1, buf_)
+    loop (ofs: i64 = ofs, len: i64 = len) {
+        if len == 0 { return ofs } else {
+            let r: i64 = Stdlib.input(ic, buf_, ofs, len, vm, sp + 2)?
+            if r == 0 { return ofs } else { continue(i63(ofs + r), i63(len - r)) }
+        }
+    }
+}
+// read_upto : in_channel -> bytes -> int -> int -> int
+@overflow(wrap) pub fn In_channel.read_upto(ic: V, buf_: V, ofs: i64, len: i64, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    i63(read_upto_loop_(ofs, len, ic, buf_, vm, sp)? - ofs)
+}
+
+// Best effort attempt to return a buffer with >= (ofs + n) bytes of storage,
+// and such that it coincides with [buf] at indices < [ofs].
+//
+// The returned buffer is equal to [buf] itself if it already has sufficient
+// free space.
+//
+// The returned buffer may have *fewer* than [ofs + n] bytes of storage if this
+// number is > [Sys.max_string_length]. However the returned buffer will
+// *always* have > [ofs] bytes of storage. In the limiting case when [ofs = len
+// = Sys.max_string_length] (so that it is not possible to resize the buffer at
+// all), an exception is raised.
+// ensure : bytes -> int -> int -> bytes
+@overflow(wrap) pub fn In_channel.ensure(buf_: V, ofs: i64, n: i64, vm: VM, sp: u64) -> V fails { Ex } {
+    vm.root(sp, buf_)
+    let len: i64 = vm.len(buf_)
+    if len >= i63(ofs + n) { buf_ } else {
+        let new_len: i64 = len
+        while new_len < i63(ofs + n) {
+            new_len = i63(2 * new_len + 1)
+        }
+        let new_len: i64 = new_len
+        let new_len: i64 = if new_len <= Sys.max_string_length(vm).i() { new_len } else { if ofs < Sys.max_string_length(vm).i() { Sys.max_string_length(vm).i() } else { Stdlib.failwith(lit(12082, "In_channel.input_all: channel content is larger than maxi..."), vm, sp + 1)?.i() } }
+        let new_buf = caml_create_bytes(new_len, vm, sp + 1)?.keep(vm, sp + 1)
+        Bytes.blit(buf_, 0, new_buf, 0, ofs, vm, sp + 2)?
+        new_buf
+    }
+}
+
+pub fn In_channel.input_all_in_channel_length(a1: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_ml_channel_size(a1, vm, sp)?
+}
+pub fn In_channel.input_all_pos_in(a1: V, vm: VM) -> i64 {
+    caml_ml_pos_in(a1, vm)
+}
+pub fn In_channel.input_all_input_char(a1: V, vm: VM, sp: u64) -> i64 needs { Os } fails { Ex } {
+    caml_ml_input_char(a1, vm, sp)?
+}
+pub fn In_channel.input_all_unsafe_to_string(a1: V) -> V {
+    a1
+}
+@overflow(wrap) pub fn In_channel.input_all_loop_(buf_: V, ofs: i64, ic: V, chunk_size: i64, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    loop (buf_: V = buf_, ofs: i64 = ofs) {
+        let buf_ = ensure(buf_, ofs, chunk_size, vm, sp + 1)?.keep(vm, sp + 1)
+        let rem: i64 = i63(vm.len(buf_) - ofs)
+        // [rem] can be < [chunk_size] if buffer size close to
+        // [Sys.max_string_length]
+        let r: i64 = read_upto(ic, buf_, ofs, rem, vm, sp + 2)?
+        if r < rem {
+            // EOF reached
+            return Bytes.sub_string(buf_, 0, i63(ofs + r), vm, sp + 2)?
+        } else {
+            // r = rem
+            continue(buf_, i63(ofs + rem))
+        }
+    }
+}
+// input_all : in_channel -> string
+@overflow(wrap) pub fn In_channel.input_all(ic: V, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, ic)
+    let chunk_size: i64 = Sys.io_buffer_size(vm).i()
+    let initial_size: i64 = try {
+        let t1: i64 = input_all_pos_in(ic, vm)
+        i63(input_all_in_channel_length(ic, vm, sp + 1)? - t1)
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if vm.f(exn, 0) == Sys_error { -1 } else { fail raise(exn) }
+        }
+    }
+    let initial_size: i64 = if initial_size < 0 { chunk_size } else { initial_size }
+    let initial_size: i64 = if initial_size <= Sys.max_string_length(vm).i() { initial_size } else { Sys.max_string_length(vm).i() }
+    let buf_ = caml_create_bytes(initial_size, vm, sp + 1)?.keep(vm, sp + 1)
+    let nread: i64 = read_upto(ic, buf_, 0, initial_size, vm, sp + 2)?
+    if nread < initial_size {
+        // EOF reached, buffer partially filled
+        Bytes.sub_string(buf_, 0, nread, vm, sp + 2)?
+    } else {
+        // nread = initial_size, maybe EOF reached
+        let c: i64 = try {
+            input_all_input_char(ic, vm, sp + 2)?
+        } catch {
+            caught => {
+                let exn = V.of(caught)
+                if exn == End_of_file {
+                    // EOF reached, buffer is completely filled
+                    return input_all_unsafe_to_string(buf_)
+                }
+                fail raise(exn)
+            }
+        }
+        // EOF not reached
+        let buf_ = ensure(buf_, nread, i63(chunk_size + 1), vm, sp + 2)?
+        vm.set_char(buf_, nread, c)?
+        input_all_loop_(buf_, i63(nread + 1), ic, chunk_size, vm, sp + 2)?
+    }
+}
+
+// What runs when the program starts, in order.
+pub fn In_channel.start(vm: VM, sp: u64) {
+    In_channel.close_init(vm)
 }

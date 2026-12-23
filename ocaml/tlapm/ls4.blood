@@ -1,0 +1,824 @@
+namespace tlapm
+
+// Translated from src/backend/ls4.ml
+
+// * backend/ls4.ml --- LS4 interaction
+// *
+// * Copyright (C) 2008-2010  INRIA and Microsoft Corporation
+
+// LS4 backend
+// Function added by Damien to remain compatible with OCaml 3.12, which
+// does not have the [trim] function.
+// Note: I think this function is in fact useless.
+pub fn Ls4.is_only_whitespace_check(c: i64) fails { Ex } {
+    if c == '\t' || c == '\n' || c == 12 || c == '\r' || c == ' ' { return }
+    fail raise(Stdlib.Exit)
+}
+// is_only_whitespace : string -> bool
+pub fn Ls4.is_only_whitespace(s: V, vm: VM, sp: u64) -> bool needs { Os } fails { Ex } {
+    try {
+        String.iter(fun(155386, "Ls4.is_only_whitespace_check"), s, vm, sp)?
+        true
+    } catch {
+        caught => {
+            let exn = V.of(caught)
+            if exn == Stdlib.Exit { false } else { fail raise(exn) }
+        }
+    }
+}
+
+// let rec pp_apply sd cx ff op args = match op.core with
+//   | Ix n ->
+//       let id = lookup_id cx n in
+//       pp_apply sd cx ff { op with core = Opaque id } args
+//   | Opaque id -> begin
+//      match args with
+//      | [] ->
+//         pp_print_string ff (pickle id)
+//      | _ ->
+//         fprintf ff "(%s %a)" (pickle id)
+//                 (pp_print_delimited ~sep:pp_print_space (pp_print_expr sd cx))
+//                 args
+//      end
+//   | Internal b -> begin
+//       let atomic op =
+//         pp_print_string ff op
+//       and nonatomic op args =
+//         fprintf ff "(%s %a)"
+//           op
+//           (pp_print_delimited ~sep:pp_print_space (pp_print_expr sd cx)) args
+//       and negate doit =
+//         pp_print_string ff "(-. " ;
+//         doit () ;
+//         pp_print_string ff ")"
+//       and unsupp o =
+//         Errors.warning := true;
+//         Errors.set op ("TLAPM does not handle "^o);
+//         Util.eprintf ~at:op "%s not supported" o ;
+//         failwith "Backend.Zenon.pp_apply"
+//       in match b, args with
+//       | B.TRUE, [] -> atomic "T."
+//       | B.FALSE, [] -> atomic "F."
+//       | B.Implies, [e ; f] -> nonatomic "=>" [e ; f]
+//       | B.Equiv, [e ; f] -> nonatomic "<=>" [e ; f]
+//       | B.Conj, [e ; f] -> nonatomic "/\\" [e ; f]
+//       | B.Disj, [e ; f] -> nonatomic "\\/" [e ; f]
+//       | B.Neg, [e] -> nonatomic "-." [e]
+//       | B.Eq, [e ; f] -> nonatomic "=" [e ; f]
+//       | B.Neq, [e ; f] -> negate (fun () -> nonatomic "=" [e ; f])
+//
+//       | B.STRING, [] -> atomic "TLA.STRING"
+//       | B.BOOLEAN, [] -> atomic "(TLA.set T. F.)"  (* abbrev *)
+//       | B.SUBSET, [e] -> nonatomic "TLA.SUBSET" [e]
+//       | B.UNION, [e] -> nonatomic "TLA.UNION" [e]
+//       | B.DOMAIN, [e] -> nonatomic "TLA.DOMAIN" [e]
+//       | B.Subseteq, [e ; f] -> nonatomic "TLA.subseteq" [e ; f]
+//       | B.Mem, [e ; f] -> nonatomic "TLA.in" [e ; f]
+//       | B.Notmem, [e ; f] -> negate (fun () -> nonatomic "TLA.in" [e ; f])
+//       | B.Setminus, [e ; f] -> nonatomic "TLA.setminus" [e ; f]
+//       | B.Cap, [e ; f] -> nonatomic "TLA.cap" [e ; f]
+//       | B.Cup, [e ; f] -> nonatomic "TLA.cup" [e ; f]
+//       | (B.Prime | B.StrongPrime), [e] -> begin
+//            Errors.warning := true;
+//            Errors.set op ("zenon does not handle action reasoning - make sure to use a frontend that deals with actions");
+//            failwith "action reasoning in backend zenon"
+//          end
+//          (* prime handling was moved from the backends and TLAPM to action frontends *)
+//          (* begin match e.core  with
+//             | Apply(op,args) -> begin if (List.fold_left (fun a b -> a && b) true (List.map Expr.Constness.is_const args))
+//                                       then nonatomic (crypthash cx op) args
+//                                       else  atomic (crypthash cx e) end
+//             | _ ->  atomic (crypthash cx e)
+//           end*)
+//
+//       | B.Leadsto, [e ; f] -> begin
+//            Errors.warning := true;
+//            Errors.set op ("TLAPM does not handle yet temporal logic");
+//            failwith "temporal logic"
+//          end
+//       | B.ENABLED, [e] -> unsupp "ENABLED"
+//       | B.UNCHANGED, [e] ->
+//            Errors.warn ~at:op "zenon does not handle action reasoning - make sure to use a frontend that deals with actions";
+//            failwith "Backend.Zenon: UNCHANGED";
+//           (*pp_print_expr sd cx ff
+//             (Apply (Internal B.Eq @@ e,
+//                     [ Apply (Internal B.StrongPrime @@ e, [e]) @@ e ; e ]) @@ e)
+// *)
+//       | B.Cdot, [e ; f] -> nonatomic (cook "\\cdot") [e ; f]
+//       | B.Actplus, [e ; f] -> nonatomic (cook "-+->") [e ; f]
+//       | B.Box _, [e] -> begin Errors.warning := true; Errors.set op ("TLAPM does not handle yet temporal logic");failwith "temporal logic" end (*nonatomic "TLA.box" [e]*)
+//       | B.Diamond, [e] -> begin Errors.warning := true; Errors.set op ("TLAPM does not handle yet temporal logic");failwith "temporal logic" end (*nonatomic (cook "<>") [e]*)
+//
+//       | B.Nat, [] -> atomic "arith.N"
+//       | B.Int, [] -> atomic "arith.Z"
+//       | B.Real, [] -> atomic "arith.R"
+//       | B.Plus, [e ; f] -> nonatomic "arith.add" [e ; f]
+//       | B.Minus, [e ; f] ->
+//           nonatomic "arith.add"
+//             [e ; Apply (Internal B.Uminus @@ f, [f]) @@ f]
+//       | B.Uminus, [e] -> nonatomic "arith.minus" [e]
+//       | B.Times, [e ; f] -> nonatomic "arith.mul" [e ; f]
+//       | B.Ratio, [e ; f] -> nonatomic "arith.div" [e ; f]
+//       | B.Quotient, [e ; f] -> nonatomic "arith.euclidiv" [e ; f]
+//       | B.Remainder, [e ; f] -> nonatomic "arith.mod" [e ; f]
+//       | B.Exp, [e ; f] -> nonatomic "arith.power" [e ; f]
+//       | B.Infinity, [] -> atomic "arith.Infinity"
+//       | B.Lteq, [e ; f] -> nonatomic "arith.le" [e ; f]
+//       | B.Lt, [e ; f] -> nonatomic "arith.lt" [e ; f]
+//       | B.Gteq, [e ; f] -> nonatomic "arith.le" [f ; e]  (* abbrev *)
+//       | B.Gt, [e ; f] -> nonatomic "arith.lt" [f ; e]    (* abbrev *)
+//       | B.Range, [e ; f] -> nonatomic "arith.intrange" [e ; f]
+//
+//       | B.Seq, [e] -> nonatomic "TLA.Seq" [e]
+//       | B.Len, [e] -> nonatomic "TLA.Len" [e]
+//       | B.BSeq, [e] -> nonatomic "TLA.BSeq" [e]
+//       | B.Cat, [e ; f] -> nonatomic "TLA.concat" [e ; f]
+//       | B.Append, [e ; f] -> nonatomic "TLA.Append" [e ; f]
+//       | B.Head, [e] -> nonatomic "TLA.Head" [e]
+//       | B.Tail, [e] -> nonatomic "TLA.Tail" [e]
+//       | B.SubSeq, [e ; m ; n] -> nonatomic "TLA.SubSeq" [e ; m ; n]
+//       | B.SelectSeq, [e ; f] -> nonatomic "TLA.SelectSeq" [e ; f]
+//
+//       | B.OneArg, [e ; f] -> nonatomic "TLA.oneArg" [e ; f]
+//       | B.Extend, [e ; f] -> nonatomic "TLA.extend" [e ; f]
+//       | B.Print, [e ; v] -> nonatomic "TLA.Print" [e ; v]
+//       | B.PrintT, [e] -> nonatomic "TLA.PrintT" [e]
+//       | B.Assert, [e ; o] -> nonatomic "TLA.Assert" [e ; o]
+//       | B.JavaTime, [] -> nonatomic "TLA.JavaTime" []
+//       | B.TLCGet, [i] -> nonatomic "TLA.TLCGet" [i]
+//       | B.TLCSet, [i ; v] -> nonatomic "TLA.TLCSet" [i ; v]
+//       | B.Permutations, [s] -> nonatomic "TLA.Permutations" [s]
+//       | B.SortSeq, [s ; o] -> nonatomic "TLA.SortSeq" [s ; o]
+//       | B.RandomElement, [s] -> nonatomic "TLA.RandomElement" [s]
+//       | B.Any, [] -> atomic "TLA.Any"
+//       | B.ToString, [v] -> nonatomic "TLA.ToString" [v]
+//
+//       | B.Unprimable, [e] -> pp_print_expr sd cx ff e
+//       | B.Irregular,[e] -> atomic (crypthash cx e)
+//
+//       | _ ->
+//           Errors.set op "zenon.ml: Arity mismatch";
+//           Util.eprintf ~at:op "Arity mismatch" ;
+//           failwith "Backend.Zenon.fmt_apply"
+//     end
+//   | Lambda (vs, e) ->
+//      let rec spin l cx =
+//        match l with
+//        | [] -> fprintf ff ") %a)" (pp_print_expr sd cx) e;
+//        | (v, _) :: vs ->
+//           let (ecx, v) = adj cx v in
+//           fprintf ff "%s " v;
+//           spin vs ecx;
+//      in
+//      fprintf ff "((";
+//      spin vs cx;
+//   | _ -> assert false
+//
+// and fmt_expr sd cx e =
+//   match e.core with
+//     | ( Ix _ | Internal _ | Opaque _ | Lambda _ ) ->
+//         Fu.Atm (fun ff -> pp_apply sd cx ff e [])
+//     | Apply (op, args) ->
+//         Fu.Atm (fun ff -> pp_apply sd cx ff op args)
+//     | Bang _ ->
+//         Errors.bug ~at:e "Backend.Zenon.fmt_exp: !"
+//     | Sequent sq when sd ->
+//         Fu.Big (fun ff -> pp_print_sequent cx ff sq)
+//     | Sequent sq -> begin
+//         match Deque.front sq.context with
+//           | None -> fmt_expr sd cx sq.active
+//           | Some ({core = Fact (e, Visible, _)}, hs) ->
+//               let ncx = bump cx in
+//               Fu.Big (fun ff ->
+//                         fprintf ff "(=> %a %a)" (pp_print_expr sd cx) e
+//                           (pp_print_expr sd ncx) (Sequent { sq with context = hs } @@ e))
+//           | Some ({core = Flex nm}, hs) ->
+//               let (ncx, nm) = adj cx nm in
+//               Fu.Big (fun ff ->
+//                         fprintf ff "(A. ((%s) (A. ((%s') %a))))" nm nm
+//                           (pp_print_expr sd ncx) (Sequent { sq with context = hs } @@ e))
+//           | Some ({core = Fresh (nm, _, _, Bounded (b, Visible))}, hs) ->
+//               let (ncx, nm) = adj cx nm in
+//               Fu.Big begin
+//                 fun ff ->
+//                   fprintf ff
+//                     "(TLA.bAll %a ((%s) %a))"
+//                     (pp_print_expr sd cx) b
+//                     nm
+//                     (pp_print_expr sd ncx) (Sequent { sq with context = hs } @@ e)
+//               end
+//           | Some ({core = Fresh (nm, _, _, _)}, hs) ->
+//               let (ncx, nm) = adj cx nm in
+//               Fu.Big (fun ff ->
+//                         fprintf ff "(A. ((%s) %a))" nm
+//                           (pp_print_expr sd ncx) (Sequent { sq with context = hs } @@ e))
+//           | Some ({core = Fact (_, Hidden, _)}, hs) ->
+//               let ncx = bump cx in
+//               fmt_expr sd ncx (Sequent { sq with context = hs } @@ e)
+//           | _ ->
+//              Errors.bug ~at:e "Backend.Zenon.fmt_exp: internal error (sequent)"
+//       end
+//     | With (e, _) ->
+//         fmt_expr sd cx e
+//     | Let (ds, f) ->
+//         Errors.bug ~at:e "Backend.Zenon.fmt_exp: encountered LET" ;
+//     | If (e, f, g) ->
+//         Fu.Big (fun ff ->
+//                   fprintf ff "(TLA.cond %a %a %a)"
+//                     (pp_print_expr sd cx) e
+//                     (pp_print_expr sd cx) f
+//                     (pp_print_expr sd cx) g)
+//     | List (Refs, []) ->
+//         fmt_expr sd cx (Internal Builtin.TRUE @@ e)
+//     | List (Refs, [e]) ->
+//         fmt_expr sd cx e
+//     | List (q, es) ->
+//         let rep = match q with
+//           | And | Refs -> "/\\"
+//           | Or -> "\\/"
+//         in
+//         Fu.Big begin
+//           fun ff -> fprintf ff "(%s %a)" rep
+//             (pp_print_delimited ~sep:pp_print_space (pp_print_expr sd cx)) es
+//         end
+//     | Quant (q, [], e) ->
+//         fmt_expr sd cx e
+//     | Quant (q, (_, _, bdom as b) :: bs, e) ->
+//         let e = match bs with
+//           | [] -> e
+//           | (v, k, Ditto) :: bs ->
+//               let (_, bs) = app_bounds (shift 1) ((v, k, bdom) :: bs) in
+//               Quant (q, bs, e) @@ e
+//           | bs ->
+//               let (_, bs) = app_bounds (shift 1) bs in
+//               Quant (q, bs, e) @@ e
+//         in
+//         let (rep, brep) =
+//           match q with
+//             | Forall -> ("A.", "TLA.bAll")
+//             | Exists -> ("E.", "TLA.bEx")
+//         in begin
+//           match b with
+//             | (v, _, No_domain) ->
+//                 let (ecx, v) = adj cx v in
+//                 Fu.Big (fun ff ->
+//                           fprintf ff "(%s ((%s) %a))"
+//                             rep v (pp_print_expr sd ecx) e)
+//             | (v, _, Domain b) ->
+//                 let (ecx, v) = adj cx v in
+//                 Fu.Big begin
+//                   fun ff ->
+//                     fprintf ff
+//                       "(%s %a ((%s) %a))"
+//                       brep
+//                       (pp_print_expr sd cx) b
+//                       v (pp_print_expr sd ecx) e
+//                 end
+//             | _ -> assert false
+//         end
+//     | Tquant _ ->
+//         Errors.warning := true;
+//         Errors.set e "TLAPM does not handle yet temporal quantifiers";
+//         Util.eprintf ~at:e "cannot handle temporal quantifiers" ;
+//         failwith "Backend.Zenon.fmt_expr"
+//     | Choose (v, None, e) ->
+//         let (ecx, v) = adj cx v in
+//         Fu.Big begin fun ff ->
+//           fprintf ff
+//             "(t. ((%s) %a))" v (pp_print_expr sd ecx) e
+//         end
+//     | Choose (v, Some ran, e) ->
+//         let (ecx, v) = adj cx v in
+//         Fu.Big begin fun ff ->
+//           fprintf ff
+//             "(TLA.bChoose %a ((%s) %a))"
+//             (pp_print_expr sd cx) ran
+//             v (pp_print_expr sd ecx) e
+//         end
+//     | SetSt (v, ran, e) ->
+//         let (ecx, v) = adj cx v in
+//         Fu.Atm begin
+//           fun ff ->
+//             fprintf ff "(TLA.subsetOf %a ((%s) %a))"
+//               (pp_print_expr sd cx) ran
+//               v (pp_print_expr sd ecx) e
+//         end
+//     | SetOf (e, [b]) ->
+//         let (ecx, b) = extend_bound cx b in
+//         Fu.Atm (fun ff ->
+//                   fprintf ff "(TLA.setOfAll %a ((%a) %a))"
+//                     (pp_print_boundset sd cx) (b @@ e)
+//                     (pp_print_boundvar cx) b
+//                     (pp_print_expr sd ecx) e)
+//     | SetOf _ ->
+//         Errors.warning := true;
+//         Errors.set e "TLAPM does not handle multiple bounds in set-of construct";
+//         Util.eprintf ~at:e "cannot handle multiple bounds in set-of construct" ;
+//         failwith "Backend.Zenon.fmt_expr"
+//     | SetEnum [] -> Fu.Atm (fun ff -> fprintf ff "TLA.emptyset")
+//     | SetEnum es ->
+//         Fu.Big (fun ff ->
+//                   fprintf ff "(TLA.set";
+//                   List.iter (fun x -> fprintf ff " %a" (pp_print_expr sd cx) x) es;
+//                   fprintf ff ")";
+//                )
+//     | Fcn ([b], e) ->
+//         let (ecx, b) = extend_bound cx b in
+//         Fu.Atm (fun ff ->
+//                   fprintf ff "(TLA.Fcn %a ((%a) %a))"
+//                     (pp_print_boundset sd cx) (b @@ e)
+//                     (pp_print_boundvar cx) b
+//                     (pp_print_expr sd ecx) e)
+//     | Fcn _ ->
+//         Errors.warning := true;
+//         Errors.set e "TLAPM does not handle functions of more than one argument";
+//         Util.eprintf ~at:e "functions of more than one argument not supported" ;
+//         failwith "Backend.Zenon.fmt_expr"
+//     | FcnApp (f, [e]) ->
+//         Fu.Atm begin
+//           fun ff ->
+//             fprintf ff "(TLA.fapply %a %a)"
+//               (pp_print_expr sd cx) f
+//               (pp_print_expr sd cx) e
+//         end
+//     | FcnApp (f, es) ->
+//         Fu.Atm begin
+//           fun ff ->
+//             fprintf ff "(TLA.fapply %a (TLA.tuple %a))"
+//               (pp_print_expr sd cx) f
+//               (pp_print_delimited ~sep:pp_print_space (pp_print_expr sd cx)) es
+//         end
+//     | Arrow (a, b) ->
+//         Fu.Atm (fun ff ->
+//                   fprintf ff "(TLA.FuncSet %a %a)"
+//                     (pp_print_expr sd cx) a
+//                     (pp_print_expr sd cx) b)
+//     | Rect rs ->
+//         Fu.Atm begin fun ff ->
+//           let print_pair (f, v) =
+//             fprintf ff " %a %a" (pp_print_expr sd cx) (String f @@ e)
+//                                 (pp_print_expr sd cx) v
+//           in
+//           fprintf ff "(TLA.recordset";
+//           List.iter print_pair rs;
+//           fprintf ff ")"
+//         end
+//     | Record rs ->
+//         Fu.Atm begin fun ff ->
+//           let print_pair (f, v) =
+//             fprintf ff " %a %a" (pp_print_expr sd cx) (String f @@ e)
+//                                 (pp_print_expr sd cx) v
+//           in
+//           fprintf ff "(TLA.record";
+//           List.iter print_pair rs;
+//           fprintf ff ")"
+//         end
+//     | Except (e, [([Except_apply e1], e2)]) ->
+//         Fu.Atm (fun ff ->
+//                   fprintf ff "(TLA.except %a %a %a)"
+//                     (pp_print_expr sd cx) e (pp_print_expr sd cx) e1 (pp_print_expr sd cx) e2
+//                )
+//     | Except (e1, [([Except_dot f], e2)]) ->
+//         fmt_expr sd cx (Except (e1, [([Except_apply (String f @@ e)], e2)]) @@ e)
+//     | Except _ ->
+//         Errors.warning := true;
+//         Errors.set e "TLAPM does not handle complex EXCEPT";
+//         Util.eprintf ~at:e "cannot handle complex EXCEPT" ;
+//         failwith "Backend.Zenon.fmt_expr"
+//     | Dot (re, f) ->
+//         fmt_expr sd cx (FcnApp (re, [String f @@ e]) @@ e)
+//     | Tuple es ->
+//         Fu.Atm (fun ff -> fprintf ff "(TLA.tuple %a)"
+//                   (pp_print_delimited ~sep:pp_print_space
+//                      (pp_print_expr sd cx))
+//                   es)
+//     | Product [e ; f] ->
+//         Fu.Atm begin
+//           fun ff ->
+//             fprintf ff "(TLA.prod %a %a)"
+//               (pp_print_expr sd cx) e
+//               (pp_print_expr sd cx) f
+//         end
+//     | Product es ->
+//         Fu.Atm (fun ff ->
+//                   fprintf ff "(TLA.Product (TLA.tuple %a))"
+//                     (pp_print_delimited ~sep:pp_print_space (pp_print_expr sd cx)) es)
+//     | Sub (q, e, f) ->
+//         Fu.Atm (fun ff ->
+//                   fprintf ff "(%s %a %a)"
+//                     (match q with
+//                        | Box -> cook "a'box'sub"
+//                        | _ -> cook "a'dia'sub")
+//                     (pp_print_expr sd cx) e
+//                     (pp_print_expr sd cx) f)
+//     | Tsub (q, e, f) ->
+//         (*Errors.set e "TLAPM does not handle yet temporal logic";
+//         Util.eprintf ~at:e "cannot handle temporal logic" ;
+//         failwith "Zenon.temporal"*)
+//           Fu.Atm (fun ff ->
+//                   fprintf ff "(%s %a %a)"
+//                     (match q with
+//                        | Box -> cook "a'box'tsub"
+//                        | _ -> cook "a'dia'tsub")
+//                     (pp_print_expr sd cx) e
+//                     (pp_print_expr sd cx) f)
+//
+//     | Fair (q, e, f) ->
+//         Fu.Big (fun ff ->
+//                   fprintf ff "(%s %a %a)"
+//                     (match q with
+//                        | Weak -> cook "a'wf"
+//                        | _ -> cook "a'sf")
+//                     (pp_print_expr sd cx) e
+//                     (pp_print_expr sd cx) f)
+//
+//     | Expr.T.Case (arms, oth) ->
+//         let pp_case ff (e1, e2) =
+//           fprintf ff "%a %a" (pp_print_expr sd cx) e1 (pp_print_expr sd cx) e2
+//         in
+//         Fu.Big (fun ff ->
+//                   fprintf ff "(TLA.CASE %a "
+//                     (pp_print_delimited ~sep:pp_print_space pp_case) arms;
+//                   match oth with
+//                     | None -> fprintf ff ")"
+//                     | Some e -> fprintf ff "%a)@]" (pp_print_expr sd cx) e
+//                )
+//     | String s ->
+//         Fu.Atm (fun ff -> fprintf ff "\"%s\"" s)
+//     | Num (m, "") ->
+//         let rec uloop = function
+//           | 0 -> "0"
+//           | n -> "(TLA.fapply TLA.Succ " ^ uloop (n - 1) ^ ")"
+//         in
+//         Fu.Atm (fun ff -> fprintf ff "%s" (uloop (int_of_string m)))
+//     | Num _ ->
+//         Errors.warning := true;
+//         Errors.set e "TLAPM does not handle yet real numbers";
+//         Util.eprintf ~at:e "cannot handle real numbers" ;
+//         failwith "Backend.Zenon.fmt_expr"
+//     | At _ ->
+//         Errors.bug ~at:e "Backend.Zenon.fmt_exp: encountered @"
+//     | Parens (e, _) ->
+//         fmt_expr sd cx e
+@overflow(wrap) pub fn Ls4.visitor.print(self_: V, scx: V, ff: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, e)
+    let _ = vm.send2(self_, M.expr, vm.tuple2(ff, scx, sp + 2), e, sp + 2)?
+}
+@overflow(wrap) pub fn Ls4.visitor.p_binary(self_: V, p: V, op: V, f1: V, f2: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, op)
+    vm.root(sp + 2, f1)
+    vm.root(sp + 3, f2)
+    let ff = vm.f(p, 0).keep(vm, sp + 4)
+    let scx = vm.f(p, 1).keep(vm, sp + 5)
+    let t = vm.send1(self_, M.print, scx, sp + 6)?.keep(vm, sp + 6)
+    let t1 = vm.send1(self_, M.print, scx, sp + 7)?.keep(vm, sp + 7)
+    let _ = vm.apply6(Format.fprintf(ff, vm, sp + 8), lit(155434, "(12(40, 15(12(32, 2(0, 12(32, 15(12(41, 0))))))), \"(%a %s..."), t1, f1, op, t, f2, sp + 8)?
+}
+@overflow(wrap) pub fn Ls4.visitor.p_unary(self_: V, p: V, op: V, f: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, op)
+    vm.root(sp + 1, f)
+    let ff = vm.f(p, 0).keep(vm, sp + 2)
+    let scx = vm.f(p, 1)
+    let t = vm.send1(self_, M.print, scx, sp + 3)?.keep(vm, sp + 3)
+    let _ = vm.apply4(Format.fprintf(ff, vm, sp + 4), lit(155450, "(12(40, 2(0, 12(32, 15(12(41, 0))))), \"(%s %a)\")"), op, t, f, sp + 4)?
+}
+@overflow(wrap) pub fn Ls4.visitor.p_atom(self_: V, ff: V, at: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, at)
+    let _ = vm.apply2(Format.fprintf(ff, vm, sp + 1), lit(155466, "(2(0, 0), \"%s\")"), at, sp + 1)?
+}
+@overflow(wrap) pub fn Ls4.visitor.myhyp(self_: V, scxp: V, h: V, is_first: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scxp)
+    vm.root(sp + 2, h)
+    let ff = vm.f(scxp, 0)
+    let ret = {
+        let core = vm.f(h, Property.core)
+        if vm.con(core) == 0 || vm.con(core) == 4 || vm.con(core) == 6 || vm.con(core) == 8 && vm.f(core, 1).v == 3 {
+            // antecedents serve both as holders of facts and as containers of the
+            // * values of the de-bruijn indicies. we want to print only facts but must
+            // * add other formulas into the indices deque
+            false
+        } else {
+            if vm.con(core) == 8 {
+                let x = vm.f(core, 1)
+                let e = vm.f(core, 0).keep(vm, sp + 3)
+                {
+                    let t = (if !is_first { lit(155472, " & ") } else { lit(155476, "") }).keep(vm, sp + 4)
+                    let _ = vm.apply2(Format.fprintf(ff, vm, sp + 5), lit(155466, "(2(0, 0), \"%s\")"), t, sp + 5)?
+                }
+                let _ = vm.send2(self_, M.expr, scxp, e, sp + 4)?
+                true
+            } else { fail raise(vm.tuple2(Assert_failure, lit(155488, "(\"src/backend/ls4.ml\", 494, 12)"), sp + 3)) }
+        }
+    }
+    // unexpected case
+    vm.tuple2(V.bool(ret), E_visit.adj(scxp, h, vm, sp + 3), sp + 3)
+}
+@overflow(wrap) pub fn Ls4.visitor.myhyps(self_: V, scxp: V, hs: V, had_first: bool, vm: VM, sp: u64) -> V needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scxp)
+    let x = Deque.front(hs, vm, sp + 2)?
+    if x == NONE { scxp } else {
+        let h = vm.f(vm.f(x, 0), 0)
+        let hs = vm.f(vm.f(x, 0), 1)
+        if Deque.null(hs, vm) {
+            let t = vm.send3(self_, M.myhyp, scxp, h, V.bool(!had_first), sp + 2)?
+            return vm.f(t, 1)
+        }
+        let h = vm.f(vm.f(x, 0), 0)
+        let hs = vm.f(vm.f(x, 0), 1).keep(vm, sp + 2)
+        let t = vm.send3(self_, M.myhyp, scxp, h, V.bool(!had_first), sp + 3)?
+        let ret = vm.f(t, 0).b()
+        let scxp = vm.f(t, 1)
+        let had_first = ret || had_first
+        vm.send3(self_, M.myhyps, scxp, hs, V.bool(had_first), sp + 3)?
+    }
+}
+@overflow(wrap) pub fn Ls4.visitor.expr(self_: V, scxp: V, e: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scxp)
+    vm.root(sp + 2, e)
+    let ff = vm.f(scxp, 0).keep(vm, sp + 3)
+    let scx = vm.f(scxp, 1).keep(vm, sp + 4)
+    let core = vm.f(e, Property.core)
+    match vm.con(core) {
+        12 => {
+            let core1 = vm.f(vm.f(core, 0), Property.core)
+            if vm.con(core1) == 4 {
+                let x = vm.f(core1, 0)
+                match vm.con(x) {
+                    Builtin.Implies => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 1)
+                                if x2 == NIL {
+                                    let f1 = vm.f(x, 0)
+                                    let f2 = vm.f(x1, 0)
+                                    // treating infix binary pltl operators
+                                    let _ = vm.send4(self_, M.p_binary, scxp, lit(155496, "->"), f1, f2, sp + 5)?
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    Builtin.Equiv => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 1)
+                                if x2 == NIL {
+                                    let f1 = vm.f(x, 0)
+                                    let f2 = vm.f(x1, 0)
+                                    let _ = vm.send4(self_, M.p_binary, scxp, lit(155500, "<->"), f1, f2, sp + 5)?
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    Builtin.Conj => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 1)
+                                if x2 == NIL {
+                                    let f1 = vm.f(x, 0)
+                                    let f2 = vm.f(x1, 0)
+                                    let _ = vm.send4(self_, M.p_binary, scxp, lit(155504, "&"), f1, f2, sp + 5)?
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    Builtin.Disj => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 != NIL {
+                                let x2 = vm.f(x1, 1)
+                                if x2 == NIL {
+                                    let f1 = vm.f(x, 0)
+                                    let f2 = vm.f(x1, 0)
+                                    let _ = vm.send4(self_, M.p_binary, scxp, lit(155508, "|"), f1, f2, sp + 5)?
+                                    return
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        0 => {
+            let n: i64 = vm.f(core, 0).i()
+            // atoms
+            if n > Deque.size(scx, vm) {
+                let _ = Errors.bug(vm.some(e, sp + 5), lit(155512, "Ls4.visitor#expr: unknown bound variable"), vm, sp + 5)?
+                return
+            } else {
+                let x = Deque.nth(lit(155526, "(1)"), scx, i63(n - 1), vm, sp + 5)?
+                if x == NONE {
+                    let _ = Stdlib.failwith(lit(155530, "impossible"), vm, sp + 5)?
+                    return
+                } else if x != NONE {
+                    let core = vm.f(vm.f(x, 0), Property.core)
+                    if vm.con(core) == 0 || vm.con(core) == 4 {
+                        let name = vm.f(core, 0)
+                        let _ = vm.send2(self_, M.expr, scxp, vm.tuple2(vm.new1(2, vm.f(name, Property.core), sp + 5), vm.f(e, Property.props), sp + 5), sp + 5)?
+                        return
+                    }
+                    if vm.con(core) == 6 {
+                        let core = vm.f(vm.f(core, 0), Property.core)
+                        if vm.con(core) == 2 {
+                            let name = vm.f(core, 0).keep(vm, sp + 5)
+                            let _ = vm.send2(self_, M.expr, scxp, Property.op_at_at(vm.new1(2, vm.f(name, Property.core), sp + 6), name, vm, sp + 6), sp + 6)?
+                            return
+                        }
+                    }
+                }
+                if x != NONE && vm.con(vm.f(vm.f(x, 0), Property.core)) == 2 || x != NONE && vm.con(vm.f(vm.f(x, 0), Property.core)) == 8 { fail raise(vm.tuple2(Assert_failure, lit(155536, "(\"src/backend/ls4.ml\", 525, 35)"), sp + 5)) }
+                let core = vm.f(vm.f(x, 0), Property.core)
+                // super#expr
+                fail raise(vm.tuple2(Assert_failure, lit(155544, "(\"src/backend/ls4.ml\", 527, 35)"), sp + 5))
+            }
+        }
+        2 => {
+            let id = vm.f(core, 0)
+            let _ = vm.send2(self_, M.p_atom, ff, id, sp + 5)?
+            return
+        }
+        4 => {
+            let x = vm.f(core, 0)
+            if x.v == Builtin.TRUE_ {
+                // nullary builtins
+                let _ = vm.send2(self_, M.p_atom, ff, lit(155552, "(cc | ~ cc)"), sp + 5)?
+                return
+            } else if x.v == Builtin.FALSE_ {
+                let _ = vm.send2(self_, M.p_atom, ff, lit(155558, "(cc & ~ cc)"), sp + 5)?
+                return
+            }
+        }
+        _ => {}
+    }
+    match vm.con(core) {
+        12 => {
+            let core1 = vm.f(vm.f(core, 0), Property.core)
+            if vm.con(core1) == 4 {
+                let x = vm.f(core1, 0)
+                match vm.con(x) {
+                    Builtin.Box => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 == NIL {
+                                let f = vm.f(x, 0)
+                                // unary builtins
+                                let _ = vm.send3(self_, M.p_unary, scxp, lit(155564, "always"), f, sp + 5)?
+                                return
+                            }
+                        }
+                    }
+                    Builtin.Diamond => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 == NIL {
+                                let f = vm.f(x, 0)
+                                let _ = vm.send3(self_, M.p_unary, scxp, lit(155568, "sometime"), f, sp + 5)?
+                                return
+                            }
+                        }
+                    }
+                    Builtin.Prime => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 == NIL {
+                                let f = vm.f(x, 0)
+                                let _ = vm.send3(self_, M.p_unary, scxp, lit(155574, "next"), f, sp + 5)?
+                                return
+                            }
+                        }
+                    }
+                    Builtin.Neg => {
+                        let x = vm.f(core, 1)
+                        if x != NIL {
+                            let x1 = vm.f(x, 1)
+                            if x1 == NIL {
+                                let f = vm.f(x, 0)
+                                let _ = vm.send3(self_, M.p_unary, scxp, lit(155578, "~"), f, sp + 5)?
+                                return
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        8 => {
+            let sq = vm.f(core, 0).keep(vm, sp + 5)
+            // the main sequent
+            let buf_ = Buffer.create(4096, vm, sp + 6)?.keep(vm, sp + 6)
+            let formatter = Format.formatter_of_buffer(buf_, vm, sp + 7).keep(vm, sp + 7)
+            let t = vm.send3(self_, M.myhyps, vm.tuple2(formatter, scx, sp + 8), vm.f(sq, 0), V.int(0), sp + 8)?
+            let scx = vm.f(t, 1).keep(vm, sp + 8)
+            Format.pp_print_flush(formatter, vm, sp + 9)?
+            let str_ = Buffer.contents(buf_, vm, sp + 9)?.keep(vm, sp + 9)
+            if Ls4.is_only_whitespace(str_, vm, sp + 10)? {
+                let _ = vm.send2(self_, M.expr, scxp, vm.f(sq, 1), sp + 10)?
+                return
+            } else {
+                let _ = vm.apply1(Format.fprintf(ff, vm, sp + 10), lit(155592, "(12(40, 0), \"(\")"), sp + 10)?
+                let _ = vm.apply2(Format.fprintf(ff, vm, sp + 10), lit(155466, "(2(0, 0), \"%s\")"), str_, sp + 10)?
+                let _ = vm.apply1(Format.fprintf(ff, vm, sp + 10), lit(155608, "(11(\" -> \", 0), \" -> \")"), sp + 10)?
+                let _ = vm.send2(self_, M.expr, vm.tuple2(ff, scx, sp + 10), vm.f(sq, 1), sp + 10)?
+                let _ = vm.apply1(Format.fprintf(ff, vm, sp + 10), lit(155618, "(12(41, 0), \")\")"), sp + 10)?
+                return
+            }
+        }
+        18 => {
+            let q = vm.f(core, 0)
+            if q.v == 5 {
+                let x = vm.f(core, 1)
+                if x == NIL {
+                    let _ = vm.send2(self_, M.expr, scxp, Property.op_at_at(lit(155624, "2(0)"), e, vm, sp + 5), sp + 5)?
+                    return
+                } else {
+                    let x1 = vm.f(x, 1)
+                    if x1 == NIL {
+                        let e = vm.f(x, 0)
+                        let _ = vm.send2(self_, M.expr, scxp, e, sp + 5)?
+                        return
+                    }
+                }
+            }
+            let es = vm.f(core, 1)
+            let rep = if q.v == 1 || q.v == 5 { lit(155472, " & ") } else { lit(155628, " | ") }
+            let _ = vm.send3(self_, M.write_list, scxp, rep, es, sp + 5)?
+            return
+        }
+        _ => {}
+    }
+    if vm.con(core) == 12 {
+        let s = Coalesce.coalesce(scx, e, vm, sp + 5)?
+        let _ = vm.send2(self_, M.expr, scxp, s, sp + 5)?
+        return
+    } else if vm.con(core) == 22 {
+        // coalescing of first-order logic
+        let s = Coalesce.coalesce(scx, e, vm, sp + 5)?
+        let _ = vm.send2(self_, M.expr, scxp, s, sp + 5)?
+        return
+    }
+    {
+        // first-order failures including remaining applications
+        let t = vm.partial(fun(87356, "E_fmt.pp_print_expr"), [NONE, vm.tuple2(scx, Ctx.dot(vm), sp + 5)], sp + 5).keep(vm, sp + 5)
+        let t1 = Format.err_formatter(vm)
+        let _ = vm.apply3(Format.fprintf(t1, vm, sp + 6), lit(155658, "(11(\" failure: fol - \", 15(0)), \" failure: fol - %a\")"), t, e, sp + 6)?
+    }
+    E_visit.iter.expr(self_, scxp, e, vm, sp + 5)?
+}
+@overflow(wrap) pub fn Ls4.visitor.write_list(self_: V, scxp: V, rep: V, p: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, self_)
+    vm.root(sp + 1, scxp)
+    vm.root(sp + 2, rep)
+    let ff = vm.f(scxp, 0).keep(vm, sp + 3)
+    if p == NIL { let _ = Errors.bug(NONE, lit(155664, "Backend.LS4: internal error (List)"), vm, sp + 4)? } else {
+        let es = vm.f(p, 1).keep(vm, sp + 4)
+        if es == NIL {
+            let e = vm.f(p, 0)
+            let _ = vm.send2(self_, M.expr, scxp, e, sp + 5)?
+            return
+        }
+        let e = vm.f(p, 0).keep(vm, sp + 5)
+        let _ = vm.apply1(Format.fprintf(ff, vm, sp + 6), lit(155592, "(12(40, 0), \"(\")"), sp + 6)?
+        let _ = vm.send2(self_, M.expr, scxp, e, sp + 6)?
+        let _ = vm.apply2(Format.fprintf(ff, vm, sp + 6), lit(155466, "(2(0, 0), \"%s\")"), rep, sp + 6)?
+        let _ = vm.send3(self_, M.write_list, scxp, rep, es, sp + 6)?
+        let _ = vm.apply1(Format.fprintf(ff, vm, sp + 6), lit(155618, "(12(41, 0), \")\")"), sp + 6)?
+    }
+}
+pub fn Ls4.visitor_init(vm: VM, sp: u64) {
+    vm.set_global(631, vm.object(lit(155708, "(E_visit.iter.bound, E_visit.iter.bounds, E_visit.iter.de..."), 0, sp))
+    // failwith "Ls4.pp_print_obligation: first order constructs are not
+    // * allowed. Please use a PLTL frontend"
+}
+@inline(always) pub fn Ls4.visitor(vm: VM) -> V { vm.global(631) }
+
+// pp_print_obligation : Format.formatter -> Tlapm_lib__.Proof.T.obligation -> unit
+@overflow(wrap) pub fn Ls4.pp_print_obligation(ff: V, ob: V, vm: VM, sp: u64) needs { Os } fails { Ex } {
+    vm.root(sp, ff)
+    // we negate the query as we try to refute it
+    let t = Property.noprops(vm.new1(8, vm.f(vm.f(ob, 1), Property.core), sp + 1), vm, sp + 1).keep(vm, sp + 1)
+    let t1 = vm.send1(visitor(vm), M.print, Deque.empty, sp + 2)?.keep(vm, sp + 2)
+    let _ = vm.apply3(Format.fprintf(ff, vm, sp + 3), lit(155764, "(11(\"not (\", 15(12(41, 0))), \"not (%a)\")"), t1, t, sp + 3)?
+}
+
+// What runs when the program starts, in order.
+pub fn Ls4.start(vm: VM, sp: u64) {
+    Ls4.visitor_init(vm, sp)
+}

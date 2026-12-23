@@ -300,7 +300,7 @@ let rec value c r e : string * int =
       Printf.sprintf "vm.apply%d(%s, %s, %s)?" n (fst f) (String.concat ", " (List.map fst args)) (sp c), 10)
   | Send (o, m, l) ->
       let texts = operands ~front:true c (List.map (fun a -> V, a) (o :: l)) in
-      Printf.sprintf "vm.send%d(%s, M.%s, %s)?" (List.length l) (fst (List.hd texts)) m (String.concat ", " (List.map fst (List.tl texts) @ [ sp c ])), 10
+      Printf.sprintf "vm.send%d(%s, M.%s, %s)?" (List.length l) (fst (List.hd texts)) (Names.ident m) (String.concat ", " (List.map fst (List.tl texts) @ [ sp c ])), 10
   | Op _ when ring e ->
       let s, p = arith c e in
       if bits e <= 63 then s, p else (c.wraps <- true; Printf.sprintf "i63(%s)" s, 10)
