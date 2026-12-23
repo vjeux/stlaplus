@@ -113,7 +113,7 @@ fun ap_functions shapes name ns =
       end;
   in
     ["pub fn ap_" ^ name ^ "(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
-     "    " ^ Gen.arity "poll" (length args) ^ "(" ^ commas (args @ ["mut vm"]) ^ ")",
+     "    if " ^ Gen.arity "poll" (length args) ^ "(" ^ commas (args @ ["mut vm"]) ^ ") { fail interrupted(mut vm) }",
      "    let c = f.a(0, vm).r",
      "    if CHECKS {",
      "        let before = vm.sp",
@@ -160,9 +160,9 @@ fun object_function name first header n =
     ["@inline(always) @overflow(wrap) pub fn " ^ name ^ string_of_int n ^ "(" ^ commas (first @ typed xs @ ["mut vm: VM"]) ^ ") -> V {",
      "    let p = vm.alloc(" ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
      "    let m = vm.words(p, " ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
-     "    m[0].set(" ^ header n ^ ")"] @
-    (if name = "closure" then ["    m[1].set(c)"] @ map_index (fn (i, x) => "    m[" ^ string_of_int (i + 2) ^ "].set(" ^ x ^ ".r)") xs
-     else map_index (fn (i, x) => "    m[" ^ string_of_int (i + 1) ^ "].set(" ^ x ^ ".r)") xs) @
+     "    put(m, 0, " ^ header n ^ ")"] @
+    (if name = "closure" then ["    put(m, 1, c)"] @ map_index (fn (i, x) => "    put(m, " ^ string_of_int (i + 2) ^ ", " ^ x ^ ".r)") xs
+     else map_index (fn (i, x) => "    put(m, " ^ string_of_int (i + 1) ^ ", " ^ x ^ ".r)") xs) @
     ["    V { r: p }", "}"]
   end;
 
@@ -171,9 +171,9 @@ fun enter_function n =
     ["@inline(always) @overflow(wrap) pub fn enter" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> u32 {",
      "    let sf = vm.sp",
      "    let m = vm.frame(sf, " ^ string_of_int n ^ ")"] @
-    map_index (fn (i, x) => "    m[" ^ string_of_int i ^ "].set(" ^ x ^ ".r)") xs @
+    map_index (fn (i, x) => "    put(m, " ^ string_of_int i ^ ", " ^ x ^ ".r)") xs @
     ["    vm.sp = sf + " ^ string_of_int n,
-     "    if sf >= vm.limit { vm.pause() }",
+     "    vm.look()",
      "    sf",
      "}"]
   end;
@@ -184,16 +184,18 @@ fun enter_if_function n =
        string_of_int n ^ "(" ^ commas (xs @ ["mut vm"]) ^ ") } else { vm.sp } }"]
   end;
 
+(*Answers whether an interrupt has to be raised.*)
 fun poll_function n =
   let val xs = params_text n in
-    ["@inline(always) pub fn poll" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") { if vm.sp >= vm.limit { poll" ^
-       string_of_int n ^ "_slow(" ^ commas (xs @ ["mut vm"]) ^ ") } }",
-     "@cold @overflow(wrap) fn poll" ^ string_of_int n ^ "_slow(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") {",
+    ["@inline(always) pub fn poll" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> bool { vm.full() && poll" ^
+       string_of_int n ^ "_slow(" ^ commas (xs @ ["mut vm"]) ^ ") }",
+     "@cold @overflow(wrap) fn poll" ^ string_of_int n ^ "_slow(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> bool {",
      "    let sf = vm.sp"] @
     map_index (fn (i, x) => "    vm.put(sf + " ^ string_of_int i ^ ", " ^ x ^ ")") xs @
     ["    vm.sp = sf + " ^ string_of_int n,
-     "    vm.pause()",
+     "    let r = vm.pause()",
      "    vm.sp = sf",
+     "    r",
      "}"]
   end;
 

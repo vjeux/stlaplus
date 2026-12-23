@@ -34,7 +34,6 @@ fun note_closures codes =
       (case e of
         XFun (c, _, k, es) => (use c k; fold go es ())
       | XApp (f, es) => (Gen.ap_text (Gen.call_shape es); fold go (f :: es) ())
-      | XArg (p, es) => if #os (Analysis.param_props p) then go (Gen.as_closure p es) () else fold go es ()
       | _ => fold_cx go e ());
   in
     List.app (fn c => go (code_body c) ()) codes;
@@ -248,8 +247,6 @@ fun slot_consts e =
       not (Symtab.defined (! printed) (top_name t)) andalso (Unsynchronized.change printed (Symtab.update (top_name t, ())); true));
   in map line tops end;
 
-val no_trait = ["base", "code", "fun_"];
-
 fun param_uses f =
   (*arguments of a functor that are called, and those that are used as values*)
   let
@@ -258,10 +255,7 @@ fun param_uses f =
     fun go e () =
       (case e of
         XArg (p as Param {fctor, path, ...}, es) =>
-          (if fctor = fctor_id f then
-              (Unsynchronized.change calls (Symtab.update (path, p));
-                if #os (Analysis.param_props p) then Unsynchronized.change values (Symtab.update (path, p)) else ())
-            else ();
+          (if fctor = fctor_id f then Unsynchronized.change calls (Symtab.update (path, p)) else ();
             fold go es ())
       | XParam (p as Param {fctor, path, ...}) => if fctor = fctor_id f then Unsynchronized.change values (Symtab.update (path, p)) else ()
       | XMatch (_, cs, _, _) =>
@@ -290,39 +284,65 @@ fun find_uses ms codes =
       end)
   end;
 
+fun param_name (Param {name, ...}) = name;
 fun param_names (Param {ty, ...}) =
   let val n = Integer.sum (map (fn t => if is_unit t then 0 else ty_size t) (#1 (strip_fun ty)))
   in take n ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"] end;
-fun is_mixed p = #os (Analysis.param_props p);
+(*Which instances of a functor use an argument.*)
+val used_params = Unsynchronized.ref (Symtab.empty: inst list Symtab.table);
 
-(*Of an argument that some instances cannot give as a function of a trait, they give the value instead.*)
-fun call_sig (p as Param {name, ty, ...}) =
+fun note_params () =
+  used_params := Symtab.build (Symtab.fold (fn (_, (p, inst)) =>
+    (case inst of
+      IM (m, _) => Symtab.map_default (Whole.impl_key m p, []) (fn is => if exists (fn i => inst_key (SOME i) = inst_key (SOME inst)) is then is else is @ [inst])
+    | IK => I)) (! params));
+fun instances_with p m = Symtab.lookup_list (! used_params) (Whole.impl_key m p);
+
+(*A number for each instance, also for those inside of other functors.*)
+val all_markers = Unsynchronized.ref ([]: marker list);
+val marker_index = Unsynchronized.ref (Inttab.empty: int Inttab.table);
+fun note_markers ms =
+  (all_markers := ms; marker_index := Inttab.make (map_index (fn (i, m) => (marker_id m, i + 1)) ms));
+fun index_of m = the (Inttab.lookup (! marker_index) (marker_id m));
+fun inst_number (IM (m, NONE)) = index_of m
+  | inst_number (IM (m, SOME i)) = (inst_number i * 1024 + index_of m) mod 4294967296
+  | inst_number IK = raise Fail "inst_number";
+
+(*A trait only gives constants. The function of an instance is chosen by its number, which the compiler knows: Blood takes a
+method of a trait for something that may write everywhere, and has no way to say that it uses the system.*)
+fun choose_lines f head name p code default =
   let
-    val r = rep_of (#2 (strip_fun ty));
-    val {fails, gc, alloc, ...} = Analysis.param_props p;
+    val arms = ! all_markers |> maps (fn m =>
+      if fctor_id (marker_fctor m) <> fctor_id f then [] else
+      map (fn i as IM (_, outer) =>
+        (inst_number i, marker_name m ^ "." ^ name ^ (case outer of NONE => "" | SOME i' => "<" ^ Gen.type_text i' ^ ">") ^ code m) | IK => raise Fail "choose_lines")
+      (instances_with p m)) |> sort (int_ord o apply2 #1);
+    val _ = if has_duplicates (op =) (map #1 arms) then raise Fail ("instances of " ^ fctor_name f) else ();
   in
-    "fn " ^ name ^ "(" ^ commas (map (fn n => n ^ ": V") (param_names p) @ ["mut vm: VM"]) ^ ")" ^
-    (case r of RU => "" | r => " -> " ^ Gen.rep_text r) ^ Gen.effects {fails = fails, os = false, gc = gc, alloc = alloc}
+    ["@inline(always) pub fn " ^ fctor_name f ^ "." ^ name ^ "<K: " ^ fctor_name f ^ ".ARG>" ^ head ^ " {"] @
+    (case arms of
+      [(_, a)] => ["    " ^ a]
+    | _ =>
+        ["    match K.number() {"] @ map (fn (n, a) => "        " ^ string_of_int n ^ " => " ^ a) arms @
+        ["        _ => { let _ = panic(\"no such instance\"); " ^ default ^ " }", "    }"]) @
+    ["}"]
   end;
-fun direct_sig (Param {name, ...}) = "fn " ^ name ^ "_direct() -> bool";
+
+fun impl_code m p = #1 (the (Symtab.lookup (! Whole.impl_codes) (Whole.impl_key m p)));
 fun arg_lines f (p as Param {name, ty, ...}) =
   let
     val r = rep_of (#2 (strip_fun ty));
     val names = param_names p;
-    val vars = map (fn n => new_var n RV false) names;
-    val shape = Gen.call_shape (case Gen.as_closure p (map XVar vars) of XApp (_, es) => es | _ => raise Fail "arg_lines");
-    val closure = Gen.ap_text shape ^ "(K." ^ name ^ "_v(mut vm), " ^ commas (names @ ["mut vm"]) ^ ")?";
   in
-    ["@inline(always) pub fn " ^ fctor_name f ^ ".arg_" ^ name ^ "<K: " ^ fctor_name f ^ ".ARG>(" ^
-        commas (map (fn n => n ^ ": V") names @ ["mut vm: VM"]) ^ ")" ^
-        (case r of RU => "" | r => " -> " ^ Gen.rep_text r) ^ " needs { Os } fails { Ex } {",
-      "    if K." ^ name ^ "_direct() { K." ^ name ^ "(" ^ commas (names @ ["mut vm"]) ^ ")" ^
-        (if #fails (Analysis.param_props p) then "?" else "") ^ " } else { " ^
-        (case r of RU => "let _ = " ^ closure | RB => closure ^ ".b()" | RV => closure) ^ " }",
-      "}"]
+    choose_lines f
+      ("(" ^ commas (map (fn n => n ^ ": V") names @ ["mut vm: VM"]) ^ ")" ^ (case r of RU => "" | r => " -> " ^ Gen.rep_text r) ^
+        Gen.effects (Analysis.param_props p))
+      ("arg_" ^ name) p
+      (fn m => "(" ^ commas (names @ ["mut vm"]) ^ ")" ^ (if #fails (Analysis.code_props (impl_code m p)) then "?" else ""))
+      (case r of RU => "()" | RB => "false" | RV => "unit")
   end;
-fun value_sig (p as Param {name, ...}) =
-  "fn " ^ name ^ (if Whole.is_fun_param p then "_v" else "") ^ "(mut vm: VM) -> V";
+fun value_lines f (p as Param {name, ...}) =
+  choose_lines f "(mut vm: VM) -> V" ("val_" ^ name) p (K "(mut vm)") "unit";
 
 fun functor_head f =
   let
@@ -330,68 +350,38 @@ fun functor_head f =
     val (calls, values) = the_default ([], []) (Inttab.lookup (! uses) (fctor_id f));
   in
     ["pub trait " ^ name ^ ".ARG {",
+     "    fn number() -> u32;",
      "    fn base() -> u32;",
      "    fn code(i: u32) -> u32;",
      "    fn fun_(i: u32) -> V;"] @
     (if Analysis.fctor_collects f then ["    /// Whether one of these functions may collect garbage.", "    fn collects() -> bool;"] else []) @
-    map (fn p => "    " ^ call_sig p ^ ";") calls @
-    map (fn p => "    " ^ direct_sig p ^ ";") (filter is_mixed calls) @
-    map (fn p => "    " ^ value_sig p ^ ";") values @
     ["}",
      "@inline(always) @overflow(wrap) pub fn " ^ name ^ ".at<K: " ^ name ^ ".ARG>(i: u32) -> u32 { K.base() + i }",
      "@inline(always) pub fn " ^ name ^ ".code<K: " ^ name ^ ".ARG>(i: u32) -> u32 { K.code(i) }",
      "@inline(always) pub fn " ^ name ^ ".fun_<K: " ^ name ^ ".ARG>(i: u32) -> V { K.fun_(i) }"] @
-    maps (arg_lines f) (filter is_mixed calls) @ [""]
+    maps (arg_lines f) calls @ maps (value_lines f) values @ [""]
   end;
 
 fun indent_lines n ls = map (fn "" => "" | l => Blood.spaces n ^ l) ls;
 
-(*Arguments that some instance of a marker uses.*)
-val used_params = Unsynchronized.ref (Symtab.empty: Symtab.set);
-
-fun note_params () =
-  used_params := Symtab.build (Symtab.fold (fn (_, (p, inst)) =>
-    (case inst of IM (m, _) => Symtab.update (Whole.impl_key m p, ()) | IK => I)) (! params));
-
 fun marker_lines m =
   let
-    fun is_used p = Symtab.defined (! used_params) (Whole.impl_key m p);
+    fun is_used p = not (null (instances_with p m));
     val f = marker_fctor m;
     val owner = Whole.marker_owner m;
     val name = marker_name m;
     val (calls, values) = the_default ([], []) (Inttab.lookup (! uses) (fctor_id f));
-    val n = total_closures f;
     fun impl p =
-      let
-        val (c, inner) = the (Symtab.lookup (! Whole.impl_codes) (Whole.impl_key m p));
-        val not_used = "    let _ = panic(\"not used\")" :: (case code_ret c of RU => [] | RB => ["    false"] | RV => ["    unit"]) @ ["}"];
-        val direct = not (#os (Analysis.code_props c));
-        fun flag b = if is_mixed p then [direct_sig p ^ " { " ^ b ^ " }"] else [];
-        (*passed on from the outer functor*)
-        val passed =
-          (case code_body c of
-            XArg (q as Param {name = n, ...}, es) =>
-              if is_mixed p andalso is_mixed q andalso length es = length (code_params c) andalso
-                forall (fn (v, XVar w) => eq_var (v, w) | _ => false) (code_params c ~~ es) then SOME n else NONE
-          | _ => NONE);
-        val names = param_names p;
+      let val (Code {id, env, pars, ret, body, ty, loc, ...}, inner) = the (Symtab.lookup (! Whole.impl_codes) (Whole.impl_key m p));
       in
-        if not (is_used p) then ([], (call_sig p ^ " {" :: not_used) @ flag "false")
-        else
-          (case passed of
-            SOME n =>
-              ([], [call_sig p ^ " { K." ^ n ^ "(" ^ commas (names @ ["mut vm"]) ^ ")" ^ (if #fails (Analysis.param_props p) then "?" else "") ^ " }"] @
-                flag ("K." ^ n ^ "_direct()"))
-          | NONE =>
-              if is_mixed p andalso not direct then ([], (call_sig p ^ " {" :: not_used) @ flag "false")
-              else (maps function_lines inner, (call_sig p ^ " {" :: tl (Gen.function c)) @ flag "true"))
+        maps function_lines inner @
+        Gen.function (Code {id = id, name = name ^ ".arg_" ^ param_name p, owner = owner, env = env, pars = pars, ret = ret, body = body, ty = ty, loc = loc}) @ [""]
       end;
     fun value p =
-      let
-        val e = Lift.lift_code owner name Inttab.empty (ent_cx (param_ent (Whole.marker_inst m) p));
-        val c = Code {id = new_id (), name = "value", owner = owner, env = [], pars = [], ret = RV, body = Unsynchronized.ref e, ty = Dump.TBad, loc = no_loc};
-      in value_sig p ^ " {" :: (if is_used p then tl (Gen.function c) else ["    unit", "}"]) end;
-    val impls = map impl calls;
+      let val e = Lift.lift_code owner name Inttab.empty (ent_cx (param_ent (Whole.marker_inst m) p)) in
+        Gen.function (Code {id = new_id (), name = name ^ ".val_" ^ param_name p, owner = owner, env = [], pars = [], ret = RV,
+          body = Unsynchronized.ref e, ty = Dump.TBad, loc = no_loc}) @ [""]
+      end;
     val collects =
       let
         val texts = calls |> filter is_used |> map (fn p =>
@@ -412,7 +402,8 @@ fun marker_lines m =
     val numbers =
       (case owner of
         SOME g =>
-          ["@overflow(wrap) fn base() -> u32 { K.base() + " ^ string_of_int (slot_offset g m) ^ " }",
+          ["@overflow(wrap) fn number() -> u32 { K.number() * 1024 + " ^ string_of_int (index_of m) ^ " }",
+           "@overflow(wrap) fn base() -> u32 { K.base() + " ^ string_of_int (slot_offset g m) ^ " }",
            "@overflow(wrap) fn code(i: u32) -> u32 { K.code(i + " ^ string_of_int (closure_offset g m) ^ ") }",
            "@overflow(wrap) fn fun_(i: u32) -> V { K.fun_(i + " ^ string_of_int (closure_offset g m) ^ ") }"]
       | NONE =>
@@ -423,11 +414,12 @@ fun marker_lines m =
             val fs = arms (fn k => Symtab.lookup (! statics) k |> Option.map (fn _ => static_address k)) |> map_filter (fn (i, SOME a) => SOME (string_of_int i ^ " => " ^ string_of_int a) | _ => NONE);
             fun table [] = "0" | table xs = "match i { " ^ commas xs ^ ", _ => 0 }";
           in
-            ["fn base() -> u32 { " ^ string_of_int (the_default 0 (Inttab.lookup (! instance_base) (marker_id m))) ^ " }",
+            ["fn number() -> u32 { " ^ string_of_int (index_of m) ^ " }",
+             "fn base() -> u32 { " ^ string_of_int (the_default 0 (Inttab.lookup (! instance_base) (marker_id m))) ^ " }",
              "fn code(i: u32) -> u32 { " ^ table ws ^ " }",
              "fn fun_(i: u32) -> V { V { r: " ^ table fs ^ " } }"]
           end);
-  in maps #1 impls @ head @ indent_lines 4 (numbers @ collects @ maps #2 impls @ maps value values) @ ["}", ""] end;
+  in maps impl (filter is_used calls) @ maps value (filter is_used values) @ head @ indent_lines 4 (numbers @ collects) @ ["}", ""] end;
 
 fun first_line cs dflt = fold (fn c => fn m => let val l = #l1 (code_loc c) in if l > 0 andalso l < m then l else m end) cs dflt;
 

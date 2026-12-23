@@ -288,7 +288,9 @@ pub const Thread.Thread.InterruptSynch: V = V { r: 0x80000003 }
 
 // Convert attributes to bits and a mask.
 pub fn Thread.Thread.attrsToWord_checkRepeat(r: V, acc: V, set_: V, mask: V, mut vm: VM) -> V fails { Ex } {
-    poll1(r, mut vm)
+    if poll1(r, mut vm) {
+        fail interrupted(mut vm)
+    }
     if Word.andb(set_, mask) != word(0) {
         fail exn(num(3), S_Thread, S_The_same_attribute_appears_more_, L_Thread_sml_304, mut vm)
     } else {
@@ -299,7 +301,9 @@ pub fn Thread.Thread.attrsToWord_checkRepeat(r: V, acc: V, set_: V, mask: V, mut
 pub fn Thread.Thread.attrsToWord_convert(x1: V, acc: V, set_: V, mut vm: VM) -> V fails { Ex } {
     let x1 = x1
     loop {
-        poll1(x1, mut vm)
+        if poll1(x1, mut vm) {
+            fail interrupted(mut vm)
+        }
         if x1 == nil {
             return tup2(acc, set_, mut vm)
         } else if x1.ptr()
@@ -455,9 +459,9 @@ pub fn Thread.Thread.setLocal(t: V, newVal: V, mut vm: VM) needs { Os } fails { 
 
 // If it's in the list update it.
 /// unit -> unit
-@inline(always) pub fn Thread.Thread.testInterrupt(mut vm: VM) {
+@inline(always) pub fn Thread.Thread.testInterrupt(mut vm: VM) fails { Ex } {
     if !equal(load_word(vm.thread(), vm.g(Thread.Thread.threadIdIntRequest), vm), num(0), vm) {
-        let _ = Rts.PolyThreadTestInterrupt(mut vm)
+        let _ = Rts.PolyThreadTestInterrupt(mut vm)?
     }
 }
 
@@ -473,7 +477,9 @@ pub fn Thread.Thread.getStackSize(me: V, mut vm: VM) -> V {
 pub fn Thread.Thread.newStackSize(x1: V, default_: V, mut vm: VM) -> V fails { Ex } {
     let x1 = x1
     loop {
-        poll2(x1, default_, mut vm)
+        if poll2(x1, default_, mut vm) {
+            fail interrupted(mut vm)
+        }
         if x1 == nil {
             return default_
         } else if x1.ptr() && (x1.a(0, vm).tag(vm) == Thread.Thread.MaximumMLStack) && (x1.a(0, vm).a(0, vm) == NONE) {
@@ -521,7 +527,7 @@ pub fn Thread.Thread.setAttributes(attrs: V, mut vm: VM) fails { Ex } {
     }
     if Word.andb(newValue, word(4)) == word(4) {
         vm.sp = sf
-        Thread.Thread.testInterrupt(mut vm)
+        Thread.Thread.testInterrupt(mut vm)?
     } else {
         vm.sp = sf
     }
@@ -559,7 +565,7 @@ pub const Thread.Thread.defaultAttrs: u32 = 227
 
 // The default for a new thread is to ignore broadcasts and handle explicit
 // interrupts synchronously.
-pub const Thread.Thread.fork__threadFunction_c: u32 = 0x800001ab
+pub const Thread.Thread.fork__threadFunction_c: u32 = 0x800001d1
 pub fn Thread.Thread.fork__threadFunction(f: V, mut vm: VM) needs { Os } fails { Ex } {
     let h1 = vm.sp
     let t = try {
@@ -569,7 +575,7 @@ pub fn Thread.Thread.fork__threadFunction(f: V, mut vm: VM) needs { Os } fails {
         let exn2 = closed(v)
         unit
     } }
-    let _ = missing(S_PolyThreadKillSelf, mut vm)?
+    let _ = Rts.PolyThreadKillSelf(mut vm)?
 }
 
 /// (unit -> unit) * threadAttribute list -> thread
@@ -597,14 +603,14 @@ pub fn Thread.Thread.fork_(f: V, attrs: V, mut vm: VM) -> V fails { Ex } {
 // the thread did not exist and this should raise an exception.
 /// thread -> unit
 pub fn Thread.Thread.interrupt(t: V, mut vm: VM) fails { Ex } {
-    if missing(S_PolyThreadInterruptThread, mut vm)?.b() {
+    if Rts.PolyThreadInterruptThread(t, mut vm).b() {
     } else {
         fail exn(num(3), S_Thread, S_Thread_does_not_exist, L_Thread_sml_497, mut vm)
     }
 }
 
 /// unit -> int option
-pub fn Thread.Thread.numPhysicalProcessors(mut vm: VM) -> V {
+pub fn Thread.Thread.numPhysicalProcessors(mut vm: VM) -> V needs { Os } {
     let t = Rts.PolyThreadNumPhysicalProcessors(mut vm)
     if t == num(0) { NONE } else { some(t, mut vm) }
 }
@@ -614,41 +620,47 @@ pub fn Thread.Thread.numPhysicalProcessors(mut vm: VM) -> V {
 
 // createMutex, lockMutex, tryLockMutex and unlockMutex are set up by Initialise.
 // lockMutex, tryLockMutex and unlockMutex are now architecture-specific code.
-pub fn Thread.Mutex.lock_keepTrying(m: V, n: V, mut vm: VM) {
+pub fn Thread.Mutex.lock_keepTrying(m: V, n: V, mut vm: VM) fails { Ex } {
     let n = n
     loop {
-        poll2(m, n, mut vm)
-        if true {
+        if poll2(m, n, mut vm) {
+            fail interrupted(mut vm)
+        }
+        if try_lock_mutex(m, vm) {
             return ()
         } else if !equal(n, word(0), vm) {
-            n = Int.sub(n, word(1), mut vm)
-            continue
-        } else if true {
-            return ()
-        } else {
             // If the lock is taken we will have to call into the RTS to suspend ourselves.
             // In addition the thread that currently has the mutex will have to call into
             // the RTS to release waiting threads.  We want to avoid those costs so
             // we first attempt to treat is as a spin-lock.
             // Success
+            cpu_pause(vm)
+            n = Int.sub(n, word(1), mut vm)
+            continue
+        } else if lock_mutex(m, vm) {
+            return ()
+        } else {
+            let sf = enter1(m, mut vm)
             // It's locked.  We return some time after the lock is released.
             let _ = Rts.PolyThreadMutexBlock(m, mut vm)
-            Thread.Mutex.lock(m, mut vm)
-            return ()
+            vm.sp = sf
+            return Thread.Mutex.lock(m, mut vm)?
         }
     }
 }
 
 /// Word.word ref -> unit
-pub fn Thread.Mutex.lock(m: V, mut vm: VM) {
-    poll1(m, mut vm)
-    Thread.Mutex.lock_keepTrying(m, word(1000), mut vm)
+pub fn Thread.Mutex.lock(m: V, mut vm: VM) fails { Ex } {
+    if poll1(m, mut vm) {
+        fail interrupted(mut vm)
+    }
+    Thread.Mutex.lock_keepTrying(m, word(1000), mut vm)?
 }
 
 // Try again.
 /// Word.word ref -> unit
 @inline(always) pub fn Thread.Mutex.unlock(m: V, mut vm: VM) {
-    if true {
+    if unlock_mutex(m, vm) {
     } else {
         let _ = Rts.PolyThreadMutexUnlock(m, mut vm)
     }
@@ -669,12 +681,16 @@ pub fn Thread.ConditionVar.innerWait_waitAgain(me: V, t: V, lock: V, threads: V,
         // My thread id.
         if t.ptr() {
             let time = t.a(0, vm)
+            let sf = enter5(lock, me, t, threads, time, mut vm)
             let _ = Rts.PolyThreadCondVarWaitUntil(lock, time, mut vm)
+            vm.sp = sf
         } else {
-            let _ = Rts.PolyThreadCondVarWait(lock, mut vm)?
+            let sf = enter4(lock, me, t, threads, mut vm)
+            let _ = Rts.PolyThreadCondVarWait(lock, mut vm)
+            vm.sp = sf
         }
         let sf = enter4(lock, me, t, threads, mut vm)
-        Thread.Mutex.lock(lock, mut vm)
+        Thread.Mutex.lock(lock, mut vm)?
         // Get the lock again.
         // Are we still on the list?  If so we haven't been explicitly woken
         // up.  We've either timed out, been interrupted or simply returned
@@ -696,10 +712,19 @@ pub fn Thread.ConditionVar.innerWait_waitAgain(me: V, t: V, lock: V, threads: V,
             Thread.Mutex.unlock(lock, mut vm)
             return leave(false, sf, mut vm)
         } else {
+            let h1 = vm.sp
             // See if we've been interrupted.  If so remove ourselves
             // and exit.
             // Otherwise just keep waiting.
-            Thread.Thread.testInterrupt(mut vm)
+            try {
+                Thread.Thread.testInterrupt(mut vm)?
+            } catch { Ex { v } => {
+                vm.sp = h1
+                let exn2 = keep(closed(v), sf + 4, mut vm)
+                set(threads, Thread.ConditionVar.innerWait_removeThis(me, get(threads, vm), mut vm)?, mut vm)
+                Thread.Mutex.unlock(lock, mut vm)
+                fail raise_(exn2, L_Thread_sml_618, mut vm)
+            } }
             vm.sp = sf
             continue
         }
@@ -746,7 +771,7 @@ pub fn Thread.ConditionVar.innerWait(x1: V, m: V, t: V, mut vm: VM) -> bool need
     let me = vm.thread()
     let sf = enter5(lock, m, me, t, threads, mut vm)
     // Lock the internal mutex.
-    Thread.Mutex.lock(lock, mut vm)
+    Thread.Mutex.lock(lock, mut vm)?
     // Unlock the external mutex
     Thread.Mutex.unlock(m, mut vm)
     // Add ourselves to the list.
@@ -785,9 +810,9 @@ pub fn Thread.ConditionVar.doWait(c: V, m: V, t: V, mut vm: VM) -> bool needs { 
         // state as InterruptSynch.
         // Shouldn't happen?
         if originalIntstate == Thread.Thread.InterruptDefer {
-            Thread.Mutex.lock(m, mut vm)
+            Thread.Mutex.lock(m, mut vm)?
         } else if originalIntstate == Thread.Thread.InterruptSynch {
-            Thread.Mutex.lock(m, mut vm)
+            Thread.Mutex.lock(m, mut vm)?
         } else if originalIntstate == Thread.Thread.InterruptAsynch {
             Thread.Thread.setInterruptState(Thread.Thread.InterruptAsynch, mut vm)
         } else {
@@ -799,7 +824,7 @@ pub fn Thread.ConditionVar.doWait(c: V, m: V, t: V, mut vm: VM) -> bool needs { 
     // Restore the original interrupt state first.
     // Normal return.  Reacquire the lock before returning.
     Thread.Thread.setInterruptState(originalIntstate, mut vm)
-    Thread.Mutex.lock(m, mut vm)
+    Thread.Mutex.lock(m, mut vm)?
     leave(result, sf, mut vm)
 }
 
@@ -819,8 +844,8 @@ pub fn Thread.ConditionVar.waitUntil(c: V, m: V, t: V, mut vm: VM) -> bool needs
 // we define that if a thread is interrupted before it is signalled then
 // it raises Interrupt.
 // Wake a single thread if we can (signal).
-pub const Thread.ConditionVar.wakeOne_c: u32 = 0x801021a1
-pub const Thread.ConditionVar.wakeOne_f: V = V { r: 15260 }
+pub const Thread.ConditionVar.wakeOne_c: u32 = 0x801021cc
+pub const Thread.ConditionVar.wakeOne_f: V = V { r: 15365 }
 /// thread list -> thread list
 pub fn Thread.ConditionVar.wakeOne(x1: V, mut vm: VM) -> V {
     if x1 == nil {
@@ -838,13 +863,13 @@ pub fn Thread.ConditionVar.wakeOne(x1: V, mut vm: VM) -> V {
 }
 
 // Wake all threads (broadcast).
-pub const Thread.ConditionVar.wakeAll_c: u32 = 0x801021a0
-pub const Thread.ConditionVar.wakeAll_f: V = V { r: 15258 }
+pub const Thread.ConditionVar.wakeAll_c: u32 = 0x801021cb
+pub const Thread.ConditionVar.wakeAll_f: V = V { r: 15363 }
 /// thread list -> 'a list
 pub fn Thread.ConditionVar.wakeAll(x1: V, mut vm: VM) -> V {
     let x1 = x1
     loop {
-        poll1(x1, mut vm)
+        let _ = poll1(x1, mut vm)
         if x1 == nil {
             return nil
         } else {
@@ -876,7 +901,7 @@ pub fn Thread.ConditionVar.signalOrBroadcast(x1: V, wakeThreads: V, mut vm: VM) 
         Thread.Thread.setInterruptState(Thread.Thread.InterruptSynch, mut vm)
     }
     let sf = enter3(lock, threads, wakeThreads, mut vm)
-    Thread.Mutex.lock(lock, mut vm)
+    Thread.Mutex.lock(lock, mut vm)?
     set(threads, ap_1(wakeThreads, get(threads, vm), mut vm)?, mut vm)
     Thread.Mutex.unlock(lock, mut vm)
     // Restore original state.
@@ -885,17 +910,17 @@ pub fn Thread.ConditionVar.signalOrBroadcast(x1: V, wakeThreads: V, mut vm: VM) 
     Thread.Thread.setInterruptState(originalState, mut vm)
     if (originalState == Thread.Thread.InterruptAsynch) || (originalState == Thread.Thread.InterruptAsynchOnce) {
         vm.sp = sf
-        Thread.Thread.testInterrupt(mut vm)
+        Thread.Thread.testInterrupt(mut vm)?
     } else {
         vm.sp = sf
     }
 }
 
 pub fn Init.Thread_sml_236(mut vm: VM) fails { Ex } {
-    vm.set_g(Thread.Thread.threadIdFlags, word(1))
-    vm.set_g(Thread.Thread.threadIdThreadLocal, word(2))
-    vm.set_g(Thread.Thread.threadIdIntRequest, word(3))
-    vm.set_g(Thread.Thread.threadIdStackSize, word(4))
+    set_g(Thread.Thread.threadIdFlags, word(1), vm)
+    set_g(Thread.Thread.threadIdThreadLocal, word(2), vm)
+    set_g(Thread.Thread.threadIdIntRequest, word(3), vm)
+    set_g(Thread.Thread.threadIdStackSize, word(4), vm)
     let defaultAttrs = Thread.Thread.attrsToWord(
         list(
             [
@@ -906,31 +931,31 @@ pub fn Init.Thread_sml_236(mut vm: VM) fails { Ex } {
         ),
         mut vm
     )?.a(0, vm)
-    vm.set_g(Thread.Thread.defaultAttrs, defaultAttrs)
+    set_g(Thread.Thread.defaultAttrs, defaultAttrs, vm)
 }
 
 pub const prettyMutex_c: u32 = 0x819000c7
-pub const prettyMutex_f: V = V { r: 16010 }
+pub const prettyMutex_f: V = V { r: 16115 }
 pub const prettyMutex_c1: u32 = 0x80a003d2
-pub const prettyMutex_c2: u32 = 0x80102462
+pub const prettyMutex_c2: u32 = 0x8010248f
 /// 'a -> 'b -> Mutex.mutex -> pretty
 @inline(always) pub fn prettyMutex(x1: V, x2: V, x3: V, mut vm: VM) -> V {
     con1(PolyML.PrettyString, S_3F, mut vm)
 }
 
 pub const prettyThread_c: u32 = 0x819000ca
-pub const prettyThread_f: V = V { r: 16020 }
+pub const prettyThread_f: V = V { r: 16125 }
 pub const prettyThread_c1: u32 = 0x80a003d5
-pub const prettyThread_c2: u32 = 0x8010246a
+pub const prettyThread_c2: u32 = 0x80102497
 /// 'a -> 'b -> Thread.thread -> pretty
 @inline(always) pub fn prettyThread(x1: V, x2: V, x3: V, mut vm: VM) -> V {
     con1(PolyML.PrettyString, S_3F, mut vm)
 }
 
 pub const prettyCondVar_c: u32 = 0x819000c3
-pub const prettyCondVar_f: V = V { r: 16002 }
+pub const prettyCondVar_f: V = V { r: 16107 }
 pub const prettyCondVar_c1: u32 = 0x80a003ce
-pub const prettyCondVar_c2: u32 = 0x8010245e
+pub const prettyCondVar_c2: u32 = 0x8010248b
 /// 'a -> 'b -> ConditionVar.conditionVar -> pretty
 @inline(always) pub fn prettyCondVar(x1: V, x2: V, x3: V, mut vm: VM) -> V {
     con1(PolyML.PrettyString, S_3F, mut vm)
@@ -943,8 +968,8 @@ pub const Printer.Thread.thread: u32 = 229
 pub const Printer.ConditionVar.conditionVar: u32 = 230
 
 @inline(always) pub fn Init.Thread_sml_237(mut vm: VM) {
-    vm.set_g(Printer.Mutex.mutex, prettyMutex_f)
-    vm.set_g(Printer.Thread.thread, prettyThread_f)
-    vm.set_g(Printer.ConditionVar.conditionVar, prettyCondVar_f)
+    set_g(Printer.Mutex.mutex, prettyMutex_f, vm)
+    set_g(Printer.Thread.thread, prettyThread_f, vm)
+    set_g(Printer.ConditionVar.conditionVar, prettyCondVar_f, vm)
 }
 

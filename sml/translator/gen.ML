@@ -85,17 +85,6 @@ fun ap_text ns = (Unsynchronized.change ap_shapes (Symtab.update (shape_text ns,
 
 fun call_shape es = map (fn XTuple es => length es | XUnit => 0 | _ => 1) es;
 
-(*Traits have no functions that use the system: an argument of a functor that does so is called as a value.*)
-fun as_closure (p as Param {ty, ...}) es =
-  let
-    fun group [] es = if null es then [] else raise Fail "as_closure"
-      | group (ty :: tys) es =
-          if is_unit ty then XUnit :: group tys es
-          else
-            let val (now, later) = chop (ty_size ty) es
-            in (case now of [e] => e | _ => XTuple now) :: group tys later end;
-  in XApp (XParam p, group (#1 (strip_fun ty)) es) end;
-
 
 (* variables *)
 
@@ -331,8 +320,10 @@ fun value (st: st) (live: vset) e want : bs list * bx =
   (case e of
     XVar v => ([], if #rep v = RU then conv (T "()") RU want else conv (T (name_var st v)) (#rep v) want)
   | XTop (t, i) => ([], conv (Call ("vm.g", [T (slot_text t i)], false)) RV want)
-  | XParam (Param {name, ty, ...}) =>
-      ([], conv (Call ("K." ^ name ^ (if is_none (try (fn Dump.TFun _ => ()) ty) then "" else "_v"), [mvm], false)) RV want)
+  | XParam (Param {name, ...}) =>
+      (case code_owner (#code st) of
+        SOME g => ([], conv (Call (q (fctor_name g) ^ ".val_" ^ name ^ "<K>", [mvm], false)) RV want)
+      | NONE => raise Error ("argument of a functor", no_loc))
   | XInt n => ([], conv (T (Static.int n)) RV want)
   | XChr n => ([], conv (T (char_text n)) RV want)
   | XWord n => ([], conv (T ("word(" ^ string_of_int n ^ ")")) RV want)
@@ -382,14 +373,14 @@ fun value (st: st) (live: vset) e want : bs list * bx =
       in result (s0 @ s) (Call (code_text c i, xs @ [mvm], fails)) (code_ret c) want end
   | XArg (p as Param {name, ...}, es) =>
       let
-        val {fails, os, ...} = Analysis.param_props p;
+        val {fails, ...} = Analysis.param_props p;
         val f =
           (case code_owner (#code st) of
-            SOME g => if os then q (fctor_name g) ^ ".arg_" ^ name ^ "<K>" else "K." ^ name
+            SOME g => q (fctor_name g) ^ ".arg_" ^ name ^ "<K>"
           | NONE => raise Error ("argument of a functor", no_loc));
         val s0 = if Analysis.arg_gc p andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
         val (s, xs) = args st live (map (rpair RV) es);
-      in result (s0 @ s) (Call (f, xs @ [mvm], fails orelse os)) (param_ret p) want end
+      in result (s0 @ s) (Call (f, xs @ [mvm], fails)) (param_ret p) want end
   | XApp (f, es) =>
       let
         val sizes = call_shape es;
@@ -474,7 +465,7 @@ fun value (st: st) (live: vset) e want : bs list * bx =
       in (s0 @ [Loop body], conv (T "()") RU want) end
   | XSet (t, i, e) =>
       let val (s, x) = value st live e RV
-      in (s @ [Do (Call ("vm.set_g", [T (slot_text t i), x], false), 0)], conv (T "()") RU want) end
+      in (s @ [Do (Call ("set_g", [T (slot_text t i), x, vm], false), 0)], conv (T "()") RU want) end
   | XLam _ => raise Error ("function", no_loc)
   | XFix _ => raise Error ("functions", no_loc))
 
@@ -677,7 +668,7 @@ fun tail (st: st) e : bs list =
         else
           let val (s, x) = value st none e ret in last s x end
     | XApp _ => let val (s, x) = value st none e ret in last s x end
-    | XArg (p, _) => let val (s, x) = value st none e ret in if #os (Analysis.param_props p) then last s x else finish s x end
+    | XArg _ => let val (s, x) = value st none e ret in last s x end
     | _ => let val (s, x) = value st none e ret in finish s x end)
   end
 
@@ -775,7 +766,10 @@ fun function c =
     val props = Analysis.code_props c;
     val roots = filter is_root params';
     val poll =
-      if ! (#polls st) andalso #alloc props then [Do (Call (arity "poll" (length roots), map (T o name_var st) roots @ [mvm], false), 0)]
+      if ! (#polls st) andalso #alloc props then
+        let val look = Call (arity "poll" (length roots), map (T o name_var st) roots @ [mvm], false) in
+          if #fails props then [Do (If (look, [Do (Raise (Call ("interrupted", [mvm], false)), 0)], []), 0)] else [Let ("_", look, 0)]
+        end
       else [];
     val changed = if looping then changed_params c else [];
     val head =

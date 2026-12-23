@@ -144,6 +144,7 @@ fn Image.grow(mut im: Image, vm: VM) {
 /// Writes the state into a file and ends the program, whose own memory cannot be used any more.
 @overflow(wrap) pub fn Rts.PolySaveImage(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let path = vm.path(name)
+    if at(vm.w.ctl, G_ACTIVE) != 1 { fail fail_with("A state can only be saved when no other thread is left", mut vm) }
     let fd = try { Os.open(path, 0x241 | 0x80000, 438)? } catch { std.os.Errno { code } => fail sys_err("Cannot open", code, mut vm) }
     let im = Image { out: Vec.new(), table: std.Vec.filled<u32>(1048576, 0), used: 0 }
     // Strings and large integers of the program can stand for equal ones.
@@ -198,10 +199,9 @@ fn hex_low(c: u8) -> u32 { if c >= 'a' { (c - 'a').to_u32() + 10 } else { (c - '
     let i: u64 = 0
     while i < 5 { if head[2 + i] != me[i] { return "of another version of this program" }; i += 1 }
     let n = head[9]
-    if n > vm.gc.max * BLOCK - IMAGE_AT { return "too large for this machine" }
-    vm.reach_to(IMAGE_AT + n)
+    if n > vm.w.max * BLOCK - IMAGE_AT { return "too large for this machine" }
     if !vm.read_words(fd, 0, SLOTS_END) || !vm.read_words(fd, IMAGE_AT, n) { return "cut off" }
-    vm.self_ = V { r: head[10] }
+    vm.set_thread(V { r: head[10] })
     let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
     vm.place_heap(IMAGE_AT + n)
     ""
@@ -217,14 +217,13 @@ pub fn VM.enter_state(mut vm: VM) needs { Os } fails { Ex } {
 @overflow(wrap) fn VM.read_words(vm: VM, fd: i32, from_: u32, n: u32) -> bool needs { Os } {
     let part: Vec<u32> = std.Vec.filled<u32>(262144, 0)
     let have: u32 = 0
-    let m: [std.cell.Cell<u32>] = vm.mem.view_of()
     while have < n {
         let want = std.num.min<u32>(n - have, 262144)
         let k = read_part(fd, mut part, want)
         if k == 0 { return false }
-        let at = from_ + have
+        let at_ = from_ + have
         let i: u32 = 0
-        while i < k { m[at + i].set(part[i.to_u64()]); i += 1 }
+        while i < k { vm.st(at_ + i, part[i.to_u64()]); i += 1 }
         have += k
     }
     true

@@ -1,0 +1,385 @@
+namespace isabelle
+
+// Threads, as libpolyml/processes.cpp in Poly/ML has them: one lock for the state of all threads, and for each thread one
+// place where it waits, whether for a mutex, a condition variable or the end of some time. Mutexes and condition variables
+// themselves are ML (basis/Thread.sml); they come here only when a thread has to wait or to be woken.
+
+// The words of a thread in the table.
+pub const T_WORDS: u32 = 16
+/// One of the states below.
+pub const T_STATE: u32 = 0
+/// Top of its second stack while it does not run.
+pub const T_SP: u32 = 1
+/// Its thread object.
+pub const T_OBJ: u32 = 2
+/// What another thread asked of it.
+pub const T_REQUEST: u32 = 3
+/// Whether it waits at its gate.
+pub const T_WAITS: u32 = 4
+/// The mutex for which it waits.
+pub const T_MUTEX: u32 = 5
+/// See `VM.limit`.
+pub const T_LIMIT: u32 = 6
+
+pub const FREE: u32 = 0
+pub const RUNNING: u32 = 1
+/// It does not touch the heap now, so a collection need not wait for it.
+pub const OUTSIDE: u32 = 2
+
+pub const R_NONE: u32 = 0
+pub const R_INTERRUPT: u32 = 1
+
+// Words of a thread object, and the flags in one of them.
+pub const O_INDEX: u32 = 0
+pub const O_FLAGS: u32 = 1
+pub const O_LOCAL: u32 = 2
+pub const O_REQUEST: u32 = 3
+pub const O_STACK: u32 = 4
+pub const O_WORDS: u32 = 9
+pub const P_BROADCAST: u32 = 1
+/// How it takes interrupts: not at all, when it asks for them, at any time, or once at any time.
+pub const P_STATE: u32 = 6
+pub const P_SYNCH: u32 = 2
+pub const P_ASYNCH: u32 = 4
+pub const P_ASYNCH_ONCE: u32 = 6
+
+/// Nobody ever opens this gate: for short waits.
+pub const GATE_NEVER: u32 = THREADS
+/// Opens for each new thread.
+pub const GATE_START: u32 = THREADS + 1
+
+@inline(always) @overflow(wrap) pub fn World.t(w: World, id: u32, k: u32) -> u32 { seq_at(w.threads, id * T_WORDS + k) }
+@inline(always) @overflow(wrap) pub fn World.set_t(w: World, id: u32, k: u32, x: u32) { seq_set(w.threads, id * T_WORDS + k, x) }
+/// Waits for a moment.
+pub fn World.nap(w: World, micros: i64) { let _ = w.gates[GATE_NEVER].acquire_timeout(1, std.time.Duration { ns: micros * 1000 }) }
+/// Locks that are held for a few instructions only, never across a wait.
+pub fn World.lock(w: World, l: u32) { let spins: u32 = 0; while !cas_at(w.ctl, l, 0, 1) { spins += 1; if spins > 1000 { w.nap(5) } } }
+pub fn World.unlock(w: World, l: u32) { seq_set(w.ctl, l, 0) }
+
+/// Where the second stack is full, or 0 to look at everything every time.
+pub fn World.usual_limit(w: World) -> u32 { if w.stress != 0 { 0 } else { w.stack_words - 2 * MARGIN } }
+
+/// A thread from its start to its end: the first one, with a file for its state, or one that ML code started.
+@overflow(wrap) pub fn thread_main(id: u32, image: str, w: World) -> i32 needs { Os } {
+    let base = id.to_u64() * w.stack_words.to_u64()
+    let l = (id * T_WORDS + T_LIMIT).to_u64()
+    w.set_t(id, T_LIMIT, w.usual_limit())
+    // What it has for itself.
+    let vm = VM {
+        mem: w.mem.view_of(), stack: w.stacks.view_of()[base..base + w.stack_words.to_u64()], limit: w.threads.view_of()[l..l + 1]
+        sp: w.t(id, T_SP), hp: 0, hl: 0, line: 0, line_end: 0, big: 0, big_end: 0, start: at(w.ctl, G_FIRST) * BLOCK, marks: w.marks.view_of()
+        id: id, self_: V { r: w.t(id, T_OBJ) }, round: 0, count: 0, w: w, program: 0
+    }
+    any_thread(image, mut vm)
+}
+fn any_thread(image: str, mut vm: VM) -> i32 needs { Os } {
+    vm.inside()
+    if vm.id == 0 { first_thread(image, mut vm) } else { other_thread(mut vm); 0 }
+}
+
+// ---------------------------------------------------------------- stopping for a collection
+
+/// From here on the thread does not touch the heap. All its references are on the second stack.
+pub fn VM.outside(mut vm: VM) { vm.w.set_t(vm.id, T_SP, vm.sp); vm.w.set_t(vm.id, T_STATE, OUTSIDE) }
+/// Back to the heap, after a collection that is under way.
+pub fn VM.inside(mut vm: VM) {
+    loop {
+        vm.w.set_t(vm.id, T_STATE, RUNNING)
+        if seq_at(vm.w.ctl, G_STOP) == 0 { break }
+        vm.w.set_t(vm.id, T_STATE, OUTSIDE)
+        let spins: u32 = 0
+        while seq_at(vm.w.ctl, G_STOP) != 0 { spins += 1; if spins > 2000 { vm.w.nap(20) } }
+    }
+    if vm.round != at(vm.w.ctl, G_ROUNDS) { vm.fresh_gaps() }
+    // The end of a collection puts the limit back, whoever set it.
+    if vm.w.t(vm.id, T_REQUEST) != R_NONE { vm.limit[0].store(0, std.sync.Ordering.SeqCst) }
+}
+
+/// The rare part of looking at the limit: another thread wants to collect, this one has to do it, or somebody interrupts it.
+/// Answers whether there is an interrupt to be raised. The next function that can do so will: until then this is called at
+/// every look.
+@cold @overflow(wrap) pub fn VM.pause(mut vm: VM) -> bool {
+    if vm.sp > vm.w.stack_words - 2 * MARGIN { let _ = panic("the second stack is full") }
+    loop {
+        vm.limit[0].store(vm.w.usual_limit(), std.sync.Ordering.SeqCst)
+        if seq_at(vm.w.ctl, G_STOP) == 0 { break }
+        vm.outside()
+        vm.inside()
+    }
+    if vm.w.stress != 0 {
+        vm.count += 1
+        if vm.count >= vm.w.stress { vm.count = 0; vm.collect() }
+    } else if at(vm.w.ctl, G_SPENT) >= at(vm.w.ctl, G_BUDGET) { vm.collect() }
+    if vm.w.t(vm.id, T_REQUEST) != R_INTERRUPT || (vm.flags() & P_ASYNCH) == 0 { return false }
+    vm.limit[0].store(0, std.sync.Ordering.SeqCst)
+    true
+}
+fn VM.flags(vm: VM) -> u32 { vm.self_.a(O_FLAGS, vm).w() }
+
+/// The exception for an interrupt, which is over with that.
+@cold @overflow(wrap) pub fn interrupted(mut vm: VM) -> Ex {
+    vm.w.lock(G_THREAD_LOCK)
+    vm.w.set_t(vm.id, T_REQUEST, R_NONE)
+    let o = vm.self_.r
+    vm.st(o + 1 + O_REQUEST, num(0).r)
+    // One interrupt at any time: from now on it is asked for.
+    if (vm.flags() & P_STATE) == P_ASYNCH_ONCE { vm.st(o + 1 + O_FLAGS, word((vm.flags() & ~P_STATE) | P_SYNCH).r) }
+    vm.w.unlock(G_THREAD_LOCK)
+    vm.limit[0].store(vm.w.usual_limit(), std.sync.Ordering.SeqCst)
+    if seq_at(vm.w.ctl, G_STOP) != 0 { vm.limit[0].store(0, std.sync.Ordering.SeqCst) }
+    fault(EX_INTERRUPT, S_Interrupt, unit, mut vm)
+}
+
+// ---------------------------------------------------------------- waiting
+
+/// Wakes a thread if it waits. The lock of the threads is held.
+fn World.signal(w: World, id: u32) { if w.t(id, T_WAITS) != 0 { w.set_t(id, T_WAITS, 0); w.gates[id].release(1) } }
+
+/// Waits for a signal, or for some time if that is not negative. The lock of the threads is held, and is free afterwards.
+fn VM.sit(mut vm: VM, nanos: i64) {
+    let w: view World = vm.w
+    w.set_t(vm.id, T_WAITS, 1)
+    vm.outside()
+    w.unlock(G_THREAD_LOCK)
+    if nanos < 0 { w.gates[vm.id].acquire(1) } else if !w.gates[vm.id].acquire_timeout(1, std.time.Duration { ns: nanos }) {
+        w.lock(G_THREAD_LOCK)
+        // Somebody signalled at the last moment, so the gate opens.
+        let late = w.t(vm.id, T_WAITS) == 0
+        w.set_t(vm.id, T_WAITS, 0)
+        w.unlock(G_THREAD_LOCK)
+        if late { w.gates[vm.id].acquire(1) }
+    }
+    vm.inside()
+}
+
+/// Wakes everybody who waits for a mutex. The lock of the threads is held.
+fn World.wake_waiters(w: World, m: V) {
+    let i: u32 = 0
+    let top = seq_at(w.ctl, G_THREADS)
+    while i < top { if w.t(i, T_STATE) != FREE && w.t(i, T_MUTEX) == m.r { w.signal(i) }; i += 1 }
+}
+
+/// A thread wants a mutex that another one has.
+pub fn Rts.PolyThreadMutexBlock(m: V, mut vm: VM) -> V {
+    let sf = enter1(m, mut vm)
+    vm.w.lock(G_THREAD_LOCK)
+    // Its owner may have given it back in the meantime.
+    let taken = V { r: vm.mem[m.r + 1].load(std.sync.Ordering.SeqCst) }.w() > 1
+    let asked = vm.w.t(vm.id, T_REQUEST) == R_INTERRUPT && (vm.flags() & P_ASYNCH) != 0
+    if taken && !asked {
+        vm.w.set_t(vm.id, T_MUTEX, m.r)
+        vm.sit(-1)
+        vm.w.set_t(vm.id, T_MUTEX, 0)
+    } else { vm.w.unlock(G_THREAD_LOCK) }
+    vm.sp = sf
+    unit
+}
+/// The mutex is free, and others wait for it.
+pub fn Rts.PolyThreadMutexUnlock(m: V, mut vm: VM) -> V {
+    vm.w.lock(G_THREAD_LOCK)
+    vm.w.wake_waiters(m)
+    vm.w.unlock(G_THREAD_LOCK)
+    unit
+}
+
+/// Gives the mutex back and waits, in one step: nobody can signal in between.
+fn VM.wait_with(mut vm: VM, m: V, nanos: i64) {
+    let sf = enter1(m, mut vm)
+    let w: view World = vm.w
+    w.lock(G_THREAD_LOCK)
+    if !unlock_mutex(m, vm) { w.wake_waiters(m) }
+    if w.t(vm.id, T_REQUEST) == R_NONE { vm.sit(nanos) } else { w.unlock(G_THREAD_LOCK) }
+    vm.sp = sf
+}
+pub fn Rts.PolyThreadCondVarWait(m: V, mut vm: VM) -> V { vm.wait_with(m, -1); unit }
+/// The time is in microseconds since 1970.
+pub fn Rts.PolyThreadCondVarWaitUntil(m: V, t: V, mut vm: VM) -> V needs { Os } {
+    let left = Int.low64(t, vm).to_i64() - now(0) / 1000
+    vm.wait_with(m, if left <= 0 { 0 } else if left > 9223372036854 { 9223372036854000 } else { left * 1000 })
+    unit
+}
+/// Wakes a thread for a condition variable, unless it is about to raise an interrupt.
+pub fn Rts.PolyThreadCondVarWake(t: V, mut vm: VM) -> V {
+    let w: view World = vm.w
+    w.lock(G_THREAD_LOCK)
+    let id = w.find(t)
+    let ok = false
+    if id < THREADS {
+        let r = w.t(id, T_REQUEST)
+        ok = r == R_NONE || r == R_INTERRUPT && (t.a(O_FLAGS, vm).w() & P_STATE) == 0
+        if ok { w.signal(id) }
+    }
+    w.unlock(G_THREAD_LOCK)
+    vbool(ok)
+}
+/// The number of the thread with this object, or THREADS if there is none any more.
+fn World.find(w: World, t: V) -> u32 {
+    let i: u32 = 0
+    while i < THREADS && (w.t(i, T_STATE) == FREE || w.t(i, T_OBJ) != t.r) { i += 1 }
+    i
+}
+
+// ---------------------------------------------------------------- interrupts
+
+/// Asks for something. The lock of the threads is held.
+@overflow(wrap) fn VM.request(vm: VM, id: u32) {
+    if vm.w.t(id, T_REQUEST) != R_NONE { return () }
+    vm.w.set_t(id, T_REQUEST, R_INTERRUPT)
+    vm.st(vm.w.t(id, T_OBJ) + 1 + O_REQUEST, num(1).r)
+    vm.w.set_t(id, T_LIMIT, 0)
+    vm.w.signal(id)
+}
+pub fn Rts.PolyThreadInterruptThread(t: V, mut vm: VM) -> V {
+    vm.w.lock(G_THREAD_LOCK)
+    let id = vm.w.find(t)
+    if id < THREADS { vm.request(id) }
+    vm.w.unlock(G_THREAD_LOCK)
+    vbool(id < THREADS)
+}
+@overflow(wrap) pub fn Rts.PolyThreadBroadcastInterrupt(mut vm: VM) -> V {
+    vm.w.lock(G_THREAD_LOCK)
+    let i: u32 = 0
+    while i < THREADS {
+        if vm.w.t(i, T_STATE) != FREE && (V { r: vm.w.t(i, T_OBJ) }.a(O_FLAGS, vm).w() & P_BROADCAST) != 0 { vm.request(i) }
+        i += 1
+    }
+    vm.w.unlock(G_THREAD_LOCK)
+    unit
+}
+/// Raises an interrupt that waits, unless the thread does not want any now.
+pub fn Rts.PolyThreadTestInterrupt(mut vm: VM) -> V fails { Ex } {
+    if vm.w.t(vm.id, T_REQUEST) == R_INTERRUPT && (vm.flags() & P_STATE) != 0 { fail interrupted(mut vm) }
+    unit
+}
+
+/// The same for a thread that is about to wait for something else, or has done so.
+pub fn VM.test_requests(mut vm: VM) fails { Ex } {
+    if vm.w.t(vm.id, T_REQUEST) == R_INTERRUPT && (vm.flags() & P_STATE) != 0 { fail interrupted(mut vm) }
+}
+
+/// Waits for files that can be read or written, or only for some time. The answer has the same bits: input, output, urgent input.
+@overflow(wrap) pub fn Rts.PolyPollIODescriptors(streams: V, bits: V, millis: V, mut vm: VM) -> V needs { Os } fails { Ex } {
+    let sf = enter2(streams, bits, mut vm)
+    vm.test_requests()?
+    let n = if streams.ptr() { words_of(vm.ld(streams.r)) } else { 0 }
+    let fds: Vec<u64> = Vec.new()
+    let i: u32 = 0
+    while i < n {
+        let b = bits.a(i, vm).w()
+        let events: u32 = (b & 1) | ((b & 2) << 1) | ((b & 4) >> 1)
+        fds.push((streams.a(i, vm).a(0, vm).n() - 1).to_u32().to_u64() | (events.to_u64() << 32))
+        i += 1
+    }
+    vm.outside()
+    let code = try { let _ = Os.poll(mut fds, n.to_u64(), std.num.min<i32>(millis.n(), 1000))?; 0 } catch { std.os.Errno { code } => code }
+    vm.inside()
+    vm.sp = sf
+    if code != 0 && code != 4 { fail sys_err("poll failed", code, mut vm) }
+    vm.test_requests()?
+    let r = new_words(word(n), word(0), word(0), mut vm)
+    i = 0
+    while i < n {
+        let e = (fds[i.to_u64()] >> 48) & 7
+        vm.st(r.r + 1 + i, word(if (e & 2) != 0 { 4 } else if (e & 4) != 0 { 2 } else if (e & 1) != 0 { 1 } else { 0 }).r)
+        i += 1
+    }
+    r
+}
+
+// ---------------------------------------------------------------- threads
+
+/// A thread object with these flags. Threads without a limit for their stack have 0 there.
+@overflow(wrap) pub fn new_thread_object(id: u32, flags: V, size: V, mut vm: VM) -> V {
+    let t = new_words(word(O_WORDS), word(0x40), num(0), mut vm)
+    vm.st(t.r + 1 + O_INDEX, word(id).r)
+    vm.st(t.r + 1 + O_FLAGS, flags.r)
+    vm.st(t.r + 1 + O_LOCAL, nil.r)
+    vm.st(t.r + 1 + O_STACK, size.r)
+    t
+}
+
+/// A new thread that calls f.
+@overflow(wrap) pub fn Rts.PolyThreadForkThread(f: V, flags: V, size: V, mut vm: VM) -> V fails { Ex } {
+    let t = new_thread_object(0, flags, size, mut vm)
+    let id = vm.w.add_thread(t, f)
+    if id == THREADS { fail fault(EX_THREAD, S_Thread, vm.string("Too many threads"), mut vm) }
+    vm.st(t.r + 1 + O_INDEX, word(id).r)
+    vm.w.gates[GATE_START].release(1)
+    t
+}
+/// Finds a free row in the table for a thread. Its function is the first thing on its second stack.
+@overflow(wrap) fn World.add_thread(w: World, t: V, f: V) -> u32 {
+    w.lock(G_THREAD_LOCK)
+    let id: u32 = 0
+    while id < THREADS && w.t(id, T_STATE) != FREE { id += 1 }
+    if id == THREADS { w.unlock(G_THREAD_LOCK); return id }
+    let s: [std.sync.Atomic<u32>] = w.stacks.view_of()
+    s[id.to_u64() * w.stack_words.to_u64()].store(f.r, std.sync.Ordering.SeqCst)
+    w.set_t(id, T_SP, 1)
+    w.set_t(id, T_OBJ, t.r)
+    w.set_t(id, T_REQUEST, R_NONE)
+    w.set_t(id, T_WAITS, 0)
+    w.set_t(id, T_MUTEX, 0)
+    w.set_t(id, T_STATE, OUTSIDE)
+    if id >= seq_at(w.ctl, G_THREADS) { seq_set(w.ctl, G_THREADS, id + 1) }
+    let _ = add_at(w.ctl, G_ACTIVE, 1)
+    let i = add_at(w.ctl, G_FRESH, 1)
+    w.set_t(i % THREADS, T_FRESH, id + 1)
+    w.unlock(G_THREAD_LOCK)
+    id
+}
+/// The list of new threads: number i is in the row i of the table.
+pub const T_FRESH: u32 = 7
+
+/// Starts threads: only code inside of a `scope` can do that.
+pub fn starter(w: World) needs { std.tasks.Tasks, Os } {
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let i: u32 = 0
+        loop {
+            w.gates[GATE_START].acquire(1)
+            let id: u32 = 0
+            while id == 0 { id = w.t(i % THREADS, T_FRESH) }
+            w.set_t(i % THREADS, T_FRESH, 0)
+            i += 1
+            if id > THREADS { break }
+            tasks.push_linear(fork { let _ = thread_main(id - 1, "", w) })
+        }
+        tasks.drain_with() { move t => t.join_ok() }
+    }
+}
+
+/// Calls the first thing on the second stack.
+fn other_thread(mut vm: VM) needs { Os } {
+    let f = V { r: vm.stack[0].load(std.sync.Ordering.SeqCst) }
+    let _ = try { ap_0(f, mut vm)? } catch { Ex { .. } => unit }
+    vm.w.remove_thread(vm.id)
+}
+fn World.remove_thread(w: World, id: u32) {
+    w.lock(G_THREAD_LOCK)
+    w.set_t(id, T_OBJ, 0)
+    w.set_t(id, T_SP, 0)
+    w.set_t(id, T_STATE, FREE)
+    let s: [std.sync.Atomic<u32>] = w.ctl.view_of()
+    let _ = s[G_ACTIVE].fetch_sub(1, std.sync.Ordering.SeqCst)
+    w.unlock(G_THREAD_LOCK)
+}
+
+pub fn Rts.PolyThreadIsActive(t: V, mut vm: VM) -> V { vm.w.lock(G_THREAD_LOCK); let id = vm.w.find(t); vm.w.unlock(G_THREAD_LOCK); vbool(id < THREADS) }
+/// The function of a thread calls this at its end; `thread_main` is what is above it.
+pub fn Rts.PolyThreadKillSelf(mut vm: VM) -> V fails { Ex } { fail fault(EX_THREAD, S_Thread, unit, mut vm) }
+pub fn Rts.PolyThreadMaxStackSize(n: V, mut vm: VM) -> V { vm.st(vm.self_.r + 1 + O_STACK, n.r); unit }
+
+pub fn Rts.PolyThreadNumProcessors(mut vm: VM) -> V needs { Os } { num(std.num.max<i64>(Os.sysconf(84), 1).to_i32()) }
+/// The number of cores that /proc/cpuinfo names, or 0 if it does not name them.
+pub fn Rts.PolyThreadNumPhysicalProcessors(mut vm: VM) -> V needs { Os } {
+    let b = whole_file("/proc/cpuinfo")
+    let text = try { b.to_str()? } catch { std.Malformed { .. } => return num(0) }
+    let seen: Vec<str> = Vec.new()
+    let package = ""
+    for l in text.split("\n") {
+        if l.starts_with("physical id") { package = l.clone() }
+        if l.starts_with("core id") { let k = "${package} ${l}"; if !seen.contains(k) { seen.push(k) } }
+    }
+    num(seen.len().to_i32())
+}

@@ -37,7 +37,7 @@ fun skip_evals (p: program) : program =
 (*Names that the runtime declares. Those of its system calls tell which ones there are.*)
 fun read_runtime dir =
   let
-    val names = ["value", "heap", "gc", "numbers", "sys", "rts", "pretty", "compiler", "image", "start"];
+    val names = ["value", "heap", "gc", "numbers", "sys", "rts", "thread", "statistics", "pretty", "compiler", "image", "start"];
     (*functions for each number of values that it uses*)
     fun numbers s = map_filter Int.fromString (String.fields (fn c => c = #"_") s);
     fun note w =
@@ -146,6 +146,7 @@ fun main () =
     val _ = find_uses ms (live @ impls);
     val _ = find_uses ms (live @ impls);
     val _ = note_params ();
+    val _ = note_markers ms;
     val _ = place_instances ms;
     val _ = number_closures ();
     val _ = message (string_of_int (Symtab.size (! words)) ^ " closures of " ^ string_of_int (Symtab.size (! Gen.shapes)) ^ " shapes");

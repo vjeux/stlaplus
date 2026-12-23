@@ -32,43 +32,51 @@ struct Lines { at: u64 }
 }
 fn hex(c: u8) -> u32 { if c >= 'A' { (c - 'A').to_u32() + 10 } else { (c - '0').to_u32() } }
 
-/// Memory with the constants of the program in it.
-@overflow(wrap) pub fn boot(stress: u32, args: Vec<str>, env: Vec<str>) -> VM needs { Os } {
-    // As many words as there are bytes of memory in this machine divided by four, and at most what an index can reach.
-    let pages = std.num.max<i64>(Os.sysconf(85), 1).to_u64()
-    let blocks = std.num.min<u64>(pages * 4096 / 4 / BLOCK.to_u64(), 262143).to_u32()
-    let vm = VM {
-        mem: Vec.with_capacity(blocks.to_u64() * BLOCK.to_u64()),
-        stack: Vec.with_capacity(262144),
-        sp: 0, limit: 0, hp: 0, hl: 0, start: 0,
-        gc: Gc.new(blocks, stress),
-        self_: NONE, next: Vec.new(), next_at: Vec.new(), args: args.clone(), env: env.clone(), started: now(1), program: 0, ran: Vec.new(), types: Vec.new()
+/// Memory for all threads. What is not used yet takes no room in the machine.
+pub fn World.new(args: Vec<str>, env: Vec<str>) -> World needs { Os } {
+    // At most half of the memory of this machine, and what an index can reach. With `ulimit -v` other things need room, too.
+    let memory = std.num.max<i64>(Os.sysconf(85), 1).to_u64() * 4096
+    let limit = std.Vec.filled<u64>(2, 0)
+    if Os.limits(9, mut limit) == 0 { memory = std.num.min<u64>(memory, limit[0] / 3) }
+    let blocks = std.num.min<u64>(memory / 8 / BLOCK.to_u64(), 262143)
+    let stack_words = std.num.min<u64>(memory / 16 / THREADS.to_u64(), 33554432)
+    let next: Vec<u32> = Vec.new()
+    let next_at: Vec<u32> = Vec.new()
+    for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { next.push(l.number(s, 16)) } }
+    for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { next_at.push(l.number(s, 10)) } }
+    let w = World {
+        mem: std.Vec.zeroed_atomic_u32(blocks * BLOCK.to_u64()), ctl: std.Vec.zeroed_atomic_u32(CTL_WORDS)
+        stacks: std.Vec.zeroed_atomic_u32(THREADS.to_u64() * stack_words), stack_words: stack_words.to_u32(), threads: std.Vec.zeroed_atomic_u32((THREADS * T_WORDS).to_u64())
+        gates: Vec.from_fn((THREADS + 2).to_u64()) { i => std.sync.Semaphore.new(0) }
+        blocks: std.Vec.zeroed_atomic_u32(blocks), lines: std.Vec.zeroed_atomic_u32(blocks * 8), marks: std.Vec.zeroed_atomic_u32(blocks * 256)
+        part: std.Vec.zeroed_atomic_u32(blocks), free: std.Vec.zeroed_atomic_u32(blocks), log: std.Vec.zeroed_atomic_u32(LOG_WORDS)
+        ran: std.Vec.zeroed_atomic_u32(256), max: blocks.to_u32(), next: next, next_at: next_at, args: args.clone(), env: env.clone(), started: now(1)
+        stress: setting(env, "SML_STRESS"), stop: setting(env, "SML_STOP"), trap: setting(env, "SML_TRAP")
     }
-    let i: u32 = 0
-    while i < 262144 { vm.stack.push(std.cell.Cell.new(0)); i += 1 }
-    vm.reach_to(STATIC_END)
-    vm.constants()
-    vm.pause()
-    vm
+    set_at(w.ctl, G_BUDGET, START_BUDGET)
+    set_at(w.ctl, G_ALL, 1)
+    set_at(w.ctl, G_GAP, 8)
+    set_at(w.ctl, G_WIDE, 1)
+    set_at(w.ctl, G_ACTIVE, 1)
+    set_at(w.ctl, G_THREADS, 1)
+    w
 }
 
 /// New objects come behind this place.
 @overflow(wrap) pub fn VM.place_heap(mut vm: VM, end: u32) {
-    vm.gc.first = end / BLOCK + 1
-    vm.gc.top = vm.gc.first
-    vm.start = vm.gc.first * BLOCK
+    let first = end / BLOCK + 1
+    set_at(vm.w.ctl, G_FIRST, first)
+    set_at(vm.w.ctl, G_TOP, first)
+    vm.start = first * BLOCK
 }
 
 /// A program without a saved state.
 fn VM.fresh(mut vm: VM) {
     vm.place_heap(STATIC_END)
-    // The thread: a number for the runtime, flags (broadcast interrupts, asynchronous ones), local values, interrupts that
-    // wait, size of the stack, four words for the debugger.
-    let t = new_words(word(9), word(0x40), num(0), mut vm)
-    store_word(t, word(1), word(5), mut vm)
-    store_word(t, word(2), nil, mut vm)
-    vm.self_ = t
+    // The first thread takes interrupts at any time, also those for everybody.
+    vm.set_thread(new_thread_object(0, word(P_BROADCAST | P_ASYNCH), num(0), mut vm))
 }
+pub fn VM.set_thread(mut vm: VM, t: V) { vm.self_ = t; vm.w.set_t(vm.id, T_OBJ, t.r) }
 
 @overflow(wrap) fn VM.constants(mut vm: VM) {
     // A value that was not computed yet is no index: any use of it is a trap.
@@ -120,8 +128,6 @@ fn VM.fresh(mut vm: VM) {
             a += 6
         }
     }
-    for s in next_data() { let l = Lines { at: 0 }; while l.at < s.len() { vm.next.push(l.number(s, 16)) } }
-    for s in next_at_data() { let l = Lines { at: 0 }; while l.at < s.len() { vm.next_at.push(l.number(s, 10)) } }
     // Large integers.
     a = INTS_AT
     vm.hp = INTS_AT
@@ -199,27 +205,38 @@ pub fn main() -> u8 needs { std.sys.Env } {
         set_default(mut env, "ML_SYSTEM", "polyml-5.9.1")
         set_default(mut env, "ML_PLATFORM", "x86_64_32-linux")
         // `--build DIRECTORY`
-        if args.len() >= 2 && args[0] == "--build" { set_default(mut env, "ISABELLE_HOME", full_path(args[1])) }
+        let k: u64 = 1
+        while k < args.len() { if args[k - 1] == "--build" { set_default(mut env, "ISABELLE_HOME", full_path(args[k])) }; k += 1 }
         let home = variable(env, "ISABELLE_HOME")
         if home != "" { set_default(mut env, "ISABELLE_PROCESS_OPTIONS", "${home}/etc/options.yxml") }
-        // For tests of the memory management: a collection after so many looks, and a trap at one of them.
-        let stress = setting(env, "SML_STRESS")
-        let image = image_of(args)
-        let vm = boot(stress, args, env)
-        vm.gc.stop = setting(env, "SML_STOP")
-        vm.gc.trap = setting(env, "SML_TRAP")
-        if image != "" {
-            let wrong = vm.load_image(image)
-            if wrong != "" { say(2, "${image}: ${wrong}\n"); return 1 }
-        } else { vm.fresh() }
-        try { if image == "" { load(mut vm)? } else { vm.enter_state()? }; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
-            let e = closed(v)
-            say(2, "exception ${vm.text(e.a(1, vm))}")
-            say(2, " ${vm.show(e.a(2, vm), 4)}")
-            let l = e.a(3, vm)
-            if l.ptr() { say(2, " (line ${l.a(1, vm).n()} of ${vm.text(l.a(0, vm))})") }
-            say(2, "\nin program ${vm.program}\n")
-            1
-        } }
+        let w = World.new(args, env)
+        provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+            scope {
+                let s = fork { starter(w) }
+                let code = thread_main(0, image_of(args), w)
+                // Other threads may still wait for something: they end with the process.
+                Os.exit(code)
+                s.join_ok()
+            }
+        }
     }
+    0
+}
+
+/// What the first thread does; its answer is the exit code.
+fn first_thread(image: str, mut vm: VM) -> i32 needs { Os } {
+    vm.constants()
+    if image != "" {
+        let wrong = vm.load_image(image)
+        if wrong != "" { say(2, "${image}: ${wrong}\n"); return 1 }
+    } else { vm.fresh() }
+    try { if image == "" { load(mut vm)? } else { vm.enter_state()? }; vm.program = 0; run_main(mut vm)?; 0 } catch { Ex { v } => {
+        let e = closed(v)
+        say(2, "exception ${vm.text(e.a(1, vm))}")
+        say(2, " ${vm.show(e.a(2, vm), 4)}")
+        let l = e.a(3, vm)
+        if l.ptr() { say(2, " (line ${l.a(1, vm).n()} of ${vm.text(l.a(0, vm))})") }
+        say(2, "\nin program ${vm.program}\n")
+        1
+    } }
 }

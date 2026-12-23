@@ -1,0 +1,74 @@
+namespace isabelle
+
+// What Poly/ML knows about itself, as libpolyml/statistics.cpp has it: one text in ASN.1 that basis/Statistics.ML takes apart.
+
+/// A tag, the length and the contents.
+fn asn(tag: u8, data: [u8]) -> Vec<u8> {
+    let r: Vec<u8> = [tag]
+    let n = data.len()
+    if n >= 128 { r.push(0x82); r.push((n / 256).to_u8()); r.push((n % 256).to_u8()) } else { r.push(n.to_u8()) }
+    for b in data { r.push(b) }
+    r
+}
+fn asn_number(tag: u8, n: u64) -> Vec<u8> {
+    let r: Vec<u8> = Vec.new()
+    let s: u32 = 64
+    while s > 0 {
+        s -= 8
+        let b = ((n >> s) & 255).to_u8()
+        // The first bit is the sign.
+        if r.len() > 0 || b != 0 || s == 0 { if r.len() == 0 && b >= 128 { r.push(0) }; r.push(b) }
+    }
+    asn(tag, r)
+}
+fn asn_time(micros: u64) -> Vec<u8> { let r = asn_number(0x49, micros / 1000000); for b in asn_number(0x4a, micros % 1000000) { r.push(b) }; asn(0x68, r) }
+fn put_value(kind: u8, id: u64, name: str, value: Vec<u8>, mut to: Vec<u8>) {
+    let r = asn_number(0x44, id)
+    for b in asn(0x45, name) { r.push(b) }
+    for b in value { r.push(b) }
+    for b in asn(kind, r) { to.push(b) }
+}
+
+pub fn Rts.PolyGetLocalStats(mut vm: VM) -> V needs { Os } {
+    let r: Vec<u8> = Vec.new()
+    let w: view World = vm.w
+    let threads = at(w.ctl, G_ACTIVE).to_u64()
+    let waits: [u64; 2] = [0; 2]
+    let i: u32 = 0
+    while i < at(w.ctl, G_THREADS) { if w.t(i, T_WAITS) != 0 { waits[if w.t(i, T_MUTEX) != 0 { 0 } else { 1 }] += 1 }; i += 1 }
+    let all = at(w.ctl, G_FULL).to_u64()
+    let rounds = at(w.ctl, G_ROUNDS).to_u64()
+    let counts: [(u64, str, u64); 11] = [
+        (1, "ThreadCount", threads), (2, "ThreadsInML", threads - std.num.min<u64>(threads, waits[0] + waits[1])), (3, "ThreadsInIOWait", 0)
+        (4, "ThreadsInMutexWait", waits[0]), (5, "ThreadsInCondVarWait", waits[1]), (6, "ThreadsInSignalWait", 0)
+        (7, "FullGCCount", all), (8, "PartialGCCount", rounds - all), (28, "GCSharingCount", 0), (31, "GCState", 0), (32, "GCPercent", 0)
+    ]
+    for (id, name, n) in counts { put_value(0x61, id, name, asn_number(0x46, n), mut r) }
+    let line: u64 = LINE.to_u64() * 4
+    let heap = (at(w.ctl, G_TOP) - at(w.ctl, G_FIRST)).to_u64() * BLOCK.to_u64() * 4
+    let room = at(w.ctl, G_BUDGET).to_u64() * line
+    let spent = std.num.min<u64>(at(w.ctl, G_SPENT).to_u64() * line, room)
+    let after = heap - std.num.min<u64>(heap, at(w.ctl, G_ALIVE).to_u64() * line)
+    let after_all = heap - std.num.min<u64>(heap, at(w.ctl, G_KEPT).to_u64() * line)
+    let sizes: [(u64, str, u64); 7] = [
+        (9, "TotalHeap", heap), (10, "HeapAfterLastGC", after), (11, "HeapAfterLastFullGC", after_all), (12, "AllocationSpace", room)
+        (13, "AllocationSpaceFree", room - spent), (29, "CodeSpace", 0), (30, "StackSpace", threads * w.stack_words.to_u64() * 4)
+    ]
+    for (id, name, n) in sizes { put_value(0x62, id, name, asn_number(0x47, n), mut r) }
+    let gc = w.gc_micros()
+    let real_ = std.num.max<i64>((now(1) - w.started) / 1000, 0).to_u64()
+    let user = std.num.max<i64>(used(0), 0).to_u64()
+    let times: [(u64, str, u64); 6] = [
+        (14, "NonGCUserTime", user - std.num.min<u64>(user, gc)), (15, "NonGCSystemTime", std.num.max<i64>(used(2), 0).to_u64())
+        (16, "GCUserTime", gc), (17, "GCSystemTime", 0), (26, "NonGCRealTime", real_ - std.num.min<u64>(real_, gc)), (27, "GCRealTime", gc)
+    ]
+    for (id, name, n) in times { put_value(0x63, id, name, asn_time(n), mut r) }
+    let k: u32 = 0
+    while k < 8 { put_value(0x6b, 18 + k.to_u64(), "UserCounter${k}", asn_number(0x46, at(w.ctl, G_USER + k).to_u64()), mut r); k += 1 }
+    vm.string_of(asn(0x60, r))
+}
+pub fn Rts.PolySetUserStat(n: V, x: V, mut vm: VM) -> V { if n.w() < 8 { set_at(vm.w.ctl, G_USER + n.w(), x.w()) }; unit }
+pub fn Rts.PolyGetUserStatsCount(mut vm: VM) -> V { num(8) }
+
+/// Time spent in collections.
+pub fn World.gc_micros(w: World) -> u64 { at(w.ctl, G_TIME).to_u64() | (at(w.ctl, G_TIME + 1).to_u64() << 32) }

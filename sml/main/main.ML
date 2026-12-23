@@ -46,6 +46,17 @@ fun write_options from to =
     (YXML.string_of_body (Options.encode (read_options (Path.explode from) Options.empty)));
 
 
+(*What the command line says about options, as "isabelle process" has it: NAME=VAL, or only NAME.*)
+val settings = Unsynchronized.ref (I: Options.T -> Options.T);
+fun load_options () = (Options.load_default (); Options.set_default (! settings (Options.default ())));
+fun set_option decl =
+  let val (name, value) = the_default (decl, "true") (first_field "=" decl) in
+    Unsynchronized.change settings (fn f => f #> Options.update name value);
+    load_options ();
+    Isabelle_Process.init_options ()
+  end;
+
+
 (* sessions *)
 
 val sessions = ["Pure", "TLA+"];
@@ -68,7 +79,7 @@ fun build_theories session (options, theories) =
 
 fun build_session directories loaded_theories name theories =
   let
-    val _ = Options.load_default ();
+    val _ = load_options ();
     val _ = init_session directories loaded_theories;
     val _ = Session.init name;
     val _ = List.app (fn (update, thys) => build_theories name (update (Options.default ()), thys)) theories;
@@ -91,7 +102,8 @@ fun build () =
     val loaded = build_session directories loaded "TLA+" [(I, ["Constant", "Zenon"])];
   in
     (*what a new process does before it runs a theory*)
-    Options.load_default ();
+    settings := I;
+    load_options ();
     init_session directories loaded;
     Isabelle_Process.init_options ()
   end;
@@ -139,6 +151,103 @@ fun write_facts file =
   in List.app theory (Thy_Info.get_names ()); TextIO.closeOut out end;
 
 
+(* threads: the original prints the same *)
+
+local
+
+fun report name f =
+  let
+    fun text exn =
+      if Exn.is_interrupt exn then "interrupt"
+      else (case exn of Timeout.TIMEOUT _ => "timeout" | _ => "exception " ^ Runtime.exn_message exn);
+  in writeln (name ^ ": " ^ (case Exn.result f () of Exn.Res s => s | Exn.Exn exn => text exn)) end;
+
+fun fib n = if n < 2 then n else fib (n - 1) + fib (n - 2);
+fun forever n = forever (n + 1);
+fun depth n = if n = 0 then 0 else 1 + depth (n - 1);
+fun repeat 0 _ = () | repeat n f = (f (); repeat (n - 1) f);
+fun thread name = Isabelle_Thread.params name |> Isabelle_Thread.interrupts;
+fun result_text (Exn.Res _) = "ended" | result_text (Exn.Exn exn) = if Exn.is_interrupt exn then "interrupt" else "exception";
+
+in
+
+fun check_threads () =
+ (report "parallel map" (fn () => string_of_int (Integer.sum (Par_List.map fib (replicate 64 20))));
+  report "parallel results" (fn () =>
+    commas (Future.forked_results {name = "check", deps = []} (map (fn i => fn () => if i mod 3 = 0 then error "no" else i) [1, 2, 4, 5]) |> map result_text));
+  report "error in a future" (fn () => string_of_int (Integer.sum (Par_List.map (fn i => if i = 3 then error "no" else i) [1, 2, 3])));
+  report "first solution" (fn () => (case Par_List.get_some (fn i => if i = 37 then SOME i else NONE) (1 upto 50) of SOME i => string_of_int i | NONE => "none"));
+  report "timeout" (fn () => (Timeout.apply (seconds 0.2) forever 0; "ended"));
+  report "no timeout" (fn () => string_of_int (Timeout.apply (seconds 60.0) fib 15));
+  report "timeout in a future" (fn () => Future.join (Future.fork (fn () => (Timeout.apply (seconds 0.2) forever 0; "ended"))));
+  report "cancelled group" (fn () =>
+    let
+      val group = Future.new_group NONE;
+      val started = Synchronized.var "started" 0;
+      val xs = Future.forks {name = "check", group = SOME group, deps = [], pri = 0, interrupts = true}
+        (replicate 3 (fn () => (Synchronized.change started (fn n => n + 1); forever 0)));
+      val _ = Synchronized.guarded_access started (fn n => if n = 3 then SOME ((), n) else NONE);
+      val _ = Future.cancel_group group;
+    in commas (map (result_text o Future.join_result) xs) end);
+  report "lock" (fn () =>
+    let
+      val count = Synchronized.var "count" 0;
+      val threads = map (fn i => Isabelle_Thread.fork (thread ("check" ^ string_of_int i))
+        (fn () => repeat 20000 (fn () => Synchronized.change count (fn n => n + 1)))) (1 upto 8);
+      val _ = List.app Isabelle_Thread.join threads;
+    in string_of_int (Synchronized.value count) end);
+  report "queue" (fn () =>
+    let
+      (*two threads that write and two that read, with room for ten numbers*)
+      val queue = Synchronized.var "queue" ([]: int list);
+      val sum = Synchronized.var "sum" 0;
+      fun put i = Synchronized.guarded_access queue (fn xs => if length xs < 10 then SOME ((), xs @ [i]) else NONE);
+      fun get () = Synchronized.guarded_access queue (fn [] => NONE | x :: xs => SOME (x, xs));
+      val writers = map (fn i => Isabelle_Thread.fork (thread "writer") (fn () => List.app put (i upto i + 4999))) [1, 5001];
+      val readers = map (fn _ => Isabelle_Thread.fork (thread "reader")
+        (fn () => repeat 5000 (fn () => let val x = get () in Synchronized.change sum (fn n => n + x) end))) [1, 2];
+      val _ = List.app Isabelle_Thread.join (writers @ readers);
+    in string_of_int (Synchronized.value sum) ^ ", left " ^ string_of_int (length (Synchronized.value queue)) end);
+  report "interrupted thread" (fn () =>
+    let
+      val state = Synchronized.var "state" "";
+      fun set s = Synchronized.change state (fn t => t ^ s);
+      fun wait s = Synchronized.guarded_access state (fn t => if String.isSuffix s t then SOME ((), t) else NONE);
+      val t = Isabelle_Thread.fork (thread "check") (fn () => (set "a"; forever 0) handle exn => (set (if Exn.is_interrupt exn then "b" else "c"); []) |> K ());
+      val _ = wait "a";
+      val _ = Isabelle_Thread.interrupt_thread t;
+      val _ = Isabelle_Thread.join t;
+    in Synchronized.value state ^ ", " ^ Bool.toString (Isabelle_Thread.is_active t) end);
+  report "masked interrupt" (fn () =>
+    let
+      val state = Synchronized.var "state" "";
+      fun set s = Synchronized.change state (fn t => t ^ s);
+      fun wait s = Synchronized.guarded_access state (fn t => if String.isSuffix s t then SOME ((), t) else NONE);
+      val t = Isabelle_Thread.fork (thread "check") (fn () =>
+        Thread_Attributes.uninterruptible (fn run => fn () =>
+          (set "a"; wait "x"; ignore (fib 15); set "b"; run forever 0; set "c") handle exn => set (if Exn.is_interrupt exn then "d" else "e")) ());
+      val _ = wait "a";
+      val _ = Isabelle_Thread.interrupt_thread t;
+      val _ = set "x";
+      val _ = Isabelle_Thread.join t;
+    in Synchronized.value state end);
+  report "lazy value" (fn () =>
+    let
+      val count = Synchronized.var "count" 0;
+      val x = Lazy.lazy (fn () => (Synchronized.change count (fn n => n + 1); fib 18));
+      val ys = Par_List.map (fn _ => Lazy.force x) (1 upto 16);
+    in string_of_int (Integer.sum ys) ^ ", computed " ^ string_of_int (Synchronized.value count) end);
+  report "timer" (fn () =>
+    let
+      val fired = Synchronized.var "fired" false;
+      val _ = Event_Timer.request {physical = false} (Time.now () + seconds 0.1) (fn () => Synchronized.change fired (K true));
+      val _ = Synchronized.timed_access fired (fn _ => SOME (Time.now () + seconds 10.0)) (fn b => if b then SOME ((), b) else NONE);
+    in Bool.toString (Synchronized.value fired) end);
+  report "deep recursion" (fn () => string_of_int (Integer.sum (Par_List.map depth (replicate 4 1000000)))));
+
+end;
+
+
 (* saved states *)
 
 (*Writes everything into a file, and ends. The translator puts a function of the runtime here.*)
@@ -172,11 +281,13 @@ fun arguments args =
   (case args of
     [] => ()
   | "--build" :: _ :: rest => (build (); arguments rest)  (*the runtime took the directory for ISABELLE_HOME*)
+  | "-o" :: decl :: rest => (set_option decl; arguments rest)
   | "--options" :: from :: to :: rest => (write_options from to; arguments rest)
   | "--theory" :: file :: rest => (Thy_Info.use_thy file; writeln "((TLAPS SUCCESS))"; arguments rest)
   | "--eval" :: text :: rest => (eval text; arguments rest)
   | "--image" :: _ :: rest => arguments rest  (*was loaded before*)
   | "--save" :: file :: rest => (save_image file; arguments rest)
+  | "--threads" :: rest => (check_threads (); arguments rest)
   | "--facts" :: file :: rest => (write_facts file; arguments rest)
   | arg :: _ => error ("bad argument: " ^ quote arg));
 

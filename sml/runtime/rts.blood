@@ -237,7 +237,7 @@ pub fn Rts.PolyRealBoxedFromString(s: V, mut vm: VM) -> V fails { Ex } {
 // ---------------------------------------------------------------- time, in microseconds
 
 pub fn Rts.PolyTimingGetNow(mut vm: VM) -> V needs { Os } { let t = now(0); Int.of(t / 1000, mut vm) }
-pub fn Rts.PolyTimingGetReal(mut vm: VM) -> V needs { Os } { let t = now(1); Int.of((t - vm.started) / 1000, mut vm) }
+pub fn Rts.PolyTimingGetReal(mut vm: VM) -> V needs { Os } { let t = now(1); Int.of((t - vm.w.started) / 1000, mut vm) }
 fn used(at: u64) -> i64 needs { Os } {
     let b: Vec<i64> = std.Vec.filled<i64>(18, 0)
     let _ = Os.usage(0, mut b)
@@ -245,7 +245,7 @@ fn used(at: u64) -> i64 needs { Os } {
 }
 pub fn Rts.PolyTimingGetUser(mut vm: VM) -> V needs { Os } { let t = used(0); Int.of(t, mut vm) }
 pub fn Rts.PolyTimingGetSystem(mut vm: VM) -> V needs { Os } { let t = used(2); Int.of(t, mut vm) }
-pub fn Rts.PolyTimingGetGCUser(mut vm: VM) -> V { num(0) }
+pub fn Rts.PolyTimingGetGCUser(mut vm: VM) -> V { Int.of(vm.w.gc_micros().to_i64(), mut vm) }
 pub fn Rts.PolyTimingGetGCSystem(mut vm: VM) -> V { num(0) }
 pub fn Rts.PolyTimingGetChildUser(mut vm: VM) -> V { num(0) }
 pub fn Rts.PolyTimingGetChildSystem(mut vm: VM) -> V { num(0) }
@@ -264,20 +264,20 @@ pub fn VM.path(vm: VM, s: V) -> Vec<u8> { let b = vm.bytes(s); b.push(0); b }
 
 pub fn Rts.PolyGetCommandlineArguments(mut vm: VM) -> V {
     let r = nil
-    let i = vm.args.len()
-    while i > 0 { i -= 1; let s = vm.string(vm.args[i].clone()); r = cons(s, r, mut vm) }
+    let i = vm.w.args.len()
+    while i > 0 { i -= 1; let s = vm.string(vm.w.args[i].clone()); r = cons(s, r, mut vm) }
     r
 }
 pub fn Rts.PolyGetProcessName(mut vm: VM) -> V { vm.string("poly") }
 pub fn Rts.PolyGetEnv(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let n = vm.text(name)
-    for e in vm.env { if e.starts_with(n) && e.len() > n.len() && e.byte(n.len()) == '=' { return vm.string(e[n.len() + 1..e.len()].clone()) } }
+    for e in vm.w.env { if e.starts_with(n) && e.len() > n.len() && e.byte(n.len()) == '=' { return vm.string(e[n.len() + 1..e.len()].clone()) } }
     fail sys_err("Not Found", 0, mut vm)
 }
 pub fn Rts.PolyGetEnvironment(mut vm: VM) -> V {
     let r = nil
-    let i = vm.env.len()
-    while i > 0 { i -= 1; let s = vm.string(vm.env[i].clone()); r = cons(s, r, mut vm) }
+    let i = vm.w.env.len()
+    while i > 0 { i -= 1; let s = vm.string(vm.w.env[i].clone()); r = cons(s, r, mut vm) }
     r
 }
 pub fn Rts.PolyFinish(code: V, mut vm: VM) -> V needs { Os } { Os.exit(code.n()); unit }
@@ -294,31 +294,14 @@ pub fn Rts.PolyProcessEnvErrorFromString(s: V, mut vm: VM) -> V {
     large(n, mut vm)
 }
 
-// ---------------------------------------------------------------- one thread
-
-pub fn Rts.PolyThreadIsActive(t: V, mut vm: VM) -> V { vbool(t == vm.self_) }
-// With this number Isabelle turns the same proofs into futures as on other machines, although they run one after the other.
-pub fn Rts.PolyThreadNumProcessors(mut vm: VM) -> V { num(8) }
-pub fn Rts.PolyThreadNumPhysicalProcessors(mut vm: VM) -> V { num(8) }
-pub fn Rts.PolyThreadTestInterrupt(mut vm: VM) -> V { unit }
-pub fn Rts.PolyThreadMaxStackSize(n: V, mut vm: VM) -> V { unit }
-pub fn Rts.PolyThreadBroadcastInterrupt(mut vm: VM) -> V { unit }
-pub fn Rts.PolyThreadMutexBlock(m: V, mut vm: VM) -> V { unit }
-pub fn Rts.PolyThreadMutexUnlock(m: V, mut vm: VM) -> V { unit }
-pub fn Rts.PolyThreadCondVarWake(t: V, mut vm: VM) -> V { vfalse }
-pub fn Rts.PolyThreadForkThread(f: V, flags: V, size: V, mut vm: VM) -> V fails { Ex } { fail fault(EX_THREAD, S_Thread, vm.string("this program has one thread"), mut vm) }
-pub fn Rts.PolyThreadCondVarWait(m: V, mut vm: VM) -> V fails { Ex } { if vm.env.contains("SML_TRAP=true") { let _ = panic("wait") }; fail fault(EX_THREAD, S_Thread, vm.string("nothing can end this wait: there is one thread"), mut vm) }
-pub fn Rts.PolyThreadCondVarWaitUntil(m: V, t: V, mut vm: VM) -> V { unit }
 pub fn Rts.PolySetSignalHandler(signal: V, action: V, mut vm: VM) -> V { num(0) }
 
 // ---------------------------------------------------------------- memory
 
-pub fn Rts.PolyFullGC(mut vm: VM) -> V { vm.gc.wanted = true; vm.gc.all = true; vm.limit = 0; unit }
+pub fn Rts.PolyFullGC(mut vm: VM) -> V { set_at(vm.w.ctl, G_ALL, 1); let _ = add_at(vm.w.ctl, G_SPENT, at(vm.w.ctl, G_BUDGET)); vm.limit[0].store(0, std.sync.Ordering.SeqCst); unit }
 pub fn Rts.PolyShareCommonData(x: V, mut vm: VM) -> V { unit }
 pub fn Rts.PolyObjSize(x: V, mut vm: VM) -> V { num(0) }
 pub fn Rts.PolyShowSize(x: V, mut vm: VM) -> V { num(0) }
-pub fn Rts.PolySetUserStat(n: V, x: V, mut vm: VM) -> V { unit }
-pub fn Rts.PolyGetUserStatsCount(mut vm: VM) -> V { num(8) }
 
 // ---------------------------------------------------------------- files
 
@@ -342,7 +325,7 @@ pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs {
     if c == 8 || c == 9 {
         let n = arg.a(2, vm).w()
         let t: Vec<u8> = std.Vec.zeroed_u8(n.to_u64())
-        let k = read_some(fd_of(strm, mut vm)?, mut t, mut vm)?
+        let k = read_some(fd_of(strm, mut vm)?, mut t, arg, mut vm)?
         let base = arg.a(0, vm).r
         let at = arg.a(1, vm).w()
         let i: u32 = 0
@@ -351,7 +334,7 @@ pub fn Rts.PolyBasicIOGeneral(code: V, strm: V, arg: V, mut vm: VM) -> V needs {
     }
     if c == 10 || c == 26 {
         let t: Vec<u8> = std.Vec.zeroed_u8(std.num.min<u32>(arg.w(), 102400).to_u64())
-        let k = read_some(fd_of(strm, mut vm)?, mut t, mut vm)?
+        let k = read_some(fd_of(strm, mut vm)?, mut t, arg, mut vm)?
         t.truncate(k.to_u64())
         return vm.string_of(t)
     }
@@ -428,11 +411,18 @@ fn open_file(name: V, flags: i32, mut vm: VM) -> V needs { Os } fails { Ex } {
     let fd = try { Os.open(p, flags | 0x80000, 438)? } catch { std.os.Errno { code } => fail sys_err("Cannot open", code, mut vm) }
     stream(fd, mut vm)
 }
-fn read_some(fd: i32, mut t: Vec<u8>, mut vm: VM) -> i32 needs { Os } fails { Ex } {
-    loop {
-        let k = try { Os.read(fd, mut t)?.to_i32() } catch { std.os.Errno { code } => if code == 4 { -1 } else { fail sys_err("Error while reading", code, mut vm) } }
-        if k >= 0 { return k }
-    }
+/// Reads up to the size of b. The input may take a while, and others may collect garbage in that time.
+fn read_some(fd: i32, mut b: Vec<u8>, a: V, mut vm: VM) -> i32 needs { Os } fails { Ex } {
+    let sf = enter1(a, mut vm)
+    vm.outside()
+    let code: i32 = 4
+    let n: i64 = -1
+    // An interrupted call is repeated.
+    while n < 0 && code == 4 { n = try { Os.read(fd, mut b)? } catch { std.os.Errno { code: c } => { code = c; -1 } } }
+    vm.inside()
+    vm.sp = sf
+    if n < 0 { fail sys_err("Error while reading", code, mut vm) }
+    n.to_i32()
 }
 fn seek(fd: i32, at: i64, whence: i32, mut vm: VM) -> i64 needs { Os } fails { Ex } { try { Os.lseek(fd, at, whence)? } catch { std.os.Errno { code } => fail sys_err("Position error", code, mut vm) } }
 fn file_status(name: V, follow: bool, mut vm: VM) -> StatBuf needs { Os } fails { Ex } {
@@ -465,6 +455,19 @@ fn open_directory(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = names.len()
     while i > 0 { i -= 1; l = cons(names[i], l, mut vm) }
     ref_(l, mut vm)
+}
+/// Everything in a file, or nothing.
+fn whole_file(name: str) -> Vec<u8> needs { Os } {
+    let r: Vec<u8> = Vec.new()
+    let fd = try { Os.open(zero_ended(name), 0x80000, 0)? } catch { std.os.Errno { .. } => return r }
+    let b = std.Vec.zeroed_u8(65536)
+    loop {
+        let n = try { Os.read(fd, mut b)? } catch { std.os.Errno { .. } => 0 }
+        if n <= 0 { break }
+        for c in b[0..n.to_u64()] { r.push(c) }
+    }
+    let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
+    r
 }
 fn link_target(p: Vec<u8>, mut vm: VM) -> Vec<u8> needs { Os } fails { Ex } {
     let b: Vec<u8> = std.Vec.zeroed_u8(4096)

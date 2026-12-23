@@ -28,8 +28,9 @@ val rts = Unsynchronized.ref (Symtab.empty: (bool * bool) Symtab.table);
 
 val VV = [RV, RV];
 
-(*Primitives that call functions of ML.*)
-val calling = ["PolyReadProgram", "PolyRunProgram", "PolyCompilerResult", "PrettyAt", "MakeStringAt"];
+(*Primitives that call functions of ML, or wait for other threads.*)
+val calling = ["PolyReadProgram", "PolyRunProgram", "PolyCompilerResult", "PrettyAt", "MakeStringAt",
+  "PolyThreadMutexBlock", "PolyThreadCondVarWait", "PolyThreadCondVarWaitUntil", "PolyPollIODescriptors", "PolyBasicIOGeneral"];
 fun may_collect n = member (op =) calling n;
 
 fun comparison pre name =
@@ -149,10 +150,10 @@ fun other name nargs =
   | "bytesPerWord" => SOME (special [] RV (fn _ => T "word(4)"))
   | "self" => SOME (special [] RV (fn _ => Meth (vm, "thread", [])))
   | "createMutex" => SOME (allocs "new_mutex" [] RV)
-  | "lockMutex" => SOME (special [RV] RB (fn _ => T "true"))
-  | "tryLockMutex" => SOME (special [RV] RB (fn _ => T "true"))
-  | "unlockMutex" => SOME (special [RV] RB (fn _ => T "true"))
-  | "cpuPause" => SOME (special [] RU (fn _ => T "()"))
+  | "lockMutex" => SOME (reads "lock_mutex" [RV] RB)
+  | "tryLockMutex" => SOME (reads "try_lock_mutex" [RV] RB)
+  | "unlockMutex" => SOME (reads "unlock_mutex" [RV] RB)
+  | "cpuPause" => SOME (special [] RU (fn _ => Call ("cpu_pause", [vm], false)))
   | "OAddPretty" => SOME (special [RV] RU (fn _ => T "()"))
   | "OAddOverload" => SOME (special VV RU (fn _ => T "()"))
   | "compilerVersion" => SOME (special [] RV (fn _ => T (Static.string "Poly/ML 5.9.1 Release")))

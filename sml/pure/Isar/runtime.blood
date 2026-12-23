@@ -31,7 +31,7 @@ namespace isabelle
 pub const Runtime.UNDEF: u32 = 1936
 
 pub const Init.runtime_ML_EXCURSION_FAIL_print_c: u32 = 0x80200312
-pub const Init.runtime_ML_EXCURSION_FAIL_print_f: V = V { r: 9774 }
+pub const Init.runtime_ML_EXCURSION_FAIL_print_f: V = V { r: 9799 }
 @inline(always) pub fn Init.runtime_ML_EXCURSION_FAIL_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     pretty_type(num(208), x, depth, mut vm)?
 }
@@ -50,7 +50,7 @@ pub fn Runtime.pretty_exn(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
 }
 
 pub const Init.runtime_ML_CONTEXT_print_c: u32 = 0x80200311
-pub const Init.runtime_ML_CONTEXT_print_f: V = V { r: 9772 }
+pub const Init.runtime_ML_CONTEXT_print_f: V = V { r: 9797 }
 @inline(always) pub fn Init.runtime_ML_CONTEXT_print(x: V, depth: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     pretty_type(num(209), x, depth, mut vm)?
 }
@@ -59,33 +59,34 @@ pub const Runtime.CONTEXT: u32 = 1939
 
 // exn_context
 /// Proof.context option -> exn -> exn
-pub fn Runtime.exn_context(x1: V, exn_: V, mut vm: VM) -> V {
+pub fn Runtime.exn_context(x1: V, exn_: V, mut vm: VM) -> V fails { Ex } {
     if x1 == NONE {
         exn_
     } else {
         let ctxt = x1.a(0, vm)
-        if Exn.is_interrupt(exn_, mut vm) {
-            exn_
+        let sf = enter2(ctxt, exn_, mut vm)
+        if Exn.is_interrupt(exn_, mut vm)? {
+            leave(exn_, sf, mut vm)
         } else {
-            exn_value(vm.g(Runtime.CONTEXT), S_CONTEXT, tup2(ctxt, exn_, mut vm), mut vm)
+            leave(exn_value(vm.g(Runtime.CONTEXT), S_CONTEXT, tup2(ctxt, exn_, mut vm), mut vm), sf, mut vm)
         }
     }
 }
 
-pub const Runtime.thread_context_c: u32 = 0x801019e3
-pub const Runtime.thread_context_f: V = V { r: 12880 }
+pub const Runtime.thread_context_c: u32 = 0x80101a0c
+pub const Runtime.thread_context_f: V = V { r: 12977 }
 /// exn -> exn
 pub fn Runtime.thread_context(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter1(exn_, mut vm)
     let t = Option.map(Context.proof_of_f, Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?, mut vm)?
     vm.sp = sf
-    Runtime.exn_context(t, exn_, mut vm)
+    Runtime.exn_context(t, exn_, mut vm)?
 }
 
 // exn_message
 // type error = ((serial * string) * string option);
 
-pub const Runtime.robust_c1: u32 = 0x801019e1
+pub const Runtime.robust_c1: u32 = 0x80101a0a
 /// ('a -> string) -> 'a -> string
 pub fn Runtime.robust(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = Basics.try_(f, x, mut vm)?
@@ -101,12 +102,12 @@ pub fn Runtime.robust(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     }
 }
 
-pub const Runtime.robust_context_robust2_c: u32 = 0x801019e2
+pub const Runtime.robust_context_robust2_c: u32 = 0x80101a0b
 pub fn Runtime.robust_context_robust2(f: V, ctxt: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Runtime.robust(closure3(Runtime.robust_context_fn_c, f, ctxt, t, mut vm), unit, mut vm)?
 }
 
-pub const Runtime.robust_context_fn_c: u32 = 0x8000013e
+pub const Runtime.robust_context_fn_c: u32 = 0x80000163
 pub fn Runtime.robust_context_fn(f: V, ctxt: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     ap_1_1(f, ctxt, t, mut vm)?
 }
@@ -141,13 +142,15 @@ pub fn Runtime.identify(exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     leave(tup2(tup2(i, exn_2, mut vm), exec_id, mut vm), sf, mut vm)
 }
 
-pub const Runtime.flatten_c1: u32 = 0x801019df
+pub const Runtime.flatten_c1: u32 = 0x80101a08
 /// Proof.context option -> exn -> (Proof.context option * ((int * exn) * string option)) list
 pub fn Runtime.flatten(context: V, exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let context = context
     let exn_ = exn_
     loop {
-        poll2(context, exn_, mut vm)
+        if poll2(context, exn_, mut vm) {
+            fail interrupted(mut vm)
+        }
         if exn_.a(0, vm) == vm.g(Runtime.CONTEXT) {
             let ctxt = exn_.a(2, vm).a(0, vm)
             let exn_2 = exn_.a(2, vm).a(1, vm)
@@ -158,20 +161,22 @@ pub fn Runtime.flatten(context: V, exn_: V, mut vm: VM) -> V needs { Os } fails 
             let exns = exn_.a(2, vm)
             return Library.maps(closure1(Runtime.flatten_c1, context, mut vm), exns, mut vm)?
         } else {
-            let t = Par_Exn.dest(exn_, mut vm)
+            let sf = enter2(context, exn_, mut vm)
+            let t = Par_Exn.dest(exn_, mut vm)?
             if t.ptr() {
                 let exns2 = t.a(0, vm)
-                return Library.maps(closure1(Runtime.flatten_c1, context, mut vm), exns2, mut vm)?
+                let t2 = closure1(Runtime.flatten_c1, context, mut vm)
+                vm.sp = sf
+                return Library.maps(t2, exns2, mut vm)?
             } else {
-                let sf = enter2(context, exn_, mut vm)
                 return leave(cons(tup2(context, Runtime.identify(exn_, mut vm)?, mut vm), nil, mut vm), sf, mut vm)
             }
         }
     }
 }
 
-pub const Runtime.print_thy_c: u32 = 0x801019e0
-pub const Runtime.print_thy_f: V = V { r: 12878 }
+pub const Runtime.print_thy_c: u32 = 0x80101a09
+pub const Runtime.print_thy_f: V = V { r: 12975 }
 /// Context.theory -> string
 pub fn Runtime.print_thy(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Pretty.unformatted_string_of(Context.pretty_abbrev_thy(t, mut vm)?, mut vm)?
@@ -204,8 +209,8 @@ pub fn Runtime.exn_messages_raised(exn_: V, name: V, msgs: V, mut vm: VM) -> V n
     }
 }
 
-pub const Runtime.exn_messages_exn_msgs_c: u32 = 0x80200558
-pub const Runtime.exn_messages_exn_msgs_f: V = V { r: 12868 }
+pub const Runtime.exn_messages_exn_msgs_c: u32 = 0x80200559
+pub const Runtime.exn_messages_exn_msgs_f: V = V { r: 12965 }
 pub fn Runtime.exn_messages_exn_msgs(context: V, x2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = x2.a(0, vm)
     let i = t.a(0, vm)
@@ -379,7 +384,7 @@ pub fn Runtime.exn_messages_sorted_msgs(context: V, exn_: V, mut vm: VM) -> V ne
     Library.mergesort_o(t, true, t2, mut vm)?
 }
 
-pub const Runtime.exn_messages_fn_c: u32 = 0x80200559
+pub const Runtime.exn_messages_fn_c: u32 = 0x8020055a
 pub fn Runtime.exn_messages_fn(loc: V, x1: V, id: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let i = x1.a(0, vm)
     let msg = x1.a(1, vm)
@@ -407,7 +412,7 @@ pub fn Runtime.exn_messages_fn(loc: V, x1: V, id: V, mut vm: VM) -> V needs { Os
     )
 }
 
-pub const Runtime.exn_messages_fn_2_c: u32 = 0x8020055a
+pub const Runtime.exn_messages_fn_2_c: u32 = 0x8020055b
 pub fn Runtime.exn_messages_fn_2(name: V, x1: V, id: V, mut vm: VM) -> V fails { Ex } {
     let i = x1.a(0, vm)
     let msg = x1.a(1, vm)
@@ -426,14 +431,14 @@ pub fn Runtime.exn_messages_fn_2(name: V, x1: V, id: V, mut vm: VM) -> V fails {
     )
 }
 
-pub const Runtime.exn_messages_o_c: u32 = 0x801019dc
-pub const Runtime.exn_messages_o_f: V = V { r: 12870 }
+pub const Runtime.exn_messages_o_c: u32 = 0x80101a05
+pub const Runtime.exn_messages_o_f: V = V { r: 12967 }
 pub fn Runtime.exn_messages_o(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Pretty.string_of(Ast.pretty_ast(t, mut vm)?, mut vm)?
 }
 
-pub const Runtime.exn_messages_o_2_c: u32 = 0x801019dd
-pub const Runtime.exn_messages_o_2_f: V = V { r: 12872 }
+pub const Runtime.exn_messages_o_2_c: u32 = 0x80101a06
+pub const Runtime.exn_messages_o_2_f: V = V { r: 12969 }
 pub fn Runtime.exn_messages_o_2(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Pretty.string_of(Runtime.pretty_exn(t, mut vm)?, mut vm)?
 }
@@ -442,8 +447,8 @@ pub fn Runtime.exn_messages_o_2(t: V, mut vm: VM) -> V needs { Os } fails { Ex }
     t.a(0, vm).a(0, vm)
 }
 
-pub const Runtime.exn_messages_o_3_c: u32 = 0x801019de
-pub const Runtime.exn_messages_o_3_f: V = V { r: 12874 }
+pub const Runtime.exn_messages_o_3_c: u32 = 0x80101a07
+pub const Runtime.exn_messages_o_3_f: V = V { r: 12971 }
 @inline(always) pub fn Runtime.exn_messages_o_3(t: V, mut vm: VM) -> V {
     LargeInt.compare(Runtime.exn_messages_t(t.a(0, vm), mut vm), Runtime.exn_messages_t(t.a(1, vm), mut vm), mut vm)
 }
@@ -453,8 +458,8 @@ pub fn Runtime.exn_messages(e: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Runtime.exn_messages_sorted_msgs(NONE, e, mut vm)?
 }
 
-pub const Runtime.exn_message_list_o_c: u32 = 0x801019db
-pub const Runtime.exn_message_list_o_f: V = V { r: 12866 }
+pub const Runtime.exn_message_list_o_c: u32 = 0x80101a04
+pub const Runtime.exn_message_list_o_f: V = V { r: 12963 }
 @inline(always) pub fn Runtime.exn_message_list_o(t: V, mut vm: VM) -> V {
     let r = t.a(0, vm)
     r.a(1, vm)
@@ -471,8 +476,8 @@ pub fn Runtime.exn_message(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     String_.concatWith(S_0A, Runtime.exn_message_list(t, mut vm)?, mut vm)?
 }
 
-pub const Runtime.exn_error_message_c: u32 = 0x801019da
-pub const Runtime.exn_error_message_f: V = V { r: 12864 }
+pub const Runtime.exn_error_message_c: u32 = 0x80101a03
+pub const Runtime.exn_error_message_f: V = V { r: 12961 }
 /// exn -> unit
 pub fn Runtime.exn_error_message(t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Private_Output.error_message(Runtime.exn_message(t, mut vm)?, mut vm)?
@@ -480,8 +485,8 @@ pub fn Runtime.exn_error_message(t: V, mut vm: VM) -> V needs { Os } fails { Ex 
 }
 
 // exception debugger
-pub const Runtime.print_entry_c: u32 = 0x8020055b
-pub const Runtime.print_entry_f: V = V { r: 12876 }
+pub const Runtime.print_entry_c: u32 = 0x8020055c
+pub const Runtime.print_entry_f: V = V { r: 12973 }
 /// string * {file: string, endLine: int, startLine: int, endPosition: int, startPosition: int} -> string
 pub fn Runtime.print_entry(name: V, loc: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter2(loc, name, mut vm)
@@ -545,7 +550,7 @@ pub fn Runtime.debugging_t(opt_context: V, f: V, t: V, mut vm: VM) -> V needs { 
     }
 }
 
-pub const Runtime.debugging_debugging2_c: u32 = 0x801019d9
+pub const Runtime.debugging_debugging2_c: u32 = 0x80101a02
 pub fn Runtime.debugging_debugging2(opt_context: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter3(f, opt_context, t, mut vm)
     if ML_Options.exception_debugger_enabled(opt_context, mut vm)? {
@@ -558,7 +563,7 @@ pub fn Runtime.debugging_debugging2(opt_context: V, f: V, t: V, mut vm: VM) -> V
     }
 }
 
-pub const Runtime.debugging_fn_c: u32 = 0x8000013d
+pub const Runtime.debugging_fn_c: u32 = 0x80000162
 pub fn Runtime.debugging_fn(opt_context: V, f: V, t: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     Runtime.debugging_t(opt_context, f, t, mut vm)?
 }
@@ -568,7 +573,7 @@ pub fn Runtime.debugging_fn(opt_context: V, f: V, t: V, mut vm: VM) -> V needs {
     closure2(Runtime.debugging_debugging2_c, opt_context, f, mut vm)
 }
 
-pub const Runtime.controlled_execution_interruptible_task_c: u32 = 0x801019d8
+pub const Runtime.controlled_execution_interruptible_task_c: u32 = 0x80101a01
 pub fn Runtime.controlled_execution_interruptible_task(t: V, t2: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter2(t, t2, mut vm)
     let t3 = if Basics.is_some(Thread_Data.get_(vm.g(Future.worker_task_var), mut vm)?, mut vm) {
@@ -585,13 +590,13 @@ pub fn Runtime.controlled_execution_interruptible_task(t: V, t2: V, mut vm: VM) 
     leave(t4, sf, mut vm)
 }
 
-pub const Runtime.controlled_execution_fn_c: u32 = 0x801019d7
+pub const Runtime.controlled_execution_fn_c: u32 = 0x80101a00
 pub fn Runtime.controlled_execution_fn(t: V, t2: V, t3: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     ap_1(t, t2, mut vm)?
 }
 
 pub const Runtime.controlled_execution_c1: u32 = 0x80a0027c
-pub const Runtime.controlled_execution_c2: u32 = 0x801019d6
+pub const Runtime.controlled_execution_c2: u32 = 0x801019ff
 /// Context.generic option -> ('a -> 'b) -> 'a -> 'b
 pub fn Runtime.controlled_execution(opt_context: V, f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let t = Runtime.debugging(opt_context, f, mut vm)
@@ -602,12 +607,12 @@ pub fn Runtime.controlled_execution(opt_context: V, f: V, x: V, mut vm: VM) -> V
     ML_Profiling.profile(t2, t3, x, mut vm)?
 }
 
-pub const Runtime.toplevel_error_fn_c: u32 = 0x8000013f
+pub const Runtime.toplevel_error_fn_c: u32 = 0x80000164
 pub fn Runtime.toplevel_error_fn(f: V, x: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     ap_1(f, x, mut vm)?
 }
 
-pub const Runtime.toplevel_error_fn_2_c: u32 = 0x801019e4
+pub const Runtime.toplevel_error_fn_2_c: u32 = 0x80101a0d
 pub fn Runtime.toplevel_error_fn_2(output_exn: V, exn_: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let sf = enter2(exn_, output_exn, mut vm)
     let t = Thread_Data.get_(vm.g(Context.generic_context_var), mut vm)?
@@ -620,11 +625,11 @@ pub fn Runtime.toplevel_error_fn_2(output_exn: V, exn_: V, mut vm: VM) -> V need
             some(Context.cases(Context.Proof_Context.init_global_f, Library.I_f, context, mut vm)?, mut vm)
         } catch { Ex { v } => {
             vm.sp = h1
-            let exn2 = closed(v)
-            if Exn.is_interrupt(exn2, mut vm) { PolyML.Exception.reraise_(exn2, mut vm)? } else { NONE }
+            let exn2 = keep(closed(v), sf + 2, mut vm)
+            if Exn.is_interrupt(exn2, mut vm)? { PolyML.Exception.reraise_(exn2, mut vm)? } else { NONE }
         } }
     }
-    let _ = ap_1(output_exn, Runtime.exn_context(opt_ctxt, exn_, mut vm), mut vm)?
+    let _ = ap_1(output_exn, Runtime.exn_context(opt_ctxt, exn_, mut vm)?, mut vm)?
     fail exn0(Runtime.TOPLEVEL_ERROR, S_TOPLEVEL_ERROR, L_runtime_210, vm)
 }
 
@@ -648,9 +653,9 @@ pub fn Runtime.toplevel_program(body: V, mut vm: VM) -> V needs { Os } fails { E
 }
 
 @inline(always) pub fn Init.runtime_ML_1049(mut vm: VM) {
-    vm.set_g(Runtime.UNDEF, new_exn(mut vm))
-    vm.set_g(Runtime.EXCURSION_FAIL, ref_(some(Init.runtime_ML_EXCURSION_FAIL_print_f, mut vm), mut vm))
-    vm.set_g(Runtime.TOPLEVEL_ERROR, new_exn(mut vm))
-    vm.set_g(Runtime.CONTEXT, ref_(some(Init.runtime_ML_CONTEXT_print_f, mut vm), mut vm))
+    set_g(Runtime.UNDEF, new_exn(mut vm), vm)
+    set_g(Runtime.EXCURSION_FAIL, ref_(some(Init.runtime_ML_EXCURSION_FAIL_print_f, mut vm), mut vm), vm)
+    set_g(Runtime.TOPLEVEL_ERROR, new_exn(mut vm), vm)
+    set_g(Runtime.CONTEXT, ref_(some(Init.runtime_ML_CONTEXT_print_f, mut vm), mut vm), vm)
 }
 

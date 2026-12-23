@@ -120,6 +120,65 @@ fun fixpoint codes update =
           in run (unique (maps (fn c => Inttab.lookup_list callers (code_id c)) changed)) end;
   in run codes end;
 
+(*Functions that call each other and may do so for ever look for requests, and can raise an interrupt. Those that go down
+a data structure in every call do end: for each of them there is one parameter such that all calls inside of the group get a part
+of it for that parameter, and there is no cycle of calls that only pass it on.*)
+
+type part = int * bool;   (*of which parameter, and whether it is smaller*)
+
+(*The calls of functions in a group: which one, and for each argument what is known of it.*)
+fun group_calls in_group c =
+  let
+    val calls = Unsynchronized.ref ([]: (int * part option list) list);
+    fun part (tab: part Inttab.table) e =
+      (case e of
+        XVar v => Inttab.lookup tab (#id v)
+      | XSel (_, e) => Option.map (fn (i, _) => (i, true)) (part tab e)
+      | _ => NONE);
+    fun bind p e tab =
+      (case (p, e) of
+        (PTuple ps, XTuple es) => if length ps = length es then fold2 bind ps es tab else tab
+      | (PAs (v, p), _) => bind p e (bind (PVar v) e tab)
+      | _ => (case part tab e of SOME q => under p q tab | NONE => tab))
+    and under p (q as (i, _)) tab =
+      (case p of
+        PVar v => Inttab.update (#id v, q) tab
+      | PAs (v, p) => under p q (Inttab.update (#id v, q) tab)
+      | PCon (_, ps, v) => fold (fn p => under p (i, true)) ps (case v of SOME v => Inttab.update (#id v, (i, true)) tab | NONE => tab)
+      | PTuple ps => fold (fn p => under p (i, true)) ps tab
+      | _ => tab);
+    fun go tab e =
+      (case e of
+        XLet (v, a, b, _) => (go tab a; go (case part tab a of SOME q => Inttab.update (#id v, q) tab | NONE => tab) b)
+      | XMatch (es, cs, _, _) =>
+          (List.app (go tab) es;
+            List.app (fn {pats, body, ...} => go (if length pats = length es then fold2 bind pats es tab else tab) body) cs)
+      | XCall (d, _, es) =>
+          (List.app (go tab) es; if in_group (code_id d) then calls := (code_id d, map (part tab) es) :: ! calls else ())
+      | _ => fold_cx (fn e => fn () => go tab e) e ());
+    val start = Inttab.make (map_index (fn (i, v: var) => (#id v, (i, false))) (code_params c));
+  in go start (code_body c); ! calls end;
+
+fun goes_down group =
+  let
+    val ids = Inttab.make_set (map code_id group);
+    val calls = Inttab.make (map (fn c => (code_id c, group_calls (Inttab.defined ids) c)) group);
+    fun fits a = calls |> Inttab.forall (fn (f, cs) => cs |> forall (fn (g, ps) =>
+      (case (Inttab.lookup a f, Inttab.lookup a g) of
+        (SOME i, SOME j) => (case nth ps j of SOME (k, _) => k = i | NONE => false)
+      | _ => true)));
+    fun ends a =
+      let
+        val edges = Inttab.fold (fn (f, cs) => fold (fn (g, ps) =>
+          (case nth ps (the (Inttab.lookup a g)) of SOME (_, false) => insert (op =) (f, g) | _ => I)) cs) calls [];
+        val graph = Int_Graph.empty |> fold (fn c => Int_Graph.new_node (code_id c, ())) group |> fold Int_Graph.add_edge edges;
+      in forall (fn [n] => not (member (op =) (Int_Graph.immediate_succs graph n) n) | _ => false) (Int_Graph.strong_conn graph) end;
+    fun choose [] a = ends a
+      | choose (c :: cs) a =
+          exists (fn i => let val a' = Inttab.update (code_id c, i) a in fits a' andalso choose cs a' end)
+            (0 upto length (code_params c) - 1);
+  in length group <= 8 andalso choose group Inttab.empty end;
+
 fun analyze codes =
   let
     val _ = fixpoint codes (fn c => fn {fails, os, alloc, gc} =>
@@ -135,6 +194,14 @@ fun analyze codes =
     val _ = Int_Graph.strong_conn graph |> map_index I |> List.app (fn (i, ns) =>
       let val cyc = (case ns of [n] => member (op =) (the (AList.lookup (op =) [(n, Int_Graph.immediate_succs graph n)] n)) n | _ => true)
       in List.app (fn n => Unsynchronized.change groups (Inttab.update (n, (i, cyc)))) ns end);
+    val table = Inttab.make (map (fn c => (code_id c, c)) codes);
+    val endless = Int_Graph.strong_conn graph
+      |> filter (fn ns => (case ns of [n] => member (op =) (Int_Graph.immediate_succs graph n) n | _ => true))
+      |> map (map (the o Inttab.lookup table)) |> filter_out goes_down |> flat;
+    val _ = List.app (fn c => Unsynchronized.change props (Inttab.map_default (code_id c, none) (join {fails = true, os = false, alloc = true, gc = true}))) endless;
+    val _ = fixpoint codes (fn c => fn {fails, os, alloc, gc} =>
+      let val e = code_body c
+      in {fails = fails orelse can_fail e, os = os orelse can_os e, alloc = alloc orelse can_alloc e, gc = gc} end);
     val _ = fixpoint codes (fn c => fn {fails, os, alloc, gc} =>
       let
         val e = code_body c;

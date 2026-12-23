@@ -8,50 +8,97 @@ namespace isabelle
 //   vm.start ..         blocks for new objects, see gc.blood
 //
 // References that functions still need while others run are on a second stack: `enter` saves them, `keep` adds one.
+//
+// All threads use the same heap. Its words are atomic, but plain reads and writes of them cost nothing extra; what threads
+// share they protect with the mutexes of the ML library.
 
-pub struct VM {
-    pub mem: Vec<std.cell.Cell<u32>>
-    pub stack: Vec<std.cell.Cell<u32>>
-    /// Top of the second stack, and the point at which `pause` has to be called.
-    pub sp: u32
-    pub limit: u32
-    /// The gap in which small objects are placed.
-    pub hp: u32
-    pub hl: u32
-    /// First word of the part that is collected.
-    pub start: u32
-    pub gc: Gc
-    pub self_: V
+/// What all threads share. The fields never change, only what they lead to.
+pub struct World {
+    pub mem: Vec<std.sync.Atomic<u32>>
+    /// Counters and flags, see gc.blood, each on a cache line of its own.
+    pub ctl: Vec<std.sync.Atomic<u32>>
+    /// The second stacks of all threads, and the size of each.
+    pub stacks: Vec<std.sync.Atomic<u32>>
+    pub stack_words: u32
+    /// 16 words for each thread, see thread.blood.
+    pub threads: Vec<std.sync.Atomic<u32>>
+    pub gates: Vec<std.sync.Semaphore>
+    /// What each block is used for.
+    pub blocks: Vec<std.sync.Atomic<u32>>
+    /// One bit for each line: something in it is alive.
+    pub lines: Vec<std.sync.Atomic<u32>>
+    /// One bit for each word: the start of an object that was reached.
+    pub marks: Vec<std.sync.Atomic<u32>>
+    /// Blocks to fill, found by the last collection: those that are partly used, and free ones.
+    pub part: Vec<std.sync.Atomic<u32>>
+    pub free: Vec<std.sync.Atomic<u32>>
+    /// Old objects that were written since the last collection.
+    pub log: Vec<std.sync.Atomic<u32>>
+    /// Programs that ran because a theory asked for them, one bit each.
+    pub ran: Vec<std.sync.Atomic<u32>>
+    /// How many blocks there can be.
+    pub max: u32
     /// Code words of functions that got one more argument, and where each shape begins in there.
     pub next: Vec<u32>
     pub next_at: Vec<u32>
     pub args: Vec<str>
     pub env: Vec<str>
     pub started: i64
-    /// The program that is loaded now, for messages.
-    pub program: u32
-    /// Programs that ran because a theory asked for them.
-    pub ran: Vec<i32>
-    /// Lines of the table of types, once one was needed.
-    pub types: Vec<str>
+    // For tests, see gc.blood.
+    pub stress: u32
+    pub stop: u32
+    pub trap: u32
 }
 
-/// Room above `limit` that a function may use before it looks again.
-pub const MARGIN: u32 = 1024
+/// What one thread has for itself, and its view of the heap.
+pub struct VM {
+    pub mem: [std.sync.Atomic<u32>]
+    pub stack: [std.sync.Atomic<u32>]
+    /// One word: the point of the second stack at which `pause` has to be called. Other threads set it to 0 to stop this one.
+    pub limit: [std.sync.Atomic<u32>]
+    /// Top of the second stack.
+    pub sp: u32
+    /// The gap in which small objects are placed.
+    pub hp: u32
+    pub hl: u32
+    /// Lines of the current block that were not looked at yet.
+    pub line: u32
+    pub line_end: u32
+    /// A gap for objects that are larger than a line.
+    pub big: u32
+    pub big_end: u32
+    /// First word of the part that is collected.
+    pub start: u32
+    pub marks: [std.sync.Atomic<u32>]
+    /// The thread: its number, and its object.
+    pub id: u32
+    pub self_: V
+    /// The number of the last collection that this thread knows, and looks since then.
+    pub round: u32
+    pub count: u32
+    pub w: view World
+    /// The program that is loaded now, for messages.
+    pub program: u32
+}
 
-@inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); m[a].get() }
-@inline(always) pub fn VM.st(vm: VM, a: u32, x: u32) { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); m[a].set(x) }
+/// Room above the limit that a function may use before it looks again.
+pub const MARGIN: u32 = 1024
+/// Threads at the same time.
+pub const THREADS: u32 = 64
+
+@inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 { vm.mem[a].load(std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VM.st(vm: VM, a: u32, x: u32) { vm.mem[a].store(x, std.sync.Ordering.Relaxed) }
 /// The words of an object, looked up once.
-@inline(always) @overflow(wrap) pub fn VM.words(vm: VM, p: u32, n: u64) -> [std.cell.Cell<u32>] { let i = p.to_u64(); vm.mem.view_of()[i..i + n] }
-@inline(always) @overflow(wrap) pub fn VM.frame(vm: VM, sf: u32, n: u64) -> [std.cell.Cell<u32>] { let i = sf.to_u64(); vm.stack.view_of()[i..i + n] }
+@inline(always) @overflow(wrap) pub fn VM.words(vm: VM, p: u32, n: u64) -> [std.sync.Atomic<u32>] { let i = p.to_u64(); vm.mem[i..i + n] }
+@inline(always) @overflow(wrap) pub fn VM.frame(vm: VM, sf: u32, n: u64) -> [std.sync.Atomic<u32>] { let i = sf.to_u64(); vm.stack[i..i + n] }
+@inline(always) pub fn put(m: [std.sync.Atomic<u32>], i: u64, x: u32) { m[i].store(x, std.sync.Ordering.Relaxed) }
 /// A value at the top level.
 @inline(always) pub fn VM.g(vm: VM, a: u32) -> V { V { r: vm.ld(a) } }
-@inline(always) pub fn VM.set_g(vm: VM, a: u32, v: V) { vm.st(a, v.r) }
+@inline(always) pub fn set_g(a: u32, v: V, vm: VM) { vm.st(a, v.r) }
 
 /// Field i of a tuple, a constructor or a closure. The sum is taken in 64 bits, which the processor does as part of the access.
 @inline(always) @overflow(wrap) pub fn V.a(v: V, i: u32, vm: VM) -> V {
-    let m: [std.cell.Cell<u32>] = vm.mem.view_of()
-    let x = V { r: m[v.r.to_u64() + i.to_u64() + 1].get() }
+    let x = V { r: vm.mem[v.r.to_u64() + i.to_u64() + 1].load(std.sync.Ordering.Relaxed) }
     if CHECKS && x.r >= POISON && x.ptr() { let _ = lost_object(v.r, x.r) }
     x
 }
@@ -71,16 +118,16 @@ pub const MARGIN: u32 = 1024
 @inline(always) @overflow(wrap) pub fn cons(x: V, xs: V, mut vm: VM) -> V {
     let p = vm.alloc(3)
     let m = vm.words(p, 3)
-    m[0].set(header(0, 2))
-    m[1].set(x.r)
-    m[2].set(xs.r)
+    put(m, 0, header(0, 2))
+    put(m, 1, x.r)
+    put(m, 2, xs.r)
     V { r: p }
 }
 @inline(always) @overflow(wrap) pub fn some(x: V, mut vm: VM) -> V {
     let p = vm.alloc(2)
     let m = vm.words(p, 2)
-    m[0].set(header(0, 1))
-    m[1].set(x.r)
+    put(m, 0, header(0, 1))
+    put(m, 1, x.r)
     V { r: p }
 }
 @inline(always) @overflow(wrap) pub fn ref_(x: V, mut vm: VM) -> V {
@@ -92,9 +139,9 @@ pub const MARGIN: u32 = 1024
 @inline(always) @overflow(wrap) pub fn pair(a: V, b: V, mut vm: VM) -> V {
     let p = vm.alloc(3)
     let m = vm.words(p, 3)
-    m[0].set(header(0, 2))
-    m[1].set(a.r)
-    m[2].set(b.r)
+    put(m, 0, header(0, 2))
+    put(m, 1, a.r)
+    put(m, 2, b.r)
     V { r: p }
 }
 @overflow(wrap) pub fn list(xs: [V], mut vm: VM) -> V {
@@ -125,7 +172,7 @@ pub const MARGIN: u32 = 1024
     for x in xs { vm.st(p + 1 + i, x.r); i += 1 }
     V { r: p }
 }
-@overflow(wrap) fn VM.next_code(vm: VM, c: u32) -> u32 { vm.next[vm.next_at[(c >> 20) & 0x7ff] + (c & 0xfffff)] }
+@overflow(wrap) fn VM.next_code(vm: VM, c: u32) -> u32 { vm.w.next[vm.w.next_at[(c >> 20) & 0x7ff] + (c & 0xfffff)] }
 /// A closure whose code is not in this program. That cannot happen unless the translator is wrong.
 @cold @overflow(wrap) pub fn no_function(f: V, mut vm: VM) -> Ex {
     let c = vm.ld(f.r + 1)
@@ -140,36 +187,29 @@ pub const MARGIN: u32 = 1024
 // ---------------------------------------------------------------- references
 
 @inline(always) pub fn get(r: V, vm: VM) -> V { r.a(0, vm) }
-@inline(always) @overflow(wrap) pub fn set(r: V, v: V, mut vm: VM) { vm.st(r.r + 1, v.r); if v.ptr() { vm.wrote(r.r) } }
+/// Another thread that finds the value here also finds what was written before it, as Poly/ML has it on the same machines.
+@inline(always) @overflow(wrap) pub fn set(r: V, v: V, mut vm: VM) { vm.mem[r.r + 1].store(v.r, std.sync.Ordering.Release); if v.ptr() { vm.wrote(r.r) } }
 @inline(always) pub fn new_exn(mut vm: VM) -> V { ref_(unit, mut vm) }
+/// A mutex: 0 when it is free, 1 when a thread has it, more when others want it.
 @inline(always) pub fn new_mutex(mut vm: VM) -> V { ref_(word(0), mut vm) }
+@inline(always) @overflow(wrap) pub fn lock_mutex(m: V, vm: VM) -> bool { vm.mem[m.r + 1].fetch_add(1, std.sync.Ordering.SeqCst) == word(0).r }
+/// For loops that wait: a processor's instruction for that is not to be had, a few reads take as long.
+pub fn cpu_pause(vm: VM) { let i: u32 = 0; while i < 32 { let _ = vm.limit[0].load(std.sync.Ordering.Relaxed); i += 1 } }
+@inline(always) @overflow(wrap) pub fn try_lock_mutex(m: V, vm: VM) -> bool { let (_, ok) = vm.mem[m.r + 1].compare_exchange(word(0).r, word(1).r, std.sync.Ordering.SeqCst, std.sync.Ordering.SeqCst); ok }
+/// Answers whether nobody else wants it.
+@inline(always) @overflow(wrap) pub fn unlock_mutex(m: V, vm: VM) -> bool { vm.mem[m.r + 1].swap(word(0).r, std.sync.Ordering.SeqCst) == word(1).r }
 @inline(always) pub fn VM.thread(vm: VM) -> V { vm.self_ }
 
 // ---------------------------------------------------------------- the second stack
 
-@inline(always) pub fn VM.put(vm: VM, a: u32, v: V) { let m: [std.cell.Cell<u32>] = vm.stack.view_of(); m[a].set(v.r) }
+@inline(always) pub fn VM.put(vm: VM, a: u32, v: V) { vm.stack[a].store(v.r, std.sync.Ordering.Relaxed) }
 @inline(always) @overflow(wrap) pub fn keep(v: V, at: u32, mut vm: VM) -> V { vm.put(at, v); vm.sp = at + 1; v }
 @inline(always) pub fn keep_if(on: bool, x: V, at: u32, mut vm: VM) -> V { if on { keep(x, at, mut vm) } else { x } }
 /// The answer of a function that gives its frame back.
 @inline(always) pub fn leave<T: std.Copy>(v: T, sf: u32, mut vm: VM) -> T { vm.sp = sf; v }
-@inline(always) pub fn VM.look(mut vm: VM) { if vm.sp >= vm.limit { vm.pause() } }
-/// More room for the second stack, or a collection.
-@cold @overflow(wrap) pub fn VM.pause(mut vm: VM) {
-    let n = vm.stack.len().to_u32()
-    if vm.sp + 2 * MARGIN > n {
-        let i: u32 = 0
-        while i < n { vm.stack.push(std.cell.Cell.new(0)); i += 1 }
-    }
-    if vm.gc.stress != 0 {
-        // Comes here again at once.
-        vm.limit = 0
-        vm.gc.count += 1
-        if vm.gc.count >= vm.gc.stress { vm.gc.count = 0; vm.collect() }
-        return ()
-    }
-    if vm.gc.wanted { vm.collect() }
-    vm.limit = vm.stack.len().to_u32() - MARGIN
-}
+/// Whether it is time to call `pause`.
+@inline(always) pub fn VM.full(vm: VM) -> bool { vm.sp >= vm.limit[0].load(std.sync.Ordering.Relaxed) }
+@inline(always) pub fn VM.look(mut vm: VM) { if vm.full() { let _ = vm.pause() } }
 
 // ---------------------------------------------------------------- exceptions
 
@@ -199,22 +239,23 @@ pub const EX_BIND: V = V { r: 0x8000000c }
 }
 pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg, NONE, mut vm) }
 @cold pub fn exn(id: V, name: V, arg: V, place: V, mut vm: VM) -> Ex {
-    if CHECKS && vm.gc.trap != 0 && id == num(vm.gc.trap.to_i32()) { let _ = panic("this exception") }
+    if CHECKS && vm.w.trap != 0 && id == num(vm.w.trap.to_i32()) { let _ = panic("this exception") }
     Ex { v: packet(id, name, arg, place, mut vm).r.to_u64() }
 }
 /// An exception without a value that is declared at the top level (its identity lies in slot id). There is one packet for each
 /// place, made the first time.
 @inline(always) @overflow(wrap) pub fn exn0(id: u32, name: V, place: V, vm: VM) -> Ex {
     let p = PACKETS_AT + (place.r - PLACES_AT) / 6 * 5
-    if vm.ld(p) == 0 { vm.make_packet(p, id, name, place) }
+    if vm.mem[p].load(std.sync.Ordering.Acquire) == 0 { vm.make_packet(p, id, name, place) }
     Ex { v: p.to_u64() }
 }
 @cold @overflow(wrap) fn VM.make_packet(vm: VM, p: u32, id: u32, name: V, place: V) {
-    vm.st(p, header(0, 4))
     vm.st(p + 1, vm.ld(id))
     vm.st(p + 2, name.r)
     vm.st(p + 3, unit.r)
     vm.st(p + 4, place.r)
+    // Another thread can use it from here on.
+    vm.mem[p].store(header(0, 4), std.sync.Ordering.Release)
 }
 /// `raise` with a packet: a copy that knows this place.
 @cold pub fn raise_(e: V, place: V, mut vm: VM) -> Ex { exn(e.a(0, vm), e.a(1, vm), e.a(2, vm), place, mut vm) }
@@ -233,7 +274,7 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
 // Offsets are in words or bytes from the first word behind the header.
 
 @inline(always) pub fn load_word(x: V, i: V, vm: VM) -> V { x.a(i.w(), vm) }
-@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, mut vm: VM) { vm.st(x.r + 1 + i.w(), v.r); if v.ptr() { vm.wrote(x.r) } }
+@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, mut vm: VM) { vm.mem[x.r + 1 + i.w()].store(v.r, std.sync.Ordering.Release); if v.ptr() { vm.wrote(x.r) } }
 /// The length of a string: a plain number.
 @inline(always) pub fn load_untagged(x: V, i: V, vm: VM) -> V { word(x.a(i.w(), vm).r) }
 @inline(always) @overflow(wrap) pub fn store_untagged(x: V, i: V, v: V, vm: VM) { vm.st(x.r + 1 + i.w(), v.w()) }
@@ -264,7 +305,7 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
     V { r: p }
 }
 /// The end of its changes. The log may have it still, and then without the flag for that.
-@inline(always) pub fn freeze(x: V, vm: VM) { let h = vm.ld(x.r); if (h & KIND) >= K_WORDS { vm.st(x.r, h & ~(F_MUTABLE | F_LOGGED)) } }
+@inline(always) pub fn freeze(x: V, vm: VM) { let h = vm.ld(x.r); if (h & KIND) >= K_WORDS { let _ = vm.mem[x.r].fetch_and(~(F_MUTABLE | F_LOGGED), std.sync.Ordering.SeqCst) } }
 @inline(always) pub fn cell_length(x: V, vm: VM) -> V { word(words_of(vm.ld(x.r))) }
 @overflow(wrap) pub fn move_words(from_: V, to: V, i: V, j: V, n: V, mut vm: VM) {
     vm.wrote(to.r)
