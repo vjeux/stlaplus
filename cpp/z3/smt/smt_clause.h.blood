@@ -1,0 +1,257 @@
+namespace z3
+
+// Translated from smt/smt_clause.h
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    smt_clause.h
+//
+// Abstract:
+//
+//    <abstract>
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2008-02-18.
+//
+// Revision History:
+//
+// --
+//       \brief Abstract functor: clause deletion event handler.
+// class smt.clause_del_eh
+pub const smt.clause_del_eh.sizeof: u64 = 8
+@inline(always) @overflow(wrap) pub fn smt.clause_del_eh.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_smt.clause_del_eh + 16)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause_del_eh.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_smt.clause_del_eh + 16)
+}
+@inline(always) @overflow(wrap) pub fn smt.clause_del_eh.delete_(this: u64, mut mem: [u8]) {
+    smt.clause_del_eh.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+pub const smt.CLS_AUX: u32 = 0
+
+// an input assumption
+pub const smt.CLS_TH_AXIOM: u32 = 1
+
+// a theory axiom
+pub const smt.CLS_LEARNED: u32 = 2
+
+// learned through conflict resolution
+pub const smt.CLS_TH_LEMMA: u32 = 3
+
+// a theory lemma
+@inline(always) @overflow(wrap) pub fn smt.is_lemma(k: u32) -> bool {
+    return k.to_i32() == smt.CLS_LEARNED.to_i32() || k.to_i32() == smt.CLS_TH_LEMMA.to_i32()
+}
+
+//       \brief A SMT clause.
+//
+//       A clause has several optional fields, I store space for them only if they are actually used.
+// class smt.clause
+pub const smt.clause.sizeof: u64 = 8
+pub const smt.clause.m_num_literals: u64 = 0  // u32
+pub const smt.clause.m_capacity: u64 = 4  // u32 : 24
+pub const smt.clause.m_kind: u64 = 4  // u32 : 2
+pub const smt.clause.m_reinit: u64 = 4  // u32 : 1
+pub const smt.clause.m_reinternalize_atoms: u64 = 4  // u32 : 1
+pub const smt.clause.m_has_atoms: u64 = 4  // u32 : 1
+pub const smt.clause.m_has_del_eh: u64 = 4  // u32 : 1
+pub const smt.clause.m_has_justification: u64 = 4  // u32 : 1
+pub const smt.clause.m_deleted: u64 = 4  // u32 : 1
+pub const smt.clause.m_lits: u64 = 8  // literal[0]
+@inline(always) @overflow(wrap) pub fn smt.clause.ctor(this: u64) {
+}
+
+// < some of the clause literals can be simplified and removed, this field contains the original number of literals (used for GC).
+// < kind
+// < true if the clause is in the reinit stack (only for learned clauses and aux_lemmas)
+// < true if atoms must be reinitialized during reinitialization
+// < true if the clause has memory space for storing atoms.
+// < true if must notify event handler when deleted.
+// < true if the clause has a justification attached to it.
+// < true if the clause is marked for deletion by was not deleted yet because it is referenced by some data-structure (e.g., m_lemmas)
+@inline(always) @overflow(wrap) pub fn smt.clause.get_obj_size(num_lits: u32, k: u32, has_atoms: bool, has_del_eh: bool, has_justification: bool) -> u32 {
+    let r: u32 = (8 + 4 * num_lits.to_u64()).to_u32()
+    if smt.is_lemma(k) {
+        r = (r.to_u64() + 4).to_u32()
+    }
+    // dvitek: Fix alignment issues on 64-bit platforms.  The
+    // 'if' statement below probably isn't worthwhile since
+    // I'm guessing the allocator is probably going to round
+    // up internally anyway.
+    // /
+    // //if (has_atoms || has_del_eh || has_justification)
+    r = (r.to_u64() + 7 & 18446744073709551608).to_u32()
+    if has_atoms {
+        r = (r.to_u64() + 8 * num_lits.to_u64()).to_u32()
+    }
+    if has_del_eh {
+        r = (r.to_u64() + 8).to_u32()
+    }
+    if has_justification {
+        r = (r.to_u64() + 8).to_u32()
+    }
+    return r
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_activity_addr_c(this: u64, mem: [u8]) -> u64 {
+    return this + smt.clause.m_lits + mem.bits_u32(this + smt.clause.m_capacity, 0, 24).to_i32().to_u64() * sat.literal.sizeof
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_activity_addr(this: u64, mem: [u8]) -> u64 {
+    return this + smt.clause.m_lits + mem.bits_u32(this + smt.clause.m_capacity, 0, 24).to_i32().to_u64() * sat.literal.sizeof
+}
+
+@inline @overflow(wrap) pub fn smt.clause.get_del_eh_addr(this: u64, mem: [u8]) -> u64 {
+    let addr: u64 = smt.clause.get_activity_addr_c(this, mem)
+    if smt.clause.is_lemma(this, mem) {
+        addr += 4
+    }
+    // dvitek: It would be better to use uintptr_t than
+    // size_t, but we need to wait until c++11 support is
+    // really available.
+    let as_int: u64 = addr
+    as_int = as_int + 8 - 1 & 18446744073709551608
+    return as_int
+}
+
+@inline @overflow(wrap) pub fn smt.clause.get_justification_addr(this: u64, mem: [u8]) -> u64 {
+    let addr: u64 = smt.clause.get_del_eh_addr(this, mem)
+    if mem.bits_u32(this + smt.clause.m_has_del_eh, 29, 1) != 0 {
+        addr += 8
+    }
+    return addr
+}
+
+@inline @overflow(wrap) pub fn smt.clause.get_atoms_addr(this: u64, mem: [u8]) -> u64 {
+    let addr: u64 = smt.clause.get_justification_addr(this, mem)
+    if mem.bits_u32(this + smt.clause.m_has_justification, 30, 1) != 0 {
+        addr += 8
+    }
+    return addr
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.swap_lits(this: u64, idx1: u32, idx2: u32, mut mem: [u8]) {
+    cxx.swap_literal(this + smt.clause.m_lits + idx1.to_u64() * sat.literal.sizeof, this + smt.clause.m_lits + idx2.to_u64() * sat.literal.sizeof, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.set_literal(this: u64, idx: u32, l: u32, mut mem: [u8]) {
+    mem.set_u32(this + smt.clause.m_lits + idx.to_u64() * sat.literal.sizeof, l)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.set_num_literals(this: u64, n: u32, mut mem: [u8]) {
+    mem.set_u32(this + smt.clause.m_num_literals, n)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.set_justification(this: u64, new_js: u64, mut mem: [u8]) {
+    let js_addr: u64 = smt.clause.get_justification_addr(this, mem)
+    mem.set_u64(js_addr, new_js)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_kind(this: u64, mem: [u8]) -> u32 {
+    return mem.bits_u32(this + smt.clause.m_kind, 24, 2)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.is_lemma(this: u64, mem: [u8]) -> bool {
+    return smt.is_lemma(smt.clause.get_kind(this, mem))
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.in_reinit_stack(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + smt.clause.m_reinit, 26, 1) != 0
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.reinternalize_atoms(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + smt.clause.m_reinternalize_atoms, 27, 1) != 0
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_num_literals(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this + smt.clause.m_num_literals)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.op_index_unsigned_int(this: u64, idx: u32) -> u64 {
+    return this + smt.clause.m_lits + idx.to_u64() * sat.literal.sizeof
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.op_index_unsigned_int_c(this: u64, idx: u32, mem: [u8]) -> u32 {
+    return mem.u32(this + smt.clause.m_lits + idx.to_u64() * sat.literal.sizeof)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_literal_unsigned_int_c(this: u64, idx: u32, mem: [u8]) -> u32 {
+    return smt.clause.op_index_unsigned_int_c(this, idx, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_literal_unsigned_int(this: u64, idx: u32) -> u64 {
+    return smt.clause.op_index_unsigned_int(this, idx)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.begin(this: u64) -> u64 {
+    return this + smt.clause.m_lits
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.end(this: u64, mem: [u8]) -> u64 {
+    return this + smt.clause.m_lits + mem.u32(this + smt.clause.m_num_literals).to_u64() * sat.literal.sizeof
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.begin_c(this: u64) -> u64 {
+    return this + smt.clause.m_lits
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.end_c(this: u64, mem: [u8]) -> u64 {
+    return this + smt.clause.m_lits + mem.u32(this + smt.clause.m_num_literals).to_u64() * sat.literal.sizeof
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_activity(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(smt.clause.get_activity_addr_c(this, mem))
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.set_activity(this: u64, act: u32, mut mem: [u8]) {
+    mem.set_u32(smt.clause.get_activity_addr(this, mem), act)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_del_eh(this: u64, mem: [u8]) -> u64 {
+    return if mem.bits_u32(this + smt.clause.m_has_del_eh, 29, 1) != 0 { mem.u64(smt.clause.get_del_eh_addr(this, mem)) } else { 0u64 }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_justification(this: u64, mem: [u8]) -> u64 {
+    return if mem.bits_u32(this + smt.clause.m_has_justification, 30, 1) != 0 { mem.u64(smt.clause.get_justification_addr(this, mem)) } else { 0u64 }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_num_atoms(this: u64, mem: [u8]) -> u32 {
+    return if mem.bits_u32(this + smt.clause.m_reinternalize_atoms, 27, 1) != 0 { mem.u32(this + smt.clause.m_num_literals) } else { 0u32 }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_atom(this: u64, idx: u32, mem: [u8]) -> u64 {
+    return mem.u64(smt.clause.get_atoms_addr(this, mem) + idx.to_u64() * 8) & 18446744073709551608
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.get_atom_sign(this: u64, idx: u32, mem: [u8]) -> bool {
+    return mem.u64(smt.clause.get_atoms_addr(this, mem) + idx.to_u64() * 8) & 7 == 1
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.inc_clause_activity(this: u64, mut mem: [u8]) {
+    smt.clause.set_activity(this, smt.clause.get_activity(this, mem) + 1, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.hash(this: u64) -> u32 {
+    return get_ptr_hash_clause(this)
+}
+
+@inline @overflow(wrap) pub fn smt.clause.mark_as_deleted(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_bits_u32(this + smt.clause.m_deleted, 31, 1, 1)
+    let del_eh: u64 = smt.clause.get_del_eh(this, mem)
+    if del_eh != 0 {
+        smt.dyn_ack_clause_del_eh.op_call(del_eh, m, this, mut mem, sp)?
+        mem.set_u64(smt.clause.get_del_eh_addr(this, mem), 0)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.clause.deleted(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + smt.clause.m_deleted, 31, 1) != 0
+}

@@ -1,0 +1,288 @@
+namespace z3
+
+// Translated from nlsat/nlsat_transcendentals.h
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    nlsat_transcendentals.h
+//
+// Abstract:
+//
+//    Direct-in-nlsat handling of transcendental function applications
+//    (sin/cos/tan/asin/acos/atan/sinh/cosh/tanh/asinh/acosh/atanh/exp/log).
+//
+//
+//    This module keeps a persistent nlsat::solver instance in charge
+//    and refines the model *inside* nlsat's own search loop
+//    (solver::imp::search_check), exactly where integer branch-and-bound
+//    already tightens variable bounds and re-runs search() without tearing
+//    down the solver: refine() is called right after search() reports l_true,
+//    checks every registered application's current witness against a
+//    conservative floating point enclosure of the function (see eval /
+//    error_bound below), and - if some application's value is inconsistent -
+//    adds a permanent interval-exclusion clause and signals the caller to
+//    re-run search().
+//
+//    nra_solver always registers transcendental applications directly with
+//    nlsat (see nra_solver::imp::register_transcendentals_with_nlsat).
+//
+//
+// Author:
+//
+//    Nikolaj Bjorner
+//
+// --
+// class nlsat.transcendentals
+pub const nlsat.transcendentals.sizeof: u64 = 72
+pub const nlsat.transcendentals.s: u64 = 0  // u64
+pub const nlsat.transcendentals.m_apps: u64 = 8  // vector<app>
+pub const nlsat.transcendentals.m_sin_cos_pairs: u64 = 16  // vector<identity_pair>
+pub const nlsat.transcendentals.m_cosh_sinh_pairs: u64 = 24  // vector<identity_pair>
+pub const nlsat.transcendentals.m_cosh_tanh_pairs: u64 = 32  // vector<identity_pair>
+pub const nlsat.transcendentals.m_atan2_apps: u64 = 40  // vector<atan2_app>
+pub const nlsat.transcendentals.m_pi_var: u64 = 48  // u32
+pub const nlsat.transcendentals.m_retry: u64 = 56  // unsigned_vector
+pub const nlsat.transcendentals.m_retry_atan2: u64 = 64  // unsigned_vector
+@inline @overflow(wrap) pub fn nlsat.transcendentals.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer vector_app_2.dtor(this + nlsat.transcendentals.m_apps, mut mem, sp)
+    defer vector_identity_pair.dtor(this + nlsat.transcendentals.m_sin_cos_pairs, mut mem, sp)
+    defer vector_identity_pair.dtor(this + nlsat.transcendentals.m_cosh_sinh_pairs, mut mem, sp)
+    defer vector_identity_pair.dtor(this + nlsat.transcendentals.m_cosh_tanh_pairs, mut mem, sp)
+    defer vector_atan2_app_2.dtor(this + nlsat.transcendentals.m_atan2_apps, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + nlsat.transcendentals.m_retry, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + nlsat.transcendentals.m_retry_atan2, mut mem, sp)
+}
+
+// struct nlsat.transcendentals.app
+@derive(Copy, Eq) pub struct nlsat.transcendentals.app { pub op: i32, pub arg: u32, pub val: u32 }
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.app.ld(a: u64, mem: [u8]) -> nlsat.transcendentals.app { nlsat.transcendentals.app { op: mem.i32(a), arg: mem.u32(a + 4), val: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.app.st(a: u64, v: nlsat.transcendentals.app, mut mem: [u8]) { mem.set_i32(a, v.op); mem.set_u32(a + 4, v.arg); mem.set_u32(a + 8, v.val) }
+pub const nlsat.transcendentals.app.zero: nlsat.transcendentals.app = nlsat.transcendentals.app { op: 0, arg: 0, val: 0 }
+pub const nlsat.transcendentals.app.sizeof: u64 = 12
+pub const nlsat.transcendentals.app.arg: u64 = 4  // u32
+pub const nlsat.transcendentals.app.val: u64 = 8  // u32
+
+// A pair of output variables of two applications that share the
+// same (structural) argument variable, related by an exact
+// polynomial identity (see add_identity_axioms): (sin_val, cos_val),
+// (cosh_val, sinh_val), (cosh_val, tanh_val).
+// struct nlsat.transcendentals.identity_pair
+@derive(Copy, Eq) pub struct nlsat.transcendentals.identity_pair { pub v1: u32, pub v2: u32 }
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.identity_pair.ld(a: u64, mem: [u8]) -> nlsat.transcendentals.identity_pair { nlsat.transcendentals.identity_pair { v1: mem.u32(a), v2: mem.u32(a + 4) } }
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.identity_pair.st(a: u64, v: nlsat.transcendentals.identity_pair, mut mem: [u8]) { mem.set_u32(a, v.v1); mem.set_u32(a + 4, v.v2) }
+pub const nlsat.transcendentals.identity_pair.zero: nlsat.transcendentals.identity_pair = nlsat.transcendentals.identity_pair { v1: 0, v2: 0 }
+pub const nlsat.transcendentals.identity_pair.sizeof: u64 = 8
+pub const nlsat.transcendentals.identity_pair.v1: u64 = 0  // u32
+pub const nlsat.transcendentals.identity_pair.v2: u64 = 4  // u32
+
+// A registered application of the binary function atan2(y, x), val
+// meant to represent atan2(y, x) (range (-pi, pi]). Kept separate
+// from app above since y and x play structurally different roles
+// (y's sign alone fixes val's sign; x's sign alone selects the
+// branch) - ported from nla::transcendentals::atan2_app /
+// add_atan2 / check_atan2 (math/lp/nla_transcendentals.*).
+// struct nlsat.transcendentals.atan2_app
+@derive(Copy, Eq) pub struct nlsat.transcendentals.atan2_app { pub y: u32, pub x: u32, pub val: u32 }
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.atan2_app.ld(a: u64, mem: [u8]) -> nlsat.transcendentals.atan2_app { nlsat.transcendentals.atan2_app { y: mem.u32(a), x: mem.u32(a + 4), val: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.atan2_app.st(a: u64, v: nlsat.transcendentals.atan2_app, mut mem: [u8]) { mem.set_u32(a, v.y); mem.set_u32(a + 4, v.x); mem.set_u32(a + 8, v.val) }
+pub const nlsat.transcendentals.atan2_app.zero: nlsat.transcendentals.atan2_app = nlsat.transcendentals.atan2_app { y: 0, x: 0, val: 0 }
+pub const nlsat.transcendentals.atan2_app.sizeof: u64 = 12
+pub const nlsat.transcendentals.atan2_app.y: u64 = 0  // u32
+pub const nlsat.transcendentals.atan2_app.x: u64 = 4  // u32
+pub const nlsat.transcendentals.atan2_app.val: u64 = 8  // u32
+
+// Pairs discovered so far (see add()); asserted immediately as
+// permanent polynomial equality axioms the moment the second
+// application of a matching pair is registered - see
+// add_identity_axiom.
+// Registered atan2(y, x) applications; see atan2_app and add_atan2.
+// The var nlsat was given for the nullary constant pi, if any
+// (null_var otherwise); see add_pi. Ported from
+// nla::transcendentals::pi_var / m_pi_var.
+// Per-application retry counter, indexed in lockstep with m_apps:
+// incremented every time refine_app excludes an interval around the
+// current witness for that application, so repeated near-identical
+// witnesses (e.g. nlsat converging toward a tangent point where the
+// function's value touches a global axiom bound) get an
+// exponentially widening exclusion instead of the same tiny
+// fixed-epsilon one every round - without this, convergence toward
+// such a point can take arbitrarily many refinement rounds (each
+// only ruling out an infinitesimally small neighborhood).
+// Same widening-retry counter as m_retry, indexed in lockstep with
+// m_atan2_apps instead of m_apps.
+// Conservative floating point enclosure of op over [lo, hi] (lo may
+// equal hi): endpoint sampling inflated by error_bound, with SIN/COS
+// additionally checking whether a local extremum (a multiple of
+// pi/2) falls inside the interval, COSH checking whether its
+// minimum (at 0) falls inside it, and TAN bailing out (returning
+// false) if a pole falls strictly inside it - EXP, LOG, ATAN, ASIN,
+// ACOS, SINH, TANH, ASINH, ACOSH, ATANH are all monotonic
+// increasing (or, for ACOS, decreasing) everywhere on their domain,
+// so plain endpoint sampling already gives a sound range for them.
+// Returns false (no enclosure produced) if an endpoint evaluates to
+// a non-finite double, or a TAN pole falls inside [lo, hi].
+// Exact rational Taylor/Maclaurin brackets [lo, hi] at a single
+// point xr, ported from nla::transcendentals
+// (math/lp/nla_transcendentals.cpp's exp_taylor_bracket_at /
+// log_taylor_bracket_at / check_atan_taylor_range): unlike
+// interval_eval above, these carry no floating point round-off
+// risk at all - lo/hi are genuine rational bounds derived from an
+// alternating (EXP for x<=0, LOG, ATAN) or monotonically increasing
+// (EXP for x>0, via a geometric tail bound) series, so [lo, hi] is
+// guaranteed (not just probably, up to float slack) to contain
+// op(xr). Each returns false outside the domain where the
+// respective series argument is applicable; refine_app falls back
+// to interval_eval there.
+// Registers the exact global tangent-line axioms (sound for the
+// op's *entire* domain, not just a local neighborhood of some
+// witness) ported from nla::transcendentals::check_exp_lower_bound
+// / check_log_upper_bound: exp(arg) >= 1+arg unconditionally, and
+// arg <= 0 \/ log(arg) <= arg-1. Added once, as permanent clauses,
+// the moment the application is registered (add()) rather than
+// reactively in refine(), since - unlike the Taylor sandwich, whose
+// bounds are only valid near a specific witness - these hold
+// everywhere and can only help pruning sooner.
+// Exact, unconditional value-range bound, ported from
+// nla::transcendentals::add_range_axioms: -1<=sin,cos<=1;
+// -1<tanh<1; cosh>=1; acosh>=0; -pi/2<=asin<=pi/2; 0<=acos<=pi
+// (pi/2, pi rounded outward - see k_pi_2_ub/k_pi_ub in the .cpp).
+// Added once, permanently, the moment the application is
+// registered (add()), same as add_global_axioms above. TAN, SINH,
+// ASINH, ATANH have no simple unconditional bound and are skipped.
+// Exact cross-application identity axiom, ported from
+// nla::transcendentals's module comment / add_transcendental:
+// sin(t)^2+cos(t)^2=1, cosh(t)^2-sinh(t)^2=1,
+// cosh(t)^2*(1-tanh(t)^2)=1. Scans previously-registered
+// applications for one with the same argument variable and a
+// complementary op, and - if found - asserts the corresponding
+// permanent polynomial equality the moment the second application
+// of the pair is registered.
+// Cross-application monotonicity, ported from
+// nla::transcendentals::check_exp_monotonicity /
+// check_log_monotonicity: x1 < x2 => op(x1) < op(x2) for every pair
+// of registered EXP (unconditional) or LOG (both args positive)
+// applications. Unlike add_global_axioms this is witness-dependent
+// (only a violated pair yields a lemma) so it is checked from
+// refine(), alongside the per-application Taylor/interval check.
+// atan2(y, x): the exact fact sign(val) == sign(y) whenever y != 0,
+// asserted as a lemma when violated; then a float-based check
+// against std::atan2(y, x) with a coarse case-split fallback on
+// sign(x) - ported from nla::transcendentals::check_atan2.
+@inline @overflow(wrap) pub fn nlsat.transcendentals.ctor(this: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this + nlsat.transcendentals.s, s)
+    vector_app_2.ctor(this + nlsat.transcendentals.m_apps, mut mem)
+    vector_identity_pair.ctor(this + nlsat.transcendentals.m_sin_cos_pairs, mut mem)
+    vector_identity_pair.ctor(this + nlsat.transcendentals.m_cosh_sinh_pairs, mut mem)
+    vector_identity_pair.ctor(this + nlsat.transcendentals.m_cosh_tanh_pairs, mut mem)
+    vector_atan2_app_2.ctor(this + nlsat.transcendentals.m_atan2_apps, mut mem)
+    mem.set_u32(this + nlsat.transcendentals.m_pi_var, 4294967295)
+    svector_unsigned_int.ctor(this + nlsat.transcendentals.m_retry, mut mem, sp)
+    svector_unsigned_int.ctor(this + nlsat.transcendentals.m_retry_atan2, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.transcendentals.empty(this: u64, mem: [u8]) -> bool {
+    return vector_app_2.empty(this + nlsat.transcendentals.m_apps, mem) && vector_atan2_app_2.empty(this + nlsat.transcendentals.m_atan2_apps, mem)
+}
+
+// Registers the var nlsat was given for the nullary constant pi:
+// asserts the same tight, exact-rational two-sided bound as
+// nla::transcendentals::add_pi, and remembers it so other checks
+// (none yet in this module) can refer to pi directly. A no-op if
+// val is null_var or pi has already been registered.
+// Registers a binary atan2(y, x) application: y and x are the two
+// input vars, val the output. Asserts atan2's permanent range
+// axiom (-pi <= val <= pi) and records the application for
+// refine() (see refine_atan2). A no-op if any of y, x, val is
+// null_var. Ported from nla::transcendentals::add_atan2.
+// null_var if add_pi has not (yet) been called.
+// Remaps every var stored directly in this module's own bookkeeping
+// (m_apps/m_atan2_apps/m_pi_var - none of which live inside a
+// polynomial, so solver::reorder's m_pm.rename() does not touch
+// them) according to permutation p (p[old_var] == new_var), exactly
+// like solver::reorder already does for m_bounds. Must be called
+// from solver::reorder whenever variables get physically permuted,
+// otherwise these stale indices silently point at the wrong
+// variable after the first reorder.
+@overflow(wrap) pub fn nlsat.transcendentals.rename(this: u64, sz0: u32, p0: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 32
+    let sz = fp
+    mem.set_u32(sz, sz0)
+    let p = fp + 8
+    mem.set_u64(p, p0)
+    {
+        let __range2: u64 = this + nlsat.transcendentals.m_apps
+        let __begin2: u64 = vector_app_2.begin(__range2, mem)
+        let __end2: u64 = vector_app_2.end(__range2, mem)
+        while __begin2 != __end2 {
+            let a: u64 = __begin2
+            if mem.u32(a + nlsat.transcendentals.app.arg) < mem.u32(sz) {
+                mem.set_u32(a + nlsat.transcendentals.app.arg, mem.u32(mem.u64(p) + mem.u32(a + nlsat.transcendentals.app.arg).to_u64() * 4))
+            }
+            if mem.u32(a + nlsat.transcendentals.app.val) < mem.u32(sz) {
+                mem.set_u32(a + nlsat.transcendentals.app.val, mem.u32(mem.u64(p) + mem.u32(a + nlsat.transcendentals.app.val).to_u64() * 4))
+            }
+            __begin2 += nlsat.transcendentals.app.sizeof
+        }
+    }
+    {
+        let __range2: u64 = this + nlsat.transcendentals.m_atan2_apps
+        let __begin2: u64 = vector_atan2_app_2.begin(__range2, mem)
+        let __end2: u64 = vector_atan2_app_2.end(__range2, mem)
+        while __begin2 != __end2 {
+            let a: u64 = __begin2
+            if mem.u32(a + nlsat.transcendentals.atan2_app.y) < mem.u32(sz) {
+                mem.set_u32(a + nlsat.transcendentals.atan2_app.y, mem.u32(mem.u64(p) + mem.u32(a + nlsat.transcendentals.atan2_app.y).to_u64() * 4))
+            }
+            if mem.u32(a + nlsat.transcendentals.atan2_app.x) < mem.u32(sz) {
+                mem.set_u32(a + nlsat.transcendentals.atan2_app.x, mem.u32(mem.u64(p) + mem.u32(a + nlsat.transcendentals.atan2_app.x).to_u64() * 4))
+            }
+            if mem.u32(a + nlsat.transcendentals.atan2_app.val) < mem.u32(sz) {
+                mem.set_u32(a + nlsat.transcendentals.atan2_app.val, mem.u32(mem.u64(p) + mem.u32(a + nlsat.transcendentals.atan2_app.val).to_u64() * 4))
+            }
+            __begin2 += nlsat.transcendentals.atan2_app.sizeof
+        }
+    }
+    let rename_pairs = fp + 16
+    mem.set_u64(rename_pairs + nlsat.transcendentals.rename.lambda230._1, sz)
+    mem.set_u64(rename_pairs + nlsat.transcendentals.rename.lambda230._2, p)
+    nlsat.transcendentals.rename.lambda230.op_call(rename_pairs, this + nlsat.transcendentals.m_sin_cos_pairs, mut mem)
+    nlsat.transcendentals.rename.lambda230.op_call(rename_pairs, this + nlsat.transcendentals.m_cosh_sinh_pairs, mut mem)
+    nlsat.transcendentals.rename.lambda230.op_call(rename_pairs, this + nlsat.transcendentals.m_cosh_tanh_pairs, mut mem)
+    if mem.u32(this + nlsat.transcendentals.m_pi_var) != nlsat.null_var && mem.u32(this + nlsat.transcendentals.m_pi_var) < mem.u32(sz) {
+        mem.set_u32(this + nlsat.transcendentals.m_pi_var, mem.u32(mem.u64(p) + mem.u32(this + nlsat.transcendentals.m_pi_var).to_u64() * 4))
+    }
+}
+
+// class nlsat.transcendentals.rename.lambda230
+pub const nlsat.transcendentals.rename.lambda230.sizeof: u64 = 16
+pub const nlsat.transcendentals.rename.lambda230._1: u64 = 0  // u64
+pub const nlsat.transcendentals.rename.lambda230._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn nlsat.transcendentals.rename.lambda230.op_call(this: u64, pairs: u64, mut mem: [u8]) {
+    {
+        let __range3: u64 = pairs
+        let __begin3: u64 = vector_identity_pair.begin(__range3, mem)
+        let __end3: u64 = vector_identity_pair.end(__range3, mem)
+        while __begin3 != __end3 {
+            let ip: u64 = __begin3
+            if mem.u32(ip + nlsat.transcendentals.identity_pair.v1) < mem.u32(mem.u64(this + nlsat.transcendentals.rename.lambda230._1)) {
+                mem.set_u32(ip + nlsat.transcendentals.identity_pair.v1, mem.u32(mem.u64(mem.u64(this + nlsat.transcendentals.rename.lambda230._2)) + mem.u32(ip + nlsat.transcendentals.identity_pair.v1).to_u64() * 4))
+            }
+            if mem.u32(ip + nlsat.transcendentals.identity_pair.v2) < mem.u32(mem.u64(this + nlsat.transcendentals.rename.lambda230._1)) {
+                mem.set_u32(ip + nlsat.transcendentals.identity_pair.v2, mem.u32(mem.u64(mem.u64(this + nlsat.transcendentals.rename.lambda230._2)) + mem.u32(ip + nlsat.transcendentals.identity_pair.v2).to_u64() * 4))
+            }
+            __begin3 += nlsat.transcendentals.identity_pair.sizeof
+        }
+    }
+}
+
+// Called right after search() reports l_true, mirroring the integer
+// branch-and-bound check in solver::imp::search_check. Adds a
+// permanent clause and returns true for every registered
+// application whose current witness violates its floating point
+// enclosure; the caller should re-initialize the search and try
+// again (as with branch and bound). Returns false without adding
+// any clause if the model is already consistent with every
+// registered application.

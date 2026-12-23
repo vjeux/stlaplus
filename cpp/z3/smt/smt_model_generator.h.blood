@@ -1,0 +1,277 @@
+namespace z3
+
+// Translated from smt/smt_model_generator.h
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    smt_model_generator.h
+//
+// Abstract:
+//
+//    The model generator builds a (partial) model for the ground
+//    formulas in the logical context.
+//
+//    The model finder (smt_model_finder.h) tries to extend the
+//    partial model to satisfy the quantifiers. Main invariant:
+//    the new model still satisfies the ground formulas.
+//
+//    The model checker (smt_model_checker.h) checks whether the (new)
+//    model satisfies the quantifiers. If it doesn't, new instances are
+//    added.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2008-10-29.
+//
+// Revision History:
+//
+// --
+// -----------------------------
+// This module builds an interpretation for each relevant expression in the logical context.
+// 1) The interpretation of boolean constants is their truth value in the logical context.
+// 2) The interpretation of expressions associated with enodes is built using functors (model_value_proc).
+//    Theories as arrays and datatypes many need the interpretation of some expressions to be built before the interpretation of others.
+//    We say this is a dependency. Moreover, some values must be fresh. That is, they should be different
+//    from all other values associated with enodes of a given sort. For example, the array theory
+//    uses fresh values to make sure that some array constants are different from each other.
+//
+//    So a dependency for building the interpretation of an enode N can be:
+//     a) a fresh value (stub) of sort S: it must be built after the interpretation of all enodes of sort S were assigned.
+//
+//     b) an enode N': the interpretation of N' must be built before the interpretation of N.
+// We say a 'source' is an fresh value or an enode. Note that every dependency is a source,
+// but not every source is a dependency.
+// We use these dependencies to sort (using a topological sort) the sources. The sorted 'sources' specify the
+// order the interpretations will be built.
+// Assumptions regarding dependencies:
+//  - They are acyclic.
+//  - All dependencies are marked as relevant.
+//  - A fresh value stub of sort S depends (implicitly) on all enodes of sort S (that are not associated with fresh values).
+//    So an enode of sort S may not have a dependency of sort S.
+//
+// ------------------------------
+//       \brief Stub for extra fresh value.
+// struct smt.extra_fresh_value
+@derive(Copy, Eq) pub struct smt.extra_fresh_value { pub m_src: u64, pub m_sort: u64, pub m_idx: u32, pub m_value: u64 }
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.ld(a: u64, mem: [u8]) -> smt.extra_fresh_value { smt.extra_fresh_value { m_src: mem.u64(a), m_sort: mem.u64(a + 8), m_idx: mem.u32(a + 16), m_value: mem.u64(a + 24) } }
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.st(a: u64, v: smt.extra_fresh_value, mut mem: [u8]) { mem.set_u64(a, v.m_src); mem.set_u64(a + 8, v.m_sort); mem.set_u32(a + 16, v.m_idx); mem.set_u64(a + 24, v.m_value) }
+pub const smt.extra_fresh_value.zero: smt.extra_fresh_value = smt.extra_fresh_value { m_src: 0, m_sort: 0, m_idx: 0, m_value: 0 }
+pub const smt.extra_fresh_value.sizeof: u64 = 32
+
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.ctor(src: u64, s: u64, idx: u32) -> smt.extra_fresh_value {
+    let this: smt.extra_fresh_value = smt.extra_fresh_value { m_src: 0, m_sort: 0, m_idx: 0, m_value: 0 }
+    this.m_src = src
+    this.m_sort = s
+    this.m_idx = idx
+    this.m_value = 0
+    this
+}
+
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.get_sort(this: smt.extra_fresh_value) -> u64 {
+    return this.m_sort
+}
+
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.get_src(this: smt.extra_fresh_value) -> u64 {
+    return this.m_src
+}
+
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.get_idx(this: smt.extra_fresh_value) -> u32 {
+    return this.m_idx
+}
+
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.set_value(mut this: smt.extra_fresh_value, n: u64) {
+    this.m_value = n
+}
+
+@inline(always) @overflow(wrap) pub fn smt.extra_fresh_value.get_value(this: smt.extra_fresh_value) -> u64 {
+    return this.m_value
+}
+
+//       \brief Theories such as arrays and datatypes may need some values to be already available when
+//       building a value. We say this a dependency. Object of this class are used to track such dependencies.
+//
+//       Example: to build the value (cons 10 nil), the values 10 and nil should be already available.
+// class smt.model_value_dependency
+pub const smt.model_value_dependency.sizeof: u64 = 16
+pub const smt.model_value_dependency.m_fresh: u64 = 0  // bool
+pub const smt.model_value_dependency._1: u64 = 8  // smt::model_value_dependency::(anonymous union)
+
+// < True if the dependency is a new fresh value;
+// union smt.model_value_dependency.anon100
+pub const smt.model_value_dependency.anon100.sizeof: u64 = 8
+pub const smt.model_value_dependency.anon100.m_enode: u64 = 0  // u64
+pub const smt.model_value_dependency.anon100.m_value: u64 = 0  // u64
+
+// < When m_fresh == false, contains an enode dependency.
+// < When m_fresh == true, contains the sort of the fresh value
+@inline(always) @overflow(wrap) pub fn smt.model_value_dependency.ctor(this: u64, mut mem: [u8]) {
+    mem.set_bool(this + smt.model_value_dependency.m_fresh, true)
+    mem.set_u64(this + smt.model_value_dependency._1 + smt.model_value_dependency.anon100.m_value, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_value_dependency.ctor_enode_p(this: u64, n: u64, mut mem: [u8]) {
+    mem.set_bool(this + smt.model_value_dependency.m_fresh, false)
+    mem.set_u64(this + smt.model_value_dependency._1 + smt.model_value_dependency.anon100.m_enode, smt.enode.get_root(n, mem))
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_value_dependency.ctor_extra_fresh_value_p(this: u64, v: u64, mut mem: [u8]) {
+    mem.set_bool(this + smt.model_value_dependency.m_fresh, true)
+    mem.set_u64(this + smt.model_value_dependency._1 + smt.model_value_dependency.anon100.m_value, v)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_value_dependency.is_fresh_value(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this + smt.model_value_dependency.m_fresh)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_value_dependency.get_enode(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + smt.model_value_dependency._1 + smt.model_value_dependency.anon100.m_enode)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_value_dependency.get_value(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + smt.model_value_dependency._1 + smt.model_value_dependency.anon100.m_value)
+}
+
+// struct smt.source_hash_proc
+pub const smt.source_hash_proc.sizeof: u64 = 1
+
+@inline @overflow(wrap) pub fn smt.source_hash_proc.op_call(this: u64, s: u64, mem: [u8]) -> u32 {
+    return if smt.model_value_dependency.is_fresh_value(s, mem) { hash_u_u(17, smt.extra_fresh_value.get_idx(smt.extra_fresh_value.ld(smt.model_value_dependency.get_value(s, mem), mem))) } else { hash_u_u(13, smt.enode.get_owner_id(smt.model_value_dependency.get_enode(s, mem), mem)) }
+}
+
+// struct smt.source_eq_proc
+pub const smt.source_eq_proc.sizeof: u64 = 1
+
+@inline @overflow(wrap) pub fn smt.source_eq_proc.op_call(this: u64, s1_: u64, s2_: u64, mem: [u8]) -> bool {
+    if bool_i32(smt.model_value_dependency.is_fresh_value(s1_, mem)) != bool_i32(smt.model_value_dependency.is_fresh_value(s2_, mem)) {
+        return false
+    }
+    if smt.model_value_dependency.is_fresh_value(s1_, mem) {
+        return smt.extra_fresh_value.get_idx(smt.extra_fresh_value.ld(smt.model_value_dependency.get_value(s1_, mem), mem)) == smt.extra_fresh_value.get_idx(smt.extra_fresh_value.ld(smt.model_value_dependency.get_value(s2_, mem), mem))
+    } else {
+        return smt.model_value_dependency.get_enode(s1_, mem) == smt.model_value_dependency.get_enode(s2_, mem)
+    }
+}
+
+//       \brief Model value builder. This functor is used to specify the dependencies
+//       needed to build a value, and to build the actual value.
+// class smt.model_value_proc
+pub const smt.model_value_proc.sizeof: u64 = 8
+@inline(always) @overflow(wrap) pub fn smt.model_value_proc.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_smt.model_value_proc + 16)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_value_proc.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_smt.model_value_proc + 16)
+}
+@inline(always) @overflow(wrap) pub fn smt.model_value_proc.delete_(this: u64, mut mem: [u8]) {
+    smt.model_value_proc.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+//           \brief Fill result with the dependencies of this functor.
+//           That is, to invoke mk_value, the dependencies in result must be constructed.
+@inline(always) @overflow(wrap) pub fn smt.model_value_proc.get_dependencies(this: u64, result: u64) {
+}
+
+//           \brief The array values has size equal to the size of the argument \c result in get_dependencies.
+//           It contain the values built for the dependencies.
+//           \brief Return true if it is associated with a fresh value.
+@inline(always) @overflow(wrap) pub fn smt.model_value_proc.is_fresh(this: u64) -> bool {
+    return false
+}
+
+//       \brief Simple model_value_proc. It has no dependencies, and
+//       just returns a given expression.
+// class smt.expr_wrapper_proc
+pub const smt.expr_wrapper_proc.sizeof: u64 = 16
+pub const smt.expr_wrapper_proc.m_value: u64 = 8  // u64
+@inline(always) @overflow(wrap) pub fn smt.expr_wrapper_proc.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_smt.expr_wrapper_proc + 16)
+    defer smt.model_value_proc.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn smt.expr_wrapper_proc.delete_(this: u64, mut mem: [u8]) {
+    smt.expr_wrapper_proc.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn smt.expr_wrapper_proc.ctor(this: u64, v: u64, mut mem: [u8]) {
+    smt.model_value_proc.ctor(this, mut mem)
+    mem.set_u64(this, T_smt.expr_wrapper_proc + 16)
+    mem.set_u64(this + smt.expr_wrapper_proc.m_value, v)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.expr_wrapper_proc.mk_value(this: u64, m: u64, values: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + smt.expr_wrapper_proc.m_value)
+}
+
+// class smt.fresh_value_proc
+pub const smt.fresh_value_proc.sizeof: u64 = 16
+pub const smt.fresh_value_proc.m_value: u64 = 8  // u64
+@inline(always) @overflow(wrap) pub fn smt.fresh_value_proc.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_smt.fresh_value_proc + 16)
+    defer smt.model_value_proc.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn smt.fresh_value_proc.delete_(this: u64, mut mem: [u8]) {
+    smt.fresh_value_proc.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn smt.fresh_value_proc.ctor(this: u64, v: u64, mut mem: [u8]) {
+    smt.model_value_proc.ctor(this, mut mem)
+    mem.set_u64(this, T_smt.fresh_value_proc + 16)
+    mem.set_u64(this + smt.fresh_value_proc.m_value, v)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.fresh_value_proc.mk_value(this: u64, m: u64, values: u64, mem: [u8]) -> u64 {
+    return to_app_ast_p(ref_vector_expr_ast_manager.op_index_unsigned_int_c(values, 0, mem))
+}
+
+@inline(always) @overflow(wrap) pub fn smt.fresh_value_proc.is_fresh(this: u64) -> bool {
+    return true
+}
+
+//       \brief Auxiliary class used during model generation.
+// class smt.model_generator
+pub const smt.model_generator.sizeof: u64 = 104
+pub const smt.model_generator.m: u64 = 0  // u64
+pub const smt.model_generator.m_context: u64 = 8  // u64
+pub const smt.model_generator.m_extra_fresh_values: u64 = 16  // ptr_vector<extra_fresh_value>
+pub const smt.model_generator.m_fresh_idx: u64 = 24  // u32
+pub const smt.model_generator.m_root2value: u64 = 32  // obj_map<enode, app *>
+pub const smt.model_generator.m_asts: u64 = 56  // ast_ref_vector
+pub const smt.model_generator.m_model: u64 = 72  // ref<proto_model>
+pub const smt.model_generator.m_hidden_ufs: u64 = 80  // obj_hashtable<func_decl>
+
+// struct smt.model_generator.scoped_reset
+pub const smt.model_generator.scoped_reset.sizeof: u64 = 16
+pub const smt.model_generator.scoped_reset.mg: u64 = 0  // u64
+pub const smt.model_generator.scoped_reset.procs: u64 = 8  // u64
+
+@inline(always) @overflow(wrap) pub fn smt.model_generator.set_context(this: u64, c_: u64, mut mem: [u8]) {
+    mem.set_u64(this + smt.model_generator.m_context, c_)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_generator.get_model(this: u64, mem: [u8]) -> u64 {
+    return ref_proto_model.op_deref(this + smt.model_generator.m_model, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_generator.get_manager(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + smt.model_generator.m)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_generator.get_root2value(this: u64) -> u64 {
+    return this + smt.model_generator.m_root2value
+}
+
+@inline @overflow(wrap) pub fn smt.model_generator.hide(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(fp, f)
+    if !core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.contains(this + smt.model_generator.m_hidden_ufs, fp, mem) {
+        mem.set_u64(fp, f)
+        core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.insert_data_r_2(this + smt.model_generator.m_hidden_ufs, fp, mut mem, fp)?
+        ast_manager.inc_ref_ast_p(mem.u64(this + smt.model_generator.m), f, mut mem)
+    }
+}

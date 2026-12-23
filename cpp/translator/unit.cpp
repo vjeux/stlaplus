@@ -838,7 +838,11 @@ void Unit::global(const VarDecl *V) {
     b.globalInit(V);
     U.fns.push_back(std::move(f));
   }
-  U.vars.push_back(std::move(v));
+  // As Clang's code does it: first the variables that several files may define, then the others in their order.
+  auto r = rank.find(V);
+  size_t at = r != rank.end() ? r->second : rank.size() + vars.size();
+  if (!V->isInline() && !isTemplateInstantiation(V->getTemplateSpecializationKind())) at += size_t(1) << 40;
+  vars.push_back({at, std::move(v)});
   context = old;
 }
 
@@ -926,4 +930,6 @@ void Unit::run() {
     if (!work.empty()) { GlobalDecl GD = work.front(); work.pop_front(); function(GD); }
     else { auto g = later.front(); later.pop_front(); g(); }
   }
+  std::stable_sort(vars.begin(), vars.end(), [](auto &a, auto &b) { return a.first < b.first; });
+  for (auto &v : vars) U.vars.push_back(std::move(v.second));
 }

@@ -1,0 +1,149 @@
+namespace z3
+
+// Translated from ast/rewriter/ff_bv_operations.h
+
+// ++
+// Copyright (c) 2026 Romain Soulat
+//
+// Module Name:
+//
+//    ff_bv_operations.h
+//
+// Abstract:
+//
+//    Canonical field arithmetic shared by eager translation (ff2bv) and the
+//    lazy SMT bridge (theory_ff). Each caller owns its own traversal, range
+//    bounds, and model conversion.
+//
+// Author:
+//
+//    Romain Soulat
+//
+// --
+// Canonical field arithmetic shared by eager translation and the lazy SMT
+// bridge. Each caller owns its traversal, range bounds and model conversion.
+// class ff_bv_operations
+@derive(Copy, Eq) pub struct ff_bv_operations { pub m: u64, pub ff: ff_util, pub bv: bv_util, pub rw: u64 }
+@inline(always) @overflow(wrap) pub fn ff_bv_operations.ld(a: u64, mem: [u8]) -> ff_bv_operations { ff_bv_operations { m: mem.u64(a), ff: ff_util.ld(a + 8, mem), bv: bv_util.ld(a + 24, mem), rw: mem.u64(a + 40) } }
+@inline(always) @overflow(wrap) pub fn ff_bv_operations.st(a: u64, v: ff_bv_operations, mut mem: [u8]) { mem.set_u64(a, v.m); ff_util.st(a + 8, v.ff, mut mem); bv_util.st(a + 24, v.bv, mut mem); mem.set_u64(a + 40, v.rw) }
+pub const ff_bv_operations.zero: ff_bv_operations = ff_bv_operations { m: 0, ff: ff_util.zero, bv: bv_util.zero, rw: 0 }
+pub const ff_bv_operations.sizeof: u64 = 48
+pub const ff_bv_operations.m: u64 = 0  // u64
+pub const ff_bv_operations.ff: u64 = 8  // ff_util
+pub const ff_bv_operations.bv: u64 = 24  // bv_util
+pub const ff_bv_operations.rw: u64 = 40  // u64
+
+@inline @overflow(wrap) pub fn ff_bv_operations.ctor(this: u64, m: u64, rw: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + ff_bv_operations.m, m)
+    ff_util.ctor(this + ff_bv_operations.ff, m, mut mem, sp)?
+    bv_util.ctor(this + ff_bv_operations.bv, m, mut mem, sp)
+    mem.set_u64(this + ff_bv_operations.rw, rw)
+}
+
+@inline @overflow(wrap) pub fn ff_bv_operations.reduce(ret: u64, this: u64, x: u64, field: u64, wide: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    // Unsigned remainder chooses the canonical residue in [0,p-1].
+    // It fits in w bits, so extracting the low w bits loses no value.
+    let w: u32 = ff_util.width(this + ff_bv_operations.ff, field, mut mem, fp)?
+    let p = fp
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(p, bv_util.mk_numeral_rational_r_unsigned_int_c(this + ff_bv_operations.bv, ff_util.modulus(this + ff_bv_operations.ff, field, mut mem)?, wide, mut mem, fp)?, mem.u64(this + ff_bv_operations.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(p, mut mem, fp)
+    let r = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(r, bv_util.mk_bv_urem(this + ff_bv_operations.bv, x, obj_ref_expr_ast_manager.to_expr_p(p, mem), mut mem, fp)?, mem.u64(this + ff_bv_operations.m), mut mem)
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(r, mut mem, fp) } }
+    if wide != w {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, bv_util.mk_extract(this + ff_bv_operations.bv, w - 1, 0, obj_ref_expr_ast_manager.to_expr_p(r, mem), mut mem, fp)?, mut mem, fp)?
+    }
+    th_rewriter.op_call_expr_ref_r(mem.u64(this + ff_bv_operations.rw), r, mut mem, fp)?
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn ff_bv_operations.binary(ret: u64, this: u64, a: u64, b: u64, field: u64, mul: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    // Canonical inputs satisfy 0<=a,b<p<=2^w. Their sum fits in
+    // w+1 bits and product in 2*w bits, so widening BEFORE arithmetic
+    // prevents BV overflow from changing the subsequent reduction mod p.
+    let w: u32 = ff_util.width(this + ff_bv_operations.ff, field, mut mem, fp)?
+    let wide: u32 = if mul { 2 * w } else { w + 1 }
+    let x = fp
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x, bv_util.mk_zero_extend(this + ff_bv_operations.bv, wide - w, a, mut mem, fp)?, mem.u64(this + ff_bv_operations.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(x, mut mem, fp)
+    let y = fp + 16
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(y, bv_util.mk_zero_extend(this + ff_bv_operations.bv, wide - w, b, mut mem, fp)?, mem.u64(this + ff_bv_operations.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(y, mut mem, fp)
+    let r = fp + 32
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(r, if mul { bv_util.mk_bv_mul_expr_p_expr_p_c(this + ff_bv_operations.bv, obj_ref_expr_ast_manager.to_expr_p(x, mem), obj_ref_expr_ast_manager.to_expr_p(y, mem), mut mem, fp)? } else { bv_util.mk_bv_add(this + ff_bv_operations.bv, obj_ref_expr_ast_manager.to_expr_p(x, mem), obj_ref_expr_ast_manager.to_expr_p(y, mem), mut mem, fp)? }, mem.u64(this + ff_bv_operations.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(r, mut mem, fp)
+    ff_bv_operations.reduce(ret, this, obj_ref_expr_ast_manager.to_expr_p(r, mem), field, wide, mut mem, fp)?
+    return
+}
+
+@overflow(wrap) pub fn ff_bv_operations.apply(ret: u64, this: u64, a: u64, args: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let s: u64 = expr.get_sort(a, mut mem, fp)?
+    let value = fp
+    rational.ctor(value, mut mem)
+    defer rational.dtor(value, mut mem, fp)
+    if ff_util.is_numeral_expr_p_rational_r_c(this + ff_bv_operations.ff, a, value, mut mem, fp)? {
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, bv_util.mk_numeral_rational_r_unsigned_int_c(this + ff_bv_operations.bv, value, ff_util.width(this + ff_bv_operations.ff, s, mut mem, fp)?, mut mem, fp)?, mem.u64(this + ff_bv_operations.m), mut mem)
+        return
+    }
+    let r = fp + 32
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this + ff_bv_operations.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(r, mut mem, fp)
+    if ff_util.is_neg_expr_p_c(this + ff_bv_operations.ff, a, mem) {
+        // Canonical x satisfies 0 <= p-x <= p; remainder maps -0 to 0.
+        let w: u32 = ff_util.width(this + ff_bv_operations.ff, s, mut mem, fp)?
+        let x = fp + 48
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(x, bv_util.mk_zero_extend(this + ff_bv_operations.bv, 1, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, 0, mem), mut mem, fp)?, mem.u64(this + ff_bv_operations.m), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(x, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, bv_util.mk_bv_sub(this + ff_bv_operations.bv, bv_util.mk_numeral_rational_r_unsigned_int_c(this + ff_bv_operations.bv, ff_util.modulus(this + ff_bv_operations.ff, s, mut mem)?, w + 1, mut mem, fp)?, obj_ref_expr_ast_manager.to_expr_p(x, mem), mut mem, fp)?, mut mem, fp)?
+        ff_bv_operations.reduce(ret, this, obj_ref_expr_ast_manager.to_expr_p(r, mem), s, w + 1, mut mem, fp)?
+        return
+    }
+    if ff_util.is_add(this + ff_bv_operations.ff, a, mem) || ff_util.is_mul_expr_p_c(this + ff_bv_operations.ff, a, mem) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, 0, mem), mut mem, fp)?
+        {
+            let i: u32 = 1
+            while i < ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem) {
+                {
+                    ff_bv_operations.binary(fp + 48, this, obj_ref_expr_ast_manager.to_expr_p(r, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, i, mem), s, ff_util.is_mul_expr_p_c(this + ff_bv_operations.ff, a, mem), mut mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 48, mut mem, fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(r, fp + 48, mut mem, fp)
+                }
+                i += 1
+            }
+        }
+        obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_2(ret, r, mut mem)
+        return
+    }
+    if ff_util.is_bitsum(this + ff_bv_operations.ff, a, mem) {
+        // Horner's identity holds modulo p without Boolean/no-wrap assumptions.
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.back(args, mem), mut mem, fp)?
+        {
+            let i: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem) - 1
+            while ({ let t1: u32 = i; i = t1 - 1; t1 > 0 }) {
+                {
+                    ff_bv_operations.binary(fp + 48, this, obj_ref_expr_ast_manager.to_expr_p(r, mem), obj_ref_expr_ast_manager.to_expr_p(r, mem), s, false, mut mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 48, mut mem, fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(r, fp + 48, mut mem, fp)
+                }
+                {
+                    ff_bv_operations.binary(fp + 48, this, obj_ref_expr_ast_manager.to_expr_p(r, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, i, mem), s, false, mut mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 48, mut mem, fp)
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(r, fp + 48, mut mem, fp)
+                }
+            }
+        }
+        obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_2(ret, r, mut mem)
+        return
+    }
+    {
+        notify_assertion_violation(S_ast_rewriter_ff_bv_operations_h_e4fd, 80, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mut mem, fp)
+        invoke_exit_action(114, mut mem, fp)?
+    }
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_2(ret, r, mut mem)
+    return
+}

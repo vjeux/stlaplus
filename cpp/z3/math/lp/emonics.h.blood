@@ -1,0 +1,438 @@
+namespace z3
+
+// Translated from math/lp/emonics.h
+
+// ++
+//  Copyright (c) 2019 Microsoft Corporation
+//
+//  Module Name:
+//
+//     emonomials.h
+//
+//  Abstract:
+//
+//     table that associate monomials to congruence class representatives modulo a union find structure.
+//
+//  Author:
+//    Nikolaj Bjorner (nbjorner)
+//    Lev Nachmanson (levnach)
+//
+//  Revision History:
+//
+//    to replace rooted_mons.h and rooted_mon, rooted_mon_tabled
+//
+//  --
+// struct nla.hash_svector
+pub const nla.hash_svector.sizeof: u64 = 1
+
+@inline @overflow(wrap) pub fn nla.hash_svector.op_call(this: u64, v: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.zero(fp, svector_hash_unsigned_hash.sizeof)
+    svector_hash_unsigned_hash.ctor(fp, mut mem, fp)
+    return vector_hash_tpl_unsigned_hash_svector_unsigned_int.op_call_data_r_c(fp, v, mut mem, fp)?.to_u64()
+}
+
+// class nla.emonics
+pub const nla.emonics.sizeof: u64 = 216
+pub const nla.emonics.m_u_f_stack: u64 = 0  // trail_stack
+pub const nla.emonics.m_u_f: u64 = 56  // union_find<emonics>
+pub const nla.emonics.m_find_key: u64 = 112  // svector<lpvar>
+pub const nla.emonics.m_ve: u64 = 120  // u64
+pub const nla.emonics.m_monics: u64 = 128  // vector<monic>
+pub const nla.emonics.m_var2index: u64 = 136  // unsigned_vector
+pub const nla.emonics.m_visited: u64 = 144  // u32
+pub const nla.emonics.m_use_lists: u64 = 152  // svector<head_tail>
+pub const nla.emonics.m_cg_hash: u64 = 160  // u64
+pub const nla.emonics.m_cg_eq: u64 = 168  // u64
+pub const nla.emonics.m_cg_table: u64 = 176  // map<lpvar, unsigned_vector, hash_canonical, eq_canonical>
+@inline @overflow(wrap) pub fn nla.emonics.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer trail_stack.dtor(this + nla.emonics.m_u_f_stack, mut mem, sp)
+    defer union_find_emonics.dtor(this + nla.emonics.m_u_f, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + nla.emonics.m_find_key, mut mem, sp)
+    defer vector_monic.dtor(this + nla.emonics.m_monics, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + nla.emonics.m_var2index, mut mem, sp)
+    defer svector_head_tail.dtor(this + nla.emonics.m_use_lists, mut mem, sp)
+    defer map_unsigned_int_svector_unsigned_int_hash_canonical_eq_canonical.dtor(this + nla.emonics.m_cg_table, mut mem, sp)
+}
+
+//       \brief singly-lined cyclic list of monic indices where variable occurs.
+//       Each variable points to the head and tail of the cyclic list.
+//       Initially, head and tail are nullptr.
+//       New elements are inserted in the beginning of the list.
+//       Two lists are merged when equivalence class representatives are merged,
+//       and the merge is undone when the representative variables are unmerged.
+// struct nla.emonics.cell
+@derive(Copy, Eq) pub struct nla.emonics.cell { pub m_next: u64, pub m_index: u32 }
+@inline(always) @overflow(wrap) pub fn nla.emonics.cell.ld(a: u64, mem: [u8]) -> nla.emonics.cell { nla.emonics.cell { m_next: mem.u64(a), m_index: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.cell.st(a: u64, v: nla.emonics.cell, mut mem: [u8]) { mem.set_u64(a, v.m_next); mem.set_u32(a + 8, v.m_index) }
+pub const nla.emonics.cell.zero: nla.emonics.cell = nla.emonics.cell { m_next: 0, m_index: 0 }
+pub const nla.emonics.cell.sizeof: u64 = 16
+pub const nla.emonics.cell.m_next: u64 = 0  // u64
+pub const nla.emonics.cell.m_index: u64 = 8  // u32
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.cell.ctor(mIndex: u32, c_: u64) -> nla.emonics.cell {
+    let this: nla.emonics.cell = nla.emonics.cell { m_next: 0, m_index: 0 }
+    this.m_next = c_
+    this.m_index = mIndex
+    this
+}
+
+// struct nla.emonics.head_tail
+@derive(Copy, Eq) pub struct nla.emonics.head_tail { pub m_head: u64, pub m_tail: u64 }
+@inline(always) @overflow(wrap) pub fn nla.emonics.head_tail.ld(a: u64, mem: [u8]) -> nla.emonics.head_tail { nla.emonics.head_tail { m_head: mem.u64(a), m_tail: mem.u64(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.head_tail.st(a: u64, v: nla.emonics.head_tail, mut mem: [u8]) { mem.set_u64(a, v.m_head); mem.set_u64(a + 8, v.m_tail) }
+pub const nla.emonics.head_tail.zero: nla.emonics.head_tail = nla.emonics.head_tail { m_head: 0, m_tail: 0 }
+pub const nla.emonics.head_tail.sizeof: u64 = 16
+pub const nla.emonics.head_tail.m_head: u64 = 0  // u64
+pub const nla.emonics.head_tail.m_tail: u64 = 8  // u64
+@inline(always) @overflow(wrap) pub fn nla.emonics.head_tail.ctor() -> nla.emonics.head_tail {
+    let this: nla.emonics.head_tail = nla.emonics.head_tail { m_head: 0, m_tail: 0 }
+    this.m_head = 0
+    this.m_tail = 0
+    this
+}
+
+// struct nla.emonics.hash_canonical
+pub const nla.emonics.hash_canonical.sizeof: u64 = 8
+pub const nla.emonics.hash_canonical.em: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.hash_canonical.ctor(this: u64, em: u64, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.hash_canonical.em, em)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.hash_canonical.op_call(this: u64, v: u32, mut mem: [u8], sp: u64) -> u32 {
+    let vec: u64 = if v != 4294967295 { nla.monic.rvars(vector_monic.op_index(mem.u64(this + nla.emonics.hash_canonical.em) + nla.emonics.m_monics, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this + nla.emonics.hash_canonical.em) + nla.emonics.m_var2index, v, mem)), mem)) } else { mem.u64(this + nla.emonics.hash_canonical.em) + nla.emonics.m_find_key }
+    return string_hash(cxx.string_view.ctor_char_p_size_t(vector_unsigned_int_false.data(vec, mem), 4 * vector_unsigned_int_false.size(vec, mem).to_u64()), 10, mut mem, sp)
+}
+
+//       \brief private fields used by emonics for maintaining state of canonized monics.
+// struct nla.emonics.eq_canonical
+pub const nla.emonics.eq_canonical.sizeof: u64 = 8
+pub const nla.emonics.eq_canonical.em: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.eq_canonical.ctor(this: u64, em: u64, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.eq_canonical.em, em)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.eq_canonical.op_call(this: u64, u: u32, v: u32, mem: [u8]) -> bool {
+    let uvec: u64 = if u != 4294967295 { nla.monic.rvars(vector_monic.op_index(mem.u64(this + nla.emonics.eq_canonical.em) + nla.emonics.m_monics, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this + nla.emonics.eq_canonical.em) + nla.emonics.m_var2index, u, mem)), mem)) } else { mem.u64(this + nla.emonics.eq_canonical.em) + nla.emonics.m_find_key }
+    let vvec: u64 = if v != 4294967295 { nla.monic.rvars(vector_monic.op_index(mem.u64(this + nla.emonics.eq_canonical.em) + nla.emonics.m_monics, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this + nla.emonics.eq_canonical.em) + nla.emonics.m_var2index, v, mem)), mem)) } else { mem.u64(this + nla.emonics.eq_canonical.em) + nla.emonics.m_find_key }
+    return vector_unsigned_int_false.op_eq(uvec, vvec, mem)
+}
+
+// the key used when looking for a monic with the specific variables
+// set of monics
+// var_mIndex -> mIndex
+// timestamp of visited monics during pf_iterator
+// use list of monics where variables occur.
+// congruence (canonical) table.
+@inline(always) @overflow(wrap) pub fn nla.emonics.rehash_cg(this: u64, v: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    nla.emonics.remove_cg(this, v, mut mem, sp)?
+    nla.emonics.insert_cg(this, v, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.number_of_monics(this: u64, mem: [u8]) -> u32 {
+    return vector_monic.size(this + nla.emonics.m_monics, mem)
+}
+
+//       \brief emonics builds on top of var_eqs.
+//       push and pop on emonics calls push/pop on var_eqs, so no
+//       other calls to push/pop to the var_eqs should take place.
+@overflow(wrap) pub fn nla.emonics.ctor(this: u64, ve: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.zero(this + nla.emonics.m_u_f_stack, trail_stack.sizeof)
+    trail_stack.ctor(this + nla.emonics.m_u_f_stack, mut mem, sp)?
+    errdefer trail_stack.dtor(this + nla.emonics.m_u_f_stack, mut mem, sp)
+    union_find_emonics.ctor(this + nla.emonics.m_u_f, this, mut mem, sp)
+    errdefer union_find_emonics.dtor(this + nla.emonics.m_u_f, mut mem, sp)
+    svector_unsigned_int.ctor(this + nla.emonics.m_find_key, mut mem, sp)
+    errdefer svector_unsigned_int.dtor(this + nla.emonics.m_find_key, mut mem, sp)
+    mem.set_u64(this + nla.emonics.m_ve, ve)
+    vector_monic.ctor(this + nla.emonics.m_monics, mut mem)
+    errdefer vector_monic.dtor(this + nla.emonics.m_monics, mut mem, sp)
+    svector_unsigned_int.ctor(this + nla.emonics.m_var2index, mut mem, sp)
+    errdefer svector_unsigned_int.dtor(this + nla.emonics.m_var2index, mut mem, sp)
+    mem.set_u32(this + nla.emonics.m_visited, 0)
+    svector_head_tail.ctor(this + nla.emonics.m_use_lists, mut mem, sp)
+    errdefer svector_head_tail.dtor(this + nla.emonics.m_use_lists, mut mem, sp)
+    nla.emonics.hash_canonical.ctor(this + nla.emonics.m_cg_hash, this, mut mem)
+    nla.emonics.eq_canonical.ctor(this + nla.emonics.m_cg_eq, this, mut mem)
+    map_unsigned_int_svector_unsigned_int_hash_canonical_eq_canonical.ctor(this + nla.emonics.m_cg_table, this + nla.emonics.m_cg_hash, this + nla.emonics.m_cg_eq, mut mem, sp)?
+    errdefer map_unsigned_int_svector_unsigned_int_hash_canonical_eq_canonical.dtor(this + nla.emonics.m_cg_table, mut mem, sp)
+    nla.var_eqs_emonics.set_merge_handler(mem.u64(this + nla.emonics.m_ve), this, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.unmerge_eh_unsigned_int_unsigned_int(i: u32, j: u32) {
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.merge_eh_unsigned_int_unsigned_int_unsigned_int_unsigned_int(r2_: u32, r1_: u32, v2_: u32, v1_: u32) {
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.after_merge_eh_unsigned_int_unsigned_int_unsigned_int_unsigned_int(r2_: u32, r1_: u32, v2_: u32, v1_: u32) {
+}
+
+// this method is required by union_find
+@inline(always) @overflow(wrap) pub fn nla.emonics.get_trail_stack(this: u64) -> u64 {
+    return this + nla.emonics.m_u_f_stack
+}
+
+//       \brief push/pop scopes.
+//       The life-time of a merge is local within a scope.
+//       \brief create a monic from an equality v := vs
+@inline(always) @overflow(wrap) pub fn nla.emonics.add_lpvar_svector_lpvar_r(this: u64, v: u32, vs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    nla.emonics.add_lpvar_unsigned_int_lpvar_p(this, v, vector_unsigned_int_false.size(vs, mem), vector_unsigned_int_false.data(vs, mem), mut mem, sp)?
+}
+
+//       \brief retrieve monic corresponding to variable v from definition v := vs
+@inline(always) @overflow(wrap) pub fn nla.emonics.op_index_lpvar_c(this: u64, v: u32, mem: [u8]) -> u64 {
+    return vector_monic.op_index(this + nla.emonics.m_monics, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + nla.emonics.m_var2index, v, mem)), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.op_index_lpvar(this: u64, v: u32, mem: [u8]) -> u64 {
+    return vector_monic.op_index(this + nla.emonics.m_monics, mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + nla.emonics.m_var2index, v, mem)), mem)
+}
+
+//       \brief obtain the representative canonized monic
+//       \brief determine if m1 divides m2 over the canonization obtained from merged variables.
+//       \brief iterator over monics that are declared.
+@inline(always) @overflow(wrap) pub fn nla.emonics.begin(this: u64, mem: [u8]) -> u64 {
+    return vector_monic.begin(this + nla.emonics.m_monics, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.end(this: u64, mem: [u8]) -> u64 {
+    return vector_monic.end(this + nla.emonics.m_monics, mem)
+}
+
+//       \brief iterators over monics where a variable is used
+// class nla.emonics.iterator
+@derive(Copy, Eq) pub struct nla.emonics.iterator { pub m: u64, pub m_cell: u64, pub m_touched: bool }
+@inline(always) @overflow(wrap) pub fn nla.emonics.iterator.ld(a: u64, mem: [u8]) -> nla.emonics.iterator { nla.emonics.iterator { m: mem.u64(a), m_cell: mem.u64(a + 8), m_touched: mem.bool(a + 16) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.iterator.st(a: u64, v: nla.emonics.iterator, mut mem: [u8]) { mem.set_u64(a, v.m); mem.set_u64(a + 8, v.m_cell); mem.set_bool(a + 16, v.m_touched) }
+pub const nla.emonics.iterator.zero: nla.emonics.iterator = nla.emonics.iterator { m: 0, m_cell: 0, m_touched: false }
+pub const nla.emonics.iterator.sizeof: u64 = 24
+pub const nla.emonics.iterator.m: u64 = 0  // u64
+pub const nla.emonics.iterator.m_cell: u64 = 8  // u64
+pub const nla.emonics.iterator.m_touched: u64 = 16  // bool
+
+@inline @overflow(wrap) pub fn nla.emonics.iterator.ctor(this: u64, m: u64, c_: u64, at_end: bool, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.iterator.m, m)
+    mem.set_u64(this + nla.emonics.iterator.m_cell, c_)
+    mem.set_bool(this + nla.emonics.iterator.m_touched, at_end || c_ == 0)
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.iterator.op_deref(this: u64, mem: [u8]) -> u64 {
+    return vector_monic.op_index(mem.u64(this + nla.emonics.iterator.m) + nla.emonics.m_monics, mem.u32(mem.u64(this + nla.emonics.iterator.m_cell) + nla.emonics.cell.m_index), mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.iterator.op_inc(this: u64, mut mem: [u8]) -> u64 {
+    mem.set_bool(this + nla.emonics.iterator.m_touched, true)
+    mem.set_u64(this + nla.emonics.iterator.m_cell, mem.u64(mem.u64(this + nla.emonics.iterator.m_cell) + nla.emonics.cell.m_next))
+    return this
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.iterator.op_ne(this: nla.emonics.iterator, other: nla.emonics.iterator) -> bool {
+    return this.m_cell != other.m_cell || bool_i32(this.m_touched) != bool_i32(other.m_touched)
+}
+
+// class nla.emonics.use_list
+@derive(Copy, Eq) pub struct nla.emonics.use_list { pub m: u64, pub m_var: u32 }
+@inline(always) @overflow(wrap) pub fn nla.emonics.use_list.ld(a: u64, mem: [u8]) -> nla.emonics.use_list { nla.emonics.use_list { m: mem.u64(a), m_var: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.use_list.st(a: u64, v: nla.emonics.use_list, mut mem: [u8]) { mem.set_u64(a, v.m); mem.set_u32(a + 8, v.m_var) }
+pub const nla.emonics.use_list.zero: nla.emonics.use_list = nla.emonics.use_list { m: 0, m_var: 0 }
+pub const nla.emonics.use_list.sizeof: u64 = 16
+pub const nla.emonics.use_list.m: u64 = 0  // u64
+pub const nla.emonics.use_list.m_var: u64 = 8  // u32
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.use_list.head(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return nla.emonics.head(mem.u64(this + nla.emonics.use_list.m), mem.u32(this + nla.emonics.use_list.m_var), mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.use_list.ctor(this: u64, m: u64, v: u32, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.use_list.m, m)
+    mem.set_u32(this + nla.emonics.use_list.m_var, v)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.use_list.begin(this: u64, mut mem: [u8], sp: u64) -> nla.emonics.iterator needs { Os } fails { Ex } {
+    let fp = sp - 32
+    nla.emonics.iterator.ctor(fp, mem.u64(this + nla.emonics.use_list.m), nla.emonics.use_list.head(this, mut mem, fp)?, false, mut mem)
+    return nla.emonics.iterator.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.use_list.end(this: u64, mut mem: [u8], sp: u64) -> nla.emonics.iterator needs { Os } fails { Ex } {
+    let fp = sp - 32
+    nla.emonics.iterator.ctor(fp, mem.u64(this + nla.emonics.use_list.m), nla.emonics.use_list.head(this, mut mem, fp)?, true, mut mem)
+    return nla.emonics.iterator.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.get_use_list(this: u64, v: u32, mut mem: [u8], sp: u64) -> nla.emonics.use_list {
+    let fp = sp - 16
+    nla.emonics.use_list.ctor(fp, this, v, mut mem)
+    return nla.emonics.use_list.ld(fp, mem)
+}
+
+//       \brief retrieve monics m' where m is a proper factor of modulo current equalities.
+// class nla.emonics.pf_iterator
+@derive(Copy, Eq) pub struct nla.emonics.pf_iterator { pub m_em: u64, pub m_mon: u64, pub m_it: nla.emonics.iterator, pub m_end: nla.emonics.iterator }
+@inline(always) @overflow(wrap) pub fn nla.emonics.pf_iterator.ld(a: u64, mem: [u8]) -> nla.emonics.pf_iterator { nla.emonics.pf_iterator { m_em: mem.u64(a), m_mon: mem.u64(a + 8), m_it: nla.emonics.iterator.ld(a + 16, mem), m_end: nla.emonics.iterator.ld(a + 40, mem) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.pf_iterator.st(a: u64, v: nla.emonics.pf_iterator, mut mem: [u8]) { mem.set_u64(a, v.m_em); mem.set_u64(a + 8, v.m_mon); nla.emonics.iterator.st(a + 16, v.m_it, mut mem); nla.emonics.iterator.st(a + 40, v.m_end, mut mem) }
+pub const nla.emonics.pf_iterator.zero: nla.emonics.pf_iterator = nla.emonics.pf_iterator { m_em: 0, m_mon: 0, m_it: nla.emonics.iterator.zero, m_end: nla.emonics.iterator.zero }
+pub const nla.emonics.pf_iterator.sizeof: u64 = 64
+pub const nla.emonics.pf_iterator.m_em: u64 = 0  // u64
+pub const nla.emonics.pf_iterator.m_mon: u64 = 8  // u64
+pub const nla.emonics.pf_iterator.m_it: u64 = 16  // nla.emonics.iterator
+pub const nla.emonics.pf_iterator.m_end: u64 = 40  // nla.emonics.iterator
+
+// iterator over the first variable occurs list, ++ filters out elements that do not have m as a factor
+@inline(always) @overflow(wrap) pub fn nla.emonics.pf_iterator.op_deref(this: u64, mem: [u8]) -> u64 {
+    return nla.emonics.iterator.op_deref(this + nla.emonics.pf_iterator.m_it, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.pf_iterator.op_inc(this: u64, mut mem: [u8]) -> u64 {
+    let _ = nla.emonics.iterator.op_inc(this + nla.emonics.pf_iterator.m_it, mut mem)
+    nla.emonics.pf_iterator.fast_forward(this, mut mem)
+    return this
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.pf_iterator.op_ne(this: nla.emonics.pf_iterator, other: nla.emonics.pf_iterator) -> bool {
+    return nla.emonics.iterator.op_ne(this.m_it, other.m_it)
+}
+
+// class nla.emonics.products_of
+@derive(Copy, Eq) pub struct nla.emonics.products_of { pub m: u64, pub mon: u64, pub m_var: u32 }
+@inline(always) @overflow(wrap) pub fn nla.emonics.products_of.ld(a: u64, mem: [u8]) -> nla.emonics.products_of { nla.emonics.products_of { m: mem.u64(a), mon: mem.u64(a + 8), m_var: mem.u32(a + 16) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.products_of.st(a: u64, v: nla.emonics.products_of, mut mem: [u8]) { mem.set_u64(a, v.m); mem.set_u64(a + 8, v.mon); mem.set_u32(a + 16, v.m_var) }
+pub const nla.emonics.products_of.zero: nla.emonics.products_of = nla.emonics.products_of { m: 0, mon: 0, m_var: 0 }
+pub const nla.emonics.products_of.sizeof: u64 = 24
+pub const nla.emonics.products_of.m: u64 = 0  // u64
+pub const nla.emonics.products_of.mon: u64 = 8  // u64
+pub const nla.emonics.products_of.m_var: u64 = 16  // u32
+
+@inline @overflow(wrap) pub fn nla.emonics.products_of.ctor(this: u64, m: u64, v: u32, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.products_of.m, m)
+    mem.set_u64(this + nla.emonics.products_of.mon, 0)
+    mem.set_u32(this + nla.emonics.products_of.m_var, v)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.products_of.begin(this: u64, mut mem: [u8], sp: u64) -> nla.emonics.pf_iterator needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if mem.u64(this + nla.emonics.products_of.mon) != 0 {
+        nla.emonics.pf_iterator.ctor_emonics_r_monic_r_bool(fp, mem.u64(this + nla.emonics.products_of.m), mem.u64(this + nla.emonics.products_of.mon), false, mut mem, fp)?
+        return nla.emonics.pf_iterator.ld(fp, mem)
+    }
+    nla.emonics.pf_iterator.ctor_emonics_r_lpvar_bool(fp, mem.u64(this + nla.emonics.products_of.m), mem.u32(this + nla.emonics.products_of.m_var), false, mut mem, fp)?
+    return nla.emonics.pf_iterator.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.products_of.end(this: u64, mut mem: [u8], sp: u64) -> nla.emonics.pf_iterator needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if mem.u64(this + nla.emonics.products_of.mon) != 0 {
+        nla.emonics.pf_iterator.ctor_emonics_r_monic_r_bool(fp, mem.u64(this + nla.emonics.products_of.m), mem.u64(this + nla.emonics.products_of.mon), true, mut mem, fp)?
+        return nla.emonics.pf_iterator.ld(fp, mem)
+    }
+    nla.emonics.pf_iterator.ctor_emonics_r_lpvar_bool(fp, mem.u64(this + nla.emonics.products_of.m), mem.u32(this + nla.emonics.products_of.m_var), true, mut mem, fp)?
+    return nla.emonics.pf_iterator.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.get_products_of(this: u64, v: u32, mut mem: [u8], sp: u64) -> nla.emonics.products_of {
+    let fp = sp - 32
+    nla.emonics.inc_visited(this, mut mem)
+    nla.emonics.products_of.ctor(fp, this, v, mut mem)
+    return nla.emonics.products_of.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.is_canonical_monic(this: u64, j: u32, mem: [u8]) -> bool {
+    let idx: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + nla.emonics.m_var2index, j, mem))
+    if idx >= union_find_emonics.get_num_vars(this + nla.emonics.m_u_f, mem) {
+        return true
+    }
+    return union_find_emonics.find(this + nla.emonics.m_u_f, idx, mem) == idx
+}
+
+//       \brief iterator over sign equivalent monics.
+//       These are monics that are equivalent modulo m_var_eqs amd modulo signs.
+// class nla.emonics.sign_equiv_monics_it
+@derive(Copy, Eq) pub struct nla.emonics.sign_equiv_monics_it { pub m: u64, pub m_index: u32, pub m_touched: bool }
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics_it.ld(a: u64, mem: [u8]) -> nla.emonics.sign_equiv_monics_it { nla.emonics.sign_equiv_monics_it { m: mem.u64(a), m_index: mem.u32(a + 8), m_touched: mem.bool(a + 12) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics_it.st(a: u64, v: nla.emonics.sign_equiv_monics_it, mut mem: [u8]) { mem.set_u64(a, v.m); mem.set_u32(a + 8, v.m_index); mem.set_bool(a + 12, v.m_touched) }
+pub const nla.emonics.sign_equiv_monics_it.zero: nla.emonics.sign_equiv_monics_it = nla.emonics.sign_equiv_monics_it { m: 0, m_index: 0, m_touched: false }
+pub const nla.emonics.sign_equiv_monics_it.sizeof: u64 = 16
+pub const nla.emonics.sign_equiv_monics_it.m: u64 = 0  // u64
+pub const nla.emonics.sign_equiv_monics_it.m_index: u64 = 8  // u32
+pub const nla.emonics.sign_equiv_monics_it.m_touched: u64 = 12  // bool
+
+@inline @overflow(wrap) pub fn nla.emonics.sign_equiv_monics_it.ctor(this: u64, m: u64, idx: u32, at_end: bool, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.sign_equiv_monics_it.m, m)
+    mem.set_u32(this + nla.emonics.sign_equiv_monics_it.m_index, idx)
+    mem.set_bool(this + nla.emonics.sign_equiv_monics_it.m_touched, at_end)
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics_it.op_deref(this: u64, mem: [u8]) -> u64 {
+    return vector_monic.op_index(mem.u64(this + nla.emonics.sign_equiv_monics_it.m) + nla.emonics.m_monics, mem.u32(this + nla.emonics.sign_equiv_monics_it.m_index), mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.sign_equiv_monics_it.op_inc(this: u64, mut mem: [u8]) -> u64 {
+    mem.set_bool(this + nla.emonics.sign_equiv_monics_it.m_touched, true)
+    if mem.u32(this + nla.emonics.sign_equiv_monics_it.m_index) < union_find_emonics.get_num_vars(mem.u64(this + nla.emonics.sign_equiv_monics_it.m) + nla.emonics.m_u_f, mem) {
+        mem.set_u32(this + nla.emonics.sign_equiv_monics_it.m_index, union_find_emonics.next(mem.u64(this + nla.emonics.sign_equiv_monics_it.m) + nla.emonics.m_u_f, mem.u32(this + nla.emonics.sign_equiv_monics_it.m_index), mem))
+    }
+    return this
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics_it.op_ne(this: nla.emonics.sign_equiv_monics_it, other: nla.emonics.sign_equiv_monics_it) -> bool {
+    return this.m_index != other.m_index || bool_i32(this.m_touched) != bool_i32(other.m_touched)
+}
+
+// class nla.emonics.sign_equiv_monics
+@derive(Copy, Eq) pub struct nla.emonics.sign_equiv_monics { pub em: u64, pub m: u64 }
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics.ld(a: u64, mem: [u8]) -> nla.emonics.sign_equiv_monics { nla.emonics.sign_equiv_monics { em: mem.u64(a), m: mem.u64(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics.st(a: u64, v: nla.emonics.sign_equiv_monics, mut mem: [u8]) { mem.set_u64(a, v.em); mem.set_u64(a + 8, v.m) }
+pub const nla.emonics.sign_equiv_monics.zero: nla.emonics.sign_equiv_monics = nla.emonics.sign_equiv_monics { em: 0, m: 0 }
+pub const nla.emonics.sign_equiv_monics.sizeof: u64 = 16
+pub const nla.emonics.sign_equiv_monics.em: u64 = 0  // u64
+pub const nla.emonics.sign_equiv_monics.m: u64 = 8  // u64
+
+@inline @overflow(wrap) pub fn nla.emonics.sign_equiv_monics.index(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(vector_unsigned_int_false.op_index_unsigned_int(mem.u64(this + nla.emonics.sign_equiv_monics.em) + nla.emonics.m_var2index, nla.mon_eq.var(mem.u64(this + nla.emonics.sign_equiv_monics.m), mem), mem))
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.sign_equiv_monics.ctor(this: u64, em: u64, m: u64, mut mem: [u8]) {
+    mem.set_u64(this + nla.emonics.sign_equiv_monics.em, em)
+    mem.set_u64(this + nla.emonics.sign_equiv_monics.m, m)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.sign_equiv_monics.begin(this: u64, mut mem: [u8], sp: u64) -> nla.emonics.sign_equiv_monics_it {
+    let fp = sp - 16
+    nla.emonics.sign_equiv_monics_it.ctor(fp, mem.u64(this + nla.emonics.sign_equiv_monics.em), nla.emonics.sign_equiv_monics.index(this, mem), false, mut mem)
+    return nla.emonics.sign_equiv_monics_it.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.sign_equiv_monics.end(this: u64, mut mem: [u8], sp: u64) -> nla.emonics.sign_equiv_monics_it {
+    let fp = sp - 16
+    nla.emonics.sign_equiv_monics_it.ctor(fp, mem.u64(this + nla.emonics.sign_equiv_monics.em), nla.emonics.sign_equiv_monics.index(this, mem), true, mut mem)
+    return nla.emonics.sign_equiv_monics_it.ld(fp, mem)
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.enum_sign_equiv_monics_monic_r_c(this: u64, m: u64, mut mem: [u8], sp: u64) -> nla.emonics.sign_equiv_monics {
+    let fp = sp - 16
+    nla.emonics.sign_equiv_monics.ctor(fp, this, m, mut mem)
+    return nla.emonics.sign_equiv_monics.ld(fp, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn nla.emonics.enum_sign_equiv_monics_lpvar(this: u64, v: u32, mut mem: [u8], sp: u64) -> nla.emonics.sign_equiv_monics {
+    return nla.emonics.enum_sign_equiv_monics_monic_r_c(this, nla.emonics.op_index_lpvar(this, v, mem), mut mem, sp)
+}
+
+//       \brief display state of emonics
+//       \brief
+//       these are merge event handlers to interect the union-find handlers.
+//       r2 becomes the new root. r2 is the root of v2, r1 is the old root of v1
+@inline @overflow(wrap) pub fn nla.emonics.is_monic_var(this: u64, v: u32, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 16
+    mem.set_u32(fp, 4294967295)
+    return mem.u32(vector_unsigned_int_false.get(this + nla.emonics.m_var2index, v, fp, mem)) != 4294967295
+}
+
+@inline @overflow(wrap) pub fn nla.emonics.is_used_in_monic(this: u64, v: u32, mem: [u8]) -> bool {
+    return v < vector_head_tail_false.size(this + nla.emonics.m_use_lists, mem) && mem.u64(vector_head_tail_false.op_index(this + nla.emonics.m_use_lists, v, mem) + nla.emonics.head_tail.m_head) != 0
+}
+
+// end of emonics

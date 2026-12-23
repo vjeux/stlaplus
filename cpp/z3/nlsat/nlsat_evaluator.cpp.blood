@@ -1,0 +1,788 @@
+namespace z3
+
+// Translated from nlsat/nlsat_evaluator.cpp
+
+// ++
+// Copyright (c) 2012 Microsoft Corporation
+//
+// Module Name:
+//
+//    nlsat_evaluator.cpp
+//
+// Abstract:
+//
+//    Helper class for computing the infeasible intervals of an
+//    arithmetic literal.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2012-01-12.
+//
+// Revision History:
+//
+// --
+// struct nlsat.evaluator.imp
+pub const nlsat.evaluator.imp.sizeof: u64 = 192
+pub const nlsat.evaluator.imp.m_solver: u64 = 0  // u64
+pub const nlsat.evaluator.imp.m_assignment: u64 = 8  // u64
+pub const nlsat.evaluator.imp.m_pm: u64 = 16  // u64
+pub const nlsat.evaluator.imp.m_allocator: u64 = 24  // u64
+pub const nlsat.evaluator.imp.m_am: u64 = 32  // u64
+pub const nlsat.evaluator.imp.m_ism: u64 = 40  // interval_set_manager
+pub const nlsat.evaluator.imp.m_tmp_values: u64 = 72  // scoped_anum_vector
+pub const nlsat.evaluator.imp.m_add_roots_tmp: u64 = 88  // scoped_anum_vector
+pub const nlsat.evaluator.imp.m_inf_tmp: u64 = 104  // scoped_anum_vector
+pub const nlsat.evaluator.imp.m_sign_table_tmp: u64 = 120  // sign_table
+pub const nlsat.evaluator.imp.m_add_signs_tmp: u64 = 184  // svector<sign>
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer nlsat.interval_set_manager.dtor(this + nlsat.evaluator.imp.m_ism, mut mem, sp)
+    defer _scoped_numeral_vector_manager.dtor(this + nlsat.evaluator.imp.m_tmp_values, mut mem, sp)
+    defer _scoped_numeral_vector_manager.dtor(this + nlsat.evaluator.imp.m_add_roots_tmp, mut mem, sp)
+    defer _scoped_numeral_vector_manager.dtor(this + nlsat.evaluator.imp.m_inf_tmp, mut mem, sp)
+    defer nlsat.evaluator.imp.sign_table.dtor(this + nlsat.evaluator.imp.m_sign_table_tmp, mut mem, sp)
+    defer svector_sign.dtor(this + nlsat.evaluator.imp.m_add_signs_tmp, mut mem, sp)
+}
+
+// sign tables: light version
+// struct nlsat.evaluator.imp.sign_table
+pub const nlsat.evaluator.imp.sign_table.sizeof: u64 = 64
+pub const nlsat.evaluator.imp.sign_table.m_am: u64 = 0  // u64
+pub const nlsat.evaluator.imp.sign_table.m_sections: u64 = 8  // svector<section>
+pub const nlsat.evaluator.imp.sign_table.m_sorted_sections: u64 = 16  // unsigned_vector
+pub const nlsat.evaluator.imp.sign_table.m_poly_sections: u64 = 24  // unsigned_vector
+pub const nlsat.evaluator.imp.sign_table.m_poly_signs: u64 = 32  // svector<sign>
+pub const nlsat.evaluator.imp.sign_table.m_info: u64 = 40  // svector<poly_info>
+pub const nlsat.evaluator.imp.sign_table.new_sorted_sections: u64 = 48  // unsigned_vector
+pub const nlsat.evaluator.imp.sign_table.p_section_ids: u64 = 56  // unsigned_vector
+
+// struct nlsat.evaluator.imp.sign_table.section
+pub const nlsat.evaluator.imp.sign_table.section.sizeof: u64 = 16
+pub const nlsat.evaluator.imp.sign_table.section.m_root: u64 = 0  // anum
+pub const nlsat.evaluator.imp.sign_table.section.m_pos: u64 = 8  // u32
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.section.ctor(this: u64, mut mem: [u8]) {
+    algebraic_numbers.anum.ctor(this + nlsat.evaluator.imp.sign_table.section.m_root, mut mem)
+}
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.section.ctor_section_r(this: u64, a0: u64, mut mem: [u8]) {
+    algebraic_numbers.anum.ctor_anum_r(this + nlsat.evaluator.imp.sign_table.section.m_root, a0 + nlsat.evaluator.imp.sign_table.section.m_root, mut mem)
+    mem.set_u32(this + nlsat.evaluator.imp.sign_table.section.m_pos, mem.u32(a0 + nlsat.evaluator.imp.sign_table.section.m_pos))
+}
+
+// refs to m_sections
+// refs to m_sections
+// struct nlsat.evaluator.imp.sign_table.poly_info
+@derive(Copy, Eq) pub struct nlsat.evaluator.imp.sign_table.poly_info { pub m_num_roots: u32, pub m_first_section: u32, pub m_first_sign: u32 }
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.poly_info.ld(a: u64, mem: [u8]) -> nlsat.evaluator.imp.sign_table.poly_info { nlsat.evaluator.imp.sign_table.poly_info { m_num_roots: mem.u32(a), m_first_section: mem.u32(a + 4), m_first_sign: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.poly_info.st(a: u64, v: nlsat.evaluator.imp.sign_table.poly_info, mut mem: [u8]) { mem.set_u32(a, v.m_num_roots); mem.set_u32(a + 4, v.m_first_section); mem.set_u32(a + 8, v.m_first_sign) }
+pub const nlsat.evaluator.imp.sign_table.poly_info.zero: nlsat.evaluator.imp.sign_table.poly_info = nlsat.evaluator.imp.sign_table.poly_info { m_num_roots: 0, m_first_section: 0, m_first_sign: 0 }
+pub const nlsat.evaluator.imp.sign_table.poly_info.sizeof: u64 = 12
+pub const nlsat.evaluator.imp.sign_table.poly_info.m_num_roots: u64 = 0  // u32
+pub const nlsat.evaluator.imp.sign_table.poly_info.m_first_section: u64 = 4  // u32
+pub const nlsat.evaluator.imp.sign_table.poly_info.m_first_sign: u64 = 8  // u32
+
+// idx in m_poly_sections;
+// idx in m_poly_signs;
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.poly_info.ctor(num: u32, first_section: u32, first_sign: u32) -> nlsat.evaluator.imp.sign_table.poly_info {
+    let this: nlsat.evaluator.imp.sign_table.poly_info = nlsat.evaluator.imp.sign_table.poly_info { m_num_roots: 0, m_first_section: 0, m_first_sign: 0 }
+    this.m_num_roots = num
+    this.m_first_section = first_section
+    this.m_first_sign = first_sign
+    this
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.ctor(this: u64, am: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this + nlsat.evaluator.imp.sign_table.m_am, am)
+    svector_section.ctor(this + nlsat.evaluator.imp.sign_table.m_sections, mut mem, sp)
+    svector_unsigned_int.ctor(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, mut mem, sp)
+    svector_unsigned_int.ctor(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mut mem, sp)
+    svector_sign.ctor(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mut mem, sp)
+    svector_poly_info.ctor(this + nlsat.evaluator.imp.sign_table.m_info, mut mem, sp)
+    svector_unsigned_int.ctor(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, mut mem, sp)
+    svector_unsigned_int.ctor(this + nlsat.evaluator.imp.sign_table.p_section_ids, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer svector_section.dtor(this + nlsat.evaluator.imp.sign_table.m_sections, mut mem, sp)
+        defer svector_unsigned_int.dtor(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, mut mem, sp)
+        defer svector_unsigned_int.dtor(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mut mem, sp)
+        defer svector_sign.dtor(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mut mem, sp)
+        defer svector_poly_info.dtor(this + nlsat.evaluator.imp.sign_table.m_info, mut mem, sp)
+        defer svector_unsigned_int.dtor(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, mut mem, sp)
+        defer svector_unsigned_int.dtor(this + nlsat.evaluator.imp.sign_table.p_section_ids, mut mem, sp)
+        nlsat.evaluator.imp.sign_table.reset(this, mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let sz: u32 = vector_section_false.size(this + nlsat.evaluator.imp.sign_table.m_sections, mem)
+    {
+        let i: u32 = 0
+        while i < sz {
+            algebraic_numbers.manager.del(mem.u64(this + nlsat.evaluator.imp.sign_table.m_am), vector_section_false.op_index_unsigned_int(this + nlsat.evaluator.imp.sign_table.m_sections, i, mem) + nlsat.evaluator.imp.sign_table.section.m_root, mut mem, sp)?
+            i += 1
+        }
+    }
+    vector_section_false.reset(this + nlsat.evaluator.imp.sign_table.m_sections, mut mem)
+    vector_unsigned_int_false.reset(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, mut mem)
+    vector_unsigned_int_false.reset(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mut mem)
+    vector_sign_false.reset(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mut mem)
+    vector_poly_info_false.reset(this + nlsat.evaluator.imp.sign_table.m_info, mut mem)
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.mk_section(this: u64, v: u64, pos: u32, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let new_id: u32 = vector_section_false.size(this + nlsat.evaluator.imp.sign_table.m_sections, mem)
+    mem.zero(fp, nlsat.evaluator.imp.sign_table.section.sizeof)
+    nlsat.evaluator.imp.sign_table.section.ctor(fp, mut mem)
+    let _ = vector_section_false.push_back(this + nlsat.evaluator.imp.sign_table.m_sections, fp, mut mem, fp)?
+    let new_s: u64 = vector_section_false.back(this + nlsat.evaluator.imp.sign_table.m_sections, mem)
+    algebraic_numbers.manager.set_numeral_r_numeral_r(mem.u64(this + nlsat.evaluator.imp.sign_table.m_am), new_s + nlsat.evaluator.imp.sign_table.section.m_root, v, mut mem, fp)?
+    mem.set_u32(new_s + nlsat.evaluator.imp.sign_table.section.m_pos, pos)
+    return new_id
+}
+
+// Merge the new roots of a polynomial p into m_sections & m_sorted_sections.
+// Store the section ids for the new roots in p_section_ids
+@overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.merge(this: u64, roots: u64, p_section_ids: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_unsigned_int_false.reset(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, mut mem) // new m_sorted_sections
+    let i1_: u32 = 0
+    let sz1_: u32 = vector_unsigned_int_false.size(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, mem)
+    let i2_: u32 = 0
+    let sz2_: u32 = vector_anum_false.size(roots, mem)
+    let j: u32 = 0
+    while i1_ < sz1_ && i2_ < sz2_ {
+        let s1_id: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, i1_, mem))
+        let s1_: u64 = vector_section_false.op_index_unsigned_int(this + nlsat.evaluator.imp.sign_table.m_sections, s1_id, mem)
+        let r2_: u64 = vector_anum_false.op_index_unsigned_int(roots, i2_, mem)
+        let c_: i32 = algebraic_numbers.manager.compare(mem.u64(this + nlsat.evaluator.imp.sign_table.m_am), s1_ + nlsat.evaluator.imp.sign_table.section.m_root, r2_, mut mem, fp)?
+        if c_ == 0 {
+            mem.set_u32(fp, s1_id)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, fp, mut mem, fp)?
+            mem.set_u32(fp, s1_id)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(p_section_ids, fp, mut mem, fp)?
+            mem.set_u32(s1_ + nlsat.evaluator.imp.sign_table.section.m_pos, j)
+            i1_ += 1
+            i2_ += 1
+        } else if c_ < 0 {
+            mem.set_u32(fp, s1_id)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, fp, mut mem, fp)?
+            mem.set_u32(s1_ + nlsat.evaluator.imp.sign_table.section.m_pos, j)
+            i1_ += 1
+        } else {
+            // create new section
+            let new_id: u32 = nlsat.evaluator.imp.sign_table.mk_section(this, r2_, j, mut mem, fp)?
+            //
+            mem.set_u32(fp, new_id)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, fp, mut mem, fp)?
+            mem.set_u32(fp, new_id)
+            let _ = vector_unsigned_int_false.push_back_unsigned_int_r(p_section_ids, fp, mut mem, fp)?
+            i2_ += 1
+        }
+        j += 1
+    }
+    while i1_ < sz1_ {
+        let s1_id: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, i1_, mem))
+        let s1_: u64 = vector_section_false.op_index_unsigned_int(this + nlsat.evaluator.imp.sign_table.m_sections, s1_id, mem)
+        mem.set_u32(fp, s1_id)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, fp, mut mem, fp)?
+        mem.set_u32(s1_ + nlsat.evaluator.imp.sign_table.section.m_pos, j)
+        i1_ += 1
+        j += 1
+    }
+    while i2_ < sz2_ {
+        let r2_: u64 = vector_anum_false.op_index_unsigned_int(roots, i2_, mem)
+        // create new section
+        let new_id: u32 = nlsat.evaluator.imp.sign_table.mk_section(this, r2_, j, mut mem, fp)?
+        //
+        mem.set_u32(fp, new_id)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(this + nlsat.evaluator.imp.sign_table.new_sorted_sections, fp, mut mem, fp)?
+        mem.set_u32(fp, new_id)
+        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(p_section_ids, fp, mut mem, fp)?
+        i2_ += 1
+        j += 1
+    }
+    vector_unsigned_int_false.swap(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, this + nlsat.evaluator.imp.sign_table.new_sorted_sections, mut mem)
+}
+
+//               \brief Add polynomial with the given roots and signs.
+@overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.add(this: u64, roots: u64, signs: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_unsigned_int_false.reset(this + nlsat.evaluator.imp.sign_table.p_section_ids, mut mem)
+    if !vector_anum_false.empty(roots, mem) {
+        nlsat.evaluator.imp.sign_table.merge(this, roots, this + nlsat.evaluator.imp.sign_table.p_section_ids, mut mem, fp)?
+    }
+    let first_sign: u32 = vector_sign_false.size(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mem)
+    let first_section: u32 = vector_unsigned_int_false.size(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mem)
+    let num_poly_signs: u32 = vector_sign_false.size(signs, mem)
+    // Must normalize signs since we use arithmetic operations such as *
+    // during evaluation.
+    // Without normalization, overflows may happen, and wrong results may be produced.
+    {
+        let i: u32 = 0
+        while i < num_poly_signs {
+            let _ = vector_sign_false.push_back(this + nlsat.evaluator.imp.sign_table.m_poly_signs, vector_sign_false.op_index_unsigned_int(signs, i, mem), mut mem, fp)?
+            i += 1
+        }
+    }
+    vector_unsigned_int_false.append(this + nlsat.evaluator.imp.sign_table.m_poly_sections, this + nlsat.evaluator.imp.sign_table.p_section_ids, mut mem, fp)?
+    nlsat.evaluator.imp.sign_table.poly_info.st(fp, nlsat.evaluator.imp.sign_table.poly_info.ctor(vector_anum_false.size(roots, mem), first_section, first_sign), mut mem)
+    let _ = vector_poly_info_false.push_back(this + nlsat.evaluator.imp.sign_table.m_info, fp, mut mem, fp)?
+}
+
+//               \brief Add constant polynomial
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.add_const(this: u64, sign_: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let first_sign: u32 = vector_sign_false.size(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mem)
+    let first_section: u32 = vector_unsigned_int_false.size(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mem)
+    mem.set_i32(fp, sign_)
+    let _ = vector_sign_false.push_back(this + nlsat.evaluator.imp.sign_table.m_poly_signs, fp, mut mem, fp)?
+    nlsat.evaluator.imp.sign_table.poly_info.st(fp, nlsat.evaluator.imp.sign_table.poly_info.ctor(0, first_section, first_sign), mut mem)
+    let _ = vector_poly_info_false.push_back(this + nlsat.evaluator.imp.sign_table.m_info, fp, mut mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.num_cells(this: u64, mem: [u8]) -> u32 {
+    return vector_section_false.size(this + nlsat.evaluator.imp.sign_table.m_sections, mem) * 2 + 1
+}
+
+//               \brief Return true if the given cell is a section (i.e., root)
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.is_section(c_: u32) -> bool {
+    return c_ % 2 == 1
+}
+
+//               \brief Return true if the given cell is a sector (i.e., an interval between roots, or (-oo, min-root), or (max-root, +oo)).
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.is_sector(c_: u32) -> bool {
+    return c_ % 2 == 0
+}
+
+//               \brief Return the root id associated with the given section.
+//
+//               \pre is_section(c)
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.get_root_id(this: u64, c_: u32, mem: [u8]) -> u32 {
+    return mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, c_ / 2, mem))
+}
+
+// Return value of root idx.
+// If idx == UINT_MAX, it return zero (this is a hack to simplify the infeasible_intervals method
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.get_root(this: u64, idx: u32, mut mem: [u8]) -> u64 {
+    if mem.u8(nlsat.evaluator.imp.sign_table.get_root.zero.done) == 0 {
+        algebraic_numbers.anum.ctor(nlsat.evaluator.imp.sign_table.get_root.zero, mut mem)
+        mem.set_u8(nlsat.evaluator.imp.sign_table.get_root.zero.done, 1)
+    }
+    if idx == 4294967295 {
+        return nlsat.evaluator.imp.sign_table.get_root.zero
+    }
+    return vector_section_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sections, idx, mem) + nlsat.evaluator.imp.sign_table.section.m_root
+}
+
+pub const nlsat.evaluator.imp.sign_table.get_root.zero.done: u64 = 286400  // bool
+pub const nlsat.evaluator.imp.sign_table.get_root.zero: u64 = 286408  // anum
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.section_id_to_cell_id(section_id: u32) -> u32 {
+    return section_id * 2 + 1
+}
+
+// Return the cell_id of the root i of pinfo
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.cell_id(this: u64, pinfo: u64, i: u32, mem: [u8]) -> u32 {
+    return nlsat.evaluator.imp.sign_table.section_id_to_cell_id(mem.u32(vector_section_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sections, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mem.u32(pinfo + nlsat.evaluator.imp.sign_table.poly_info.m_first_section) + i, mem)), mem) + nlsat.evaluator.imp.sign_table.section.m_pos))
+}
+
+// Return the sign idx of pinfo
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.get_sign(this: u64, pinfo: u64, i: u32, mem: [u8]) -> i32 {
+    return mem.i32(vector_sign_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mem.u32(pinfo + nlsat.evaluator.imp.sign_table.poly_info.m_first_sign) + i, mem))
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.sign_at(this: u64, info_id: u32, c_: u32, mem: [u8]) -> i32 {
+    let pinfo: u64 = vector_poly_info_false.op_index(this + nlsat.evaluator.imp.sign_table.m_info, info_id, mem)
+    let num_roots: u32 = mem.u32(pinfo + nlsat.evaluator.imp.sign_table.poly_info.m_num_roots)
+    if num_roots < 8 {
+        let i: u32 = 0
+        while i < num_roots {
+            let section_cell_id: u32 = nlsat.evaluator.imp.sign_table.cell_id(this, pinfo, i, mem)
+            if section_cell_id == c_ {
+                return sign_zero
+            } else if section_cell_id > c_ {
+                break
+            }
+            i += 1
+        }
+        return nlsat.evaluator.imp.sign_table.get_sign(this, pinfo, i, mem)
+    } else {
+        if num_roots == 0 {
+            return nlsat.evaluator.imp.sign_table.get_sign(this, pinfo, 0, mem)
+        }
+        let root_1_cell_id: u32 = nlsat.evaluator.imp.sign_table.cell_id(this, pinfo, 0, mem)
+        let root_n_cell_id: u32 = nlsat.evaluator.imp.sign_table.cell_id(this, pinfo, num_roots - 1, mem)
+        if c_ < root_1_cell_id {
+            return nlsat.evaluator.imp.sign_table.get_sign(this, pinfo, 0, mem)
+        } else if c_ == root_1_cell_id || c_ == root_n_cell_id {
+            return sign_zero
+        } else if c_ > root_n_cell_id {
+            return nlsat.evaluator.imp.sign_table.get_sign(this, pinfo, num_roots, mem)
+        }
+        let low: i32 = 0
+        let high: i32 = (num_roots - 1).to_i32()
+        loop {
+            if high == low + 1 {
+                return nlsat.evaluator.imp.sign_table.get_sign(this, pinfo, (low + 1).to_u32(), mem)
+            }
+            let mid: i32 = low + (high - low) / 2
+            let mid_cell_id: u32 = nlsat.evaluator.imp.sign_table.cell_id(this, pinfo, mid.to_u32(), mem)
+            if mid_cell_id == c_ {
+                return sign_zero
+            }
+            if c_ < mid_cell_id {
+                high = mid
+            } else {
+                low = mid
+            }
+        }
+    }
+    return 0
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.check_invariant() -> bool {
+    return true
+}
+
+// Display sign table for the given variable
+@overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.display(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_sections_990a, mut mem)
+    {
+        let i: u32 = 0
+        while i < vector_section_false.size(this + nlsat.evaluator.imp.sign_table.m_sections, mem) {
+            if i > 0 {
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_x_200d, mut mem)
+            }
+            let _ = algebraic_numbers.manager.display_decimal(mem.u64(this + nlsat.evaluator.imp.sign_table.m_am), out, vector_section_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sections, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, i, mem)), mem) + nlsat.evaluator.imp.sign_table.section.m_root, 10, mut mem, sp)?
+            i += 1
+        }
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem)
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_sign_variations_c1ce, mut mem)
+    {
+        let i: u32 = 0
+        while i < vector_poly_info_false.size(this + nlsat.evaluator.imp.sign_table.m_info, mem) {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_6933, mut mem)
+            {
+                let j: u32 = 0
+                while j < nlsat.evaluator.imp.sign_table.num_cells(this, mem) {
+                    if j > 0 {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f70, mut mem)
+                    }
+                    let s: i32 = nlsat.evaluator.imp.sign_table.sign_at(this, i, j, mem)
+                    if s < 0 {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f3f, mut mem)
+                    } else if s == 0 {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_0_5edf, mut mem)
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f55, mut mem)
+                    }
+                    j += 1
+                }
+            }
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem)
+            i += 1
+        }
+    }
+}
+
+// Display sign table for the given variable
+@overflow(wrap) pub fn nlsat.evaluator.imp.sign_table.display_raw(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_sections_990a, mut mem)
+    {
+        let i: u32 = 0
+        while i < vector_section_false.size(this + nlsat.evaluator.imp.sign_table.m_sections, mem) {
+            if i > 0 {
+                let _ = cxx.op_shl_ostream_r_char_p(out, S_x_200d, mut mem)
+            }
+            let _ = algebraic_numbers.manager.display_decimal(mem.u64(this + nlsat.evaluator.imp.sign_table.m_am), out, vector_section_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sections, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_sorted_sections, i, mem)), mem) + nlsat.evaluator.imp.sign_table.section.m_root, 10, mut mem, sp)?
+            i += 1
+        }
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem)
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_poly_info_070b, mut mem)
+    {
+        let i: u32 = 0
+        while i < vector_poly_info_false.size(this + nlsat.evaluator.imp.sign_table.m_info, mem) {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_roots_7c51, mut mem)
+            let info: u64 = vector_poly_info_false.op_index(this + nlsat.evaluator.imp.sign_table.m_info, i, mem)
+            {
+                let j: u32 = 0
+                while j < mem.u32(info + nlsat.evaluator.imp.sign_table.poly_info.m_num_roots) {
+                    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f70, mut mem)
+                    let _ = cxx.ostream.op_shl_unsigned_int(out, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_poly_sections, mem.u32(info + nlsat.evaluator.imp.sign_table.poly_info.m_first_section) + j, mem)), mut mem, sp)
+                    j += 1
+                }
+            }
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_signs_a39f, mut mem)
+            {
+                let j: u32 = 0
+                while j < mem.u32(info + nlsat.evaluator.imp.sign_table.poly_info.m_num_roots) + 1 {
+                    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f70, mut mem)
+                    let s: i32 = mem.i32(vector_sign_false.op_index_unsigned_int_c(this + nlsat.evaluator.imp.sign_table.m_poly_signs, mem.u32(info + nlsat.evaluator.imp.sign_table.poly_info.m_first_sign) + j, mem))
+                    if s < 0 {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f3f, mut mem)
+                    } else if s == 0 {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_0_5edf, mut mem)
+                    } else {
+                        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f55, mut mem)
+                    }
+                    j += 1
+                }
+            }
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.imp.ctor(this: u64, s: u64, x2v: u64, pm: u64, allocator: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this + nlsat.evaluator.imp.m_solver, s)
+    mem.set_u64(this + nlsat.evaluator.imp.m_assignment, x2v)
+    mem.set_u64(this + nlsat.evaluator.imp.m_pm, pm)
+    mem.set_u64(this + nlsat.evaluator.imp.m_allocator, allocator)
+    mem.set_u64(this + nlsat.evaluator.imp.m_am, nlsat.assignment.am(mem.u64(this + nlsat.evaluator.imp.m_assignment), mem))
+    nlsat.interval_set_manager.ctor(this + nlsat.evaluator.imp.m_ism, mem.u64(this + nlsat.evaluator.imp.m_am), allocator, mut mem, sp)
+    _scoped_numeral_vector_manager.ctor_algebraic_numbers.manager_r(this + nlsat.evaluator.imp.m_tmp_values, mem.u64(this + nlsat.evaluator.imp.m_am), mut mem, sp)
+    _scoped_numeral_vector_manager.ctor_algebraic_numbers.manager_r(this + nlsat.evaluator.imp.m_add_roots_tmp, mem.u64(this + nlsat.evaluator.imp.m_am), mut mem, sp)
+    _scoped_numeral_vector_manager.ctor_algebraic_numbers.manager_r(this + nlsat.evaluator.imp.m_inf_tmp, mem.u64(this + nlsat.evaluator.imp.m_am), mut mem, sp)
+    nlsat.evaluator.imp.sign_table.ctor(this + nlsat.evaluator.imp.m_sign_table_tmp, mem.u64(this + nlsat.evaluator.imp.m_am), mut mem, sp)
+    svector_sign.ctor(this + nlsat.evaluator.imp.m_add_signs_tmp, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.max_var(this: u64, p: u64, mem: [u8]) -> u32 {
+    return polynomial.manager.max_var(p, mem)
+}
+
+//           \brief Return the sign of the polynomial in the current interpretation.
+//
+//           \pre All variables of p are assigned in the current interpretation.
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.eval_sign(this: u64, p: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    // TODO: check if it is useful to cache results
+    let t1: u64 = mem.u64(this + nlsat.evaluator.imp.m_am)
+    obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp, p, mem.u64(this + nlsat.evaluator.imp.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(fp, mut mem, fp)
+    return algebraic_numbers.manager.eval_sign_at(t1, fp, mem.u64(this + nlsat.evaluator.imp.m_assignment), mut mem, fp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.satisfied_int_atom.kind(sign_: i32, k: u32) -> bool {
+    return sign_ == 0 && (k.to_i32() == nlsat.atom.EQ.to_i32() || k.to_i32() == nlsat.atom.ROOT_EQ.to_i32() || k.to_i32() == nlsat.atom.ROOT_LE.to_i32() || k.to_i32() == nlsat.atom.ROOT_GE.to_i32()) || sign_ < 0 && (k.to_i32() == nlsat.atom.LT.to_i32() || k.to_i32() == nlsat.atom.ROOT_LT.to_i32() || k.to_i32() == nlsat.atom.ROOT_LE.to_i32()) || sign_ > 0 && (k.to_i32() == nlsat.atom.GT.to_i32() || k.to_i32() == nlsat.atom.ROOT_GT.to_i32() || k.to_i32() == nlsat.atom.ROOT_GE.to_i32())
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.imp.satisfied_int_atom.kind_bool(this: u64, sign_: i32, k: u32, neg_: bool) -> bool {
+    let r: bool = nlsat.evaluator.imp.satisfied_int_atom.kind(sign_, k)
+    return if neg_ { !r } else { r }
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.eval_ineq(this: u64, a: u64, neg_: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    // all variables of a were already assigned...
+    let k: u32 = nlsat.atom.get_kind(nlsat.atom.ld(a, mem))
+    let sz: u32 = nlsat.ineq_atom.size(a, mem)
+    let sign_: i32 = 1
+    {
+        let i: u32 = 0
+        while i < sz {
+            let curr_sign: i32 = nlsat.evaluator.imp.eval_sign(this, nlsat.ineq_atom.p(a, i, mem), mut mem, sp)?
+            if nlsat.ineq_atom.is_even(a, i, mem) && curr_sign < 0 {
+                curr_sign = 1
+            }
+            sign_ = sign_ * curr_sign
+            if sign_ == 0 {
+                break
+            }
+            i += 1
+        }
+    }
+    return nlsat.evaluator.imp.satisfied_int_atom.kind_bool(this, sign_, k, neg_)
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.imp.eval_root(this: u64, a: u64, neg_: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    // all variables of a were already assigned...
+    let k: u32 = nlsat.atom.get_kind(nlsat.atom.ld(a, mem))
+    let roots: u64 = this + nlsat.evaluator.imp.m_tmp_values
+    _scoped_numeral_vector_manager.reset(roots, mut mem, fp)?
+    {
+        let t1: u64 = mem.u64(this + nlsat.evaluator.imp.m_am)
+        obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp, nlsat.root_atom.p(a, mem), mem.u64(this + nlsat.evaluator.imp.m_pm), mut mem)
+        defer obj_ref_polynomial_manager.dtor(fp, mut mem, fp)
+        nlsat.undef_var_assignment.ctor(fp + 16, mem.u64(this + nlsat.evaluator.imp.m_assignment), nlsat.root_atom.x(a, mem), mut mem)
+        defer nlsat.undef_var_assignment.dtor(fp + 16, mut mem)
+        algebraic_numbers.manager.isolate_roots_polynomial_ref_r_polynomial.var2anum_r_numeral_vector_r(t1, fp, fp + 16, roots, mut mem, fp)?
+    }
+    if nlsat.root_atom.i(a, mem) > vector_anum_false.size(roots, mem) {
+        return neg_
+    }
+    let sign_: i32 = algebraic_numbers.manager.compare(mem.u64(this + nlsat.evaluator.imp.m_am), nlsat.assignment.value(mem.u64(this + nlsat.evaluator.imp.m_assignment), nlsat.root_atom.x(a, mem), mem), vector_anum_false.op_index_unsigned_int(roots, nlsat.root_atom.i(a, mem) - 1, mem), mut mem, fp)?
+    return nlsat.evaluator.imp.satisfied_int_atom.kind_bool(this, sign_, k, neg_)
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.eval(this: u64, a: u64, neg_: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return if nlsat.atom.is_ineq_atom(nlsat.atom.ld(a, mem)) { nlsat.evaluator.imp.eval_ineq(this, nlsat.to_ineq_atom_atom_p(a), neg_, mut mem, sp)? } else { nlsat.evaluator.imp.eval_root(this, nlsat.to_root_atom_atom_p(a), neg_, mut mem, sp)? }
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.imp.add(this: u64, p: u64, x: u32, t: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    if polynomial.manager.max_var(p, mem) < x {
+        nlsat.evaluator.imp.sign_table.add_const(t, nlsat.evaluator.imp.eval_sign(this, p, mut mem, fp)?, mut mem, fp)?
+    } else {
+        // isolate roots of p
+        let roots: u64 = this + nlsat.evaluator.imp.m_add_roots_tmp
+        let signs: u64 = this + nlsat.evaluator.imp.m_add_signs_tmp
+        _scoped_numeral_vector_manager.reset(roots, mut mem, fp)?
+        vector_sign_false.reset(signs, mut mem)
+        // Note: I added undef_var_assignment in the following statement, to allow us to obtain the infeasible interval sets
+        // even when the maximal variable is assigned. I need this feature to minimize conflict cores.
+        let pr = fp
+        obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(pr, p, mem.u64(this + nlsat.evaluator.imp.m_pm), mut mem)
+        defer obj_ref_polynomial_manager.dtor(pr, mut mem, fp)
+        let uass = fp + 16
+        nlsat.undef_var_assignment.ctor(uass, mem.u64(this + nlsat.evaluator.imp.m_assignment), x, mut mem)
+        defer nlsat.undef_var_assignment.dtor(uass, mut mem)
+        algebraic_numbers.manager.isolate_roots_polynomial_ref_r_polynomial.var2anum_r_numeral_vector_r_svector_sign_r(mem.u64(this + nlsat.evaluator.imp.m_am), pr, uass, roots, signs, mut mem, fp)?
+        nlsat.evaluator.imp.sign_table.add(t, roots, signs, mut mem, fp)?
+    }
+}
+
+// Evaluate the sign of p1^e1*...*pn^en (of atom a) in cell c of table t.
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.sign_at(this: u64, a: u64, t: u64, c_: u32, mem: [u8]) -> i32 {
+    let sign_: i32 = sign_pos
+    let num_ps: u32 = nlsat.ineq_atom.size(a, mem)
+    {
+        let i: u32 = 0
+        while i < num_ps {
+            let curr_sign: i32 = nlsat.evaluator.imp.sign_table.sign_at(t, i, c_, mem)
+            if nlsat.ineq_atom.is_even(a, i, mem) && curr_sign < 0 {
+                curr_sign = sign_pos
+            }
+            sign_ = op_mul_sign_sign(sign_, curr_sign)
+            if is_zero_sign(sign_) {
+                break
+            }
+            i += 1
+        }
+    }
+    return sign_
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.imp.infeasible_intervals_ineq_atom_p_bool_clause_p(ret: u64, this: u64, a: u64, neg_: bool, cls: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let table: u64 = this + nlsat.evaluator.imp.m_sign_table_tmp
+    nlsat.evaluator.imp.sign_table.reset(table, mut mem, fp)?
+    let num_ps: u32 = nlsat.ineq_atom.size(a, mem)
+    let x: u32 = nlsat.atom.max_var(nlsat.atom.ld(a, mem))
+    {
+        let i: u32 = 0
+        while i < num_ps {
+            nlsat.evaluator.imp.add(this, nlsat.ineq_atom.p(a, i, mem), x, table, mut mem, fp)?
+            i += 1
+        }
+    }
+    let result = ret
+    let r1 = false
+    obj_ref_interval_set_interval_set_manager.ctor(result, this + nlsat.evaluator.imp.m_ism, mut mem)
+    defer { if !r1 { obj_ref_interval_set_interval_set_manager.dtor(result, mut mem, fp) } }
+    let set = fp
+    obj_ref_interval_set_interval_set_manager.ctor(set, this + nlsat.evaluator.imp.m_ism, mut mem)
+    defer obj_ref_interval_set_interval_set_manager.dtor(set, mut mem, fp)
+    let jst: u32 = sat.literal.ctor_bool_var_bool(nlsat.atom.bvar(nlsat.atom.ld(a, mem)), neg_)
+    let k: u32 = nlsat.atom.get_kind(nlsat.atom.ld(a, mem))
+    let dummy = fp + 16
+    algebraic_numbers.anum.ctor(dummy, mut mem)
+    let prev_sat: bool = true
+    let prev_inf: bool = true
+    let prev_open: bool = true
+    let prev_root_id: u32 = 4294967295
+    let num_cells: u32 = nlsat.evaluator.imp.sign_table.num_cells(table, mem)
+    {
+        let c_: u32 = 0
+        while c_ < num_cells {
+            let sign_: i32 = nlsat.evaluator.imp.sign_at(this, a, table, c_, mem)
+            if nlsat.evaluator.imp.satisfied_int_atom.kind_bool(this, sign_, k, neg_) {
+                // current cell is satisfied
+                if !prev_sat {
+                    // add interval
+                    let curr_open: bool = false
+                    let curr_root_id: u32 = 0
+                    if nlsat.evaluator.imp.sign_table.is_section(c_) {
+                        curr_open = true
+                        curr_root_id = nlsat.evaluator.imp.sign_table.get_root_id(table, c_, mem)
+                    } else {
+                        curr_open = false
+                        curr_root_id = nlsat.evaluator.imp.sign_table.get_root_id(table, c_ - 1, mem)
+                    }
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(set, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, prev_open, prev_inf, nlsat.evaluator.imp.sign_table.get_root(table, prev_root_id, mut mem), curr_open, false, nlsat.evaluator.imp.sign_table.get_root(table, curr_root_id, mut mem), jst, cls, mut mem, fp)?, mut mem, fp)?
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk_union(this + nlsat.evaluator.imp.m_ism, obj_ref_interval_set_interval_set_manager.to_nlsat.interval_set_p(result, mem), obj_ref_interval_set_interval_set_manager.to_nlsat.interval_set_p(set, mem), mut mem, fp)?, mut mem, fp)?
+                    prev_sat = true
+                }
+            } else {
+                // current cell is not satisfied
+                if prev_sat {
+                    if c_ == 0 {
+                        if num_cells == 1 {
+                            // (-oo, oo)
+                            let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)?
+                        } else {
+                            // save -oo as beginning of infeasible interval
+                            prev_open = true
+                            prev_inf = true
+                            prev_root_id = 4294967295
+                        }
+                    } else {
+                        prev_inf = false
+                        if nlsat.evaluator.imp.sign_table.is_section(c_) {
+                            prev_open = false
+                            prev_root_id = nlsat.evaluator.imp.sign_table.get_root_id(table, c_, mem)
+                        } else {
+                            prev_open = true
+                            prev_root_id = nlsat.evaluator.imp.sign_table.get_root_id(table, c_ - 1, mem)
+                        }
+                    }
+                    prev_sat = false
+                }
+                if c_ == num_cells - 1 {
+                    // last cell add interval with  (prev, oo)
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(set, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, prev_open, prev_inf, nlsat.evaluator.imp.sign_table.get_root(table, prev_root_id, mut mem), true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)?
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk_union(this + nlsat.evaluator.imp.m_ism, obj_ref_interval_set_interval_set_manager.to_nlsat.interval_set_p(result, mem), obj_ref_interval_set_interval_set_manager.to_nlsat.interval_set_p(set, mem), mut mem, fp)?, mut mem, fp)?
+                }
+            }
+            c_ += 1
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.imp.infeasible_intervals_root_atom_p_bool_clause_p(ret: u64, this: u64, a: u64, neg_: bool, cls: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let k: u32 = nlsat.atom.get_kind(nlsat.atom.ld(a, mem))
+    let i: u32 = nlsat.root_atom.i(a, mem)
+    let jst: u32 = sat.literal.ctor_bool_var_bool(nlsat.atom.bvar(nlsat.atom.ld(a, mem)), neg_)
+    let dummy = fp
+    algebraic_numbers.anum.ctor(dummy, mut mem)
+    let roots: u64 = this + nlsat.evaluator.imp.m_tmp_values
+    _scoped_numeral_vector_manager.reset(roots, mut mem, fp)?
+    let x: u32 = nlsat.atom.max_var(nlsat.atom.ld(a, mem))
+    // Note: I added undef_var_assignment in the following statement, to allow us to obtain the infeasible interval sets
+    // even when the maximal variable is assigned. I need this feature to minimize conflict cores.
+    {
+        let t1: u64 = mem.u64(this + nlsat.evaluator.imp.m_am)
+        obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp + 8, nlsat.root_atom.p(a, mem), mem.u64(this + nlsat.evaluator.imp.m_pm), mut mem)
+        defer obj_ref_polynomial_manager.dtor(fp + 8, mut mem, fp)
+        nlsat.undef_var_assignment.ctor(fp + 24, mem.u64(this + nlsat.evaluator.imp.m_assignment), x, mut mem)
+        defer nlsat.undef_var_assignment.dtor(fp + 24, mut mem)
+        algebraic_numbers.manager.isolate_roots_polynomial_ref_r_polynomial.var2anum_r_numeral_vector_r(t1, fp + 8, fp + 24, roots, mut mem, fp)?
+    }
+    let result = ret
+    let r2 = false
+    obj_ref_interval_set_interval_set_manager.ctor(result, this + nlsat.evaluator.imp.m_ism, mut mem)
+    defer { if !r2 { obj_ref_interval_set_interval_set_manager.dtor(result, mut mem, fp) } }
+    if i > vector_anum_false.size(roots, mem) {
+        // p does have sufficient roots
+        // atom is false by definition
+        if neg_ {
+            let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk_empty(), mut mem, fp)?
+        } else {
+            let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)? // (-oo, oo)
+        }
+    } else {
+        let r_i: u64 = vector_anum_false.op_index_unsigned_int(roots, i - 1, mem)
+        match k.to_i32() {
+            10 => {
+                if neg_ {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, false, false, r_i, false, false, r_i, jst, cls, mut mem, fp)?, mut mem, fp)? // [r_i, r_i]
+                } else {
+                    let s1_ = fp + 8
+                    obj_ref_interval_set_interval_set_manager.ctor(s1_, this + nlsat.evaluator.imp.m_ism, mut mem)
+                    defer obj_ref_interval_set_interval_set_manager.dtor(s1_, mut mem, fp)
+                    let s2_ = fp + 24
+                    obj_ref_interval_set_interval_set_manager.ctor(s2_, this + nlsat.evaluator.imp.m_ism, mut mem)
+                    defer obj_ref_interval_set_interval_set_manager.dtor(s2_, mut mem, fp)
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(s1_, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, true, false, r_i, jst, cls, mut mem, fp)?, mut mem, fp)? // (-oo, r_i)
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(s2_, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, false, r_i, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)? // (r_i, oo)
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk_union(this + nlsat.evaluator.imp.m_ism, obj_ref_interval_set_interval_set_manager.to_nlsat.interval_set_p(s1_, mem), obj_ref_interval_set_interval_set_manager.to_nlsat.interval_set_p(s2_, mem), mut mem, fp)?, mut mem, fp)?
+                }
+            }
+            11 => {
+                if neg_ {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, true, false, r_i, jst, cls, mut mem, fp)?, mut mem, fp)? // (-oo, r_i)
+                } else {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, false, false, r_i, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)? // [r_i, oo)
+                }
+            }
+            12 => {
+                if neg_ {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, false, r_i, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)? // (r_i, oo)
+                } else {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, false, false, r_i, jst, cls, mut mem, fp)?, mut mem, fp)? // (-oo, r_i]
+                }
+            }
+            13 => {
+                if neg_ {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, false, false, r_i, jst, cls, mut mem, fp)?, mut mem, fp)? // (-oo, r_i]
+                } else {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, false, r_i, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)? // (r_i, oo)
+                }
+            }
+            14 => {
+                if neg_ {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, false, false, r_i, true, true, dummy, jst, cls, mut mem, fp)?, mut mem, fp)? // [r_i, oo)
+                } else {
+                    let _ = obj_ref_interval_set_interval_set_manager.op_assign_nlsat.interval_set_p(result, nlsat.interval_set_manager.mk(this + nlsat.evaluator.imp.m_ism, true, true, dummy, true, false, r_i, jst, cls, mut mem, fp)?, mut mem, fp)? // (-oo, r_i)
+                }
+            }
+            _ => {
+                {
+                    notify_assertion_violation(S_nlsat_nlsat_evaluator_cpp_4c64, 662, S_UNEXPECTED_CODE_WAS_REACHED_cda4, mut mem, fp)
+                    invoke_exit_action(114, mut mem, fp)?
+                }
+            }
+        }
+    }
+    r2 = true
+    return
+}
+
+@inline @overflow(wrap) pub fn nlsat.evaluator.imp.infeasible_intervals_atom_p_bool_clause_p(ret: u64, this: u64, a: u64, neg_: bool, cls: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if nlsat.atom.is_ineq_atom(nlsat.atom.ld(a, mem)) {
+        nlsat.evaluator.imp.infeasible_intervals_ineq_atom_p_bool_clause_p(ret, this, nlsat.to_ineq_atom_atom_p(a), neg_, cls, mut mem, sp)?
+    } else {
+        nlsat.evaluator.imp.infeasible_intervals_root_atom_p_bool_clause_p(ret, this, nlsat.to_root_atom_atom_p(a), neg_, cls, mut mem, sp)?
+    }
+    return
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.ctor(this: u64, s: u64, x2v: u64, pm: u64, allocator: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let t1: u64 = memory.allocate(192, mut mem, sp)?
+    nlsat.evaluator.imp.ctor(t1, s, x2v, pm, allocator, mut mem, sp)
+    mem.set_u64(this + nlsat.evaluator.m_imp, t1)
+}
+
+@overflow(wrap) pub fn nlsat.evaluator.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        dealloc_imp_nlsat.evaluator.imp_p(mem.u64(this + nlsat.evaluator.m_imp), mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.ism(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + nlsat.evaluator.m_imp) + nlsat.evaluator.imp.m_ism
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.eval(this: u64, a: u64, neg_: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return nlsat.evaluator.imp.eval(mem.u64(this + nlsat.evaluator.m_imp), a, neg_, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.infeasible_intervals(ret: u64, this: u64, a: u64, neg_: bool, cls: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    nlsat.evaluator.imp.infeasible_intervals_atom_p_bool_clause_p(ret, mem.u64(this + nlsat.evaluator.m_imp), a, neg_, cls, mut mem, sp)?
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.push(this: u64) {
+    // do nothing
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.evaluator.pop(this: u64, num_scopes: u32) {
+    // do nothing
+}

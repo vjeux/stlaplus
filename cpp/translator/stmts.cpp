@@ -227,8 +227,8 @@ std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt 
 }
 
 /// Each `defer` is one more level of nesting, and there may be about 100; and each way out of the block repeats all of them.
-/// When a block has many variables with destructors, 16 of them share one, and a function of its own destroys them.
-/// A number says how many are there.
+/// When a block has many variables with destructors, they share one `defer`: a function of its own destroys them,
+/// and a number says how many are there.
 void Body::group(const CompoundStmt *S) {
   std::vector<const VarDecl *> vs;
   for (auto *X : S->body()) if (auto *D = dyn_cast<DeclStmt>(X)) for (auto *K : D->decls()) {
@@ -237,43 +237,40 @@ void Body::group(const CompoundStmt *S) {
     if (V->isNRVOVariable()) continue;
     vs.push_back(V);
   }
-  if (vs.size() <= 12) return;
-  for (size_t i = 0; i < vs.size(); i += 16) {
-    std::string on = fresh("on"), body;
-    int k = 0;
-    for (size_t j = i; j < vs.size() && j < i + 16; j++) {
-      auto *V = vs[j];
-      QualType T = V->getType();
-      std::string n = local(V->getNameAsString()), a = slot(u.size(T), std::max<uint64_t>(u.alignOf(T), C.getDeclAlign(V).getQuantity()));
-      locals[V].name = n;
-      locals[V].k = Local::Addr;
-      line("let " + n + " = " + a);
-      hoisted.insert(V);
-      k++;
-      flagOf[V] = on + " = " + std::to_string(k);
-      body = "    if on >= " + std::to_string(k) + " { " + destroy(T, a) + " }\n" + body;
-    }
-    ir::Sym s;
-    int num = ++cleanups;
-    s.key = u.U.syms[f.sym].key + "$cleanup" + std::to_string(num);
-    s.name = u.U.syms[f.sym].name + ".cleanup" + std::to_string(num);
-    s.suffix = u.U.syms[f.sym].suffix;
-    s.func = true;
-    s.file = f.file;
-    s.internal = u.U.syms[f.sym].internal;
-    int id = u.U.syms.size();
-    u.U.syms.push_back(s);
-    ir::Fn g;
-    g.sym = id;
-    g.file = f.file;
-    g.offset = f.offset;
-    g.order = 3;
-    g.params = {{"fp", "u64"}, {"on", "i32"}};
-    g.body = body;
-    u.U.fns.push_back(std::move(g));
-    line("let " + on + ": i32 = 0");
-    line("defer { if " + on + " > 0 { " + mark('C', std::to_string(id), {"fp", on}) + " } }");
+  if (vs.size() <= 8) return;
+  std::string on = fresh("on"), body;
+  int k = 0;
+  for (auto *V : vs) {
+    QualType T = V->getType();
+    std::string n = local(V->getNameAsString()), a = slot(u.size(T), std::max<uint64_t>(u.alignOf(T), C.getDeclAlign(V).getQuantity()));
+    locals[V].name = n;
+    locals[V].k = Local::Addr;
+    line("let " + n + " = " + a);
+    hoisted.insert(V);
+    k++;
+    flagOf[V] = on + " = " + std::to_string(k);
+    body = "    if on >= " + std::to_string(k) + " { " + destroy(T, a) + " }\n" + body;
   }
+  ir::Sym s;
+  int num = ++cleanups;
+  s.key = u.U.syms[f.sym].key + "$cleanup" + std::to_string(num);
+  s.name = u.U.syms[f.sym].name + ".cleanup" + std::to_string(num);
+  s.suffix = u.U.syms[f.sym].suffix;
+  s.func = true;
+  s.file = f.file;
+  s.internal = u.U.syms[f.sym].internal;
+  int id = u.U.syms.size();
+  u.U.syms.push_back(s);
+  ir::Fn g;
+  g.sym = id;
+  g.file = f.file;
+  g.offset = f.offset;
+  g.order = 3;
+  g.params = {{"fp", "u64"}, {"on", "i32"}};
+  g.body = body;
+  u.U.fns.push_back(std::move(g));
+  line("let " + on + ": i32 = 0");
+  line("defer { if " + on + " > 0 { " + mark('C', std::to_string(id), {"fp", on}) + " } }");
 }
 
 void Body::compound(const CompoundStmt *S) {

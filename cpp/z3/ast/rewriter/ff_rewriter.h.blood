@@ -1,0 +1,725 @@
+namespace z3
+
+// Translated from ast/rewriter/ff_rewriter.h
+
+// ++
+// Copyright (c) 2026 Romain Soulat
+//
+// Module Name:
+//
+//    ff_rewriter.h
+//
+// Abstract:
+//
+//    Rewriter for prime-field arithmetic, shared by simplification and model
+//    evaluation. Normalizes sums and products over F_p without distributing
+//    products of symbolic sums or cancelling unknown factors.
+//
+// Author:
+//
+//    Romain Soulat
+//
+// // Shared by simplification and model evaluation. This normalizes sums and
+// // products without distributing products of symbolic sums or cancelling unknown factors.
+// // All identities are in F_p. Inverse-based rules require p prime and a nonzero
+// // constant coefficient; accepting a large modulus is not a primality certificate.
+//
+// --
+// class ff_rewriter
+@derive(Copy, Eq) pub struct ff_rewriter { pub m: u64, pub u: ff_util }
+@inline(always) @overflow(wrap) pub fn ff_rewriter.ld(a: u64, mem: [u8]) -> ff_rewriter { ff_rewriter { m: mem.u64(a), u: ff_util.ld(a + 8, mem) } }
+@inline(always) @overflow(wrap) pub fn ff_rewriter.st(a: u64, v: ff_rewriter, mut mem: [u8]) { mem.set_u64(a, v.m); ff_util.st(a + 8, v.u, mut mem) }
+pub const ff_rewriter.zero: ff_rewriter = ff_rewriter { m: 0, u: ff_util.zero }
+pub const ff_rewriter.sizeof: u64 = 24
+pub const ff_rewriter.m: u64 = 0  // u64
+pub const ff_rewriter.u: u64 = 8  // ff_util
+
+// struct ff_rewriter.expr_order
+pub const ff_rewriter.expr_order.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn ff_rewriter.expr_order.op_call(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    return ast.get_id(a, mem) < ast.get_id(b, mem)
+}
+
+// struct ff_rewriter.monomial_order
+pub const ff_rewriter.monomial_order.sizeof: u64 = 8
+pub const ff_rewriter.monomial_order.u: u64 = 0  // u64
+
+@inline @overflow(wrap) pub fn ff_rewriter.monomial_order.op_call(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    let am: bool = ff_util.is_mul_expr_p_c(mem.u64(this + ff_rewriter.monomial_order.u), a, mem)
+    let bm: bool = ff_util.is_mul_expr_p_c(mem.u64(this + ff_rewriter.monomial_order.u), b, mem)
+    let na: u32 = if am { app.get_num_args(to_app_ast_p(a), mem) } else { 1u32 }
+    let nb: u32 = if bm { app.get_num_args(to_app_ast_p(b), mem) } else { 1u32 }
+    if na != nb {
+        return na < nb
+    }
+    {
+        let i: u32 = 0
+        while i < na {
+            let x: u64 = if am { app.get_arg(to_app_ast_p(a), i, mem) } else { a }
+            let y: u64 = if bm { app.get_arg(to_app_ast_p(b), i, mem) } else { b }
+            if x != y {
+                return ast.get_id(x, mem) < ast.get_id(y, mem)
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+// A coefficient-free product can be temporary. Order by its retained
+// factors, not by the temporary product's recyclable AST id.
+@overflow(wrap) pub fn ff_rewriter.product(ret: u64, this: u64, factors: u64, c_: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    // 0*t = 0 and 1*t = t. The empty product is 1, so a product with no
+    // symbolic factors denotes c itself; a singleton needs no MUL node.
+    let args = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this + ff_rewriter.m), mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(args, mut mem, fp)
+    if rational.is_zero(c_, mem) {
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ff_util.mk_numeral(this + ff_rewriter.u, c_, s, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+        return
+    }
+    if !rational.is_one(c_, mem) || ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(factors, mem) {
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, ff_util.mk_numeral(this + ff_rewriter.u, c_, s, mut mem, fp)?, mut mem, fp)?
+    }
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(args, factors, mut mem, fp)?
+    if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem) == 1 {
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, 0, mem), mem.u64(this + ff_rewriter.m), mut mem)
+        return
+    }
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ff_util.mk_mul_ref_vector_expr_ast_manager(this + ff_rewriter.u, args, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+    return
+}
+
+// Children have already been rewritten. Temporary products must remain
+// referenced while their raw pointers serve as coefficient-map keys.
+// Associativity and distributivity give k*(a+b) = k*a+k*b. Extract only
+// numerical scalars: a product of symbolic sums remains an atomic term.
+// Reducing coefficients modulo p preserves their value in F_p.
+@overflow(wrap) pub fn ff_rewriter.collect(this: u64, e0: u64, scale: u64, p: u64, terms: u64, constant: u64, pins: u64, count: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 256
+    let e = fp
+    mem.set_u64(e, e0)
+    let todo = fp + 8
+    cxx.vector_pair_expr_p_rational.ctor(todo, mut mem)
+    defer cxx.vector_pair_expr_p_rational.dtor(todo, mut mem, fp)
+    let _ = cxx.vector_pair_expr_p_rational.emplace_back_expr_p_r_rational_r(todo, e, scale, mut mem, fp)?
+    while !cxx.vector_pair_expr_p_rational.empty(todo, mem) {
+        if !ast_manager.inc(mem.u64(this + ff_rewriter.m), mut mem) {
+            {
+                let e1 = rt.exception(rewriter_exception.sizeof, 56, F_rewriter_exception.dtor, mut mem)
+                cxx.string.ctor_char_p(fp + 32, common_msgs.g_canceled_msg, mut mem)
+                defer cxx.string.dtor(fp + 32, mut mem)
+                rewriter_exception.ctor(e1, fp + 32, mut mem)
+                fail Ex { v: e1 }
+            }
+        }
+        let d2_ = fp + 32
+        cxx.pair_expr_p_rational.ctor_pair_expr_p_rational_r(d2_, cxx.vector_pair_expr_p_rational.back(todo, mem), mut mem, fp)?
+        defer cxx.pair_expr_p_rational.dtor(d2_, mut mem, fp)
+        let a: u64 = cxx.get_0_expr_p_rational(d2_)
+        let factor_: u64 = cxx.get_1_expr_p_rational(d2_)
+        cxx.vector_pair_expr_p_rational.pop_back(todo, mut mem, fp)
+        if ff_util.is_add(this + ff_rewriter.u, mem.u64(a), mem) {
+            {
+                let __range3: u64 = to_app_ast_p(mem.u64(a))
+                let __begin3: u64 = app.begin(__range3)
+                let __end3: u64 = app.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let arg = fp + 72
+                    mem.set_u64(arg, mem.u64(__begin3))
+                    let _ = cxx.vector_pair_expr_p_rational.emplace_back_expr_p_r_rational_r(todo, arg, factor_, mut mem, fp)?
+                    __begin3 += 8
+                }
+            }
+            continue
+        }
+        let value = fp + 72
+        rational.ctor(value, mut mem)
+        defer rational.dtor(value, mut mem, fp)
+        if ff_util.is_numeral_expr_p_rational_r_c(this + ff_rewriter.u, mem.u64(a), value, mut mem, fp)? {
+            {
+                op_mul_rational_r_rational_r(fp + 168, factor_, value, mut mem, fp)?
+                defer rational.dtor(fp + 168, mut mem, fp)
+                op_add_rational_r_rational_r(fp + 136, constant, fp + 168, mut mem, fp)?
+                defer rational.dtor(fp + 136, mut mem, fp)
+                mod_rational_r_rational_r(fp + 104, fp + 136, p, mut mem, fp)?
+                defer rational.dtor(fp + 104, mut mem, fp)
+                let _ = rational.op_assign_rational_r(constant, fp + 104, mut mem)
+            }
+            continue
+        }
+        let coeff_ = fp + 104
+        rational.ctor_rational_r(coeff_, factor_, mut mem, fp)?
+        defer rational.dtor(coeff_, mut mem, fp)
+        let base = fp + 136
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(base, mem.u64(a), mem.u64(this + ff_rewriter.m), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(base, mut mem, fp)
+        if ff_util.is_mul_expr_p_c(this + ff_rewriter.u, mem.u64(a), mem) {
+            let factors = fp + 152
+            ref_vector_expr_ast_manager.ctor_ast_manager_r(factors, mem.u64(this + ff_rewriter.m), mut mem, fp)
+            defer ref_vector_expr_ast_manager.dtor(factors, mut mem, fp)
+            {
+                let __range3: u64 = to_app_ast_p(mem.u64(a))
+                let __begin3: u64 = app.begin(__range3)
+                let __end3: u64 = app.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let arg: u64 = mem.u64(__begin3)
+                    if ff_util.is_numeral_expr_p_rational_r_c(this + ff_rewriter.u, arg, value, mut mem, fp)? {
+                        {
+                            op_mul_rational_r_rational_r(fp + 200, coeff_, value, mut mem, fp)?
+                            defer rational.dtor(fp + 200, mut mem, fp)
+                            mod_rational_r_rational_r(fp + 168, fp + 200, p, mut mem, fp)?
+                            defer rational.dtor(fp + 168, mut mem, fp)
+                            let _ = rational.op_assign_rational_r(coeff_, fp + 168, mut mem)
+                        }
+                    } else {
+                        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(factors, arg, mut mem, fp)?
+                    }
+                    __begin3 += 8
+                }
+            }
+            {
+                rational.ctor_int(fp + 184, 1, mut mem, fp)?
+                defer rational.dtor(fp + 184, mut mem, fp)
+                ff_rewriter.product(fp + 168, this, factors, fp + 184, expr.get_sort(mem.u64(a), mut mem, fp)?, mut mem, fp)?
+                defer obj_ref_expr_ast_manager.dtor(fp + 168, mut mem, fp)
+                let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(base, fp + 168, mut mem, fp)
+            }
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(pins, obj_ref_expr_ast_manager.to_expr_p(base, mem), mut mem, fp)?
+        }
+        if ff_util.is_add(this + ff_rewriter.u, obj_ref_expr_ast_manager.to_expr_p(base, mem), mem) {
+            {
+                let __range3: u64 = to_app_ast_p(obj_ref_expr_ast_manager.to_expr_p(base, mem))
+                let __begin3: u64 = app.begin(__range3)
+                let __end3: u64 = app.end(__range3, mem)
+                while __begin3 != __end3 {
+                    let arg = fp + 152
+                    mem.set_u64(arg, mem.u64(__begin3))
+                    let _ = cxx.vector_pair_expr_p_rational.emplace_back_expr_p_r_rational_r(todo, arg, coeff_, mut mem, fp)?
+                    __begin3 += 8
+                }
+            }
+            continue
+        }
+        if ff_util.is_numeral_expr_p_rational_r_c(this + ff_rewriter.u, obj_ref_expr_ast_manager.to_expr_p(base, mem), value, mut mem, fp)? {
+            {
+                op_mul_rational_r_rational_r(fp + 216, coeff_, value, mut mem, fp)?
+                defer rational.dtor(fp + 216, mut mem, fp)
+                op_add_rational_r_rational_r(fp + 184, constant, fp + 216, mut mem, fp)?
+                defer rational.dtor(fp + 184, mut mem, fp)
+                mod_rational_r_rational_r(fp + 152, fp + 184, p, mut mem, fp)?
+                defer rational.dtor(fp + 152, mut mem, fp)
+                let _ = rational.op_assign_rational_r(constant, fp + 152, mut mem)
+            }
+        } else {
+            mem.set_u32(count, mem.u32(count) + 1)
+            // c*t+d*t = (c+d)*t, including t-t = 0. This is additive
+            // cancellation and does not assume that t is nonzero.
+            let d3_ = fp + 152
+            {
+                mem.set_u64(fp + 168, obj_ref_expr_ast_manager.get(base, mem))
+                rational.ctor_int(fp + 176, 0, mut mem, fp)?
+                defer rational.dtor(fp + 176, mut mem, fp)
+                cxx.pair_stla_tree_iterator_pair_expr_pconst_rational_false_bool.st(d3_, cxx.map_expr_p_rational_monomial_order.try_emplace_rational(terms, fp + 168, fp + 176, mut mem, fp), mut mem)
+            }
+            let it: u64 = cxx.get_0_stla_tree_iterator_pair_expr_pconst_rational_false_bool(d3_)
+            let fresh: u64 = cxx.get_1_stla_tree_iterator_pair_expr_pconst_rational_false_bool(d3_)
+            {
+                op_add_rational_r_rational_r(fp + 200, cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.second, coeff_, mut mem, fp)?
+                defer rational.dtor(fp + 200, mut mem, fp)
+                mod_rational_r_rational_r(fp + 168, fp + 200, p, mut mem, fp)?
+                defer rational.dtor(fp + 168, mut mem, fp)
+                let _ = rational.op_assign_rational_r(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.second, fp + 168, mut mem)
+            }
+            if rational.is_zero(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.second, mem) {
+                let _ = cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.erase_iterator(terms, mem.u64(it), mut mem, fp)
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn ff_rewriter.sum(ret: u64, this: u64, terms: u64, constant: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    // Addition is commutative, 0+t = t, and an empty sum is 0. Reordering
+    // summands and omitting zero coefficients therefore preserve the term.
+    let args = fp
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(args, mem.u64(this + ff_rewriter.m), mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(args, mut mem, fp)
+    if !rational.is_zero(constant, mem) {
+        let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(args, ff_util.mk_numeral(this + ff_rewriter.u, constant, s, mut mem, fp)?, mut mem, fp)?
+    }
+    {
+        let __range1: u64 = terms
+        let __begin1 = fp + 16
+        mem.set_u64(__begin1, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.begin_c(__range1, mem))
+        let __end1: u64 = cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.end_c(__range1)
+        while cxx.stla_tree_iterator_pair_expr_pconst_rational_true.op_ne_true(mem.u64(__begin1), __end1) {
+            {
+                let d1_: u64 = cxx.stla_tree_iterator_pair_expr_pconst_rational_true.op_deref(__begin1, mem)
+                let term: u64 = cxx.get_0_expr_pconst_rational_pair_expr_pconst_rational_r_2(d1_)
+                let coeff_: u64 = cxx.get_1_expr_pconst_rational_pair_expr_pconst_rational_r_2(d1_)
+                let factors = fp + 24
+                ref_vector_expr_ast_manager.ctor_ast_manager_r(factors, mem.u64(this + ff_rewriter.m), mut mem, fp)
+                defer ref_vector_expr_ast_manager.dtor(factors, mut mem, fp)
+                // Flatten a monomial when restoring its coefficient.
+                if ff_util.is_mul_expr_p_c(this + ff_rewriter.u, mem.u64(term), mem) {
+                    {
+                        let __range3: u64 = to_app_ast_p(mem.u64(term))
+                        let __begin3: u64 = app.begin(__range3)
+                        let __end3: u64 = app.end(__range3, mem)
+                        while __begin3 != __end3 {
+                            let arg: u64 = mem.u64(__begin3)
+                            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(factors, arg, mut mem, fp)?
+                            __begin3 += 8
+                        }
+                    }
+                } else {
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(factors, mem.u64(term), mut mem, fp)?
+                }
+                {
+                    ff_rewriter.product(fp + 40, this, factors, coeff_, s, mut mem, fp)?
+                    defer obj_ref_expr_ast_manager.dtor(fp + 40, mut mem, fp)
+                    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back_ast_manager(args, fp + 40, mut mem, fp)?
+                }
+            }
+            let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_true.op_inc(__begin1, mut mem)
+        }
+    }
+    if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(args, mem) {
+        rational.ctor_int(fp + 16, 0, mut mem, fp)?
+        defer rational.dtor(fp + 16, mut mem, fp)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ff_util.mk_numeral(this + ff_rewriter.u, fp + 16, s, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+        return
+    }
+    if ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(args, mem) == 1 {
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(args, 0, mem), mem.u64(this + ff_rewriter.m), mut mem)
+        return
+    }
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(ret, ff_util.mk_add_ref_vector_expr_ast_manager(this + ff_rewriter.u, args, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+    return
+}
+
+@inline @overflow(wrap) pub fn ff_rewriter.inverse(ret: u64, this: u64, a: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    // 1 and -1 are self-inverse (also in F_2). Otherwise extended Euclid
+    // yields t*a + k*p = 1, hence t*a = 1 in F_p for nonzero a.
+    let c3: bool = {
+        let c1 = false
+        defer { if c1 { rational.dtor(fp + 32, mut mem, fp) } }
+        let c2 = false
+        defer { if c2 { rational.dtor(fp, mut mem, fp) } }
+        rational.is_one(a, mem) || ({ rational.ctor_int(fp + 32, 1, mut mem, fp)?; c1 = true; op_sub_rational_r_rational_r(fp, p, fp + 32, mut mem, fp)?; c2 = true; op_eq_rational_r_rational_r(a, fp, mut mem, fp) })
+    }
+    if c3 {
+        rational.ctor_rational_r(ret, a, mut mem, fp)?
+        return
+    }
+    let t = fp
+    rational.ctor(t, mut mem)
+    defer rational.dtor(t, mut mem, fp)
+    let k = fp + 32
+    rational.ctor(k, mut mem)
+    defer rational.dtor(k, mut mem, fp)
+    let g = fp + 64
+    gcd_rational_r_rational_r_rational_r_rational_r(g, a, p, t, k, mut mem, fp)?
+    defer rational.dtor(g, mut mem, fp)
+    // The sort contract requires p prime; the caller supplies nonzero a.
+    mod_rational_r_rational_r(ret, t, p, mut mem, fp)?
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn ff_rewriter.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + ff_rewriter.m, m)
+    ff_util.ctor(this + ff_rewriter.u, m, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn ff_rewriter.get_fid(this: ff_rewriter) -> i32 {
+    return ff_util.get_fid(this.u)
+}
+
+@overflow(wrap) pub fn ff_rewriter.mk_eq_core(this: u64, a: u64, b: u64, out: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 272
+    let p: u64 = ff_util.modulus(this + ff_rewriter.u, expr.get_sort(a, mut mem, fp)?, mut mem)?
+    let terms = fp
+    mem.set_u64(fp + 48, this + ff_rewriter.u)
+    cxx.map_expr_p_rational_monomial_order.ctor(terms, fp + 48, mut mem, fp)
+    defer cxx.map_expr_p_rational_monomial_order.dtor(terms, mut mem, fp)
+    let constant = fp + 48
+    rational.ctor_int(constant, 0, mut mem, fp)?
+    defer rational.dtor(constant, mut mem, fp)
+    let pins = fp + 80
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(pins, mem.u64(this + ff_rewriter.m), mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(pins, mut mem, fp)
+    let count = fp + 96
+    mem.set_u32(count, 0)
+    let eq_ = fp + 104
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(eq_, ast_manager.mk_eq(mem.u64(this + ff_rewriter.m), a, b, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(eq_, mut mem, fp)
+    // a=b iff a-b=0. If all symbolic summands cancel, this is exactly
+    // the test that the remaining canonical constant is zero.
+    {
+        rational.ctor_int(fp + 120, 1, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        ff_rewriter.collect(this, a, fp + 120, p, terms, constant, pins, count, mut mem, fp)?
+    }
+    {
+        rational.ctor_int(fp + 120, -1, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        ff_rewriter.collect(this, b, fp + 120, p, terms, constant, pins, count, mut mem, fp)?
+    }
+    if cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.empty(terms, mem) {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(out, ast_manager.mk_bool_val(mem.u64(this + ff_rewriter.m), rational.is_zero(constant, mem), mem), mut mem, fp)?
+        return if op_eq_expr_ast_manager(out, eq_, mem) { BR_FAILED } else { BR_REWRITE_FULL }
+    }
+    if cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.size(terms, mem) == 1 {
+        // c*t+k=0 iff t=-k/c because c is a nonzero field constant.
+        // t may itself be a product or sum; no factor of t is cancelled.
+        mem.set_u64(fp + 120, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.begin(terms, mem))
+        let d1_: u64 = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_deref(fp + 120, mem)
+        let base: u64 = cxx.get_0_expr_pconst_rational_pair_expr_pconst_rational_r_2(d1_)
+        let coeff_: u64 = cxx.get_1_expr_pconst_rational_pair_expr_pconst_rational_r_2(d1_)
+        let value = fp + 128
+        {
+            op_neg_rational_r(fp + 208, constant, mut mem, fp)?
+            defer rational.dtor(fp + 208, mut mem, fp)
+            ff_rewriter.inverse(fp + 240, this, coeff_, p, mut mem, fp)?
+            defer rational.dtor(fp + 240, mut mem, fp)
+            op_mul_rational_r_rational_r(fp + 176, fp + 208, fp + 240, mut mem, fp)?
+            defer rational.dtor(fp + 176, mut mem, fp)
+            mod_rational_r_rational_r(fp + 144, fp + 176, p, mut mem, fp)?
+            defer rational.dtor(fp + 144, mut mem, fp)
+            obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(value, ff_util.mk_numeral(this + ff_rewriter.u, fp + 144, expr.get_sort(a, mut mem, fp)?, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+        }
+        defer obj_ref_expr_ast_manager.dtor(value, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(out, ast_manager.mk_eq(mem.u64(this + ff_rewriter.m), mem.u64(base), obj_ref_expr_ast_manager.to_expr_p(value, mem), mut mem, fp)?, mut mem, fp)?
+        return if op_eq_expr_ast_manager(out, eq_, mem) { BR_FAILED } else { BR_REWRITE_FULL }
+    }
+    // Expose affine wire definitions to solve-eqs even when a circuit
+    // exporter writes t = c - a*x. Prefer a wire absent from the other
+    // terms: orienting x = x*y + z would hide the usable definition of z.
+    // For a nonzero constant c, c*x+r=0 iff x=-c^{-1}*r. The occurs
+    // check makes this a nonrecursive definition usable for substitution.
+    // Preferring an existing left side or a unit coefficient is only a
+    // choice of orientation, not an additional algebraic premise.
+    let pivot = fp + 120
+    mem.set_u64(pivot, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.end(terms))
+    let pivot_unit: bool = false
+    let preferred: u64 = 0
+    if bool_i32(is_uninterp_const(a, mem)) != bool_i32(is_uninterp_const(b, mem)) {
+        let v: u64 = if is_uninterp_const(a, mem) { a } else { b }
+        let rhs: u64 = if v == a { b } else { a }
+        if !occurs_expr_p_expr_p(v, rhs, mut mem, fp)? {
+            preferred = v
+        }
+    }
+    {
+        let it = fp + 128
+        mem.set_u64(it, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.begin(terms, mem))
+        while ({ let t2: u64 = mem.u64(it); mem.set_u64(fp + 136, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.end(terms)); cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_ne_false(t2, mem.u64(fp + 136)) }) {
+            if !is_uninterp_const(mem.u64(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.first), mem) {
+                let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_inc(it, mut mem)
+                continue
+            }
+            if preferred != 0 && mem.u64(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.first) != preferred {
+                let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_inc(it, mut mem)
+                continue
+            }
+            let unit: bool = {
+                let c4 = false
+                defer { if c4 { rational.dtor(fp + 168, mut mem, fp) } }
+                let c5 = false
+                defer { if c5 { rational.dtor(fp + 136, mut mem, fp) } }
+                rational.is_one(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.second, mem) || ({ let t3: u64 = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.second; rational.ctor_int(fp + 168, 1, mut mem, fp)?; c4 = true; op_sub_rational_r_rational_r(fp + 136, p, fp + 168, mut mem, fp)?; c5 = true; op_eq_rational_r_rational_r(t3, fp + 136, mut mem, fp) })
+            }
+            if pivot_unit && !unit {
+                let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_inc(it, mut mem)
+                continue
+            }
+            let safe: bool = true
+            {
+                let __range2: u64 = terms
+                let __begin2 = fp + 136
+                mem.set_u64(__begin2, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.begin(__range2, mem))
+                let __end2: u64 = cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.end(__range2)
+                while cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_ne_false(mem.u64(__begin2), __end2) {
+                    let d6_: u64 = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_deref(__begin2, mem)
+                    let term: u64 = cxx.get_0_expr_pconst_rational_pair_expr_pconst_rational_r_2(d6_)
+                    let coeff_: u64 = cxx.get_1_expr_pconst_rational_pair_expr_pconst_rational_r_2(d6_)
+                    if mem.u64(term) != mem.u64(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.first) && occurs_expr_p_expr_p(mem.u64(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(it, mem) + cxx.pair_expr_pconst_rational.first), mem.u64(term), mut mem, fp)? {
+                        safe = false
+                        break
+                    }
+                    let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_inc(__begin2, mut mem)
+                }
+            }
+            if safe {
+                mem.set_u64(pivot, mem.u64(it))
+                pivot_unit = unit
+            }
+            let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_inc(it, mut mem)
+        }
+    }
+    let t7: u64 = mem.u64(pivot)
+    mem.set_u64(fp + 128, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.end(terms))
+    if cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_ne_false(t7, mem.u64(fp + 128)) {
+        let var_ = fp + 128
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(var_, mem.u64(cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(pivot, mem) + cxx.pair_expr_pconst_rational.first), mem.u64(this + ff_rewriter.m), mut mem)
+        defer obj_ref_expr_ast_manager.dtor(var_, mut mem, fp)
+        let factor_ = fp + 144
+        {
+            ff_rewriter.inverse(fp + 208, this, cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_arrow(pivot, mem) + cxx.pair_expr_pconst_rational.second, p, mut mem, fp)?
+            defer rational.dtor(fp + 208, mut mem, fp)
+            op_neg_rational_r(fp + 176, fp + 208, mut mem, fp)?
+            defer rational.dtor(fp + 176, mut mem, fp)
+            mod_rational_r_rational_r(factor_, fp + 176, p, mut mem, fp)?
+        }
+        defer rational.dtor(factor_, mut mem, fp)
+        let _ = cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.erase_iterator(terms, mem.u64(pivot), mut mem, fp)
+        {
+            let __range2: u64 = terms
+            let __begin2 = fp + 176
+            mem.set_u64(__begin2, cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.begin(__range2, mem))
+            let __end2: u64 = cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.end(__range2)
+            while cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_ne_false(mem.u64(__begin2), __end2) {
+                let d8_: u64 = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_deref(__begin2, mem)
+                let term: u64 = cxx.get_0_expr_pconst_rational_pair_expr_pconst_rational_r(d8_)
+                let coeff_: u64 = cxx.get_1_expr_pconst_rational_pair_expr_pconst_rational_r(d8_)
+                {
+                    op_mul_rational_r_rational_r(fp + 216, coeff_, factor_, mut mem, fp)?
+                    defer rational.dtor(fp + 216, mut mem, fp)
+                    mod_rational_r_rational_r(fp + 184, fp + 216, p, mut mem, fp)?
+                    defer rational.dtor(fp + 184, mut mem, fp)
+                    let _ = rational.op_assign_rational_r(coeff_, fp + 184, mut mem)
+                }
+                let _ = cxx.stla_tree_iterator_pair_expr_pconst_rational_false.op_inc(__begin2, mut mem)
+            }
+        }
+        let rhs = fp + 176
+        {
+            op_mul_rational_r_rational_r(fp + 224, constant, factor_, mut mem, fp)?
+            defer rational.dtor(fp + 224, mut mem, fp)
+            mod_rational_r_rational_r(fp + 192, fp + 224, p, mut mem, fp)?
+            defer rational.dtor(fp + 192, mut mem, fp)
+            ff_rewriter.sum(rhs, this, terms, fp + 192, expr.get_sort(a, mut mem, fp)?, mut mem, fp)?
+        }
+        defer obj_ref_expr_ast_manager.dtor(rhs, mut mem, fp)
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(out, ast_manager.mk_eq(mem.u64(this + ff_rewriter.m), obj_ref_expr_ast_manager.to_expr_p(var_, mem), obj_ref_expr_ast_manager.to_expr_p(rhs, mem), mut mem, fp)?, mut mem, fp)?
+        return if op_eq_expr_ast_manager(out, eq_, mem) { BR_FAILED } else { BR_REWRITE_FULL }
+    }
+    // Avoid expanding an ordinary x=y or changing equalities that contain
+    // no cancellable summands. Never cancel a symbolic multiplicative factor.
+    // The residual equation sum(c_i*t_i)=-k is the same a-b=0 identity.
+    // In particular, x*y=x*z cannot become y=z without knowing x != 0.
+    if cxx.stla_tree_expr_p_pair_expr_pconst_rational_stla_first_monomial_order_false.size(terms, mem) >= mem.u32(count).to_u64() {
+        return BR_FAILED
+    }
+    let left = fp + 128
+    {
+        rational.ctor_int(fp + 144, 0, mut mem, fp)?
+        defer rational.dtor(fp + 144, mut mem, fp)
+        ff_rewriter.sum(left, this, terms, fp + 144, expr.get_sort(a, mut mem, fp)?, mut mem, fp)?
+    }
+    defer obj_ref_expr_ast_manager.dtor(left, mut mem, fp)
+    let right = fp + 144
+    {
+        op_neg_rational_r(fp + 192, constant, mut mem, fp)?
+        defer rational.dtor(fp + 192, mut mem, fp)
+        mod_rational_r_rational_r(fp + 160, fp + 192, p, mut mem, fp)?
+        defer rational.dtor(fp + 160, mut mem, fp)
+        obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(right, ff_util.mk_numeral(this + ff_rewriter.u, fp + 160, expr.get_sort(a, mut mem, fp)?, mut mem, fp)?, mem.u64(this + ff_rewriter.m), mut mem)
+    }
+    defer obj_ref_expr_ast_manager.dtor(right, mut mem, fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(out, ast_manager.mk_eq(mem.u64(this + ff_rewriter.m), obj_ref_expr_ast_manager.to_expr_p(left, mem), obj_ref_expr_ast_manager.to_expr_p(right, mem), mut mem, fp)?, mut mem, fp)?
+    return if op_eq_expr_ast_manager(out, eq_, mem) { BR_FAILED } else { BR_REWRITE_FULL }
+}
+
+@overflow(wrap) pub fn ff_rewriter.mk_app_core(this: u64, f: u64, n: u32, args: u64, out: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 192
+    let kind: i32 = decl.get_decl_kind(f, mem)
+    if kind == OP_FF_NUM.to_i32() {
+        return BR_FAILED
+    }
+    let s: u64 = func_decl.get_range(f, mem)
+    let p: u64 = ff_util.modulus(this + ff_rewriter.u, s, mut mem)?
+    if kind == OP_FF_ADD.to_i32() {
+        let terms = fp
+        mem.set_u64(fp + 48, this + ff_rewriter.u)
+        cxx.map_expr_p_rational_monomial_order.ctor(terms, fp + 48, mut mem, fp)
+        defer cxx.map_expr_p_rational_monomial_order.dtor(terms, mut mem, fp)
+        let constant = fp + 48
+        rational.ctor_int(constant, 0, mut mem, fp)?
+        defer rational.dtor(constant, mut mem, fp)
+        let pins = fp + 80
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(pins, mem.u64(this + ff_rewriter.m), mut mem, fp)
+        defer ref_vector_expr_ast_manager.dtor(pins, mut mem, fp)
+        let count = fp + 96
+        mem.set_u32(count, 0)
+        {
+            let i: u32 = 0
+            while i < n {
+                {
+                    let t1: u64 = mem.u64(args + i.to_u64() * 8)
+                    rational.ctor_int(fp + 104, 1, mut mem, fp)?
+                    defer rational.dtor(fp + 104, mut mem, fp)
+                    ff_rewriter.collect(this, t1, fp + 104, p, terms, constant, pins, count, mut mem, fp)?
+                }
+                i += 1
+            }
+        }
+        {
+            ff_rewriter.sum(fp + 104, this, terms, constant, s, mut mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 104, mut mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(out, fp + 104, mut mem, fp)
+        }
+        return BR_DONE
+    }
+    if kind == OP_FF_MUL.to_i32() || kind == OP_FF_NEG.to_i32() {
+        // -t=(-1)*t; associativity flattens products and commutativity
+        // permits sorting their factors. Fold constants modulo p, stop
+        // at the annihilator 0, and use (-1)*(-1)=1 for double negation.
+        let coeff_ = fp
+        rational.ctor_int(coeff_, if kind == OP_FF_NEG.to_i32() { (-1i32) } else { 1i32 }, mut mem, fp)?
+        defer rational.dtor(coeff_, mut mem, fp)
+        let value = fp + 32
+        rational.ctor(value, mut mem)
+        defer rational.dtor(value, mut mem, fp)
+        let factors = fp + 64
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(factors, mem.u64(this + ff_rewriter.m), mut mem, fp)
+        defer ref_vector_expr_ast_manager.dtor(factors, mut mem, fp)
+        let todo = fp + 80
+        ptr_vector_expr.ctor(todo, mut mem, fp)
+        defer ptr_vector_expr.dtor(todo, mut mem, fp)
+        {
+            let i: u32 = 0
+            while i < n {
+                let _ = vector_expr_p_false.push_back_expr_p_r(todo, args + i.to_u64() * 8, mut mem, fp)?
+                i += 1
+            }
+        }
+        while !vector_expr_p_false.empty(todo, mem) {
+            if !ast_manager.inc(mem.u64(this + ff_rewriter.m), mut mem) {
+                {
+                    let e2 = rt.exception(rewriter_exception.sizeof, 56, F_rewriter_exception.dtor, mut mem)
+                    cxx.string.ctor_char_p(fp + 88, common_msgs.g_canceled_msg, mut mem)
+                    defer cxx.string.dtor(fp + 88, mut mem)
+                    rewriter_exception.ctor(e2, fp + 88, mut mem)
+                    fail Ex { v: e2 }
+                }
+            }
+            let a: u64 = mem.u64(vector_expr_p_false.back(todo, mem))
+            vector_expr_p_false.pop_back(todo, mut mem)
+            if ff_util.is_numeral_expr_p_rational_r_c(this + ff_rewriter.u, a, value, mut mem, fp)? {
+                {
+                    op_mul_rational_r_rational_r(fp + 120, coeff_, value, mut mem, fp)?
+                    defer rational.dtor(fp + 120, mut mem, fp)
+                    mod_rational_r_rational_r(fp + 88, fp + 120, p, mut mem, fp)?
+                    defer rational.dtor(fp + 88, mut mem, fp)
+                    let _ = rational.op_assign_rational_r(coeff_, fp + 88, mut mem)
+                }
+            } else if ff_util.is_mul_expr_p_c(this + ff_rewriter.u, a, mem) {
+                {
+                    let __range5: u64 = to_app_ast_p(a)
+                    let __begin5: u64 = app.begin(__range5)
+                    let __end5: u64 = app.end(__range5, mem)
+                    while __begin5 != __end5 {
+                        let arg: u64 = mem.u64(__begin5)
+                        mem.set_u64(fp + 88, arg)
+                        let _ = vector_expr_p_false.push_back_expr_p_r(todo, fp + 88, mut mem, fp)?
+                        __begin5 += 8
+                    }
+                }
+            } else {
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(factors, a, mut mem, fp)?
+            }
+            if rational.is_zero(coeff_, mem) {
+                break
+            }
+        }
+        let ordered = fp + 88
+        ptr_vector_expr.ctor(ordered, mut mem, fp)
+        defer ptr_vector_expr.dtor(ordered, mut mem, fp)
+        {
+            let __range2: u64 = factors
+            let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let e: u64 = mem.u64(__begin2)
+                mem.set_u64(fp + 96, e)
+                let _ = vector_expr_p_false.push_back_expr_p_r(ordered, fp + 96, mut mem, fp)?
+                __begin2 += 8
+            }
+        }
+        let t3: u64 = vector_expr_p_false.begin(ordered, mem)
+        let t4: u64 = vector_expr_p_false.end(ordered, mem)
+        mem.zero(fp + 96, ff_rewriter.expr_order.sizeof)
+        cxx.stable_sort_expr_p_p_expr_order(t3, t4, fp + 96, mut mem, fp)
+        let sorted = fp + 96
+        ref_vector_expr_ast_manager.ctor_ast_manager_r(sorted, mem.u64(this + ff_rewriter.m), mut mem, fp)
+        defer ref_vector_expr_ast_manager.dtor(sorted, mut mem, fp)
+        {
+            let __range2: u64 = ordered
+            let __begin2: u64 = vector_expr_p_false.begin(__range2, mem)
+            let __end2: u64 = vector_expr_p_false.end(__range2, mem)
+            while __begin2 != __end2 {
+                let e: u64 = mem.u64(__begin2)
+                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(sorted, e, mut mem, fp)?
+                __begin2 += 8
+            }
+        }
+        {
+            mod_rational_r_rational_r(fp + 128, coeff_, p, mut mem, fp)?
+            defer rational.dtor(fp + 128, mut mem, fp)
+            ff_rewriter.product(fp + 112, this, sorted, fp + 128, s, mut mem, fp)?
+            defer obj_ref_expr_ast_manager.dtor(fp + 112, mut mem, fp)
+            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(out, fp + 112, mut mem, fp)
+        }
+        return BR_DONE
+    }
+    if kind == OP_FF_BITSUM.to_i32() {
+        // Preserve bit positions: removing a zero operand would change weights.
+        // By definition bitsum(a_0,...,a_n)=sum(2^i*a_i) in F_p.
+        // Constant evaluation needs neither Boolean arguments nor a no-wrap
+        // bound; it does not infer either condition for symbolic arguments.
+        let value = fp
+        rational.ctor(value, mut mem)
+        defer rational.dtor(value, mut mem, fp)
+        let total = fp + 32
+        rational.ctor_int(total, 0, mut mem, fp)?
+        defer rational.dtor(total, mut mem, fp)
+        let weight = fp + 64
+        rational.ctor_int(weight, 1, mut mem, fp)?
+        defer rational.dtor(weight, mut mem, fp)
+        {
+            let i: u32 = 0
+            while i < n {
+                if !ff_util.is_numeral_expr_p_rational_r_c(this + ff_rewriter.u, mem.u64(args + i.to_u64() * 8), value, mut mem, fp)? {
+                    return BR_FAILED
+                }
+                {
+                    op_mul_rational_r_rational_r(fp + 160, weight, value, mut mem, fp)?
+                    defer rational.dtor(fp + 160, mut mem, fp)
+                    op_add_rational_r_rational_r(fp + 128, total, fp + 160, mut mem, fp)?
+                    defer rational.dtor(fp + 128, mut mem, fp)
+                    mod_rational_r_rational_r(fp + 96, fp + 128, p, mut mem, fp)?
+                    defer rational.dtor(fp + 96, mut mem, fp)
+                    let _ = rational.op_assign_rational_r(total, fp + 96, mut mem)
+                }
+                {
+                    rational.ctor_int(fp + 160, 2, mut mem, fp)?
+                    defer rational.dtor(fp + 160, mut mem, fp)
+                    op_mul_rational_r_rational_r(fp + 128, weight, fp + 160, mut mem, fp)?
+                    defer rational.dtor(fp + 128, mut mem, fp)
+                    mod_rational_r_rational_r(fp + 96, fp + 128, p, mut mem, fp)?
+                    defer rational.dtor(fp + 96, mut mem, fp)
+                    let _ = rational.op_assign_rational_r(weight, fp + 96, mut mem)
+                }
+                i += 1
+            }
+        }
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(out, ff_util.mk_numeral(this + ff_rewriter.u, total, s, mut mem, fp)?, mut mem, fp)?
+        return BR_DONE
+    }
+    return BR_FAILED
+}

@@ -1,0 +1,73 @@
+namespace z3
+
+// Translated from util/cancel_eh.h
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    cancel_eh.h
+//
+// Abstract:
+//
+//    Template for implementing simple event handler that just invokes cancel method.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-04-27.
+//
+// Revision History:
+//
+// --
+//   \brief Generic event handler for invoking cancel method.
+// class cancel_eh_reslimit
+pub const cancel_eh_reslimit.sizeof: u64 = 24
+pub const cancel_eh_reslimit.m_mutex: u64 = 12  // std::mutex
+pub const cancel_eh_reslimit.m_canceled: u64 = 13  // bool
+pub const cancel_eh_reslimit.m_auto_cancel: u64 = 14  // bool
+pub const cancel_eh_reslimit.m_obj: u64 = 16  // u64
+
+@inline @overflow(wrap) pub fn cancel_eh_reslimit.ctor(this: u64, o: u64, mut mem: [u8]) {
+    event_handler.ctor(this, mut mem)
+    mem.set_u64(this, T_cancel_eh_reslimit + 16)
+    cxx.mutex.ctor(this + cancel_eh_reslimit.m_mutex)
+    mem.set_bool(this + cancel_eh_reslimit.m_canceled, cxx.atomic_bool.ctor(false))
+    mem.set_bool(this + cancel_eh_reslimit.m_auto_cancel, false)
+    mem.set_u64(this + cancel_eh_reslimit.m_obj, o)
+}
+
+@inline @overflow(wrap) pub fn cancel_eh_reslimit.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        mem.set_u64(this, T_cancel_eh_reslimit + 16)
+        defer event_handler.dtor(this, mut mem)
+        if cxx.atomic_bool.to_bool(mem.bool(this + cancel_eh_reslimit.m_canceled)) {
+            reslimit.dec_cancel(mem.u64(this + cancel_eh_reslimit.m_obj), mut mem, sp)
+        }
+        if mem.bool(this + cancel_eh_reslimit.m_auto_cancel) {
+            reslimit.auto_cancel(mem.u64(this + cancel_eh_reslimit.m_obj), mut mem, sp)?
+        }
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+@inline(always) @overflow(wrap) pub fn cancel_eh_reslimit.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    cancel_eh_reslimit.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+// Note that this method doesn't race with the destructor since
+// potential callers like scoped_ctrl_c/scoped_timer are destroyed
+// before the cancel_eh destructor is invoked.
+// Thus, the only races are with itself and with the getters.
+@inline @overflow(wrap) pub fn cancel_eh_reslimit.op_call(this: u64, caller_id: u32, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    let lock = fp
+    cxx.lock_guard_mutex.ctor(lock, this + cancel_eh_reslimit.m_mutex, mut mem)
+    defer cxx.lock_guard_mutex.dtor(lock)
+    if !cxx.atomic_bool.to_bool(mem.bool(this + cancel_eh_reslimit.m_canceled)) {
+        mem.set_u32(this + event_handler.m_caller_id, caller_id)
+        reslimit.inc_cancel(mem.u64(this + cancel_eh_reslimit.m_obj), mut mem, fp)
+        let t1: bool = mem.bool(this + cancel_eh_reslimit.m_canceled)
+        let t2: bool = cxx.atomic_bool.op_assign(mut t1, true)
+        mem.set_bool(this + cancel_eh_reslimit.m_canceled, t1)
+    }
+}

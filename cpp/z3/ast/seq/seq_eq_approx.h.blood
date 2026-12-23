@@ -1,0 +1,150 @@
+namespace z3
+
+// Translated from ast/seq/seq_eq_approx.h
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    seq_eq_approx.h
+//
+// Abstract:
+//
+//    Emptiness of the intersection of two concatenations of views, and the word-equation
+//    check built on it.
+//
+//    A view constrains one value against a derivative automaton: a membership view by the
+//    language of its state, a reach view by the runs from its state to its target.  Both
+//    sides of an equation L = R are read as a sequence of SEGMENTS, one per part, each a
+//    conjunction of views -- constants included, since a constant is the membership view
+//    of its own language, an unknown element the view of Sigma, and an unconstrained part
+//    the view of Sigma^*:
+//
+//        L = x.a.y   =>   segments(L) = [ views(x), <to_re "a">, views(y) ]
+//
+//    The two segment sequences are intersected directly, without turning any view into a
+//    regex: a reach language is the runs between two states and has no regex term
+//    (materializing one is the state elimination seq::monadic exists to avoid).  The search
+//    is a product of the two sides, each side a cursor of a segment index plus one
+//    derivative state per view of that segment:
+//
+//      - a character step advances every view of both current segments at once, over the
+//        combinations of cofactor branches whose guards share an element;
+//      - an epsilon step ends the current segment on one side and starts the next, and is
+//        available exactly when every view of the segment is satisfied -- a membership
+//        view at a nullable state, a reach view at its target;
+//      - the intersection is non-empty iff a state where both sides have ended their last
+//        segment is reachable.
+//
+//    A reach view is relative to the transition relation it was produced under, so the
+//    engine has to run in the mode its producer ran in (the constructor takes it).
+//
+//    So the test is exact.  An empty intersection refutes the equation, because every
+//    value of a side lies in the language of its segments.  A non-empty intersection says
+//    nothing about the equation: two occurrences of a variable are separate segments and
+//    are constrained apart, so x.x = a is consistent here.
+//
+// Author:
+//
+//    Clemens Eisenhofer 2026
+//
+// --
+// class seq_eq_approx
+pub const seq_eq_approx.sizeof: u64 = 152
+pub const seq_eq_approx.m: u64 = 0  // u64
+pub const seq_eq_approx.m_rw: u64 = 8  // u64
+pub const seq_eq_approx.m_mode: u64 = 16  // i32
+pub const seq_eq_approx.m_stats: u64 = 20  // statistics
+pub const seq_eq_approx.m_views: u64 = 40  // obj_map<expr, seq::view_vector>
+pub const seq_eq_approx.m_pin: u64 = 64  // expr_ref_vector
+pub const seq_eq_approx.m_used: u64 = 80  // ptr_vector<expr>
+pub const seq_eq_approx.m_rp_cache: u64 = 88  // guard_set::cache
+pub const seq_eq_approx.m_max_states: u64 = 136  // u32
+pub const seq_eq_approx.m_budget: u64 = 140  // u32
+pub const seq_eq_approx.m_last_result: u64 = 144  // i32
+@inline @overflow(wrap) pub fn seq_eq_approx.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_map_expr_vector_view.dtor(this + seq_eq_approx.m_views, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + seq_eq_approx.m_pin, mut mem, sp)
+    defer ptr_vector_expr.dtor(this + seq_eq_approx.m_used, mut mem, sp)
+    defer guard_set.cache.dtor(this + seq_eq_approx.m_rp_cache, mut mem, sp)
+}
+
+// struct seq_eq_approx.statistics
+pub const seq_eq_approx.statistics.sizeof: u64 = 20
+pub const seq_eq_approx.statistics.m_checks: u64 = 0  // u32
+pub const seq_eq_approx.statistics.m_unsupported: u64 = 4  // u32
+pub const seq_eq_approx.statistics.m_giveup: u64 = 8  // u32
+pub const seq_eq_approx.statistics.m_refuted: u64 = 12  // u32
+pub const seq_eq_approx.statistics.m_states: u64 = 16  // u32
+@inline @overflow(wrap) pub fn seq_eq_approx.statistics.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u32(this + seq_eq_approx.statistics.m_checks, 0)
+    mem.set_u32(this + seq_eq_approx.statistics.m_unsupported, 0)
+    mem.set_u32(this + seq_eq_approx.statistics.m_giveup, 0)
+    mem.set_u32(this + seq_eq_approx.statistics.m_refuted, 0)
+    mem.set_u32(this + seq_eq_approx.statistics.m_states, 0)
+}
+
+// a side the module cannot read as segments
+// the search gave up
+// product states expanded
+// term -> the views constraining it
+// keeps the map's terms, the view states and the
+// regexes built for constant segments alive: the
+// derivative caches key on them, so they have to
+// outlive every search that touched them
+// constrained terms the last check() consulted
+@inline(always) @overflow(wrap) pub fn seq_eq_approx.u(this: u64, mem: [u8]) -> u64 {
+    return seq_rewriter.u(mem.u64(this + seq_eq_approx.m_rw))
+}
+
+@inline(always) @overflow(wrap) pub fn seq_eq_approx.re(this: u64, mem: [u8]) -> u64 {
+    return seq_rewriter.u(mem.u64(this + seq_eq_approx.m_rw)) + seq_util.re
+}
+
+// Charge one product state and poll the resource limit.
+// Append the segment of a constant / unconstrained part, i.e. the membership view
+// of `r`, to `out`, pinning `r`.
+// Whether every view of the segment is satisfied at `states`, i.e. whether the
+// segment may end here.  l_undef when a nullability is undecided.
+@inline @overflow(wrap) pub fn seq_eq_approx.ctor(this: u64, rw: u64, max_states: u32, mode: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + seq_eq_approx.m, seq_rewriter.m(rw, mem))
+    mem.set_u64(this + seq_eq_approx.m_rw, rw)
+    mem.set_i32(this + seq_eq_approx.m_mode, mode)
+    seq_eq_approx.statistics.ctor(this + seq_eq_approx.m_stats, mut mem)
+    obj_map_expr_vector_view.ctor(this + seq_eq_approx.m_views, 8, mut mem, sp)?
+    errdefer obj_map_expr_vector_view.dtor(this + seq_eq_approx.m_views, mut mem, sp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + seq_eq_approx.m_pin, seq_rewriter.m(rw, mem), mut mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + seq_eq_approx.m_pin, mut mem, sp)
+    ptr_vector_expr.ctor(this + seq_eq_approx.m_used, mut mem, sp)
+    errdefer ptr_vector_expr.dtor(this + seq_eq_approx.m_used, mut mem, sp)
+    guard_set.cache.ctor(this + seq_eq_approx.m_rp_cache, seq_rewriter.m(rw, mem), mut mem, sp)?
+    errdefer guard_set.cache.dtor(this + seq_eq_approx.m_rp_cache, mut mem, sp)
+    mem.set_u32(this + seq_eq_approx.m_max_states, max_states)
+    mem.set_u32(this + seq_eq_approx.m_budget, 0)
+    mem.set_i32(this + seq_eq_approx.m_last_result, 0)
+}
+
+// Constrain the values of `t`.  The views of a term are conjunctive: add_view narrows
+// it further, set_views replaces what it carries.  A term is looked up before it is
+// decomposed as a concatenation, so `t` may be compound.
+// Read `term` as a sequence of segments, appending the constrained terms it consults
+// to used().  False when a view constrains a part over the wrong sequence sort.  The
+// segments stay valid until the views are reset.
+// Emptiness of  L(V_1)...L(V_m) & L(W_1)...L(W_n).  A view holds raw pointers, so
+// segments a caller builds itself must outlive the call; the ones to_segments
+// builds are pinned by this object.
+//   l_true  = the two concatenations share a word,
+//   l_false = they share none,
+//   l_undef = gave up (state bound, resource limit, an undecidable guard or
+//             nullability, or segments over different sorts).
+// Decide whether the two sides of an equation share a word.  l_false refutes the
+// equation under the views installed, l_true is inconclusive, l_undef gave up.
+// The constrained terms whose views the last check() used.  A refutation rests on
+// these and on the constants of the equation, so a caller justifying it needs no
+// others.
+@inline(always) @overflow(wrap) pub fn seq_eq_approx.used(this: u64) -> u64 {
+    return this + seq_eq_approx.m_used
+}
+
+// Product states one call may expand before giving up.

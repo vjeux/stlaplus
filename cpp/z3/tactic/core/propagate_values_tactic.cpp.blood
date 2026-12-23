@@ -1,0 +1,347 @@
+namespace z3
+
+// Translated from tactic/core/propagate_values_tactic.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    propagate_values_tactic.cpp
+//
+// Abstract:
+//
+//    Propagate values using equalities of the form (= t v) where v is a value,
+//    and atoms t and (not t)
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-12-28.
+//
+// Revision History:
+//
+// --
+// class propagate_values_tactic
+pub const propagate_values_tactic.sizeof: u64 = 120
+pub const propagate_values_tactic.m: u64 = 16  // u64
+pub const propagate_values_tactic.m_r: u64 = 24  // th_rewriter
+pub const propagate_values_tactic.m_subst: u64 = 40  // scoped_ptr<expr_substitution>
+pub const propagate_values_tactic.m_goal: u64 = 48  // u64
+pub const propagate_values_tactic.m_occs: u64 = 56  // goal_shared_occs
+pub const propagate_values_tactic.m_idx: u64 = 96  // u32
+pub const propagate_values_tactic.m_max_rounds: u64 = 100  // u32
+pub const propagate_values_tactic.m_modified: u64 = 104  // bool
+pub const propagate_values_tactic.m_params: u64 = 112  // params_ref
+@inline @overflow(wrap) pub fn propagate_values_tactic.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, T_propagate_values_tactic + 16)
+    defer tactic.dtor(this, mut mem)
+    defer th_rewriter.dtor(this + propagate_values_tactic.m_r, mut mem, sp)
+    defer scoped_ptr_expr_substitution.dtor(this + propagate_values_tactic.m_subst, mut mem, sp)
+    defer goal_shared_occs.dtor(this + propagate_values_tactic.m_occs, mut mem, sp)
+    defer params_ref.dtor(this + propagate_values_tactic.m_params, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn propagate_values_tactic.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    propagate_values_tactic.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.updt_params_core(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let tp = fp
+    tactic_params.ctor(tp, p, mut mem, fp)?
+    defer tactic_params.dtor(tp, mut mem, fp)
+    { let v = params_ref.get_uint_char_p_unsigned_int_c(p, S_max_rounds_34eb, tactic_params.propagate_values_max_rounds(tp, mut mem, fp)?, mut mem, fp)?; mem.set_u32(this + propagate_values_tactic.m_max_rounds, v) }
+}
+
+@inline(always) @overflow(wrap) pub fn propagate_values_tactic.is_shared(this: u64, t: u64, mut mem: [u8], sp: u64) -> bool {
+    return goal_shared_occs.is_shared(this + propagate_values_tactic.m_occs, t, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.is_shared_neg(this: u64, t: u64, atom: u64, mut mem: [u8], sp: u64) -> bool {
+    if !ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this + propagate_values_tactic.m), t, atom, mut mem) {
+        return false
+    }
+    return propagate_values_tactic.is_shared(this, mem.u64(atom), mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.is_shared_eq(this: u64, t: u64, lhs: u64, value: u64, inverted: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let arg1 = fp
+    let arg2 = fp + 8
+    if !ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this + propagate_values_tactic.m), t, arg1, arg2, mut mem) {
+        return false
+    }
+    if ast_manager.is_value(mem.u64(this + propagate_values_tactic.m), mem.u64(arg1), mut mem, fp)? && propagate_values_tactic.is_shared(this, mem.u64(arg2), mut mem, fp) {
+        mem.set_u64(lhs, mem.u64(arg2))
+        mem.set_u64(value, mem.u64(arg1))
+        mem.set_bool(inverted, true)
+        return true
+    }
+    if ast_manager.is_value(mem.u64(this + propagate_values_tactic.m), mem.u64(arg2), mut mem, fp)? && propagate_values_tactic.is_shared(this, mem.u64(arg1), mut mem, fp) {
+        mem.set_u64(lhs, mem.u64(arg1))
+        mem.set_u64(value, mem.u64(arg2))
+        mem.set_bool(inverted, false)
+        return true
+    }
+    return false
+}
+
+@overflow(wrap) pub fn propagate_values_tactic.push_result(this: u64, new_curr: u64, new_pr: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let new_pr: u64 = new_pr
+    if goal.proofs_enabled(mem.u64(this + propagate_values_tactic.m_goal), mem) {
+        let pr: u64 = goal.pr(mem.u64(this + propagate_values_tactic.m_goal), mem.u32(this + propagate_values_tactic.m_idx), mut mem, fp)?
+        new_pr = ast_manager.mk_modus_ponens(mem.u64(this + propagate_values_tactic.m), pr, new_pr, mut mem, fp)?
+    } else {
+        new_pr = 0
+    }
+    let new_d = fp
+    obj_ref_dependency_manager_dependency_ast_manager.ctor_ast_manager_r(new_d, mem.u64(this + propagate_values_tactic.m), mut mem)
+    defer obj_ref_dependency_manager_dependency_ast_manager.dtor(new_d, mut mem, fp)
+    if goal.unsat_core_enabled(mem.u64(this + propagate_values_tactic.m_goal), mem) {
+        let _ = obj_ref_dependency_manager_dependency_ast_manager.op_assign_dependency_manager_expr_dependen_5826d28e(new_d, goal.dep(mem.u64(this + propagate_values_tactic.m_goal), mem.u32(this + propagate_values_tactic.m_idx), mut mem, fp)?, mut mem, fp)?
+        let used_d: u64 = th_rewriter.get_used_dependencies(this + propagate_values_tactic.m_r, mem)
+        if used_d != 0 {
+            let _ = obj_ref_dependency_manager_dependency_ast_manager.op_assign_dependency_manager_expr_dependen_5826d28e(new_d, ast_manager.mk_join_expr_dependency_p_expr_dependency_p(mem.u64(this + propagate_values_tactic.m), obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(new_d, mem), used_d, mut mem, fp)?, mut mem, fp)?
+            th_rewriter.reset_used_dependencies(this + propagate_values_tactic.m_r, mut mem, fp)?
+        }
+    }
+    goal.update(mem.u64(this + propagate_values_tactic.m_goal), mem.u32(this + propagate_values_tactic.m_idx), new_curr, new_pr, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(new_d, mem), mut mem, fp)?
+    if propagate_values_tactic.is_shared(this, new_curr, mut mem, fp) {
+        expr_substitution.insert(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), new_curr, ast_manager.mk_true(mem.u64(this + propagate_values_tactic.m), mem), ast_manager.mk_iff_true(mem.u64(this + propagate_values_tactic.m), new_pr, mut mem, fp)?, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(new_d, mem), mut mem, fp)?
+    }
+    let atom = fp + 16
+    if propagate_values_tactic.is_shared_neg(this, new_curr, atom, mut mem, fp) {
+        expr_substitution.insert(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), mem.u64(atom), ast_manager.mk_false(mem.u64(this + propagate_values_tactic.m), mem), ast_manager.mk_iff_false(mem.u64(this + propagate_values_tactic.m), new_pr, mut mem, fp)?, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(new_d, mem), mut mem, fp)?
+    }
+    let lhs = fp + 24
+    let value = fp + 32
+    let inverted = fp + 40
+    mem.set_bool(inverted, false)
+    if propagate_values_tactic.is_shared_eq(this, new_curr, lhs, value, inverted, mut mem, fp)? {
+        if mem.bool(inverted) && new_pr != 0 {
+            new_pr = ast_manager.mk_symmetry(mem.u64(this + propagate_values_tactic.m), new_pr, mut mem, fp)?
+        }
+        expr_substitution.insert(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), mem.u64(lhs), mem.u64(value), new_pr, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(new_d, mem), mut mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn propagate_values_tactic.process_current(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let curr: u64 = goal.form(mem.u64(this + propagate_values_tactic.m_goal), mem.u32(this + propagate_values_tactic.m_idx), mut mem, fp)?
+    let new_curr = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(new_curr, mem.u64(this + propagate_values_tactic.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(new_curr, mut mem, fp)
+    let new_pr = fp + 16
+    obj_ref_app_ast_manager.ctor_ast_manager_r(new_pr, mem.u64(this + propagate_values_tactic.m), mut mem)
+    defer obj_ref_app_ast_manager.dtor(new_pr, mut mem, fp)
+    if !expr_substitution.empty(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), mem) {
+        th_rewriter.op_call_expr_p_expr_ref_r_proof_ref_r(this + propagate_values_tactic.m_r, curr, new_curr, new_pr, mut mem, fp)?
+    } else {
+        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(new_curr, curr, mut mem, fp)?
+        if ast_manager.proofs_enabled(mem.u64(this + propagate_values_tactic.m), mem) {
+            let _ = obj_ref_app_ast_manager.op_assign_app_p(new_pr, ast_manager.mk_reflexivity(mem.u64(this + propagate_values_tactic.m), curr, mut mem, fp)?, mut mem, fp)?
+        }
+    }
+    if obj_ref_expr_ast_manager.to_expr_p(new_curr, mem) != curr {
+        mem.set_bool(this + propagate_values_tactic.m_modified, true)
+    }
+    propagate_values_tactic.push_result(this, obj_ref_expr_ast_manager.to_expr_p(new_curr, mem), obj_ref_app_ast_manager.to_app_p(new_pr, mem), mut mem, fp)?
+}
+
+@overflow(wrap) pub fn propagate_values_tactic.run(this: u64, g: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let jmp: i32 = 0
+    let pc1: i32 = 0
+    loop {
+        if pc1 <= 0 {
+            let report = fp
+            tactic_report.ctor(report, S_propagate_values_e8b5, ref_goal.op_deref_c(g, mem), mut mem, fp)?
+            defer tactic_report.dtor(report, mut mem, fp)
+            mem.set_u64(this + propagate_values_tactic.m_goal, ref_goal.get(g, mem))
+            let forward: bool = true
+            let new_curr = fp + 8
+            obj_ref_expr_ast_manager.ctor_ast_manager_r(new_curr, mem.u64(this + propagate_values_tactic.m), mut mem)
+            defer obj_ref_expr_ast_manager.dtor(new_curr, mut mem, fp)
+            let new_pr = fp + 24
+            obj_ref_app_ast_manager.ctor_ast_manager_r(new_pr, mem.u64(this + propagate_values_tactic.m), mut mem)
+            defer obj_ref_app_ast_manager.dtor(new_pr, mut mem, fp)
+            let size: u32 = goal.size(mem.u64(this + propagate_values_tactic.m_goal), mem)
+            mem.set_u32(this + propagate_values_tactic.m_idx, 0)
+            mem.set_bool(this + propagate_values_tactic.m_modified, false)
+            let round: u32 = 0
+            if goal.inconsistent(mem.u64(this + propagate_values_tactic.m_goal), mem) {
+                pc1 = 1
+                continue
+            }
+            if mem.u32(this + propagate_values_tactic.m_max_rounds) == 0 {
+                pc1 = 1
+                continue
+            }
+            if goal.proofs_enabled(mem.u64(this + propagate_values_tactic.m_goal), mem) {
+                pc1 = 1
+                continue
+            }
+            let t2: u64 = memory.allocate(56, mut mem, fp)?
+            expr_substitution.ctor_ast_manager_r_bool_bool(t2, mem.u64(this + propagate_values_tactic.m), goal.unsat_core_enabled(ref_goal.op_arrow(g, mem), mem), goal.proofs_enabled(ref_goal.op_arrow(g, mem), mem), mut mem, fp)?
+            let _ = scoped_ptr_expr_substitution.op_assign(this + propagate_values_tactic.m_subst, t2, mut mem, fp)?
+            th_rewriter.set_substitution(this + propagate_values_tactic.m_r, scoped_ptr_expr_substitution.get(this + propagate_values_tactic.m_subst, mem), mut mem, fp)?
+            goal_shared_occs.op_call(this + propagate_values_tactic.m_occs, mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?
+            loop {
+                if forward {
+                    while mem.u32(this + propagate_values_tactic.m_idx) < size {
+                        propagate_values_tactic.process_current(this, mut mem, fp)?
+                        if goal.inconsistent(mem.u64(this + propagate_values_tactic.m_goal), mem) {
+                            pc1 = 1
+                            jmp = 1
+                            break
+                        }
+                        mem.set_u32(this + propagate_values_tactic.m_idx, mem.u32(this + propagate_values_tactic.m_idx) + 1)
+                    }
+                    if jmp == 1 {
+                        break
+                    }
+                    if expr_substitution.empty(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), mem) && !mem.bool(this + propagate_values_tactic.m_modified) {
+                        pc1 = 1
+                        jmp = 1
+                        break
+                    }
+                    goal_shared_occs.op_call(this + propagate_values_tactic.m_occs, mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?
+                    mem.set_u32(this + propagate_values_tactic.m_idx, goal.size(mem.u64(this + propagate_values_tactic.m_goal), mem))
+                    forward = false
+                    expr_substitution.reset(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), mut mem, fp)?
+                    th_rewriter.set_substitution(this + propagate_values_tactic.m_r, scoped_ptr_expr_substitution.get(this + propagate_values_tactic.m_subst, mem), mut mem, fp)? // reset, but keep substitution
+                } else {
+                    while mem.u32(this + propagate_values_tactic.m_idx) > 0 {
+                        mem.set_u32(this + propagate_values_tactic.m_idx, mem.u32(this + propagate_values_tactic.m_idx) - 1)
+                        propagate_values_tactic.process_current(this, mut mem, fp)?
+                        if goal.inconsistent(mem.u64(this + propagate_values_tactic.m_goal), mem) {
+                            pc1 = 1
+                            jmp = 1
+                            break
+                        }
+                    }
+                    if jmp == 1 {
+                        break
+                    }
+                    if !mem.bool(this + propagate_values_tactic.m_modified) {
+                        pc1 = 1
+                        jmp = 1
+                        break
+                    }
+                    expr_substitution.reset(scoped_ptr_expr_substitution.op_arrow(this + propagate_values_tactic.m_subst, mem), mut mem, fp)?
+                    th_rewriter.set_substitution(this + propagate_values_tactic.m_r, scoped_ptr_expr_substitution.get(this + propagate_values_tactic.m_subst, mem), mut mem, fp)? // reset, but keep substitution
+                    mem.set_bool(this + propagate_values_tactic.m_modified, false)
+                    goal_shared_occs.op_call(this + propagate_values_tactic.m_occs, mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?
+                    mem.set_u32(this + propagate_values_tactic.m_idx, 0)
+                    size = goal.size(mem.u64(this + propagate_values_tactic.m_goal), mem)
+                    forward = true
+                }
+                round += 1
+                if round >= mem.u32(this + propagate_values_tactic.m_max_rounds) {
+                    break
+                }
+                {
+                    if get_verbosity_level(mem) >= 100 {
+                        if is_threaded(mut mem) {
+                            {
+                                verbose_lock(mut mem)
+                                let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_starting_new_round_goal_size_a94a, mut mem), goal.num_exprs(mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?, mut mem, fp), F_cxx.endl, mut mem, fp)
+                                verbose_unlock(mut mem)
+                            }
+                        } else {
+                            let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_starting_new_round_goal_size_a94a, mut mem), goal.num_exprs(mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?, mut mem, fp), F_cxx.endl, mut mem, fp)
+                        }
+                    }
+                }
+            }
+            if jmp == 1 {
+                jmp = 0
+                continue
+            }
+        }
+        goal.elim_redundancies(mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?
+        goal.inc_depth(mem.u64(this + propagate_values_tactic.m_goal), mut mem)
+        ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, mem.u64(this + propagate_values_tactic.m_goal), mut mem, fp)?
+        mem.set_u64(this + propagate_values_tactic.m_goal, 0)
+        break
+    }
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.ctor(this: u64, m: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    tactic.ctor(this, mut mem)
+    errdefer tactic.dtor(this, mut mem)
+    mem.set_u64(this, T_propagate_values_tactic + 16)
+    mem.set_u64(this + propagate_values_tactic.m, m)
+    th_rewriter.ctor(this + propagate_values_tactic.m_r, m, p, mut mem, sp)?
+    errdefer th_rewriter.dtor(this + propagate_values_tactic.m_r, mut mem, sp)
+    scoped_ptr_expr_substitution.ctor(this + propagate_values_tactic.m_subst, 0, mut mem)
+    errdefer scoped_ptr_expr_substitution.dtor(this + propagate_values_tactic.m_subst, mut mem, sp)
+    mem.set_u64(this + propagate_values_tactic.m_goal, 0)
+    goal_shared_occs.ctor(this + propagate_values_tactic.m_occs, m, true, true, false, mut mem, sp)
+    errdefer goal_shared_occs.dtor(this + propagate_values_tactic.m_occs, mut mem, sp)
+    // track atoms
+    params_ref.ctor_params_ref_r(this + propagate_values_tactic.m_params, p, mut mem, sp)?
+    errdefer params_ref.dtor(this + propagate_values_tactic.m_params, mut mem, sp)
+    propagate_values_tactic.updt_params_core(this, p, mut mem, sp)?
+    th_rewriter.set_flat_and_or(this + propagate_values_tactic.m_r, false, mut mem)
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.translate(this: u64, m: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let t1: u64 = memory.allocate(120, mut mem, sp)?
+    propagate_values_tactic.ctor(t1, m, this + propagate_values_tactic.m_params, mut mem, sp)?
+    return t1
+}
+
+@inline(always) @overflow(wrap) pub fn propagate_values_tactic.name(this: u64) -> u64 {
+    return S_propagate_values_0937
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.updt_params(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    params_ref.append(this + propagate_values_tactic.m_params, p, mut mem, sp)?
+    th_rewriter.updt_params(this + propagate_values_tactic.m_r, p, mut mem, sp)?
+    propagate_values_tactic.updt_params_core(this, this + propagate_values_tactic.m_params, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.collect_param_descrs(this: u64, r: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    th_rewriter.get_param_descrs(r, mut mem, sp)?
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(r, S_max_rounds_34eb, CPK_UINT, S_maximum_number_of_rounds_bd33, S_4_5ec7, 0, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.op_call(this: u64, in_: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if goal.proofs_enabled(ref_goal.op_arrow(in_, mem), mem) {
+        ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(in_, mem), mut mem, fp)?
+        return
+    }
+    try {
+        propagate_values_tactic.run(this, in_, result, mut mem, fp)?
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 56, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            let ex: u64 = rt.catch_as(e1, 56, mem)
+            {
+                let e2 = rt.exception(tactic_exception.sizeof, 269, F_tactic_exception.dtor, mut mem)
+                cxx.string.ctor_char_p(fp, default_exception.what(ex, mem), mut mem)
+                defer cxx.string.dtor(fp, mut mem)
+                tactic_exception.ctor_std.string_r(e2, fp, mut mem)
+                fail Ex { v: e2 }
+            }
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+}
+
+@inline @overflow(wrap) pub fn propagate_values_tactic.cleanup(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    th_rewriter.cleanup(this + propagate_values_tactic.m_r, mut mem, sp)?
+    let _ = scoped_ptr_expr_substitution.op_assign(this + propagate_values_tactic.m_subst, 0, mut mem, sp)?
+    goal_shared_occs.cleanup(this + propagate_values_tactic.m_occs, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn mk_propagate_values_tactic(m: u64, p: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let t1: u64 = memory.allocate(120, mut mem, sp)?
+    propagate_values_tactic.ctor(t1, m, p, mut mem, sp)?
+    return t1
+}

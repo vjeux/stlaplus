@@ -1,0 +1,262 @@
+namespace z3
+
+// Translated from util/bit_vector.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    bitvector.cpp
+//
+// Abstract:
+//
+//    Simple bitvector implementation
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2006-10-03.
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn bit_vector.expand_to(this: u64, new_capacity: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mem.u64(this + bit_vector.m_data) != 0 {
+        { let v = memory.reallocate(mem.u64(this + bit_vector.m_data), new_capacity.to_u64() * 4, mut mem, sp)?; mem.set_u64(this + bit_vector.m_data, v) }
+    } else {
+        { let v = memory.allocate(4 * new_capacity.to_u64(), mut mem, sp)?; mem.set_u64(this + bit_vector.m_data, v) }
+    }
+    let _ = c.memset(mem.u64(this + bit_vector.m_data) + mem.u32(this + bit_vector.m_capacity).to_u64() * 4, 0, (new_capacity - mem.u32(this + bit_vector.m_capacity)).to_u64() * 4, mut mem)
+    mem.set_u32(this + bit_vector.m_capacity, new_capacity)
+}
+
+@overflow(wrap) pub fn bit_vector.resize(this: u64, new_size: u32, val: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if new_size <= mem.u32(this + bit_vector.m_num_bits) {
+        mem.set_u32(this + bit_vector.m_num_bits, new_size)
+        return
+    }
+    if bit_vector.num_words_unsigned_int(new_size) > mem.u32(this + bit_vector.m_capacity) {
+        bit_vector.expand_to(this, bit_vector.num_words_unsigned_int(new_size) * 3 + 1 >> 1, mut mem, sp)?
+    }
+    let bwidx: u32 = mem.u32(this + bit_vector.m_num_bits) / 32
+    let ewidx: u32 = bit_vector.num_words_unsigned_int(new_size)
+    let begin: u64 = mem.u64(this + bit_vector.m_data) + bwidx.to_u64() * 4
+    let pos: u32 = mem.u32(this + bit_vector.m_num_bits) % 32
+    let mask: u32 = (1 << pos) - 1
+    let cval: i32 = 0
+    if val {
+        mem.set_u32(begin, mem.u32(begin) | ~mask)
+        cval = -1
+    } else {
+        mem.set_u32(begin, mem.u32(begin) & mask)
+        cval = 0
+    }
+    if bwidx < ewidx {
+        let _ = c.memset(begin + 4, cval, (ewidx - bwidx - 1).to_u64() * 4, mut mem)
+    }
+    mem.set_u32(this + bit_vector.m_num_bits, new_size)
+}
+
+@overflow(wrap) pub fn bit_vector.shift_right(this: u64, k: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if k == 0 {
+        return
+    }
+    let new_num_bits: u32 = mem.u32(this + bit_vector.m_num_bits) + k
+    let old_num_words: u32 = bit_vector.num_words_unsigned_int(mem.u32(this + bit_vector.m_num_bits))
+    let new_num_words: u32 = bit_vector.num_words_unsigned_int(new_num_bits)
+    bit_vector.resize(this, mem.u32(this + bit_vector.m_num_bits) + k, false, mut mem, sp)?
+    let bit_shift: u32 = (k.to_u64() % 32).to_u32()
+    let word_shift: u32 = (k.to_u64() / 32).to_u32()
+    if word_shift > 0 {
+        let j: u32 = old_num_words
+        let i: u32 = old_num_words + word_shift
+        while j > 0 {
+            j -= 1
+            i -= 1
+            mem.set_u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4, mem.u32(mem.u64(this + bit_vector.m_data) + j.to_u64() * 4))
+        }
+        while i > 0 {
+            i -= 1
+            mem.set_u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4, 0)
+        }
+    }
+    if bit_shift > 0 {
+        let comp_shift: u32 = (32 - bit_shift.to_u64()).to_u32()
+        let prev: u32 = 0
+        {
+            let i: u32 = word_shift
+            while i < new_num_words {
+                let new_prev: u32 = mem.u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4) >> comp_shift
+                let t1: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+                mem.set_u32(t1, mem.u32(t1) << bit_shift)
+                let t2: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+                mem.set_u32(t2, mem.u32(t2) | prev)
+                prev = new_prev
+                i += 1
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn bit_vector.op_eq(this: u64, source: u64, mem: [u8]) -> bool {
+    if mem.u32(this + bit_vector.m_num_bits) != mem.u32(source + bit_vector.m_num_bits) {
+        return false
+    }
+    let n: u32 = bit_vector.num_words_c(this, mem)
+    if n == 0 {
+        return true
+    }
+    let i: u32 = 0
+    i = 0
+    while i < n - 1 {
+        if mem.u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4) != mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4) {
+            return false
+        }
+        i += 1
+    }
+    let bit_rest: u32 = mem.u32(source + bit_vector.m_num_bits) % 32
+    let mask: u32 = (1 << bit_rest) - 1
+    if mask == 0 {
+        mask = 4294967295
+    }
+    return mem.u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4) & mask == mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4) & mask
+}
+
+@overflow(wrap) pub fn bit_vector.op_or_assign(this: u64, source: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if bit_vector.size(this, mem) < bit_vector.size(source, mem) {
+        bit_vector.resize(this, bit_vector.size(source, mem), false, mut mem, sp)?
+    }
+    let n2_: u32 = bit_vector.num_words_c(source, mem)
+    let bit_rest: u32 = mem.u32(source + bit_vector.m_num_bits) % 32
+    if bit_rest == 0 {
+        let i: u32 = 0
+        i = 0
+        while i < n2_ {
+            let t1: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+            mem.set_u32(t1, mem.u32(t1) | mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4))
+            i += 1
+        }
+    } else {
+        let i: u32 = 0
+        i = 0
+        while i < n2_ - 1 {
+            let t2: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+            mem.set_u32(t2, mem.u32(t2) | mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4))
+            i += 1
+        }
+        let mask: u32 = (1 << bit_rest) - 1
+        let t3: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+        mem.set_u32(t3, mem.u32(t3) | mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4) & mask)
+    }
+    return this
+}
+
+@overflow(wrap) pub fn bit_vector.op_and_assign(this: u64, source: u64, mut mem: [u8]) -> u64 {
+    let n1_: u32 = bit_vector.num_words_c(this, mem)
+    let n2_: u32 = bit_vector.num_words_c(source, mem)
+    if n1_ == 0 {
+        return this
+    }
+    if n2_ > n1_ {
+        {
+            let i: u32 = 0
+            while i < n1_ {
+                let t1: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+                mem.set_u32(t1, mem.u32(t1) & mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4))
+                i += 1
+            }
+        }
+    } else {
+        let bit_rest: u32 = mem.u32(source + bit_vector.m_num_bits) % 32
+        let i: u32 = 0
+        if bit_rest == 0 {
+            i = 0
+            while i < n2_ {
+                let t2: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+                mem.set_u32(t2, mem.u32(t2) & mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4))
+                i += 1
+            }
+        } else {
+            i = 0
+            while i < n2_ - 1 {
+                let t3: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+                mem.set_u32(t3, mem.u32(t3) & mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4))
+                i += 1
+            }
+            let mask: u32 = (1 << bit_rest) - 1
+            let t4: u64 = mem.u64(this + bit_vector.m_data) + i.to_u64() * 4
+            mem.set_u32(t4, mem.u32(t4) & (mem.u32(mem.u64(source + bit_vector.m_data) + i.to_u64() * 4) & mask))
+        }
+        i = n2_
+        while i < n1_ {
+            mem.set_u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4, 0)
+            i += 1
+        }
+    }
+    return this
+}
+
+@overflow(wrap) pub fn bit_vector.display(this: u64, out: u64, mut mem: [u8]) needs { Os } {
+    let i: u32 = mem.u32(this + bit_vector.m_num_bits)
+    while i > 0 {
+        i -= 1
+        if bit_vector.get(this, i, mem) {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_1_5ed8, mut mem)
+        } else {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_0_5edf, mut mem)
+        }
+    }
+}
+
+@overflow(wrap) pub fn bit_vector.contains(this: u64, other: u64, mem: [u8]) -> bool {
+    let n: u32 = bit_vector.num_words_c(this, mem)
+    if n == 0 {
+        return true
+    }
+    {
+        let i: u32 = 0
+        while i < n - 1 {
+            if mem.u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4) & mem.u32(mem.u64(other + bit_vector.m_data) + i.to_u64() * 4) != mem.u32(mem.u64(other + bit_vector.m_data) + i.to_u64() * 4) {
+                return false
+            }
+            i += 1
+        }
+    }
+    let bit_rest: u32 = mem.u32(this + bit_vector.m_num_bits) % 32
+    let mask: u32 = (1 << bit_rest) - 1
+    if mask == 0 {
+        mask = 4294967295
+    }
+    let other_data: u32 = mem.u32(mem.u64(other + bit_vector.m_data) + (n - 1).to_u64() * 4) & mask
+    return mem.u32(mem.u64(this + bit_vector.m_data) + (n - 1).to_u64() * 4) & other_data == other_data
+}
+
+@inline(always) @overflow(wrap) pub fn bit_vector.get_hash(this: u64, mut mem: [u8], sp: u64) -> u32 {
+    return string_hash(cxx.string_view.ctor_char_p_size_t(mem.u64(this + bit_vector.m_data), (bit_vector.size(this, mem) / 8).to_u64()), 0, mut mem, sp)
+}
+
+@overflow(wrap) pub fn bit_vector.neg(this: u64, mut mem: [u8]) -> u64 {
+    let n: u32 = bit_vector.num_words_c(this, mem)
+    {
+        let i: u32 = 0
+        while i < n {
+            mem.set_u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4, ~mem.u32(mem.u64(this + bit_vector.m_data) + i.to_u64() * 4))
+            i += 1
+        }
+    }
+    return this
+}
+
+@overflow(wrap) pub fn fr_bit_vector.reset(this: u64, mut mem: [u8]) {
+    let sz: u32 = bit_vector.size(this, mem)
+    let it: u64 = vector_unsigned_int_false.begin(this + fr_bit_vector.m_one_idxs, mem)
+    let end: u64 = vector_unsigned_int_false.end(this + fr_bit_vector.m_one_idxs, mem)
+    while it != end {
+        let idx: u32 = mem.u32(it)
+        if idx < sz {
+            bit_vector.unset(this, idx, mut mem)
+        }
+        it += 4
+    }
+    vector_unsigned_int_false.reset(this + fr_bit_vector.m_one_idxs, mut mem)
+}

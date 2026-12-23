@@ -1,0 +1,2127 @@
+namespace z3
+
+// Translated from nlsat/levelwise.cpp
+
+@inline(always) @overflow(wrap) pub fn is_set(k: u32) -> bool {
+    return k.to_i32() != -1
+}
+
+// Helper for sparse vector access with default value
+@inline(always) @overflow(wrap) pub fn vec_get_bool(v: u64, idx: u32, def: bool, mem: [u8]) -> bool {
+    return if idx.to_u64() < cxx.vector_bool_std_allocator_bool.size(v, mem) { cxx.vector_bool_std_allocator_bool.op_index_size_t_c(v, idx.to_u64(), mem) } else { def }
+}
+
+// Helper for sparse vector write with auto-resize
+// The three projection modes for a level:
+// 1. section_biggest_cell: Sample is on a root. All disc/lc added.
+// 2. sector_biggest_cell:  Sample between roots. noLdcf optimization only.
+// 3. sector_spanning_tree: Sample between roots with many both-side polys.
+//                          Both noLdcf and noDisc optimizations.
+pub const nlsat.projection_mode.section_biggest_cell: i32 = 0
+
+pub const nlsat.projection_mode.sector_biggest_cell: i32 = 1
+
+pub const nlsat.projection_mode.sector_spanning_tree: i32 = 2
+
+// struct nlsat.levelwise.impl_
+pub const nlsat.levelwise.impl_.sizeof: u64 = 432
+pub const nlsat.levelwise.impl_.m_solver: u64 = 0  // u64
+pub const nlsat.levelwise.impl_.m_P: u64 = 8  // u64
+pub const nlsat.levelwise.impl_.m_n: u64 = 16  // u32
+pub const nlsat.levelwise.impl_.m_pm: u64 = 24  // u64
+pub const nlsat.levelwise.impl_.m_am: u64 = 32  // u64
+pub const nlsat.levelwise.impl_.m_cache: u64 = 40  // u64
+pub const nlsat.levelwise.impl_.m_I: u64 = 48  // std_vector<root_function_interval>
+pub const nlsat.levelwise.impl_.m_level: u64 = 72  // u32
+pub const nlsat.levelwise.impl_.m_spanning_tree_threshold: u64 = 76  // u32
+pub const nlsat.levelwise.impl_.m_witness_subs_lc: u64 = 80  // bool
+pub const nlsat.levelwise.impl_.m_witness_subs_disc: u64 = 81  // bool
+pub const nlsat.levelwise.impl_.m_l_rf: u64 = 84  // u32
+pub const nlsat.levelwise.impl_.m_u_rf: u64 = 88  // u32
+pub const nlsat.levelwise.impl_.m_todo: u64 = 96  // todo_set
+pub const nlsat.levelwise.impl_.m_level_ps: u64 = 136  // polynomial_ref_vector
+pub const nlsat.levelwise.impl_.m_witnesses: u64 = 152  // std_vector<polynomial_ref>
+pub const nlsat.levelwise.impl_.m_poly_has_roots: u64 = 176  // std_vector<bool>
+pub const nlsat.levelwise.impl_.m_psc_tmp: u64 = 208  // polynomial_ref_vector
+pub const nlsat.levelwise.impl_.m_side_mask: u64 = 224  // std_vector<uint8_t>
+pub const nlsat.levelwise.impl_.m_omit_lc: u64 = 248  // std_vector<bool>
+pub const nlsat.levelwise.impl_.m_omit_disc: u64 = 280  // std_vector<bool>
+pub const nlsat.levelwise.impl_.m_deg_in_order_graph: u64 = 312  // std_vector<unsigned int>
+pub const nlsat.levelwise.impl_.m_unique_neighbor: u64 = 336  // std_vector<unsigned int>
+pub const nlsat.levelwise.impl_.m_linear_cell: u64 = 360  // bool
+pub const nlsat.levelwise.impl_.m_rel: u64 = 368  // relation_E
+@overflow(wrap) pub fn nlsat.levelwise.impl_.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer cxx.vector_root_function_interval_std_allocator_root_function_interval.dtor(this + nlsat.levelwise.impl_.m_I, mut mem, sp)
+    defer nlsat.todo_set.dtor(this + nlsat.levelwise.impl_.m_todo, mut mem, sp)
+    defer ref_vector_polynomial_manager.dtor(this + nlsat.levelwise.impl_.m_level_ps, mut mem, sp)
+    defer cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.dtor(this + nlsat.levelwise.impl_.m_witnesses, mut mem, sp)
+    defer cxx.vector_bool_std_allocator_bool.dtor(this + nlsat.levelwise.impl_.m_poly_has_roots, mut mem)
+    defer ref_vector_polynomial_manager.dtor(this + nlsat.levelwise.impl_.m_psc_tmp, mut mem, sp)
+    defer cxx.vector_unsigned_char_std_allocator_unsigned_char.dtor(this + nlsat.levelwise.impl_.m_side_mask, mut mem)
+    defer cxx.vector_bool_std_allocator_bool.dtor(this + nlsat.levelwise.impl_.m_omit_lc, mut mem)
+    defer cxx.vector_bool_std_allocator_bool.dtor(this + nlsat.levelwise.impl_.m_omit_disc, mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(this + nlsat.levelwise.impl_.m_deg_in_order_graph, mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(this + nlsat.levelwise.impl_.m_unique_neighbor, mut mem)
+    defer nlsat.levelwise.impl_.relation_E.dtor(this + nlsat.levelwise.impl_.m_rel, mut mem, sp)
+}
+
+// maximal variable we project from
+// intervals for variables 0..m_n-1
+// current level being processed
+// minimum both-side count for spanning tree
+// position of lower bound in m_rel.m_rfunc
+// position of upper bound in m_rel.m_rfunc, UINT_MAX in section case
+// Per-level state set by process_level/process_top_level
+// scratch for PSC chains
+// Vectors indexed by position in m_level_ps (more cache-friendly than maps)
+// bit0 = lower, bit1 = upper, 3 = both
+// degree of polynomial in resultant graph
+// UINT_MAX = not set, UINT_MAX-1 = multiple
+// indicates whether cell bounds are forced to be linear
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.sample(this: u64, mem: [u8]) -> u64 {
+    return nlsat.solver.sample(mem.u64(this + nlsat.levelwise.impl_.m_solver), mem)
+}
+
+// struct nlsat.levelwise.impl_.root_function
+pub const nlsat.levelwise.impl_.root_function.sizeof: u64 = 40
+pub const nlsat.levelwise.impl_.root_function.val: u64 = 0  // scoped_anum
+pub const nlsat.levelwise.impl_.root_function.ire: u64 = 16  // nlsat.levelwise.indexed_root_expr
+pub const nlsat.levelwise.impl_.root_function.ps_idx: u64 = 32  // u32
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.root_function.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer _scoped_numeral_manager.dtor(this + nlsat.levelwise.impl_.root_function.val, mut mem, sp)
+}
+
+// index in m_level_ps
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.root_function.ctor_anum_manager_r_poly_p_unsigned_int_anum_r_unsigned_int(this: u64, am: u64, p: u64, idx: u32, v: u64, ps_idx: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    _scoped_numeral_manager.ctor_algebraic_numbers.manager_r(this + nlsat.levelwise.impl_.root_function.val, am, mut mem)
+    errdefer _scoped_numeral_manager.dtor(this + nlsat.levelwise.impl_.root_function.val, mut mem, sp)
+    nlsat.levelwise.indexed_root_expr.st(this + nlsat.levelwise.impl_.root_function.ire, nlsat.levelwise.indexed_root_expr { p: p, i: idx }, mut mem)
+    mem.set_u32(this + nlsat.levelwise.impl_.root_function.ps_idx, ps_idx)
+    algebraic_numbers.manager.set_numeral_r_numeral_r(am, _scoped_numeral_manager.to_numeral_r(this + nlsat.levelwise.impl_.root_function.val), v, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.root_function.ctor_root_function_r(this: u64, other: u64, mut mem: [u8], sp: u64) needs { Os } {
+    _scoped_numeral_manager.ctor__scoped_numeral_manager_r_2(this + nlsat.levelwise.impl_.root_function.val, other + nlsat.levelwise.impl_.root_function.val, mut mem)
+    nlsat.levelwise.indexed_root_expr.st(this + nlsat.levelwise.impl_.root_function.ire, nlsat.levelwise.indexed_root_expr.ld(other + nlsat.levelwise.impl_.root_function.ire, mem), mut mem)
+    mem.set_u32(this + nlsat.levelwise.impl_.root_function.ps_idx, mem.u32(other + nlsat.levelwise.impl_.root_function.ps_idx))
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.root_function.op_assign(this: u64, other: u64, mut mem: [u8]) -> u64 {
+    _scoped_numeral_manager.swap(this + nlsat.levelwise.impl_.root_function.val, other + nlsat.levelwise.impl_.root_function.val, mut mem)
+    nlsat.levelwise.indexed_root_expr.st(this + nlsat.levelwise.impl_.root_function.ire, nlsat.levelwise.indexed_root_expr.ld(other + nlsat.levelwise.impl_.root_function.ire, mem), mut mem)
+    mem.set_u32(this + nlsat.levelwise.impl_.root_function.ps_idx, mem.u32(other + nlsat.levelwise.impl_.root_function.ps_idx))
+    return this
+}
+
+@inline @overflow(wrap) pub fn nlsat.swap_root_function_r_root_function_r(a: u64, b: u64, mut mem: [u8]) {
+    _scoped_numeral_manager.swap(a + nlsat.levelwise.impl_.root_function.val, b + nlsat.levelwise.impl_.root_function.val, mut mem)
+    cxx.swap_indexed_root_expr(a + nlsat.levelwise.impl_.root_function.ire, b + nlsat.levelwise.impl_.root_function.ire, mut mem)
+    cxx.swap_unsigned_int(a + nlsat.levelwise.impl_.root_function.ps_idx, b + nlsat.levelwise.impl_.root_function.ps_idx, mut mem)
+}
+
+// Root functions (Theta) and the chosen relation (???) on a given level.
+// struct nlsat.levelwise.impl_.relation_E
+pub const nlsat.levelwise.impl_.relation_E.sizeof: u64 = 64
+pub const nlsat.levelwise.impl_.relation_E.m_rfunc: u64 = 0  // std_vector<root_function>
+pub const nlsat.levelwise.impl_.relation_E.m_pairs: u64 = 24  // std::set<std::pair<unsigned int, unsigned int>>
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.relation_E.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    cxx.vector_root_function_std_allocator_root_function.ctor(this + nlsat.levelwise.impl_.relation_E.m_rfunc, mut mem)
+    cxx.set_pair_unsigned_int_unsigned_int.ctor(this + nlsat.levelwise.impl_.relation_E.m_pairs, mut mem)
+}
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.relation_E.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer cxx.vector_root_function_std_allocator_root_function.dtor(this + nlsat.levelwise.impl_.relation_E.m_rfunc, mut mem, sp)
+    defer cxx.set_pair_unsigned_int_unsigned_int.dtor(this + nlsat.levelwise.impl_.relation_E.m_pairs, mut mem)
+}
+
+// ??: root functions on current level
+// ??? relation as unique m_level_ps index pairs
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.relation_E.empty(this: u64, mem: [u8]) -> bool {
+    return cxx.vector_root_function_std_allocator_root_function.empty(this + nlsat.levelwise.impl_.relation_E.m_rfunc, mem) && cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.empty(this + nlsat.levelwise.impl_.relation_E.m_pairs, mem)
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.relation_E.clear(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.clear(this + nlsat.levelwise.impl_.relation_E.m_pairs, mut mem)
+    cxx.vector_root_function_std_allocator_root_function.clear(this + nlsat.levelwise.impl_.relation_E.m_rfunc, mut mem, sp)
+}
+
+// Add pair by rfunc indices - canonicalizes and de-duplicates using ps_idx
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.relation_E.add_pair(this: u64, j: u32, k: u32, mut mem: [u8], sp: u64) {
+    let fp = sp - 32
+    let a = fp
+    mem.set_u32(a, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t(this + nlsat.levelwise.impl_.relation_E.m_rfunc, j.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx))
+    let b = fp + 4
+    mem.set_u32(b, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t(this + nlsat.levelwise.impl_.relation_E.m_rfunc, k.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx))
+    if mem.u32(a) == mem.u32(b) {
+        return
+    }
+    if mem.u32(a) > mem.u32(b) {
+        cxx.swap_unsigned_int(a, b, mut mem)
+    }
+    cxx.pair_unsigned_int_unsigned_int_2.ctor_unsigned_int_r_unsigned_int_r_2(fp + 8, a, b, mut mem)
+    cxx.pair_unsigned_int_unsigned_int_2.st(fp + 16, cxx.pair_unsigned_int_unsigned_int_2.ld(fp + 8, mem), mut mem)
+    let _ = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.insert(this + nlsat.levelwise.impl_.relation_E.m_pairs, fp + 16, mut mem, fp)
+}
+
+// Check that the relation forms a valid connected structure for order-invariance.
+// Every root function on each side must be connected to the boundary through edges.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.relation_invariant(this: u64, mut mem: [u8], sp: u64) -> bool {
+    let fp = sp - 96
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let n: u64 = cxx.vector_root_function_std_allocator_root_function.size(rfs, mem)
+    if n == 0 {
+        return true
+    }
+    // Build adjacency list from pairs (using ps_idx)
+    // Use vectors indexed by ps_idx for efficiency
+    let max_ps_idx = fp
+    mem.set_u32(max_ps_idx, 0)
+    {
+        let __range2: u64 = rfs
+        let __begin2: u64 = cxx.vector_root_function_std_allocator_root_function.begin_c(__range2, mem)
+        let __end2: u64 = cxx.vector_root_function_std_allocator_root_function.end_c(__range2, mem)
+        while __begin2 != __end2 {
+            let rf: u64 = __begin2
+            if mem.u32(rf + nlsat.levelwise.impl_.root_function.ps_idx) > mem.u32(max_ps_idx) {
+                mem.set_u32(max_ps_idx, mem.u32(rf + nlsat.levelwise.impl_.root_function.ps_idx))
+            }
+            __begin2 += nlsat.levelwise.impl_.root_function.sizeof
+        }
+    }
+    {
+        let __range2: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs
+        let __begin2 = fp + 8
+        mem.set_u64(__begin2, cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.begin_c(__range2, mem))
+        let __end2: u64 = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.end_c(__range2)
+        while cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_ne_true(mem.u64(__begin2), __end2) {
+            let pr: u64 = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_deref(__begin2, mem)
+            if mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.first) > mem.u32(max_ps_idx) {
+                mem.set_u32(max_ps_idx, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.first))
+            }
+            if mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.second) > mem.u32(max_ps_idx) {
+                mem.set_u32(max_ps_idx, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.second))
+            }
+            let _ = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_inc(__begin2, mut mem)
+        }
+    }
+    let adj = fp + 8
+    cxx.vector_vector_unsigned_int_std_allocator_unsigned_int_std_allocator_vector_unsigned_int__afdc8b65(adj, (mem.u32(max_ps_idx) + 1).to_u64(), mut mem)
+    defer cxx.vector_vector_unsigned_int_std_allocator_unsigned_int_std_allocator_vector_unsigned_int__f5bb9ca1.dtor(adj, mut mem)
+    {
+        let __range2: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs
+        let __begin2 = fp + 32
+        mem.set_u64(__begin2, cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.begin_c(__range2, mem))
+        let __end2: u64 = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.end_c(__range2)
+        while cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_ne_true(mem.u64(__begin2), __end2) {
+            let pr: u64 = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_deref(__begin2, mem)
+            cxx.vector_unsigned_int_std_allocator_unsigned_int.push_back_unsigned_int_r(cxx.vector_vector_unsigned_int_std_allocator_unsigned_int_std_allocator_vector_unsigned_int__f5bb9ca1.op_index(adj, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.first).to_u64(), mem), pr + cxx.pair_unsigned_int_unsigned_int_2.second, mut mem)
+            cxx.vector_unsigned_int_std_allocator_unsigned_int.push_back_unsigned_int_r(cxx.vector_vector_unsigned_int_std_allocator_unsigned_int_std_allocator_vector_unsigned_int__f5bb9ca1.op_index(adj, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.second).to_u64(), mem), pr + cxx.pair_unsigned_int_unsigned_int_2.first, mut mem)
+            let _ = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_inc(__begin2, mut mem)
+        }
+    }
+    // BFS to find all ps_idx reachable from a starting ps_idx
+    let reachable_from = fp + 32
+    mem.set_u64(reachable_from + nlsat.levelwise.impl_.relation_invariant.lambda151._1, max_ps_idx)
+    mem.set_u64(reachable_from + nlsat.levelwise.impl_.relation_invariant.lambda151._2, adj)
+    // Check lower side: all rfuncs in [0, m_l_rf] must be connected to boundary
+    if is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) && mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64() < n {
+        let boundary_ps_idx: u32 = mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx)
+        let reachable = fp + 48
+        nlsat.levelwise.impl_.relation_invariant.lambda151.op_call(reachable, reachable_from, boundary_ps_idx, mut mem, fp)
+        defer cxx.vector_bool_std_allocator_bool.dtor(reachable, mut mem)
+        {
+            let i: u32 = 0
+            while i <= mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+                let ps_idx: u32 = mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, i.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx)
+                cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 80, reachable, ps_idx.to_u64(), mut mem)
+                if !cxx.vector_bool_std_allocator_bool.reference.to_bool(fp + 80, mem) {
+                    return false
+                }
+                i += 1
+            }
+        }
+    }
+    // Check upper side: all rfuncs in [m_u_rf, n-1] must be connected to boundary
+    if is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) && mem.u32(this + nlsat.levelwise.impl_.m_u_rf).to_u64() < n {
+        let boundary_ps_idx: u32 = mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, mem.u32(this + nlsat.levelwise.impl_.m_u_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx)
+        let reachable = fp + 48
+        nlsat.levelwise.impl_.relation_invariant.lambda151.op_call(reachable, reachable_from, boundary_ps_idx, mut mem, fp)
+        defer cxx.vector_bool_std_allocator_bool.dtor(reachable, mut mem)
+        {
+            let i: u32 = mem.u32(this + nlsat.levelwise.impl_.m_u_rf)
+            while i.to_u64() < n {
+                let ps_idx: u32 = mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, i.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx)
+                cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 80, reachable, ps_idx.to_u64(), mut mem)
+                if !cxx.vector_bool_std_allocator_bool.reference.to_bool(fp + 80, mem) {
+                    return false
+                }
+                i += 1
+            }
+        }
+    }
+    return true
+}
+
+// class nlsat.levelwise.impl_.relation_invariant.lambda151
+pub const nlsat.levelwise.impl_.relation_invariant.lambda151.sizeof: u64 = 16
+pub const nlsat.levelwise.impl_.relation_invariant.lambda151._1: u64 = 0  // u64
+pub const nlsat.levelwise.impl_.relation_invariant.lambda151._2: u64 = 8  // u64
+@overflow(wrap) pub fn nlsat.levelwise.impl_.relation_invariant.lambda151.op_call(ret: u64, this: u64, start_ps_idx: u32, mut mem: [u8], sp: u64) {
+    let fp = sp - 48
+    let visited = ret
+    let r1 = false
+    cxx.vector_bool_std_allocator_bool.ctor_size_t_bool(visited, (mem.u32(mem.u64(this + nlsat.levelwise.impl_.relation_invariant.lambda151._1)) + 1).to_u64(), false, mut mem, fp)
+    defer { if !r1 { cxx.vector_bool_std_allocator_bool.dtor(visited, mut mem) } }
+    let queue = fp
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor(queue, mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(queue, mut mem)
+    mem.set_u32(fp + 24, start_ps_idx)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.push_back_unsigned_int_r(queue, fp + 24, mut mem)
+    cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 24, visited, start_ps_idx.to_u64(), mut mem)
+    let _ = cxx.vector_bool_std_allocator_bool.reference.op_assign(fp + 24, true, mut mem)
+    while !cxx.vector_unsigned_int_std_allocator_unsigned_int.empty(queue, mem) {
+        let curr: u32 = mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.back(queue, mem))
+        cxx.vector_unsigned_int_std_allocator_unsigned_int.pop_back(queue, mut mem)
+        {
+            let __range4: u64 = cxx.vector_vector_unsigned_int_std_allocator_unsigned_int_std_allocator_vector_unsigned_int__f5bb9ca1.op_index(mem.u64(this + nlsat.levelwise.impl_.relation_invariant.lambda151._2), curr.to_u64(), mem)
+            let __begin4: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.begin(__range4, mem)
+            let __end4: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.end(__range4, mem)
+            while __begin4 != __end4 {
+                let neighbor: u32 = mem.u32(__begin4)
+                cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 24, visited, neighbor.to_u64(), mut mem)
+                if !cxx.vector_bool_std_allocator_bool.reference.to_bool(fp + 24, mem) {
+                    cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 24, visited, neighbor.to_u64(), mut mem)
+                    let _ = cxx.vector_bool_std_allocator_bool.reference.op_assign(fp + 24, true, mut mem)
+                    mem.set_u32(fp + 24, neighbor)
+                    cxx.vector_unsigned_int_std_allocator_unsigned_int.push_back_unsigned_int_r(queue, fp + 24, mut mem)
+                }
+                __begin4 += 4
+            }
+        }
+    }
+    r1 = true
+    return
+}
+
+// Weight function for estimating projection complexity.
+// w(p, level) estimates the "cost" of polynomial p at the given level.
+// w(disc(a)) ??? 2*w(a), w(res(a,b)) ??? w(a) + w(b)
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.w(this: u64, p: u64, level: u32, mem: [u8]) -> u32 {
+    if !(p != 0) {
+        return 0
+    }
+    return polynomial.manager.degree_polynomial_p_var(p, level, mem)
+}
+
+// Estimate resultant weight for m_rel.m_pairs (pairs of m_level_ps indices)
+@overflow(wrap) pub fn nlsat.levelwise.impl_.estimate_resultant_weight(this: u64, mut mem: [u8], sp: u64) -> u32 {
+    let fp = sp - 16
+    let total: u32 = 0
+    {
+        let __range2: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs
+        let __begin2 = fp
+        mem.set_u64(__begin2, cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.begin_c(__range2, mem))
+        let __end2: u64 = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.end_c(__range2)
+        while cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_ne_true(mem.u64(__begin2), __end2) {
+            let pr: u64 = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_deref(__begin2, mem)
+            let t1: u32 = nlsat.levelwise.impl_.w(this, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.first), mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mem) + nlsat.levelwise.impl_.w(this, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.second), mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+            total += t1
+            let _ = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_inc(__begin2, mut mem)
+        }
+    }
+    return total
+}
+
+// Estimate leading coefficient weight for polynomials where omit_lc is false
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.estimate_lc_weight(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let total: u32 = 0
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            if vec_get_bool(this + nlsat.levelwise.impl_.m_omit_lc, i, false, mem) {
+                i += 1
+                continue
+            }
+            let p: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem)
+            let deg: u32 = polynomial.manager.degree_polynomial_p_var(p, mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+            if deg > 0 {
+                let t1: u32 = nlsat.levelwise.impl_.w(this, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), p, mem.u32(this + nlsat.levelwise.impl_.m_level), deg, mut mem, sp)?, mem.u32(this + nlsat.levelwise.impl_.m_level) - 1, mem)
+                total += t1
+            }
+            i += 1
+        }
+    }
+    return total
+}
+
+// Choose the best sector heuristic based on estimated weight.
+// Also fills m_rel.m_pairs with the winning heuristic's pairs.
+// Note: spanning_tree is handled at a higher level (process_level_sector)
+@overflow(wrap) pub fn nlsat.levelwise.impl_.ctor(this: u64, solver: u64, ps: u64, max_x: u32, a3: u64, pm: u64, am: u64, cache: u64, linear_: bool, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this + nlsat.levelwise.impl_.m_solver, solver)
+    mem.set_u64(this + nlsat.levelwise.impl_.m_P, ps)
+    mem.set_u32(this + nlsat.levelwise.impl_.m_n, max_x)
+    mem.set_u64(this + nlsat.levelwise.impl_.m_pm, pm)
+    mem.set_u64(this + nlsat.levelwise.impl_.m_am, am)
+    mem.set_u64(this + nlsat.levelwise.impl_.m_cache, cache)
+    cxx.vector_root_function_interval_std_allocator_root_function_interval.ctor(this + nlsat.levelwise.impl_.m_I, mut mem)
+    mem.set_u32(this + nlsat.levelwise.impl_.m_level, 0)
+    mem.set_u32(this + nlsat.levelwise.impl_.m_spanning_tree_threshold, 3)
+    mem.set_bool(this + nlsat.levelwise.impl_.m_witness_subs_lc, true)
+    mem.set_bool(this + nlsat.levelwise.impl_.m_witness_subs_disc, false)
+    mem.set_u32(this + nlsat.levelwise.impl_.m_l_rf, 4294967295)
+    mem.set_u32(this + nlsat.levelwise.impl_.m_u_rf, 4294967295)
+    nlsat.todo_set.ctor(this + nlsat.levelwise.impl_.m_todo, mem.u64(this + nlsat.levelwise.impl_.m_cache), true, mut mem, sp)
+    ref_vector_polynomial_manager.ctor(this + nlsat.levelwise.impl_.m_level_ps, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem, sp)
+    cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.ctor(this + nlsat.levelwise.impl_.m_witnesses, mut mem)
+    cxx.vector_bool_std_allocator_bool.ctor(this + nlsat.levelwise.impl_.m_poly_has_roots, mut mem)
+    ref_vector_polynomial_manager.ctor(this + nlsat.levelwise.impl_.m_psc_tmp, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem, sp)
+    cxx.vector_unsigned_char_std_allocator_unsigned_char.ctor(this + nlsat.levelwise.impl_.m_side_mask, mut mem)
+    cxx.vector_bool_std_allocator_bool.ctor(this + nlsat.levelwise.impl_.m_omit_lc, mut mem)
+    cxx.vector_bool_std_allocator_bool.ctor(this + nlsat.levelwise.impl_.m_omit_disc, mut mem)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor(this + nlsat.levelwise.impl_.m_deg_in_order_graph, mut mem)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor(this + nlsat.levelwise.impl_.m_unique_neighbor, mut mem)
+    mem.set_bool(this + nlsat.levelwise.impl_.m_linear_cell, linear_)
+    nlsat.levelwise.impl_.relation_E.ctor(this + nlsat.levelwise.impl_.m_rel, mut mem, sp)
+    cxx.vector_root_function_interval_std_allocator_root_function_interval.reserve(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_n).to_u64(), mut mem, sp)
+    {
+        let i: u32 = 0
+        while i < mem.u32(this + nlsat.levelwise.impl_.m_n) {
+            let _ = cxx.vector_root_function_interval_std_allocator_root_function_interval.emplace_back_manager_r(this + nlsat.levelwise.impl_.m_I, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem, sp)
+            i += 1
+        }
+    }
+    mem.set_u32(this + nlsat.levelwise.impl_.m_spanning_tree_threshold, nlsat.solver.lws_spt_threshold(mem.u64(this + nlsat.levelwise.impl_.m_solver), mem))
+    mem.set_bool(this + nlsat.levelwise.impl_.m_witness_subs_lc, nlsat.solver.lws_witness_subs_lc(mem.u64(this + nlsat.levelwise.impl_.m_solver), mem))
+    mem.set_bool(this + nlsat.levelwise.impl_.m_witness_subs_disc, nlsat.solver.lws_witness_subs_disc(mem.u64(this + nlsat.levelwise.impl_.m_solver), mem))
+}
+
+// Handle a polynomial whose every coefficient evaluates to zero at the sample.
+// Compute partial derivatives level by level. If all derivatives at a level vanish,
+// request_factorized each of them and continue to the next level.
+// When a non-vanishing derivative is found, request_factorized it and stop.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.handle_nullified_poly(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    // Add all coefficients of p as a polynomial of x_{m_level} to m_todo.
+    let deg: u32 = polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+    {
+        let j: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                j += 1
+            }
+            j <= deg
+        } {
+            let coeff_ = fp
+            obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(coeff_, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), j, mut mem, fp)?, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+            defer obj_ref_polynomial_manager.dtor(coeff_, mut mem, fp)
+            if obj_ref_polynomial_manager.op_not(coeff_, mem) || is_zero_polynomial_ref_r(coeff_, mem) || is_const(coeff_, mem) {
+                continue
+            }
+            nlsat.levelwise.impl_.request_factorized(this, coeff_, mut mem, fp)?
+        }
+    }
+    // Compute partial derivatives level by level. If all derivatives at a level vanish,
+    // request_factorized each of them and continue to the next level.
+    // When a non-vanishing derivative is found, request_factorized it and stop.
+    // Parallel vectors: cur_polys owns the polynomials, cur_min_var tracks the
+    // minimum variable index to differentiate by, ensuring each mixed partial
+    // is computed in non-decreasing variable order, to try avoiding the duplication of the dxdy = dydx kind.
+    let cur_polys = fp
+    ref_vector_polynomial_manager.ctor(cur_polys, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem, fp)
+    defer ref_vector_polynomial_manager.dtor(cur_polys, mut mem, fp)
+    let cur_min_var = fp + 16
+    svector_unsigned_int.ctor(cur_min_var, mut mem, fp)
+    defer svector_unsigned_int.dtor(cur_min_var, mut mem, fp)
+    let _ = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.push_back(cur_polys, obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mut mem, fp)?
+    mem.set_u32(fp + 24, 0)
+    let _ = vector_unsigned_int_false.push_back_unsigned_int_r_2(cur_min_var, fp + 24, mut mem, fp)?
+    while !ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.empty(cur_polys, mem) {
+        let next_polys = fp + 24
+        ref_vector_polynomial_manager.ctor(next_polys, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem, fp)
+        defer ref_vector_polynomial_manager.dtor(next_polys, mut mem, fp)
+        let next_min_var = fp + 40
+        svector_unsigned_int.ctor(next_min_var, mut mem, fp)
+        defer svector_unsigned_int.dtor(next_min_var, mut mem, fp)
+        {
+            let i: u32 = 0
+            let go2 = true
+            while {
+                if go2 {
+                    go2 = false
+                } else {
+                    i += 1
+                }
+                i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(cur_polys, mem)
+            } {
+                let q = fp + 48
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(q, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(cur_polys, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(q, mut mem, fp)
+                let mv: u32 = polynomial.manager.max_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(q, mem), mem)
+                if mv == nlsat.null_var {
+                    continue
+                }
+                {
+                    let x: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int(cur_min_var, i, mem))
+                    let go3 = true
+                    while {
+                        if go3 {
+                            go3 = false
+                        } else {
+                            x += 1
+                        }
+                        x <= mv
+                    } {
+                        if polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(q, mem), x, mem) == 0 {
+                            continue
+                        }
+                        let dq = fp + 64
+                        derivative(dq, q, x, mut mem, fp)?
+                        defer obj_ref_polynomial_manager.dtor(dq, mut mem, fp)
+                        if obj_ref_polynomial_manager.op_not(dq, mem) || is_zero_polynomial_ref_r(dq, mem) || is_const(dq, mem) {
+                            continue
+                        }
+                        if nlsat.levelwise.impl_.sign(this, dq, mut mem, fp)? != 0 {
+                            nlsat.levelwise.impl_.request_factorized(this, dq, mut mem, fp)?
+                            return
+                        }
+                        let _ = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.push_back(next_polys, obj_ref_polynomial_manager.to_polynomial.polynomial_p(dq, mem), mut mem, fp)?
+                        mem.set_u32(fp + 80, x)
+                        let _ = vector_unsigned_int_false.push_back_unsigned_int_r(next_min_var, fp + 80, mut mem, fp)?
+                    }
+                }
+            }
+        }
+        {
+            let i: u32 = 0
+            while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(next_polys, mem) {
+                {
+                    let dq = fp + 48
+                    obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(dq, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(next_polys, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                    defer obj_ref_polynomial_manager.dtor(dq, mut mem, fp)
+                    nlsat.levelwise.impl_.request_factorized(this, dq, mut mem, fp)?
+                }
+                i += 1
+            }
+        }
+        let _ = ref_vector_polynomial_manager.op_assign(cur_polys, next_polys, mut mem, fp)
+        let _ = svector_unsigned_int.op_assign_svector_unsigned_int_r_2(cur_min_var, next_min_var, mut mem, fp)
+    }
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.reset_interval(I: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_bool(I + nlsat.levelwise.root_function_interval.section, false)
+    let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(I + nlsat.levelwise.root_function_interval.l, 0, mut mem, sp)?
+    let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(I + nlsat.levelwise.root_function_interval.u, 0, mut mem, sp)?
+    mem.set_u32(I + nlsat.levelwise.root_function_interval.l_index, 0)
+    mem.set_u32(I + nlsat.levelwise.root_function_interval.u_index, 0)
+}
+
+// PSC-based discriminant: returns the first non-zero, non-constant element from the PSC chain.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.psc_discriminant(ret: u64, this: u64, p_in: u64, x: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if obj_ref_polynomial_manager.op_not(p_in, mem) || is_zero_polynomial_ref_r(p_in, mem) || is_const(p_in, mem) {
+        obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+        return
+    }
+    if polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(p_in, mem), x, mem) < 2 {
+        obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+        return
+    }
+    let p = fp
+    obj_ref_polynomial_manager.ctor_obj_ref_polynomial_manager_r(p, p_in, mut mem)
+    defer obj_ref_polynomial_manager.dtor(p, mut mem, fp)
+    let d = fp + 16
+    derivative(d, p, x, mut mem, fp)?
+    defer obj_ref_polynomial_manager.dtor(d, mut mem, fp)
+    let chain: u64 = this + nlsat.levelwise.impl_.m_psc_tmp
+    ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.reset(chain, mut mem, fp)?
+    polynomial.cache.psc_chain(mem.u64(this + nlsat.levelwise.impl_.m_cache), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), obj_ref_polynomial_manager.to_polynomial.polynomial_p(d, mem), x, chain, mut mem, fp)?
+    let disc = fp + 32
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(disc, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(disc, mut mem, fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(chain, mem) {
+            {
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp + 48, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(chain, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(fp + 48, mut mem, fp)
+                let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r_2(disc, fp + 48, mut mem, fp)
+            }
+            if obj_ref_polynomial_manager.op_not(disc, mem) || is_zero_polynomial_ref_r(disc, mem) {
+                i += 1
+                continue
+            }
+            if is_const(disc, mem) {
+                obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                return // constant means discriminant is non-zero constant
+            }
+            obj_ref_polynomial_manager.ctor_obj_ref_polynomial_manager_r_2(ret, disc, mut mem)
+            return
+        }
+    }
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    return
+}
+
+// PSC-based resultant: returns the first non-zero, non-constant element from the PSC chain.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.psc_resultant(ret: u64, this: u64, a: u64, b: u64, x: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    if !(a != 0) || !(b != 0) {
+        obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+        return
+    }
+    let pa = fp
+    obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(pa, a, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(pa, mut mem, fp)
+    let pb = fp + 16
+    obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(pb, b, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(pb, mut mem, fp)
+    let chain: u64 = this + nlsat.levelwise.impl_.m_psc_tmp
+    ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.reset(chain, mut mem, fp)?
+    polynomial.cache.psc_chain(mem.u64(this + nlsat.levelwise.impl_.m_cache), obj_ref_polynomial_manager.to_polynomial.polynomial_p(pa, mem), obj_ref_polynomial_manager.to_polynomial.polynomial_p(pb, mem), x, chain, mut mem, fp)?
+    let r = fp + 32
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(r, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(r, mut mem, fp)
+    // Iterate forward: S[0] is the resultant (after reverse in psc_chain)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(chain, mem) {
+            {
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp + 48, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(chain, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(fp + 48, mut mem, fp)
+                let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r_2(r, fp + 48, mut mem, fp)
+            }
+            if obj_ref_polynomial_manager.op_not(r, mem) || is_zero_polynomial_ref_r(r, mem) {
+                i += 1
+                continue
+            }
+            if is_const(r, mem) {
+                obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                return // constant means polynomials are coprime
+            }
+            obj_ref_polynomial_manager.ctor_obj_ref_polynomial_manager_r_2(ret, r, mut mem)
+            return
+        }
+    }
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(ret, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    return
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.request_factorized(this: u64, poly: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if obj_ref_polynomial_manager.op_not(poly, mem) || is_zero_polynomial_ref_r(poly, mem) || is_const(poly, mem) {
+        return
+    }
+    let factors = fp
+    ref_vector_polynomial_manager.ctor(factors, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem, fp)
+    defer ref_vector_polynomial_manager.dtor(factors, mut mem, fp)
+    nlsat.factor(poly, mem.u64(this + nlsat.levelwise.impl_.m_cache), factors, mut mem, fp)?
+    {
+        let i: u32 = 0
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                i += 1
+            }
+            i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(factors, mem)
+        } {
+            let f = fp + 16
+            obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(f, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(factors, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+            defer obj_ref_polynomial_manager.dtor(f, mut mem, fp)
+            if obj_ref_polynomial_manager.op_not(f, mem) || is_zero_polynomial_ref_r(f, mem) || is_const(f, mem) {
+                continue
+            }
+            let _ = nlsat.todo_set.insert(this + nlsat.levelwise.impl_.m_todo, obj_ref_polynomial_manager.get(f, mem), mut mem, fp)?
+        }
+    }
+}
+
+// Select a coefficient c of p (wrt x) such that c(s) != 0, or return null.
+// The coefficients are polynomials in lower variables; we prefer "simpler" ones
+// to reduce projection blow-up.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.choose_nonzero_coeff(ret: u64, this: u64, p: u64, x: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let deg: u32 = polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), x, mem)
+    let coeff_ = fp
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(coeff_, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(coeff_, mut mem, fp)
+    // First pass: any non-zero constant coefficient is ideal (no need to project it).
+    {
+        let j: u32 = 0
+        while j <= deg {
+            let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(coeff_, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), x, j, mut mem, fp)?, mut mem, fp)?
+            if obj_ref_polynomial_manager.op_not(coeff_, mem) || is_zero_polynomial_ref_r(coeff_, mem) {
+                j += 1
+                continue
+            }
+            if is_const(coeff_, mem) {
+                obj_ref_polynomial_manager.ctor_obj_ref_polynomial_manager_r_2(ret, coeff_, mut mem)
+                return
+            }
+            j += 1
+        }
+    }
+    // Second pass: pick the non-constant coefficient with minimal (total_degree, size, max_var).
+    let best = ret
+    let r1 = false
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(best, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer { if !r1 { obj_ref_polynomial_manager.dtor(best, mut mem, fp) } }
+    let best_td: u32 = 0
+    let best_sz: u32 = 0
+    let best_mv: u32 = nlsat.null_var
+    {
+        let j: u32 = 0
+        while j <= deg {
+            let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(coeff_, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), x, j, mut mem, fp)?, mut mem, fp)?
+            if obj_ref_polynomial_manager.op_not(coeff_, mem) || is_zero_polynomial_ref_r(coeff_, mem) {
+                j += 1
+                continue
+            }
+            if nlsat.levelwise.impl_.sign(this, coeff_, mut mem, fp)? == 0 {
+                j += 1
+                continue
+            }
+            let td: u32 = total_degree(coeff_, mem)
+            let sz: u32 = polynomial.manager.size_polynomial_p(obj_ref_polynomial_manager.to_polynomial.polynomial_p(coeff_, mem), mem)
+            let mv: u32 = polynomial.manager.max_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(coeff_, mem), mem)
+            if obj_ref_polynomial_manager.op_not(best, mem) || td < best_td || td == best_td && (sz < best_sz || sz == best_sz && (best_mv == nlsat.null_var || mv < best_mv)) {
+                let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r(best, coeff_, mut mem, fp)?
+                best_td = td
+                best_sz = sz
+                best_mv = mv
+            }
+            j += 1
+        }
+    }
+    r1 = true
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.sign(this: u64, p: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {
+    return nlsat.sign(p, nlsat.solver.sample(mem.u64(this + nlsat.levelwise.impl_.m_solver), mem), mem.u64(this + nlsat.levelwise.impl_.m_am), mut mem, sp)?
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_projection_for_poly(this: u64, p: u64, x: u32, nonzero_coeff: u64, add_leading_coeff: bool, add_discriminant: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let add_nzero_coeff: bool = obj_ref_polynomial_manager.to_bool(nonzero_coeff, mem) && !is_const(nonzero_coeff, mem)
+    if add_leading_coeff {
+        let deg: u32 = polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), x, mem)
+        let lc_ = fp
+        obj_ref_polynomial_manager.ctor_polynomial.manager_r(lc_, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+        defer obj_ref_polynomial_manager.dtor(lc_, mut mem, fp)
+        let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(lc_, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), x, deg, mut mem, fp)?, mut mem, fp)?
+        nlsat.levelwise.impl_.request_factorized(this, lc_, mut mem, fp)?
+        if add_nzero_coeff && mem.bool(this + nlsat.levelwise.impl_.m_witness_subs_disc) && obj_ref_polynomial_manager.to_bool(lc_, mem) && nlsat.levelwise.impl_.sign(this, lc_, mut mem, fp)? != 0 {
+            add_nzero_coeff = false
+        }
+    }
+    if add_discriminant {
+        let disc = fp
+        obj_ref_polynomial_manager.ctor_polynomial.manager_r(disc, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+        defer obj_ref_polynomial_manager.dtor(disc, mut mem, fp)
+        {
+            nlsat.levelwise.impl_.psc_discriminant(fp + 16, this, p, x, mut mem, fp)?
+            defer obj_ref_polynomial_manager.dtor(fp + 16, mut mem, fp)
+            let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r_2(disc, fp + 16, mut mem, fp)
+        }
+        if obj_ref_polynomial_manager.to_bool(disc, mem) {
+            nlsat.levelwise.impl_.request_factorized(this, disc, mut mem, fp)?
+            // If p is nullified at some point then at this point discriminant well be evaluated
+            // to zero, as can be seen from the Sylvester matrix which would
+            // have at least one zero row.
+            if add_nzero_coeff && mem.bool(this + nlsat.levelwise.impl_.m_witness_subs_disc) && nlsat.levelwise.impl_.sign(this, disc, mut mem, fp)? != 0 {
+                // we can avoid adding a nonzero_coeff if sign(disc) != 0
+                add_nzero_coeff = false
+            }
+        }
+    }
+    if add_nzero_coeff {
+        nlsat.levelwise.impl_.request_factorized(this, nonzero_coeff, mut mem, fp)?
+    }
+}
+
+// ============================================================================
+// noLdcf optimization - compute which leading coefficients can be omitted
+// This optimization is justified by PROJECTIVE DELINEABILITY theory [1,2].
+// Regular delineability (Theorem 2.1 in [2]) requires the leading coefficient
+// to be sign-invariant to ensure the polynomial's degree doesn't drop. However,
+// projective delineability (Theorem 3.1 in [2]) shows that order-invariance of
+// the discriminant alone (without LC sign-invariance) is sufficient to ensure
+// the polynomial's roots behave continuously - they may "go to infinity" when
+// the LC vanishes, but won't suddenly appear or disappear within the cell.
+// For a polynomial p with roots on BOTH sides of the sample:
+// - Resultants with both boundary polynomials are computed anyway
+// - These resultants ensure p's roots don't cross the cell boundaries (Thm 3.2)
+// - Even if p's degree drops (LC becomes zero), existing roots remain ordered
+// - New roots can only appear "at infinity", outside the bounded cell
+// Michel et al., "On Projective Delineability", arXiv:2411.13300, 2024
+// Nalbach et al., "Projective Delineability for Single Cell Construction", SC?? 2025
+// ============================================================================
+// Compute side_mask: track which side(s) each polynomial appears on
+// bit0 = lower (<= sample), bit1 = upper (> sample), 3 = both sides
+@overflow(wrap) pub fn nlsat.levelwise.impl_.compute_side_mask(this: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    if !is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) {
+        return
+    }
+    let t1: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64()
+    mem.set_u8(fp, 0)
+    cxx.vector_unsigned_char_std_allocator_unsigned_char.resize(this + nlsat.levelwise.impl_.m_side_mask, t1, fp, mut mem)
+    {
+        let i: u32 = 0
+        while i.to_u64() < cxx.vector_root_function_std_allocator_root_function.size(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem) {
+            let ps_idx: u32 = mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, i.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx)
+            if i <= mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+                let t2: u64 = cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, ps_idx.to_u64(), mem)
+                mem.set_u8(t2, (mem.u8(t2).to_i32() | 1).to_u8())
+            } else {
+                let t3: u64 = cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, ps_idx.to_u64(), mem)
+                mem.set_u8(t3, (mem.u8(t3).to_i32() | 2).to_u8())
+            }
+            i += 1
+        }
+    }
+}
+
+// Check if lower and upper bounds come from the same polynomial
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.same_boundary_poly(this: u64, mem: [u8]) -> bool {
+    if !is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) || !is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) {
+        return false
+    }
+    return mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx) == mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem.u32(this + nlsat.levelwise.impl_.m_u_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx)
+}
+
+// Get lower bound polynomial index, or UINT_MAX if not set
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.lower_bound_idx(this: u64, mem: [u8]) -> u32 {
+    return if is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) { mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx) } else { 4294967295u32 }
+}
+
+// Get upper bound polynomial index, or UINT_MAX if not set
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.upper_bound_idx(this: u64, mem: [u8]) -> u32 {
+    return if is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) { mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem.u32(this + nlsat.levelwise.impl_.m_u_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx) } else { 4294967295u32 }
+}
+
+// Compute deg: count distinct resultant-neighbors for each polynomial
+// m_pairs contains index pairs into m_level_ps
+@overflow(wrap) pub fn nlsat.levelwise.impl_.compute_resultant_graph_degree(this: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.clear(this + nlsat.levelwise.impl_.m_deg_in_order_graph, mut mem)
+    let t1: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64()
+    mem.set_u32(fp, 0)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.resize_size_t_unsigned_int_r(this + nlsat.levelwise.impl_.m_deg_in_order_graph, t1, fp, mut mem)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.clear(this + nlsat.levelwise.impl_.m_unique_neighbor, mut mem)
+    let t2: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64()
+    mem.set_u32(fp, 4294967295)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.resize_size_t_unsigned_int_r(this + nlsat.levelwise.impl_.m_unique_neighbor, t2, fp, mut mem)
+    {
+        let __range2: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs
+        let __begin2 = fp
+        mem.set_u64(__begin2, cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.begin(__range2, mem))
+        let __end2: u64 = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.end(__range2)
+        while cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_ne_true(mem.u64(__begin2), __end2) {
+            let pr: u64 = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_deref(__begin2, mem)
+            let idx1: u32 = mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.first)
+            let idx2: u32 = mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.second)
+            let t3: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(this + nlsat.levelwise.impl_.m_deg_in_order_graph, idx1.to_u64(), mem)
+            mem.set_u32(t3, mem.u32(t3) + 1)
+            let t4: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(this + nlsat.levelwise.impl_.m_deg_in_order_graph, idx2.to_u64(), mem)
+            mem.set_u32(t4, mem.u32(t4) + 1)
+            // Track unique neighbor
+            let update_neighbor = fp + 8
+            mem.set_u64(update_neighbor + nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539._1, this)
+            // multiple neighbors
+            nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539.op_call(update_neighbor, idx1, idx2, mut mem)
+            nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539.op_call(update_neighbor, idx2, idx1, mut mem)
+            let _ = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_inc(__begin2, mut mem)
+        }
+    }
+}
+
+// class nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539
+pub const nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539.sizeof: u64 = 8
+pub const nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539.op_call(this: u64, idx: u32, other: u32, mut mem: [u8]) {
+    if mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539._1) + nlsat.levelwise.impl_.m_unique_neighbor, idx.to_u64(), mem)) == 4294967295 {
+        mem.set_u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539._1) + nlsat.levelwise.impl_.m_unique_neighbor, idx.to_u64(), mem), other)
+    } else if mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539._1) + nlsat.levelwise.impl_.m_unique_neighbor, idx.to_u64(), mem)) != other {
+        mem.set_u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.compute_resultant_graph_degree.lambda539._1) + nlsat.levelwise.impl_.m_unique_neighbor, idx.to_u64(), mem), 4294967294) // multiple neighbors
+    }
+}
+
+// TODO: Investigate noDisc optimization for spanning_tree mode when lb and ub are the same
+// polynomial. SMT-RAT does noDisc for leaves connected to the section-defining polynomial
+// in section case, which might extend to sectors where lb == ub. The previous implementation
+// here was unsound because it applied to general leaves connected to any boundary, but
+// discriminants are needed to ensure a polynomial's own roots don't merge/split.
+// ----------------------------------------------------------------------------
+// noLdcf heuristic helpers
+// ----------------------------------------------------------------------------
+// Compute noLdcf: which leading coefficients can be omitted using projective delineability.
+//
+// A polynomial p with roots on BOTH sides of the sample has resultants with both bounds.
+// By projective delineability (Theorem 3.1 in [2]), we only need the discriminant to be
+// order-invariant - the LC can be omitted because roots "going to infinity" don't affect
+// sign-invariance within the bounded cell.
+// - biggest_cell mode, require_leaf=false: all non-bound polys with both-side roots
+// - spanning_tree mode, require_leaf=true: only leaves with deg == 1 and both-side roots
+// [2] Nalbach et al., "Projective Delineability for Single Cell Construction", SC?? 2025
+@overflow(wrap) pub fn nlsat.levelwise.impl_.compute_omit_lc_both_sides(this: u64, require_leaf: bool, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    cxx.vector_bool_std_allocator_bool.clear(this + nlsat.levelwise.impl_.m_omit_lc, mut mem)
+    cxx.vector_bool_std_allocator_bool.resize(this + nlsat.levelwise.impl_.m_omit_lc, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64(), false, mut mem, fp)
+    if cxx.vector_root_function_std_allocator_root_function.empty(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem) || cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.empty(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs, mem) || cxx.vector_unsigned_char_std_allocator_unsigned_char.empty(this + nlsat.levelwise.impl_.m_side_mask, mem) {
+        return
+    }
+    if require_leaf {
+        nlsat.levelwise.impl_.compute_resultant_graph_degree(this, mut mem, fp)
+    }
+    let l_bound_idx: u32 = nlsat.levelwise.impl_.lower_bound_idx(this, mem)
+    let u_bound_idx: u32 = nlsat.levelwise.impl_.upper_bound_idx(this, mem)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, i.to_u64(), mem)).to_i32() != 3 {
+                i += 1
+                continue
+            }
+            if require_leaf && mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(this + nlsat.levelwise.impl_.m_deg_in_order_graph, i.to_u64(), mem)) != 1 {
+                i += 1
+                continue
+            }
+            if i == l_bound_idx || i == u_bound_idx {
+                i += 1
+                continue
+            }
+            cxx.vector_bool_std_allocator_bool.op_index_size_t(fp, this + nlsat.levelwise.impl_.m_omit_lc, i.to_u64(), mut mem)
+            let _ = cxx.vector_bool_std_allocator_bool.reference.op_assign(fp, true, mut mem)
+            i += 1
+        }
+    }
+}
+
+// Relation construction heuristics (same intent as previous implementation).
+@overflow(wrap) pub fn nlsat.levelwise.impl_.fill_relation_sector_biggest_cell(this: u64, mut mem: [u8], sp: u64) {
+    if is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) {
+        {
+            let j: u32 = 0
+            while j < mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+                nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, j, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), mut mem, sp)
+                j += 1
+            }
+        }
+    }
+    if is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) {
+        {
+            let j: u32 = mem.u32(this + nlsat.levelwise.impl_.m_u_rf) + 1
+            while j.to_u64() < cxx.vector_root_function_std_allocator_root_function.size(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem) {
+                nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, mem.u32(this + nlsat.levelwise.impl_.m_u_rf), j, mut mem, sp)
+                j += 1
+            }
+        }
+    }
+    if is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) && is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) {
+        nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), mem.u32(this + nlsat.levelwise.impl_.m_u_rf), mut mem, sp)
+    }
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.fill_relation_pairs_for_section_biggest_cell(this: u64, mut mem: [u8], sp: u64) {
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let n: u64 = cxx.vector_root_function_std_allocator_root_function.size(rfs, mem)
+    if n == 0 {
+        return
+    }
+    {
+        let j: u32 = 0
+        while j < mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+            nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, j, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), mut mem, sp)
+            j += 1
+        }
+    }
+    {
+        let j: u32 = mem.u32(this + nlsat.levelwise.impl_.m_l_rf) + 1
+        while j.to_u64() < n {
+            nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), j, mut mem, sp)
+            j += 1
+        }
+    }
+}
+
+// ============================================================================
+// Spanning tree heuristic based on the Reaching Orders Lemma.
+// For polynomials appearing on both sides of the sample, we build a spanning
+// tree that ensures order-invariance on both sides with n-1 edges.
+// ============================================================================
+// Build spanning tree on both-side polynomials using the lemma construction.
+// Adds pairs directly to m_rel.m_pairs. Returns true if tree was built.
+// K = lower rfunc positions, f = upper rfunc positions
+@overflow(wrap) pub fn nlsat.levelwise.impl_.build_both_side_spanning_tree(this: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 96
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let n: u64 = cxx.vector_root_function_std_allocator_root_function.size(rfs, mem)
+    // Collect both-side polynomials with their rfunc indices on each side
+    // rfunc index on lower side
+    // rfunc index on upper side
+    let both = fp
+    cxx.vector_both_info_std_allocator_both_info.ctor(both, mut mem)
+    defer cxx.vector_both_info_std_allocator_both_info.dtor(both, mut mem)
+    // For sector: lower side is [0, m_l_rf], upper side is [m_u_rf, n)
+    // Build map from ps_idx to rfunc indices
+    let lower_rf = fp + 24
+    let t1: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64()
+    mem.set_u32(fp + 48, 4294967295)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t_unsigned_int_r(lower_rf, t1, fp + 48, mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(lower_rf, mut mem)
+    let upper_rf = fp + 48
+    let t2: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64()
+    mem.set_u32(fp + 72, 4294967295)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t_unsigned_int_r(upper_rf, t2, fp + 72, mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(upper_rf, mut mem)
+    {
+        let i: u32 = 0
+        while i <= mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+            mem.set_u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(lower_rf, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, i.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx).to_u64(), mem), i)
+            i += 1
+        }
+    }
+    {
+        let i: u32 = mem.u32(this + nlsat.levelwise.impl_.m_u_rf)
+        while i.to_u64() < n {
+            mem.set_u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(upper_rf, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, i.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx).to_u64(), mem), i)
+            i += 1
+        }
+    }
+    // Collect both-side polynomials
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, i.to_u64(), mem)).to_i32() == 3 {
+                nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.st(fp + 72, nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info { ps_idx: i, lower_rf: mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(lower_rf, i.to_u64(), mem)), upper_rf: mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(upper_rf, i.to_u64(), mem)) }, mut mem)
+                cxx.vector_both_info_std_allocator_both_info.push_back(both, fp + 72, mut mem)
+            }
+            i += 1
+        }
+    }
+    // Sort by lower_rf (root position on lower side)
+    cxx.sort_both_info_p_lambda(cxx.vector_both_info_std_allocator_both_info.begin(both, mem), cxx.vector_both_info_std_allocator_both_info.end(both, mem), fp + 72, mut mem, fp)
+    // Build spanning tree using Reaching Orders Lemma (from the paper):
+    // Process elements in order of increasing lower_rf.
+    // For each new element a = min(remaining), connect to c where f(c) = min(f(K \ {a}))
+    // i.e., c has minimum upper_rf among all elements except a.
+    // Root of in-arborescence on lower side is max(K) = last element (max lower_rf)
+    // Root of out-arborescence on upper side is min(f(K)) = element with min upper_rf
+    let upper_root_idx: u32 = 0
+    {
+        let i: u32 = 1
+        while i.to_u64() < cxx.vector_both_info_std_allocator_both_info.size(both, mem) {
+            if mem.u32(cxx.vector_both_info_std_allocator_both_info.op_index(both, i.to_u64(), mem) + nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.upper_rf) < mem.u32(cxx.vector_both_info_std_allocator_both_info.op_index(both, upper_root_idx.to_u64(), mem) + nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.upper_rf) {
+                upper_root_idx = i
+            }
+            i += 1
+        }
+    }
+    // used in DEBUG_CODE below
+    // Process in order of lower_rf
+    // First element (index 0) has min lower_rf
+    {
+        let a_idx: u32 = 0
+        while a_idx.to_u64() < cxx.vector_both_info_std_allocator_both_info.size(both, mem) - 1 {
+            // Find c = element with min upper_rf among all elements except a_idx
+            // Since we process in lower_rf order, elements [a_idx+1, n) are "K' = K \ {a}"
+            // and we need min upper_rf among them
+            let c_idx: u32 = 4294967295
+            {
+                let i: u32 = a_idx + 1
+                while i.to_u64() < cxx.vector_both_info_std_allocator_both_info.size(both, mem) {
+                    if c_idx == 4294967295 || mem.u32(cxx.vector_both_info_std_allocator_both_info.op_index(both, i.to_u64(), mem) + nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.upper_rf) < mem.u32(cxx.vector_both_info_std_allocator_both_info.op_index(both, c_idx.to_u64(), mem) + nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.upper_rf) {
+                        c_idx = i
+                    }
+                    i += 1
+                }
+            }
+            // Add edge {a, c}
+            let ps_a = fp + 72
+            mem.set_u32(ps_a, mem.u32(cxx.vector_both_info_std_allocator_both_info.op_index(both, a_idx.to_u64(), mem) + nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.ps_idx))
+            let ps_c = fp + 76
+            mem.set_u32(ps_c, mem.u32(cxx.vector_both_info_std_allocator_both_info.op_index(both, c_idx.to_u64(), mem) + nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.ps_idx))
+            cxx.pair_unsigned_int_unsigned_int_2.st(fp + 80, cxx.pair_unsigned_int_unsigned_int_2.ctor_unsigned_int_r_unsigned_int_r(mem.u32(cxx.min_unsigned_int(ps_a, ps_c, mem)), mem.u32(cxx.max_unsigned_int(ps_a, ps_c, mem))), mut mem)
+            let _ = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.insert(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs, fp + 80, mut mem, fp)
+            a_idx += 1
+        }
+    }
+    // Check arborescence invariants (used in debug via SASSERT)
+    // Reconstruct parent[] from the algorithm logic
+    // Check it's a tree: exactly n-1 edges
+    // tree has n-1 edges
+    // Check roots are at extremes
+    // lower_root_idx should have max lower_rf
+    // upper_root_idx should have min upper_rf
+    // Root of in-arborescence (max lower_rf) has no parent
+    // non-root has exactly 1 parent
+    // Check in-arborescence on left (lower) side:
+    // Each node can reach lower_root by following parent pointers
+    // and lower_rf increases (going right) at each step
+    // Going to parent increases lower_rf (toward root which has max lower_rf)
+    // prevent infinite loop
+    // Check out-arborescence on right (upper) side:
+    // Re-orient edges based on upper_rf: edge goes from smaller to larger upper_rf
+    // Build adjacency from the edges in parent[]
+    // Edge {i, p} exists. Orient based on upper_rf.
+    // i has smaller upper_rf
+    // p has smaller upper_rf
+    // Each node can be reached from upper_root by following out_children
+    // and upper_rf increases (going away from root which has min upper_rf)
+    // Going to child increases upper_rf (away from root which has min upper_rf)
+    // tree, no cycles
+    // All nodes reachable from upper_root
+}
+
+// struct nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info
+@derive(Copy, Eq) pub struct nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info { pub ps_idx: u32, pub lower_rf: u32, pub upper_rf: u32 }
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.ld(a: u64, mem: [u8]) -> nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info { nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info { ps_idx: mem.u32(a), lower_rf: mem.u32(a + 4), upper_rf: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.st(a: u64, v: nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info, mut mem: [u8]) { mem.set_u32(a, v.ps_idx); mem.set_u32(a + 4, v.lower_rf); mem.set_u32(a + 8, v.upper_rf) }
+pub const nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.zero: nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info = nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info { ps_idx: 0, lower_rf: 0, upper_rf: 0 }
+pub const nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.sizeof: u64 = 12
+pub const nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.ps_idx: u64 = 0  // u32
+pub const nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info.upper_rf: u64 = 8  // u32
+
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.build_both_side_spanning_tree.lambda680.op_call(a: nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info, b: nlsat.levelwise.impl_.build_both_side_spanning_tree.both_info) -> bool {
+    return a.lower_rf < b.lower_rf
+}
+
+// Sector spanning tree heuristic:
+// 1. Build spanning tree on both-side polynomials
+// 2. Extend with lowest_degree for single-side polynomials
+// Helper: Connect non-tree (single-side) polynomials to their respective boundaries
+@overflow(wrap) pub fn nlsat.levelwise.impl_.connect_non_tree_to_bounds(this: u64, mut mem: [u8], sp: u64) {
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let n: u64 = cxx.vector_root_function_std_allocator_root_function.size(rfs, mem)
+    // Lower side: connect single-side polys to lower boundary
+    {
+        let j: u32 = 0
+        while j < mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, j.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx).to_u64(), mem)).to_i32() != 3 {
+                nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, j, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), mut mem, sp)
+            }
+            j += 1
+        }
+    }
+    // Upper side: connect single-side polys to upper boundary
+    {
+        let j: u32 = mem.u32(this + nlsat.levelwise.impl_.m_u_rf) + 1
+        while j.to_u64() < n {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, j.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx).to_u64(), mem)).to_i32() != 3 {
+                nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, mem.u32(this + nlsat.levelwise.impl_.m_u_rf), j, mut mem, sp)
+            }
+            j += 1
+        }
+    }
+}
+
+// Helper: Connect spanning tree extremes to boundaries (when boundaries are different polys)
+@overflow(wrap) pub fn nlsat.levelwise.impl_.connect_tree_extremes_to_bounds(this: u64, mut mem: [u8], sp: u64) {
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let n: u64 = cxx.vector_root_function_std_allocator_root_function.size(rfs, mem)
+    // Find max lower both-side poly (closest to lower boundary from below)
+    let max_lower_both: u32 = 4294967295
+    {
+        let j: u32 = 0
+        while j < mem.u32(this + nlsat.levelwise.impl_.m_l_rf) {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, j.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx).to_u64(), mem)).to_i32() == 3 {
+                max_lower_both = j
+            }
+            j += 1
+        }
+    }
+    // Find min upper both-side poly (closest to upper boundary from above)
+    let min_upper_both: u32 = 4294967295
+    {
+        let j: u32 = mem.u32(this + nlsat.levelwise.impl_.m_u_rf) + 1
+        while j.to_u64() < n {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, mem.u32(cxx.vector_root_function_std_allocator_root_function.op_index_size_t_c(rfs, j.to_u64(), mem) + nlsat.levelwise.impl_.root_function.ps_idx).to_u64(), mem)).to_i32() == 3 {
+                min_upper_both = j
+                break
+            }
+            j += 1
+        }
+    }
+    // Connect tree extremes to boundaries
+    if max_lower_both != 4294967295 {
+        nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, max_lower_both, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), mut mem, sp)
+    }
+    if min_upper_both != 4294967295 {
+        nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, mem.u32(this + nlsat.levelwise.impl_.m_u_rf), min_upper_both, mut mem, sp)
+    }
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.fill_relation_sector_spanning_tree(this: u64, mut mem: [u8], sp: u64) {
+    nlsat.levelwise.impl_.build_both_side_spanning_tree(this, mut mem, sp)
+    nlsat.levelwise.impl_.connect_non_tree_to_bounds(this, mut mem, sp)
+    nlsat.levelwise.impl_.connect_tree_extremes_to_bounds(this, mut mem, sp) // otherwise the trees on both sides are connected to bounds already
+    // Connect lower and upper boundaries
+    nlsat.levelwise.impl_.relation_E.add_pair(this + nlsat.levelwise.impl_.m_rel, mem.u32(this + nlsat.levelwise.impl_.m_l_rf), mem.u32(this + nlsat.levelwise.impl_.m_u_rf), mut mem, sp)
+}
+
+// Extract roots of polynomial p around sample value v at the given level,
+// partitioning them into lhalf (roots <= v) and uhalf (roots > v).
+// ps_idx is the index of p in m_level_ps.
+// Returns whether the polynomial has any roots.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.isolate_roots_around_sample(this: u64, p0: u64, ps_idx0: u32, v: u64, lhalf: u64, uhalf: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let p = fp
+    mem.set_u64(p, p0)
+    let ps_idx = fp + 8
+    mem.set_u32(ps_idx, ps_idx0)
+    let roots = fp + 16
+    _scoped_numeral_vector_manager.ctor_algebraic_numbers.manager_r(roots, mem.u64(this + nlsat.levelwise.impl_.m_am), mut mem, fp)
+    defer _scoped_numeral_vector_manager.dtor(roots, mut mem, fp)
+    // When the sample value is rational use a closest-root isolation
+    // returning at most closest to the sample roots
+    if algebraic_numbers.anum.is_basic(v, mem) {
+        let s = fp + 32
+        _scoped_numeral_mpq_manager_false.ctor(s, algebraic_numbers.manager.qm(mem.u64(this + nlsat.levelwise.impl_.m_am), mem), mut mem)
+        defer _scoped_numeral_mpq_manager_false.dtor(s, mut mem, fp)
+        let _ = algebraic_numbers.manager.to_rational_numeral_r_mpq_r(mem.u64(this + nlsat.levelwise.impl_.m_am), v, _scoped_numeral_mpq_manager_false.to_numeral_r(s), mut mem, fp)?
+        let idx_vec = fp + 72
+        svector_unsigned_int.ctor(idx_vec, mut mem, fp)
+        defer svector_unsigned_int.dtor(idx_vec, mut mem, fp)
+        {
+            let t1: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+            obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp + 80, mem.u64(p), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+            defer obj_ref_polynomial_manager.dtor(fp + 80, mut mem, fp)
+            nlsat.undef_var_assignment.ctor(fp + 96, nlsat.levelwise.impl_.sample(this, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mut mem)
+            defer nlsat.undef_var_assignment.dtor(fp + 96, mut mem)
+            algebraic_numbers.manager.isolate_roots_closest(t1, fp + 80, fp + 96, _scoped_numeral_mpq_manager_false.to_numeral_r(s), roots, idx_vec, mut mem, fp)?
+        }
+        {
+            let k: u32 = 0
+            while k < vector_anum_false.size(roots, mem) {
+                if algebraic_numbers.manager.compare(mem.u64(this + nlsat.levelwise.impl_.m_am), vector_anum_false.op_index_unsigned_int(roots, k, mem), v, mut mem, fp)? <= 0 {
+                    let _ = cxx.vector_root_function_std_allocator_root_function.emplace_back_manager_r_polynomial_p_r_u_55e795c4(lhalf, mem.u64(this + nlsat.levelwise.impl_.m_am), p, vector_unsigned_int_false.op_index_unsigned_int(idx_vec, k, mem), vector_anum_false.op_index_unsigned_int(roots, k, mem), ps_idx, mut mem, fp)?
+                } else {
+                    let _ = cxx.vector_root_function_std_allocator_root_function.emplace_back_manager_r_polynomial_p_r_u_55e795c4(uhalf, mem.u64(this + nlsat.levelwise.impl_.m_am), p, vector_unsigned_int_false.op_index_unsigned_int(idx_vec, k, mem), vector_anum_false.op_index_unsigned_int(roots, k, mem), ps_idx, mut mem, fp)?
+                }
+                k += 1
+            }
+        }
+        return vector_anum_false.size(roots, mem) != 0
+    }
+    {
+        let t2: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+        obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp + 32, mem.u64(p), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+        defer obj_ref_polynomial_manager.dtor(fp + 32, mut mem, fp)
+        nlsat.undef_var_assignment.ctor(fp + 48, nlsat.levelwise.impl_.sample(this, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mut mem)
+        defer nlsat.undef_var_assignment.dtor(fp + 48, mut mem)
+        algebraic_numbers.manager.isolate_roots_polynomial_ref_r_polynomial.var2anum_r_numeral_vector_r(t2, fp + 32, fp + 48, roots, mut mem, fp)?
+    }
+    // For single cell construction, we only need the closest roots to the sample point:
+    // at most one root below v and one root above v, or a single root at v for sections.
+    // Other roots are irrelevant for bounding the cell containing the sample.
+    let lower: u32 = 4294967295
+    let upper: u32 = 4294967295
+    let section: bool = false
+    {
+        let k: u32 = 0
+        while k < vector_anum_false.size(roots, mem) {
+            let cmp: i32 = algebraic_numbers.manager.compare(mem.u64(this + nlsat.levelwise.impl_.m_am), vector_anum_false.op_index_unsigned_int(roots, k, mem), v, mut mem, fp)?
+            if cmp <= 0 {
+                lower = k
+                if cmp == 0 {
+                    section = true
+                    break
+                }
+            } else {
+                upper = k
+                break
+            }
+            k += 1
+        }
+    }
+    if lower != 4294967295 {
+        let t3: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+        mem.set_u32(fp + 32, lower + 1)
+        let _ = cxx.vector_root_function_std_allocator_root_function.emplace_back_manager_r_polynomial_p_r_u_9e2cd367(lhalf, t3, p, fp + 32, vector_anum_false.op_index_unsigned_int(roots, lower, mem), ps_idx, mut mem, fp)?
+        if section {
+            return vector_anum_false.size(roots, mem) != 0 // only keep the section root for this polynomial
+        }
+    }
+    if upper != 4294967295 {
+        let t4: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+        mem.set_u32(fp + 32, upper + 1)
+        let _ = cxx.vector_root_function_std_allocator_root_function.emplace_back_manager_r_polynomial_p_r_u_9e2cd367(uhalf, t4, p, fp + 32, vector_anum_false.op_index_unsigned_int(roots, upper, mem), ps_idx, mut mem, fp)?
+    }
+    return vector_anum_false.size(roots, mem) != 0
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.init_poly_has_roots(this: u64, mut mem: [u8], sp: u64) {
+    cxx.vector_bool_std_allocator_bool.clear(this + nlsat.levelwise.impl_.m_poly_has_roots, mut mem)
+    cxx.vector_bool_std_allocator_bool.resize(this + nlsat.levelwise.impl_.m_poly_has_roots, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64(), false, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.collect_partitioned_root_functions_around_sample(this: u64, v: u64, lhalf: u64, uhalf: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            let t1: bool = nlsat.levelwise.impl_.isolate_roots_around_sample(this, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem), i, v, lhalf, uhalf, mut mem, fp)?
+            cxx.vector_bool_std_allocator_bool.op_index_size_t(fp, this + nlsat.levelwise.impl_.m_poly_has_roots, i.to_u64(), mut mem)
+            let _ = cxx.vector_bool_std_allocator_bool.reference.op_assign(fp, t1, mut mem)
+            i += 1
+        }
+    }
+    return !cxx.vector_root_function_std_allocator_root_function.empty(lhalf, mem) || !cxx.vector_root_function_std_allocator_root_function.empty(uhalf, mem)
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.set_relation_root_functions_from_partitions(this: u64, lhalf: u64, uhalf: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let mid_pos: u64 = cxx.vector_root_function_std_allocator_root_function.size(lhalf, mem)
+    cxx.vector_root_function_std_allocator_root_function.clear(rfs, mut mem, sp)
+    cxx.vector_root_function_std_allocator_root_function.reserve(rfs, mid_pos + cxx.vector_root_function_std_allocator_root_function.size(uhalf, mem), mut mem, sp)
+    {
+        let __range2: u64 = lhalf
+        let __begin2: u64 = cxx.vector_root_function_std_allocator_root_function.begin(__range2, mem)
+        let __end2: u64 = cxx.vector_root_function_std_allocator_root_function.end(__range2, mem)
+        while __begin2 != __end2 {
+            let rf: u64 = __begin2
+            let _ = cxx.vector_root_function_std_allocator_root_function.emplace_back_root_function(rfs, rf, mut mem, sp)
+            __begin2 += nlsat.levelwise.impl_.root_function.sizeof
+        }
+    }
+    {
+        let __range2: u64 = uhalf
+        let __begin2: u64 = cxx.vector_root_function_std_allocator_root_function.begin(__range2, mem)
+        let __end2: u64 = cxx.vector_root_function_std_allocator_root_function.end(__range2, mem)
+        while __begin2 != __end2 {
+            let rf: u64 = __begin2
+            let _ = cxx.vector_root_function_std_allocator_root_function.emplace_back_root_function(rfs, rf, mut mem, sp)
+            __begin2 += nlsat.levelwise.impl_.root_function.sizeof
+        }
+    }
+    return cxx.vector_root_function_std_allocator_root_function.begin(rfs, mem) + mid_pos * nlsat.levelwise.impl_.root_function.sizeof
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.root_function_lt(this: u64, a: u64, b: u64, degree_desc: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if mem.u64(a + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p) == mem.u64(b + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p) {
+        return mem.u32(a + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.i) < mem.u32(b + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.i)
+    }
+    let r: i32 = algebraic_numbers.manager.compare(mem.u64(this + nlsat.levelwise.impl_.m_am), _scoped_numeral_manager.to_numeral_r_c(a + nlsat.levelwise.impl_.root_function.val), _scoped_numeral_manager.to_numeral_r_c(b + nlsat.levelwise.impl_.root_function.val), mut mem, sp)?
+    if r != 0 {
+        return r == sign_neg
+    }
+    let dega: u32 = polynomial.manager.degree_polynomial_p_var(mem.u64(a + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p), mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+    let degb: u32 = polynomial.manager.degree_polynomial_p_var(mem.u64(b + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p), mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+    if dega != degb {
+        return if degree_desc { dega > degb } else { dega < degb }
+    }
+    return polynomial.manager.id_polynomial_p(mem.u64(a + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p), mem) < polynomial.manager.id_polynomial_p(mem.u64(b + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p), mem)
+}
+
+// Sort an index permutation with a bounds-safe, mutation-aware merge
+// sort. The comparator (root_function_lt / anum_manager::lt -> compare)
+// is NOT pure: it MUTATES the algebraic numbers it compares by refining
+// their isolating intervals, and may throw on the resource limit, so a
+// single std::sort would be undefined behavior and can crash via an
+// out-of-bounds read on timeout. See util/index_sort_with_mutations.h
+// for the full rationale.
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.merge_sort_perm_lambda_std_vector_unsigned_int_r_lambda_3(this: u64, perm: u64, less: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let n: u32 = cxx.vector_unsigned_int_std_allocator_unsigned_int.size(perm, mem).to_u32()
+    if n < 2 {
+        return
+    }
+    let scratch = fp
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t(scratch, n.to_u64(), mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(scratch, mut mem)
+    let t1: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.data(perm, mem)
+    let t2: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.data(scratch, mem)
+    mem.copy_object(fp + 24, less, nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002.sizeof)
+    stable_index_merge_sort_lambda_unsigned_int_p_unsigned_int_p_unsigned_int_lambda_4(t1, t2, n, fp + 24, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.merge_sort_perm_lambda_std_vector_unsigned_int_r_lambda_2(this: u64, perm: u64, less: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let n: u32 = cxx.vector_unsigned_int_std_allocator_unsigned_int.size(perm, mem).to_u32()
+    if n < 2 {
+        return
+    }
+    let scratch = fp
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t(scratch, n.to_u64(), mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(scratch, mut mem)
+    let t1: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.data(perm, mem)
+    let t2: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.data(scratch, mem)
+    mem.copy_object(fp + 24, less, nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013.sizeof)
+    stable_index_merge_sort_lambda_unsigned_int_p_unsigned_int_p_unsigned_int_lambda_3(t1, t2, n, fp + 24, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.merge_sort_perm_lambda_std_vector_unsigned_int_r_lambda(this: u64, perm: u64, less: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let n: u32 = cxx.vector_unsigned_int_std_allocator_unsigned_int.size(perm, mem).to_u32()
+    if n < 2 {
+        return
+    }
+    let scratch = fp
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t(scratch, n.to_u64(), mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(scratch, mut mem)
+    let t1: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.data(perm, mem)
+    let t2: u64 = cxx.vector_unsigned_int_std_allocator_unsigned_int.data(scratch, mem)
+    mem.copy_object(fp + 24, less, nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221.sizeof)
+    stable_index_merge_sort_lambda_unsigned_int_p_unsigned_int_p_unsigned_int_lambda_2(t1, t2, n, fp + 24, mut mem, fp)?
+}
+
+// Apply a permutation to a range of root_functions using swap cycles,
+// avoiding the bulk anum allocations that std::sort's move operations cause.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.apply_permutation(this: u64, rfs: u64, offset: u32, perm: u64, mut mem: [u8], sp: u64) {
+    let fp = sp - 48
+    let done = fp
+    cxx.vector_bool_std_allocator_bool.ctor_size_t_bool(done, cxx.vector_unsigned_int_std_allocator_unsigned_int.size(perm, mem), false, mut mem, fp)
+    defer cxx.vector_bool_std_allocator_bool.dtor(done, mut mem)
+    {
+        let i: u32 = 0
+        while i.to_u64() < cxx.vector_unsigned_int_std_allocator_unsigned_int.size(perm, mem) {
+            cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 32, done, i.to_u64(), mut mem)
+            if cxx.vector_bool_std_allocator_bool.reference.to_bool(fp + 32, mem) || mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t_c(perm, i.to_u64(), mem)) == i {
+                i += 1
+                continue
+            }
+            let j: u32 = i
+            while ({ cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 32, done, j.to_u64(), mut mem); !cxx.vector_bool_std_allocator_bool.reference.to_bool(fp + 32, mem) }) {
+                cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 32, done, j.to_u64(), mut mem)
+                let _ = cxx.vector_bool_std_allocator_bool.reference.op_assign(fp + 32, true, mut mem)
+                let k: u32 = mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t_c(perm, j.to_u64(), mem))
+                cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 32, done, k.to_u64(), mut mem)
+                if !cxx.vector_bool_std_allocator_bool.reference.to_bool(fp + 32, mem) {
+                    nlsat.swap_root_function_r_root_function_r(cxx.vector_root_function_std_allocator_root_function.op_index_size_t(rfs, (offset + j).to_u64(), mem), cxx.vector_root_function_std_allocator_root_function.op_index_size_t(rfs, (offset + k).to_u64(), mem), mut mem)
+                }
+                j = k
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.sort_root_function_partitions(this: u64, mid: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    let mid_pos = fp
+    mem.set_u32(mid_pos, ((mid - cxx.vector_root_function_std_allocator_root_function.begin(rfs, mem)).to_i64() / 40).to_u32())
+    // Sort lower partition [0, mid_pos) by index permutation
+    if mem.u32(mid_pos) > 1 {
+        let perm = fp + 8
+        cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t(perm, mem.u32(mid_pos).to_u64(), mut mem)
+        defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(perm, mut mem)
+        cxx.iota_unsigned_int_p_unsigned_int(cxx.vector_unsigned_int_std_allocator_unsigned_int.begin(perm, mem), cxx.vector_unsigned_int_std_allocator_unsigned_int.end(perm, mem), 0, mut mem)
+        mem.set_u64(fp + 32 + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._1, this)
+        mem.set_u64(fp + 32 + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._2, rfs)
+        nlsat.levelwise.impl_.merge_sort_perm_lambda_std_vector_unsigned_int_r_lambda_3(this, perm, fp + 32, mut mem, fp)?
+        nlsat.levelwise.impl_.apply_permutation(this, rfs, 0, perm, mut mem, fp)
+    }
+    // Sort upper partition [mid_pos, size) by index permutation
+    let upper_sz: u32 = cxx.vector_root_function_std_allocator_root_function.size(rfs, mem).to_u32() - mem.u32(mid_pos)
+    if upper_sz > 1 {
+        let perm = fp + 8
+        cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t(perm, upper_sz.to_u64(), mut mem)
+        defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(perm, mut mem)
+        cxx.iota_unsigned_int_p_unsigned_int(cxx.vector_unsigned_int_std_allocator_unsigned_int.begin(perm, mem), cxx.vector_unsigned_int_std_allocator_unsigned_int.end(perm, mem), 0, mut mem)
+        mem.set_u64(fp + 32 + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._1, this)
+        mem.set_u64(fp + 32 + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._2, rfs)
+        mem.set_u64(fp + 32 + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._3, mid_pos)
+        nlsat.levelwise.impl_.merge_sort_perm_lambda_std_vector_unsigned_int_r_lambda_2(this, perm, fp + 32, mut mem, fp)?
+        nlsat.levelwise.impl_.apply_permutation(this, rfs, mem.u32(mid_pos), perm, mut mem, fp)
+    }
+}
+
+// class nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002.sizeof: u64 = 16
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._1: u64 = 0  // u64
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002.op_call(this: u64, a: u32, b: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return nlsat.levelwise.impl_.root_function_lt(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._1), cxx.vector_root_function_std_allocator_root_function.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._2), a.to_u64(), mem), cxx.vector_root_function_std_allocator_root_function.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1002._2), b.to_u64(), mem), true, mut mem, sp)?
+}
+
+// class nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013.sizeof: u64 = 24
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._1: u64 = 0  // u64
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._2: u64 = 8  // u64
+pub const nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._3: u64 = 16  // u64
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013.op_call(this: u64, a: u32, b: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return nlsat.levelwise.impl_.root_function_lt(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._1), cxx.vector_root_function_std_allocator_root_function.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._2), (mem.u32(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._3)) + a).to_u64(), mem), cxx.vector_root_function_std_allocator_root_function.op_index_size_t(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._2), (mem.u32(mem.u64(this + nlsat.levelwise.impl_.sort_root_function_partitions.lambda1013._3)) + b).to_u64(), mem), false, mut mem, sp)?
+}
+
+// Populate ?? (root functions) around the sample, partitioned at `mid`, and sort each partition.
+// Returns whether any roots were found.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.build_sorted_root_functions_around_sample(this: u64, v: u64, mid: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    nlsat.levelwise.impl_.init_poly_has_roots(this, mut mem, fp)
+    let lhalf = fp
+    cxx.vector_root_function_std_allocator_root_function.ctor(lhalf, mut mem)
+    defer cxx.vector_root_function_std_allocator_root_function.dtor(lhalf, mut mem, fp)
+    let uhalf = fp + 24
+    cxx.vector_root_function_std_allocator_root_function.ctor(uhalf, mut mem)
+    defer cxx.vector_root_function_std_allocator_root_function.dtor(uhalf, mut mem, fp)
+    // Pre-reserve to reduce reallocation during emplace_back
+    cxx.vector_root_function_std_allocator_root_function.reserve(lhalf, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64(), mut mem, fp)
+    cxx.vector_root_function_std_allocator_root_function.reserve(uhalf, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64(), mut mem, fp)
+    if !nlsat.levelwise.impl_.collect_partitioned_root_functions_around_sample(this, v, lhalf, uhalf, mut mem, fp)? {
+        return false
+    }
+    { let v = nlsat.levelwise.impl_.set_relation_root_functions_from_partitions(this, lhalf, uhalf, mut mem, fp); mem.set_u64(mid, v) }
+    // Sort each partition separately. For ties (equal root values), prefer low-degree defining
+    // polynomials as interval boundaries:
+    // - lower bound comes from the last element in the <= partition, so sort ties by degree descending
+    // - upper bound comes from the first element in the > partition, so sort ties by degree ascending
+    nlsat.levelwise.impl_.sort_root_function_partitions(this, mem.u64(mid), mut mem, fp)?
+    return true
+}
+
+// Pick I_level around sample(m_level) from sorted ??, split at `mid`.
+// Sets m_l_rf/m_u_rf (positions in m_rfunc) and m_I[m_level] (interval with root indices).
+@overflow(wrap) pub fn nlsat.levelwise.impl_.set_interval_from_root_partition(this: u64, v: u64, mid: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let rfs: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    if mid != cxx.vector_root_function_std_allocator_root_function.begin(rfs, mem) {
+        mem.set_u32(this + nlsat.levelwise.impl_.m_l_rf, ((mid - cxx.vector_root_function_std_allocator_root_function.begin(rfs, mem)).to_i64() / 40 - 1).to_u32())
+        let r: u64 = mid - 1 * nlsat.levelwise.impl_.root_function.sizeof
+        if algebraic_numbers.manager.eq_numeral_r_numeral_r(mem.u64(this + nlsat.levelwise.impl_.m_am), _scoped_numeral_manager.to_numeral_r(r + nlsat.levelwise.impl_.root_function.val), v, mut mem, sp)? {
+            // Section case: only m_l_rf is defined
+            mem.set_bool(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.section, true)
+            let t1: u64 = mem.u64(r + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p)
+            let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l, t1, mut mem, sp)?
+            let t2: u32 = mem.u32(r + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.i)
+            mem.set_u32(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l_index, t2)
+            mem.set_u32(this + nlsat.levelwise.impl_.m_u_rf, mem.u32(this + nlsat.levelwise.impl_.m_l_rf))
+        } else {
+            let t3: u64 = mem.u64(r + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p)
+            let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l, t3, mut mem, sp)?
+            let t4: u32 = mem.u32(r + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.i)
+            mem.set_u32(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l_index, t4)
+            if mid != cxx.vector_root_function_std_allocator_root_function.end(rfs, mem) {
+                mem.set_u32(this + nlsat.levelwise.impl_.m_u_rf, mem.u32(this + nlsat.levelwise.impl_.m_l_rf) + 1)
+                let t5: u64 = mem.u64(mid + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p)
+                let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u, t5, mut mem, sp)?
+                let t6: u32 = mem.u32(mid + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.i)
+                mem.set_u32(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u_index, t6)
+            }
+        }
+    } else {
+        // sample is below all roots: I = (-oo, theta_1)
+        mem.set_u32(this + nlsat.levelwise.impl_.m_l_rf, 4294967295)
+        mem.set_u32(this + nlsat.levelwise.impl_.m_u_rf, 0)
+        let r: u64 = mid
+        let t7: u64 = mem.u64(r + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.p)
+        let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u, t7, mut mem, sp)?
+        let t8: u32 = mem.u32(r + nlsat.levelwise.impl_.root_function.ire + nlsat.levelwise.indexed_root_expr.i)
+        mem.set_u32(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u_index, t8)
+    }
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_linear_poly_from_root(this: u64, a: u64, lower: bool, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let r = fp
+    rational.ctor(r, mut mem)
+    defer rational.dtor(r, mut mem, fp)
+    let _ = algebraic_numbers.manager.to_rational_numeral_r_rational_r(mem.u64(this + nlsat.levelwise.impl_.m_am), a, r, mut mem, fp)?
+    let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(p, polynomial.manager.mk_polynomial_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), mem.u32(this + nlsat.levelwise.impl_.m_level), 1, mut mem, fp)?, mut mem, fp)?
+    {
+        denominator(fp + 64, r, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        op_mul_rational_r_polynomial_ref_r(fp + 48, fp + 64, p, mut mem, fp)?
+        defer obj_ref_polynomial_manager.dtor(fp + 48, mut mem, fp)
+        numerator(fp + 96, r, mut mem, fp)?
+        defer rational.dtor(fp + 96, mut mem, fp)
+        op_sub_polynomial_ref_r_rational_r(fp + 32, fp + 48, fp + 96, mut mem, fp)?
+        defer obj_ref_polynomial_manager.dtor(fp + 32, mut mem, fp)
+        let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r_2(p, fp + 32, mut mem, fp)
+    }
+    if lower {
+        let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l, p, mut mem, fp)?
+        mem.set_u32(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l_index, 1)
+    } else {
+        let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u, p, mut mem, fp)?
+        mem.set_u32(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u_index, 1)
+    }
+    let _ = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.push_back(this + nlsat.levelwise.impl_.m_level_ps, obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mut mem, fp)?
+    cxx.vector_bool_std_allocator_bool.push_back(this + nlsat.levelwise.impl_.m_poly_has_roots, true, mut mem, fp)
+    let w = fp + 32
+    nlsat.levelwise.impl_.choose_nonzero_coeff(w, this, p, mem.u32(this + nlsat.levelwise.impl_.m_level), mut mem, fp)?
+    defer obj_ref_polynomial_manager.dtor(w, mut mem, fp)
+    cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.push_back(this + nlsat.levelwise.impl_.m_witnesses, w, mut mem, fp)
+}
+
+// Ensure that the interval bounds will be described by linear polynomials.
+// If this is not already the case, the working set of polynomials is extended by
+// new linear polynomials whose roots under-approximate the cell boundary.
+// Based on: Valentin Promies, Jasper Nalbach, Erika Abraham and Paul Wagner
+// "More is Less: Adding Polynomials for Faster Explanations in NLSAT" (CADE30, 2025)
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_linear_approximations(this: u64, v: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let p_lower = fp
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(p_lower, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(p_lower, mut mem, fp)
+    let p_upper = fp + 16
+    obj_ref_polynomial_manager.ctor_polynomial.manager_r(p_upper, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+    defer obj_ref_polynomial_manager.dtor(p_upper, mut mem, fp)
+    let r: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+    // Reserve space to avoid reallocation during emplace
+    cxx.vector_root_function_std_allocator_root_function.reserve(r, cxx.vector_root_function_std_allocator_root_function.size(r, mem) + 2, mut mem, fp)
+    if nlsat.levelwise.root_function_interval.is_section(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem), mem) {
+        if !algebraic_numbers.manager.is_rational(mem.u64(this + nlsat.levelwise.impl_.m_am), v, mut mem, fp)? {
+            {
+                notify_assertion_violation(S_nlsat_levelwise_cpp_3bf0, 1108, S_NOT_IMPLEMENTED_YET_6657, mut mem, fp)
+                invoke_exit_action(107, mut mem, fp)?
+            }
+        } else if polynomial.manager.total_degree_polynomial_p(obj_ref_polynomial_manager.to_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l, mem), mem) > 1 {
+            nlsat.levelwise.impl_.add_linear_poly_from_root(this, v, true, p_lower, mut mem, fp)?
+            // update root function ordering
+            let t1: u64 = cxx.vector_root_function_std_allocator_root_function.begin(r, mem) + mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64() * nlsat.levelwise.impl_.root_function.sizeof
+            let t2: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+            mem.set_i32(fp + 32, 1)
+            mem.set_u32(fp + 36, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) - 1)
+            let _ = cxx.vector_root_function_std_allocator_root_function.emplace_manager_r_obj_ref_polynomial_ma_c43c0ab8(r, t1, t2, p_lower, fp + 32, v, fp + 36, mut mem, fp)?
+        }
+        return
+    }
+    // sector: have to consider lower and upper bound
+    if !nlsat.levelwise.root_function_interval.l_inf(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem), mem) && polynomial.manager.total_degree_polynomial_p(obj_ref_polynomial_manager.to_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l, mem), mem) > 1 {
+        let between = fp + 32
+        _scoped_numeral_manager.ctor_algebraic_numbers.manager_r(between, mem.u64(this + nlsat.levelwise.impl_.m_am), mut mem)
+        defer _scoped_numeral_manager.dtor(between, mut mem, fp)
+        algebraic_numbers.manager.select(mem.u64(this + nlsat.levelwise.impl_.m_am), _scoped_numeral_manager.to_numeral_r(cxx.vector_root_function_std_allocator_root_function.op_index_size_t(r, mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.val), v, _scoped_numeral_manager.to_numeral_r(between), mut mem, fp)?
+        nlsat.levelwise.impl_.add_linear_poly_from_root(this, _scoped_numeral_manager.to_numeral_r(between), true, p_lower, mut mem, fp)?
+        // update root function ordering
+        let t3: u64 = cxx.vector_root_function_std_allocator_root_function.begin(r, mem) + mem.u32(this + nlsat.levelwise.impl_.m_l_rf).to_u64() * nlsat.levelwise.impl_.root_function.sizeof + 1 * nlsat.levelwise.impl_.root_function.sizeof
+        let t4: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+        mem.set_i32(fp + 48, 1)
+        mem.set_u32(fp + 52, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) - 1)
+        let _ = cxx.vector_root_function_std_allocator_root_function.emplace_manager_r_obj_ref_polynomial_ma_02acf738(r, t3, t4, p_lower, fp + 48, between, fp + 52, mut mem, fp)?
+        mem.set_u32(this + nlsat.levelwise.impl_.m_l_rf, mem.u32(this + nlsat.levelwise.impl_.m_l_rf) + 1)
+        if is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) {
+            mem.set_u32(this + nlsat.levelwise.impl_.m_u_rf, mem.u32(this + nlsat.levelwise.impl_.m_u_rf) + 1)
+        }
+    }
+    if !nlsat.levelwise.root_function_interval.u_inf(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem), mem) && polynomial.manager.total_degree_polynomial_p(obj_ref_polynomial_manager.to_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.u, mem), mem) > 1 {
+        let between = fp + 32
+        _scoped_numeral_manager.ctor_algebraic_numbers.manager_r(between, mem.u64(this + nlsat.levelwise.impl_.m_am), mut mem)
+        defer _scoped_numeral_manager.dtor(between, mut mem, fp)
+        algebraic_numbers.manager.select(mem.u64(this + nlsat.levelwise.impl_.m_am), v, _scoped_numeral_manager.to_numeral_r(cxx.vector_root_function_std_allocator_root_function.op_index_size_t(r, mem.u32(this + nlsat.levelwise.impl_.m_u_rf).to_u64(), mem) + nlsat.levelwise.impl_.root_function.val), _scoped_numeral_manager.to_numeral_r(between), mut mem, fp)?
+        // update root function ordering
+        nlsat.levelwise.impl_.add_linear_poly_from_root(this, _scoped_numeral_manager.to_numeral_r(between), false, p_upper, mut mem, fp)?
+        let t5: u64 = cxx.vector_root_function_std_allocator_root_function.begin(r, mem) + mem.u32(this + nlsat.levelwise.impl_.m_u_rf).to_u64() * nlsat.levelwise.impl_.root_function.sizeof
+        let t6: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+        mem.set_i32(fp + 48, 1)
+        mem.set_u32(fp + 52, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) - 1)
+        let _ = cxx.vector_root_function_std_allocator_root_function.emplace_manager_r_obj_ref_polynomial_ma_02acf738(r, t5, t6, p_upper, fp + 48, between, fp + 52, mut mem, fp)?
+    }
+}
+
+// Build ?? (root functions) and pick I_level around sample(level).
+// Sets m_l_rf/m_u_rf and m_I[level].
+// Returns whether any roots were found (i.e., whether a relation can be built).
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.build_interval(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    nlsat.levelwise.impl_.relation_E.clear(this + nlsat.levelwise.impl_.m_rel, mut mem, fp)
+    nlsat.levelwise.impl_.reset_interval(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem), mut mem, fp)?
+    mem.set_u32(this + nlsat.levelwise.impl_.m_l_rf, 4294967295)
+    mem.set_u32(this + nlsat.levelwise.impl_.m_u_rf, 4294967295)
+    let v: u64 = nlsat.assignment.value(nlsat.levelwise.impl_.sample(this, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+    let mid = fp
+    if !nlsat.levelwise.impl_.build_sorted_root_functions_around_sample(this, v, mid, mut mem, fp)? {
+        return false
+    }
+    nlsat.levelwise.impl_.set_interval_from_root_partition(this, v, mem.u64(mid), mut mem, fp)?
+    if mem.bool(this + nlsat.levelwise.impl_.m_linear_cell) {
+        nlsat.levelwise.impl_.add_linear_approximations(this, v, mut mem, fp)?
+    }
+    nlsat.levelwise.impl_.compute_side_mask(this, mut mem, fp)
+    return true
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_relation_resultants(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        let __range2: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs
+        let __begin2 = fp
+        mem.set_u64(__begin2, cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.begin(__range2, mem))
+        let __end2: u64 = cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.end(__range2)
+        while cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_ne_true(mem.u64(__begin2), __end2) {
+            {
+                let pr: u64 = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_deref(__begin2, mem)
+                let p1_: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.first), mem)
+                let p2_: u64 = ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, mem.u32(pr + cxx.pair_unsigned_int_unsigned_int_2.second), mem)
+                let res = fp + 8
+                nlsat.levelwise.impl_.psc_resultant(res, this, p1_, p2_, mem.u32(this + nlsat.levelwise.impl_.m_level), mut mem, fp)?
+                defer obj_ref_polynomial_manager.dtor(res, mut mem, fp)
+                nlsat.levelwise.impl_.request_factorized(this, res, mut mem, fp)?
+            }
+            let _ = cxx.stla_tree_iterator_pair_unsigned_int_unsigned_int_true.op_inc(__begin2, mut mem)
+        }
+    }
+}
+
+// Top level (m_n): add resultants between adjacent roots of different polynomials.
+// Fills m_poly_has_roots as a side effect.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_adjacent_root_resultants(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 144
+    cxx.vector_bool_std_allocator_bool.clear(this + nlsat.levelwise.impl_.m_poly_has_roots, mut mem)
+    cxx.vector_bool_std_allocator_bool.resize(this + nlsat.levelwise.impl_.m_poly_has_roots, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64(), false, mut mem, fp)
+    let root_vals = fp
+    cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_e3588c07(root_vals, mut mem)
+    defer cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_fcd9371f(root_vals, mut mem, fp)
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            {
+                let p = fp + 24
+                mem.set_u64(p, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem))
+                let roots = fp + 32
+                _scoped_numeral_vector_manager.ctor_algebraic_numbers.manager_r(roots, mem.u64(this + nlsat.levelwise.impl_.m_am), mut mem, fp)
+                defer _scoped_numeral_vector_manager.dtor(roots, mut mem, fp)
+                {
+                    let t1: u64 = mem.u64(this + nlsat.levelwise.impl_.m_am)
+                    obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(fp + 48, mem.u64(p), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                    defer obj_ref_polynomial_manager.dtor(fp + 48, mut mem, fp)
+                    nlsat.undef_var_assignment.ctor(fp + 64, nlsat.levelwise.impl_.sample(this, mem), mem.u32(this + nlsat.levelwise.impl_.m_n), mut mem)
+                    defer nlsat.undef_var_assignment.dtor(fp + 64, mut mem)
+                    algebraic_numbers.manager.isolate_roots_polynomial_ref_r_polynomial.var2anum_r_numeral_vector_r(t1, fp + 48, fp + 64, roots, mut mem, fp)?
+                }
+                let t2: bool = !vector_anum_false.empty(roots, mem)
+                cxx.vector_bool_std_allocator_bool.op_index_size_t(fp + 48, this + nlsat.levelwise.impl_.m_poly_has_roots, i.to_u64(), mut mem)
+                let _ = cxx.vector_bool_std_allocator_bool.reference.op_assign(fp + 48, t2, mut mem)
+                {
+                    let k: u32 = 0
+                    while k < vector_anum_false.size(roots, mem) {
+                        {
+                            let root_v = fp + 48
+                            _scoped_numeral_manager.ctor_algebraic_numbers.manager_r(root_v, mem.u64(this + nlsat.levelwise.impl_.m_am), mut mem)
+                            defer _scoped_numeral_manager.dtor(root_v, mut mem, fp)
+                            algebraic_numbers.manager.set_numeral_r_numeral_r(mem.u64(this + nlsat.levelwise.impl_.m_am), _scoped_numeral_manager.to_numeral_r(root_v), vector_anum_false.op_index_unsigned_int(roots, k, mem), mut mem, fp)?
+                            let _ = cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_ffbb60f9(root_vals, root_v, p, mut mem, fp)
+                        }
+                        k += 1
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+    if cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_27e04320(root_vals, mem) < 2 {
+        return
+    }
+    // Sort root values by an index permutation with the bounds-safe,
+    // mutation-aware merge sort (see merge_sort_perm). As in
+    // sort_root_function_partitions, the comparator (anum_manager::lt ->
+    // compare) MUTATES the algebraic numbers it compares (it refines their
+    // isolating intervals and may hit the resource limit and throw), so it is
+    // not a fixed strict weak ordering over a single sort; std::sort here would
+    // be undefined behavior and crash via an out-of-bounds read on timeout.
+    let perm = fp + 24
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.ctor_size_t(perm, cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_27e04320(root_vals, mem), mut mem)
+    defer cxx.vector_unsigned_int_std_allocator_unsigned_int.dtor(perm, mut mem)
+    cxx.iota_unsigned_int_p_unsigned_int(cxx.vector_unsigned_int_std_allocator_unsigned_int.begin(perm, mem), cxx.vector_unsigned_int_std_allocator_unsigned_int.end(perm, mem), 0, mut mem)
+    mem.set_u64(fp + 48 + nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._1, this)
+    mem.set_u64(fp + 48 + nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._2, root_vals)
+    nlsat.levelwise.impl_.merge_sort_perm_lambda_std_vector_unsigned_int_r_lambda(this, perm, fp + 48, mut mem, fp)?
+    let added_pairs = fp + 48
+    cxx.set_pair_unsigned_int_unsigned_int.ctor(added_pairs, mut mem)
+    defer cxx.set_pair_unsigned_int_unsigned_int.dtor(added_pairs, mut mem)
+    {
+        let j: u32 = 0
+        let go3 = true
+        while {
+            if go3 {
+                go3 = false
+            } else {
+                j += 1
+            }
+            (j + 1).to_u64() < cxx.vector_unsigned_int_std_allocator_unsigned_int.size(perm, mem)
+        } {
+            let p1_ = fp + 88
+            mem.set_u64(p1_, mem.u64(cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_28da9044(root_vals, mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(perm, j.to_u64(), mem)).to_u64(), mem) + cxx.pair__scoped_numeral_manager_polynomial_p.second))
+            let p2_ = fp + 96
+            mem.set_u64(p2_, mem.u64(cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_28da9044(root_vals, mem.u32(cxx.vector_unsigned_int_std_allocator_unsigned_int.op_index_size_t(perm, (j + 1).to_u64(), mem)).to_u64(), mem) + cxx.pair__scoped_numeral_manager_polynomial_p.second))
+            if !(mem.u64(p1_) != 0) || !(mem.u64(p2_) != 0) || mem.u64(p1_) == mem.u64(p2_) {
+                continue
+            }
+            if polynomial.manager.id_polynomial_p(mem.u64(p1_), mem) > polynomial.manager.id_polynomial_p(mem.u64(p2_), mem) {
+                cxx.swap_polynomial_p_polynomial.polynomial_p_r_polynomial.polynomial_p_r_2(p1_, p2_, mut mem)
+            }
+            mem.set_u32(fp + 104, polynomial.manager.id_polynomial_p(mem.u64(p1_), mem))
+            let t4: u32 = mem.u32(fp + 104)
+            mem.set_u32(fp + 108, polynomial.manager.id_polynomial_p(mem.u64(p2_), mem))
+            cxx.pair_unsigned_int_unsigned_int_2.st(fp + 112, cxx.pair_unsigned_int_unsigned_int_2.ctor_unsigned_int_r_unsigned_int_r_5(t4, mem.u32(fp + 108)), mut mem)
+            cxx.pair_stla_tree_iterator_pair_unsigned_int_unsigned_int_true_bool.st(fp + 120, cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.insert(added_pairs, fp + 112, mut mem, fp), mut mem)
+            if !mem.bool(fp + 120 + cxx.pair_stla_tree_iterator_pair_unsigned_int_unsigned_int_true_bool.second) {
+                continue
+            }
+            let res = fp + 104
+            nlsat.levelwise.impl_.psc_resultant(res, this, mem.u64(p1_), mem.u64(p2_), mem.u32(this + nlsat.levelwise.impl_.m_n), mut mem, fp)?
+            defer obj_ref_polynomial_manager.dtor(res, mut mem, fp)
+            nlsat.levelwise.impl_.request_factorized(this, res, mut mem, fp)?
+        }
+    }
+}
+
+// class nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221
+pub const nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221.sizeof: u64 = 16
+pub const nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._1: u64 = 0  // u64
+pub const nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._2: u64 = 8  // u64
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221.op_call(this: u64, a: u32, b: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return algebraic_numbers.manager.lt_numeral_r_numeral_r(mem.u64(mem.u64(this + nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._1) + nlsat.levelwise.impl_.m_am), _scoped_numeral_manager.to_numeral_r(cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_28da9044(mem.u64(this + nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._2), a.to_u64(), mem) + cxx.pair__scoped_numeral_manager_polynomial_p.first), _scoped_numeral_manager.to_numeral_r(cxx.vector_pair__scoped_numeral_manager_polynomial_p_std_allocator_pair__scoped_numeral_mana_28da9044(mem.u64(this + nlsat.levelwise.impl_.add_adjacent_root_resultants.lambda1221._2), b.to_u64(), mem) + cxx.pair__scoped_numeral_manager_polynomial_p.first), mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.is_section(this: u64, mem: [u8]) -> bool {
+    return nlsat.levelwise.root_function_interval.is_section(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem), mem)
+}
+
+// Section case: the section-defining polynomial needs disc and lc projections.
+// For polynomials WITH roots: resultants with section polynomial ensure root ordering.
+// For polynomials WITHOUT roots: they need LC + disc to ensure they don't gain roots.
+// Theory: For a section (sample on a root), sign-invariance of polynomials with roots
+// is ensured by resultants with the section-defining polynomial (Thm 2.2 in [1]).
+// But polynomials without roots need delineability (LC + disc) to stay root-free.
+// [1] Nalbach et al., "Projective Delineability for Single Cell Construction", SC?? 2025
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_section_projections(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let section_poly: u64 = obj_ref_polynomial_manager.to_polynomial.polynomial_p(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.l, mem)
+    // Build set of polynomial indices that have roots at this level
+    let has_roots = fp
+    cxx.set_unsigned_int.ctor(has_roots, mut mem)
+    defer cxx.set_unsigned_int.dtor(has_roots, mut mem)
+    {
+        let __range2: u64 = this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc
+        let __begin2: u64 = cxx.vector_root_function_std_allocator_root_function.begin(__range2, mem)
+        let __end2: u64 = cxx.vector_root_function_std_allocator_root_function.end(__range2, mem)
+        while __begin2 != __end2 {
+            let rf: u64 = __begin2
+            let _ = cxx.stla_tree_unsigned_int_unsigned_int_stla_identity_less_unsigned_int_false.insert_unsigned_int_r(has_roots, rf + nlsat.levelwise.impl_.root_function.ps_idx, mut mem, fp)
+            __begin2 += nlsat.levelwise.impl_.root_function.sizeof
+        }
+    }
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            {
+                let p = fp + 40
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(p, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(p, mut mem, fp)
+                let witness = fp + 56
+                obj_ref_polynomial_manager.ctor_obj_ref_polynomial_manager_r(witness, cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.op_index(this + nlsat.levelwise.impl_.m_witnesses, i.to_u64(), mem), mut mem)
+                defer obj_ref_polynomial_manager.dtor(witness, mut mem, fp)
+                if ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem) == section_poly {
+                    nlsat.levelwise.impl_.add_projection_for_poly(this, p, mem.u32(this + nlsat.levelwise.impl_.m_level), witness, true, true, mut mem, fp)? // section poly: full projection
+                } else {
+                    mem.set_u32(fp + 72, i)
+                    { let v = cxx.stla_tree_unsigned_int_unsigned_int_stla_identity_less_unsigned_int_false.find(has_roots, fp + 72, mut mem, fp); mem.set_u64(fp + 80, v) }
+                    let t1: u64 = mem.u64(fp + 80)
+                    mem.set_u64(fp + 88, cxx.stla_tree_unsigned_int_unsigned_int_stla_identity_less_unsigned_int_false.end(has_roots))
+                    if cxx.stla_tree_iterator_unsigned_int_true.op_eq_true(t1, mem.u64(fp + 88)) {
+                        nlsat.levelwise.impl_.add_projection_for_poly(this, p, mem.u32(this + nlsat.levelwise.impl_.m_level), witness, true, true, mut mem, fp)? // no roots: need LC+disc for delineability
+                    } else {
+                        nlsat.levelwise.impl_.add_projection_for_poly(this, p, mem.u32(this + nlsat.levelwise.impl_.m_level), witness, false, true, mut mem, fp)?
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+// Sector case: projection loop using m_omit_lc and m_omit_disc.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.add_sector_projections(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            {
+                let p = fp
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(p, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(p, mut mem, fp)
+                let lc_ = fp + 16
+                obj_ref_polynomial_manager.ctor_polynomial.manager_r(lc_, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(lc_, mut mem, fp)
+                let deg: u32 = polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), mem)
+                let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(lc_, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mem.u32(this + nlsat.levelwise.impl_.m_level), deg, mut mem, fp)?, mut mem, fp)?
+                let add_lc: bool = !vec_get_bool(this + nlsat.levelwise.impl_.m_omit_lc, i, false, mem)
+                let add_disc: bool = !vec_get_bool(this + nlsat.levelwise.impl_.m_omit_disc, i, false, mem)
+                // coeffNonNull optimization: if the leading coefficient is already non-zero at the
+                // sample point AND we're projecting it, the LC itself serves as the non-null witness.
+                // No need for an additional coefficient witness in this case.
+                let witness = fp + 32
+                obj_ref_polynomial_manager.ctor_obj_ref_polynomial_manager_r(witness, cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.op_index(this + nlsat.levelwise.impl_.m_witnesses, i.to_u64(), mem), mut mem)
+                defer obj_ref_polynomial_manager.dtor(witness, mut mem, fp)
+                if add_lc && obj_ref_polynomial_manager.to_bool(witness, mem) && !is_const(witness, mem) {
+                    if obj_ref_polynomial_manager.to_bool(lc_, mem) && !is_zero_polynomial_ref_r(lc_, mem) && mem.bool(this + nlsat.levelwise.impl_.m_witness_subs_lc) && nlsat.levelwise.impl_.sign(this, lc_, mut mem, fp)? != 0 {
+                        {
+                            obj_ref_polynomial_manager.ctor_polynomial.manager_r(fp + 48, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                            defer obj_ref_polynomial_manager.dtor(fp + 48, mut mem, fp)
+                            let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r_2(witness, fp + 48, mut mem, fp)
+                        }
+                    }
+                }
+                nlsat.levelwise.impl_.add_projection_for_poly(this, p, mem.u32(this + nlsat.levelwise.impl_.m_level), witness, add_lc, add_disc, mut mem, fp)?
+            }
+            i += 1
+        }
+    }
+}
+
+// Check if spanning tree should be used based on both_count threshold.
+// Note: This is only called from process_level_sector which handles non-section cases.
+// Spanning tree requires distinct lower/upper bounds and enough both-side polys.
+@overflow(wrap) pub fn nlsat.levelwise.impl_.should_use_spanning_tree(this: u64, mem: [u8]) -> bool {
+    // spanning_tree is for sector case only
+    // Need at least 2 polynomials for a spanning tree to have edges
+    if mem.u32(this + nlsat.levelwise.impl_.m_spanning_tree_threshold) < 2 {
+        return false
+    }
+    if cxx.vector_root_function_std_allocator_root_function.size(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_rfunc, mem) < 4 {
+        // 2 different bounds + at least 2 same out of bounds
+        return false
+    }
+    if cxx.vector_unsigned_char_std_allocator_unsigned_char.size(this + nlsat.levelwise.impl_.m_side_mask, mem) == 0 {
+        return false
+    }
+    if !is_set(mem.u32(this + nlsat.levelwise.impl_.m_l_rf)) || !is_set(mem.u32(this + nlsat.levelwise.impl_.m_u_rf)) {
+        return false
+    }
+    if nlsat.levelwise.impl_.same_boundary_poly(this, mem) {
+        return false // spanning tree requires distinct lower/upper bounds
+    }
+    let both_count: u32 = 0
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            if mem.u8(cxx.vector_unsigned_char_std_allocator_unsigned_char.op_index(this + nlsat.levelwise.impl_.m_side_mask, i.to_u64(), mem)).to_i32() == 3 {
+                both_count += 1
+                if both_count >= mem.u32(this + nlsat.levelwise.impl_.m_spanning_tree_threshold) {
+                    return true
+                }
+            }
+            i += 1
+        }
+    }
+    return false
+}
+
+// Clear all per-level state that could be stale from previous levels.
+// This ensures no leftover heuristic decisions affect the current level.
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.clear_level_state(this: u64, mut mem: [u8]) {
+    cxx.vector_bool_std_allocator_bool.clear(this + nlsat.levelwise.impl_.m_omit_lc, mut mem)
+    cxx.vector_bool_std_allocator_bool.clear(this + nlsat.levelwise.impl_.m_omit_disc, mut mem)
+    cxx.stla_tree_pair_unsigned_int_unsigned_int_pair_unsigned_int_unsigned_int_stla_identity_le_70ccbb3f.clear(this + nlsat.levelwise.impl_.m_rel + nlsat.levelwise.impl_.relation_E.m_pairs, mut mem)
+    cxx.vector_unsigned_char_std_allocator_unsigned_char.clear(this + nlsat.levelwise.impl_.m_side_mask, mut mem)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.clear(this + nlsat.levelwise.impl_.m_deg_in_order_graph, mut mem)
+    cxx.vector_unsigned_int_std_allocator_unsigned_int.clear(this + nlsat.levelwise.impl_.m_unique_neighbor, mut mem)
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.process_level_with_mode(this: u64, mode: i32, have_interval: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if have_interval {
+        match mode {
+            nlsat.projection_mode.section_biggest_cell => {
+                nlsat.levelwise.impl_.fill_relation_pairs_for_section_biggest_cell(this, mut mem, sp)
+            }
+            nlsat.projection_mode.sector_biggest_cell => {
+                nlsat.levelwise.impl_.fill_relation_sector_biggest_cell(this, mut mem, sp)
+                nlsat.levelwise.impl_.compute_side_mask(this, mut mem, sp)
+                nlsat.levelwise.impl_.compute_omit_lc_both_sides(this, false, mut mem, sp)
+                // require_leaf=
+                // m_omit_disc stays empty - all discriminants added
+            }
+            nlsat.projection_mode.sector_spanning_tree => {
+                nlsat.levelwise.impl_.fill_relation_sector_spanning_tree(this, mut mem, sp)
+                nlsat.levelwise.impl_.compute_side_mask(this, mut mem, sp)
+                nlsat.levelwise.impl_.compute_omit_lc_both_sides(this, true, mut mem, sp)
+                // require_leaf=
+                // m_omit_disc stays empty - all discriminants added
+            }
+            _ => {}
+        }
+    }
+    if mode == nlsat.projection_mode.section_biggest_cell {
+        nlsat.levelwise.impl_.add_section_projections(this, mut mem, sp)?
+    } else {
+        nlsat.levelwise.impl_.add_sector_projections(this, mut mem, sp)?
+    }
+    nlsat.levelwise.impl_.add_relation_resultants(this, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.collect_non_null_witnesses(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    // Line 10/11: detect nullification + pick a non-zero coefficient witness per p.
+    cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.clear(this + nlsat.levelwise.impl_.m_witnesses, mut mem, fp)
+    cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.reserve(this + nlsat.levelwise.impl_.m_witnesses, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem).to_u64(), mut mem, fp)
+    // Fixpoint loop: handle_nullified_poly may add more polynomials back at m_level
+    // via request_factorized. Drain them from m_todo into m_level_ps and
+    // compute witnesses for the new entries until no more appear.
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            {
+                let p = fp
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(p, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(p, mut mem, fp)
+                let w = fp + 16
+                nlsat.levelwise.impl_.choose_nonzero_coeff(w, this, p, mem.u32(this + nlsat.levelwise.impl_.m_level), mut mem, fp)?
+                defer obj_ref_polynomial_manager.dtor(w, mut mem, fp)
+                if obj_ref_polynomial_manager.op_not(w, mem) {
+                    nlsat.levelwise.impl_.handle_nullified_poly(this, p, mut mem, fp)?
+                }
+                cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.push_back(this + nlsat.levelwise.impl_.m_witnesses, w, mut mem, fp) // need to push anyway since m_witnesses is accessed by the index
+                // Absorb any same-level polys that handle_nullified_poly added to m_todo
+                if i + 1 == ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+                    let _ = nlsat.todo_set.extract_polys_at_level(this + nlsat.levelwise.impl_.m_todo, mem.u32(this + nlsat.levelwise.impl_.m_level), this + nlsat.levelwise.impl_.m_level_ps, mut mem, fp)?
+                }
+            }
+            i += 1
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.display_polys_at_level(this: u64, out: u64) {
+}
+
+@inline @overflow(wrap) pub fn nlsat.levelwise.impl_.process_level(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    nlsat.levelwise.impl_.clear_level_state(this, mut mem) // Clear stale state from previous level
+    nlsat.levelwise.impl_.collect_non_null_witnesses(this, mut mem, sp)?
+    // Lines 3-8: ?? + I_level + relation ???
+    let have_interval: bool = nlsat.levelwise.impl_.build_interval(this, mut mem, sp)?
+    let mode: i32 = 0
+    if mem.bool(cxx.vector_root_function_interval_std_allocator_root_function_interval.op_index(this + nlsat.levelwise.impl_.m_I, mem.u32(this + nlsat.levelwise.impl_.m_level).to_u64(), mem) + nlsat.levelwise.root_function_interval.section) {
+        mode = nlsat.projection_mode.section_biggest_cell
+    } else if nlsat.levelwise.impl_.should_use_spanning_tree(this, mem) {
+        mode = nlsat.projection_mode.sector_spanning_tree
+    } else {
+        mode = nlsat.projection_mode.sector_biggest_cell
+    }
+    nlsat.levelwise.impl_.process_level_with_mode(this, mode, have_interval, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.impl_.poly_has_roots(this: u64, i: u32, mem: [u8]) -> bool {
+    return vec_get_bool(this + nlsat.levelwise.impl_.m_poly_has_roots, i, false, mem)
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.process_top_level(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    nlsat.levelwise.impl_.collect_non_null_witnesses(this, mut mem, fp)?
+    nlsat.levelwise.impl_.add_adjacent_root_resultants(this, mut mem, fp)?
+    // Projection: witness, disc, lc
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(this + nlsat.levelwise.impl_.m_level_ps, mem) {
+            {
+                let p = fp
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(p, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(this + nlsat.levelwise.impl_.m_level_ps, i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(p, mut mem, fp)
+                let lc_ = fp + 16
+                obj_ref_polynomial_manager.ctor_polynomial.manager_r(lc_, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(lc_, mut mem, fp)
+                let deg: u32 = polynomial.manager.degree_polynomial_p_var(obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mem.u32(this + nlsat.levelwise.impl_.m_n), mem)
+                let _ = obj_ref_polynomial_manager.op_assign_polynomial.polynomial_p(lc_, polynomial.manager.coeff_polynomial_p_var_unsigned_int(mem.u64(this + nlsat.levelwise.impl_.m_pm), obj_ref_polynomial_manager.to_polynomial.polynomial_p(p, mem), mem.u32(this + nlsat.levelwise.impl_.m_n), deg, mut mem, fp)?, mut mem, fp)?
+                // Projective delineability optimization, Lemma 3.2 of "Projective Delineability
+                // for Single Cell Construction": if p is projectively delineable on R,
+                // ldcf(p)(s) != 0, and p has no real roots at s, then p is delineable on R
+                // without requiring sign-invariance of the leading coefficient.
+                // Projective delineability is ensured by adding the discriminant, Theorem 3.1,
+                // and non-nullification is ensured by the witness.
+                let add_lc: bool = true
+                if !nlsat.levelwise.impl_.poly_has_roots(this, i, mem) && obj_ref_polynomial_manager.to_bool(lc_, mem) && !is_zero_polynomial_ref_r(lc_, mem) && nlsat.levelwise.impl_.sign(this, lc_, mut mem, fp)? != 0 {
+                    add_lc = false
+                    let null_ref = fp + 32
+                    obj_ref_polynomial_manager.ctor_polynomial.manager_r(null_ref, mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                    defer obj_ref_polynomial_manager.dtor(null_ref, mut mem, fp)
+                    let _ = obj_ref_polynomial_manager.op_assign_obj_ref_polynomial_manager_r(cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.op_index(this + nlsat.levelwise.impl_.m_witnesses, i.to_u64(), mem), null_ref, mut mem, fp)?
+                }
+                nlsat.levelwise.impl_.add_projection_for_poly(this, p, mem.u32(this + nlsat.levelwise.impl_.m_n), cxx.vector_obj_ref_polynomial_manager_std_allocator_obj_ref_polynomial_manager.op_index(this + nlsat.levelwise.impl_.m_witnesses, i.to_u64(), mem), add_lc, true, mut mem, fp)? // true to add the discriminant
+            }
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.impl_.single_cell(ret: u64, this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if mem.u32(this + nlsat.levelwise.impl_.m_n) == 0 {
+        cxx.vector_root_function_interval_std_allocator_root_function_interval.ctor_vector_root_func_836a4963(ret, this + nlsat.levelwise.impl_.m_I, mut mem, fp)
+        return
+    }
+    nlsat.todo_set.reset(this + nlsat.levelwise.impl_.m_todo, mut mem, fp)?
+    // Initialize m_todo with distinct irreducible factors of the input polynomials.
+    {
+        let i: u32 = 0
+        while i < ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.size(mem.u64(this + nlsat.levelwise.impl_.m_P), mem) {
+            {
+                let pi = fp
+                obj_ref_polynomial_manager.ctor_polynomial.polynomial_p_polynomial.manager_r(pi, ref_vector_core_polynomial_ref_manager_wrapper_polynomial_manager.get(mem.u64(this + nlsat.levelwise.impl_.m_P), i, mem), mem.u64(this + nlsat.levelwise.impl_.m_pm), mut mem)
+                defer obj_ref_polynomial_manager.dtor(pi, mut mem, fp)
+                nlsat.levelwise.impl_.request_factorized(this, pi, mut mem, fp)?
+            }
+            i += 1
+        }
+    }
+    if nlsat.todo_set.empty(this + nlsat.levelwise.impl_.m_todo, mem) {
+        cxx.vector_root_function_interval_std_allocator_root_function_interval.ctor_vector_root_func_836a4963(ret, this + nlsat.levelwise.impl_.m_I, mut mem, fp)
+        return
+    }
+    // Process top level m_n :we project out from x_{m_n} and do not return an interval for it.
+    if nlsat.todo_set.max_var(this + nlsat.levelwise.impl_.m_todo, mem) == mem.u32(this + nlsat.levelwise.impl_.m_n) {
+        { let v = nlsat.todo_set.extract_max_polys(this + nlsat.levelwise.impl_.m_todo, this + nlsat.levelwise.impl_.m_level_ps, mut mem, fp)?; mem.set_u32(this + nlsat.levelwise.impl_.m_level, v) }
+        nlsat.levelwise.impl_.process_top_level(this, mut mem, fp)?
+    }
+    // Now iteratively process remaining levels
+    while !nlsat.todo_set.empty(this + nlsat.levelwise.impl_.m_todo, mem) {
+        { let v = nlsat.todo_set.extract_max_polys(this + nlsat.levelwise.impl_.m_todo, this + nlsat.levelwise.impl_.m_level_ps, mut mem, fp)?; mem.set_u32(this + nlsat.levelwise.impl_.m_level, v) }
+        nlsat.levelwise.impl_.process_level(this, mut mem, fp)?
+    }
+    cxx.vector_root_function_interval_std_allocator_root_function_interval.ctor_vector_root_func_836a4963(ret, this + nlsat.levelwise.impl_.m_I, mut mem, fp)
+    return
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.ctor(this: u64, solver: u64, ps: u64, n: u32, s: u64, pm: u64, am: u64, cache: u64, linear_: bool, mut mem: [u8], sp: u64) needs { Os } {
+    let t1: u64 = c.malloc(nlsat.levelwise.impl_.sizeof, mut mem)
+    nlsat.levelwise.impl_.ctor(t1, solver, ps, n, s, pm, am, cache, linear_, mut mem, sp)
+    mem.set_u64(this + nlsat.levelwise.m_impl, t1)
+}
+
+@overflow(wrap) pub fn nlsat.levelwise.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let t1: u64 = mem.u64(this + nlsat.levelwise.m_impl)
+    if t1 != 0 {
+        nlsat.levelwise.impl_.dtor(t1, mut mem, sp)
+        c.free(t1, mut mem)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn nlsat.levelwise.single_cell(ret: u64, this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    nlsat.levelwise.impl_.single_cell(ret, mem.u64(this + nlsat.levelwise.m_impl), mut mem, sp)?
+    return
+}
+
+// namespace nlsat
+// Free pretty-printer for symbolic_interval
+@overflow(wrap) pub fn nlsat.display_std.ostream_r_solver_r_levelwise.root_function_interval_r(out: u64, s: u64, I: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if mem.bool(I + nlsat.levelwise.root_function_interval.section) {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_Section_2db8, mut mem)
+        if obj_ref_polynomial_manager.to_polynomial.polynomial_p(I + nlsat.levelwise.root_function_interval.l, mem) == 0 {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_undef_755e, mut mem)
+        } else {
+            let _ = nlsat.display_std.ostream_r_solver_r_polynomial_ref_r(out, s, I + nlsat.levelwise.root_function_interval.l, mut mem, sp)?
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_root_index_8768, mut mem), mem.u32(I + nlsat.levelwise.root_function_interval.l_index), mut mem, sp), S_x_5dd1, mut mem)
+        }
+    } else {
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_Sector_54b4, mut mem)
+        if nlsat.levelwise.root_function_interval.l_inf(I, mem) {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_oo_7cd9, mut mem)
+        } else {
+            let _ = nlsat.display_std.ostream_r_solver_r_polynomial_ref_r(out, s, I + nlsat.levelwise.root_function_interval.l, mut mem, sp)?
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_root_index_8768, mut mem), mem.u32(I + nlsat.levelwise.root_function_interval.l_index), mut mem, sp), S_x_5dd1, mut mem)
+        }
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_341c, mut mem)
+        if nlsat.levelwise.root_function_interval.u_inf(I, mem) {
+            let _ = cxx.op_shl_ostream_r_char_p(out, S_oo_280c, mut mem)
+        } else {
+            let _ = nlsat.display_std.ostream_r_solver_r_polynomial_ref_r(out, s, I + nlsat.levelwise.root_function_interval.u, mut mem, sp)?
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_root_index_8768, mut mem), mem.u32(I + nlsat.levelwise.root_function_interval.u_index), mut mem, sp), S_x_5dd1, mut mem)
+        }
+        let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f54, mut mem)
+    }
+    return out
+}

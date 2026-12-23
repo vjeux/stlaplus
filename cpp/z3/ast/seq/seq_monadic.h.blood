@@ -1,0 +1,611 @@
+namespace z3
+
+// Translated from ast/seq/seq_monadic.h
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    seq_monadic.h
+//
+// Abstract:
+//
+//    Whole-language monadic decomposition for regex membership of a term that is a
+//    concatenation of sequence variables and constant elements, e.g.  x.a.x in R.
+//    Generic in the element sort: characters are one instance, but the procedure works
+//    for any sequence element sort (the guard algebra falls back from the exact character
+//    range_predicate to a candidate-basis over the element values mentioned by the
+//    derivatives).
+//
+//    Self-contained decision procedure: NO Nielsen splitting (seq_split), NO minterms,
+//    and NO materialization of reach(q) as a regex. It uses symbolic derivative
+//    cofactors as Brzozowski states or Brzozowski states post-processed into
+//    light-weight Antimirov states, and automaton product-reachability for emptiness.
+//
+//    Method.  For a term  x.u in R  and the whole-language split, x drives the derivative
+//    automaton of R from R to some live state q, and the rest u must be accepted from q:
+//
+//        x.u in R  <=>  OR_{q live} ( x reaches q in A_R  /\  u in q ).
+//
+//    Decomposing u recursively (a leading constant is consumed by a derivative, a leading
+//    variable splits again, the last variable is a plain membership) yields a disjunction
+//    of conjunctions of per-variable *views* (seq::view):
+//
+//      - reach view       <state0, q>     : the variable's value drives the derivative
+//                                           automaton from state0 to q
+//      - membership view  <state0, null>  : the variable's value is in L(state0)
+//
+//    That disjunction is NEVER materialized as a DNF.  Materializing it costs the product
+//    of the per-position split degrees (and, for a conjunction of memberships, the product
+//    over memberships), which is the dominant cost in practice.  Instead the decomposition
+//    is explored as a depth-first search tree: one branch at a time, views pushed on
+//    entry and popped on backtracking.  A variable's accumulated views are tested for
+//    emptiness as soon as the search passes the variable's LAST occurrence -- the test has
+//    to be done anyway, and doing it there prunes the whole remaining subtree.  The search
+//    stops at the first satisfying leaf and reports the views it committed to (solution()).
+//    No word is built; materialize() collapses a variable's views to one on request.
+//
+//    reach(q) is therefore NEVER built as a regex (which state-elimination would blow up
+//    super-polynomially for lattice-shaped automata).  Instead the constraints on a
+//    variable are decided directly by a lazy product-reachability search over tuples of
+//    view states: a product state accepts iff every reach view is at its target and every
+//    membership view is nullable; transitions are the product of the views' cofactor
+//    branches with pairwise-conjoined range guards (minterm-free).
+//    This stays in the product-of-state-counts regime, never the path-enumeration (k!)
+//    regime of regex state-elimination.
+//
+//    Supports single / multiple / repeated variables.  Per-variable extra constraints
+//    (e.g. a base membership intersected with a length-regex) are expressed as an extra
+//    membership passed to `add` and decided by `check`.
+//
+// Author:
+//
+//    Nikolaj Bjorner / Margus Veanes 2026
+//
+// --
+// class seq.monadic
+pub const seq.monadic.sizeof: u64 = 848
+pub const seq.monadic.m: u64 = 0  // u64
+pub const seq.monadic.m_rw: u64 = 8  // u64
+pub const seq.monadic.m_thrw: u64 = 16  // th_rewriter
+pub const seq.monadic.m_undo_trail: u64 = 32  // u64
+pub const seq.monadic.m_pin: u64 = 40  // expr_ref_vector
+pub const seq.monadic.m_budget: u64 = 56  // u32
+pub const seq.monadic.m_giveup: u64 = 60  // bool
+pub const seq.monadic.m_config: u64 = 64  // config
+pub const seq.monadic.m_stats: u64 = 84  // statistics
+pub const seq.monadic.m_solution: u64 = 144  // obj_map<expr, seq::view_vector>
+pub const seq.monadic.m_split_words: u64 = 168  // obj_map<expr, expr *>
+pub const seq.monadic.m_der_cache: u64 = 192  // obj_pair_map<expr, expr, expr *>
+pub const seq.monadic.m_memberships: u64 = 216  // membership_vec
+pub const seq.monadic.m_last_search_memberships: u64 = 224  // membership_vec
+pub const seq.monadic.m_core: u64 = 232  // ptr_vector<void>
+pub const seq.monadic.m_is_var: u64 = 240  // std::function<bool (expr *)>
+pub const seq.monadic.m_last_result: u64 = 272  // i32
+pub const seq.monadic.m_last_search_result: u64 = 276  // i32
+pub const seq.monadic.m_reversed: u64 = 280  // bool
+pub const seq.monadic.m_retry_disabled: u64 = 281  // bool
+pub const seq.monadic.m_split_disabled: u64 = 282  // bool
+pub const seq.monadic.m_atoms: u64 = 288  // vector<vector<atom>>
+pub const seq.monadic.m_regexes: u64 = 296  // expr_ref_vector
+pub const seq.monadic.m_vars: u64 = 312  // ptr_vector<expr>
+pub const seq.monadic.m_var_idx: u64 = 320  // obj_map<expr, unsigned int>
+pub const seq.monadic.m_groups: u64 = 344  // vector<seq::view_vector>
+pub const seq.monadic.m_last_occ: u64 = 352  // obj_map<expr, uint64_t>
+pub const seq.monadic.m_undef_vars: u64 = 376  // u32
+pub const seq.monadic.m_stack: u64 = 384  // svector<frame>
+pub const seq.monadic.m_pos_mi: u64 = 392  // u32
+pub const seq.monadic.m_pos_i: u64 = 396  // u32
+pub const seq.monadic.m_pos_R: u64 = 400  // u64
+pub const seq.monadic.m_any_undef: u64 = 408  // bool
+pub const seq.monadic.m_search_gen: u64 = 412  // u32
+pub const seq.monadic.m_sig_buf: u64 = 416  // group_sig
+pub const seq.monadic.m_group_cache: u64 = 440  // std::unordered_map<group_sig, lbool, group_sig_hash>
+pub const seq.monadic.m_live_states: u64 = 496  // seq::live_states
+pub const seq.monadic.m_view_witness: u64 = 504  // seq::view_witness
+pub const seq.monadic.m_rev_decl: u64 = 832  // func_decl_ref
+@overflow(wrap) pub fn seq.monadic.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer th_rewriter.dtor(this + seq.monadic.m_thrw, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + seq.monadic.m_pin, mut mem, sp)
+    defer obj_map_expr_vector_view.dtor(this + seq.monadic.m_solution, mut mem, sp)
+    defer obj_map_expr_expr_p.dtor(this + seq.monadic.m_split_words, mut mem, sp)
+    defer obj_pair_map_expr_expr_expr_p.dtor(this + seq.monadic.m_der_cache, mut mem, sp)
+    defer vector_tuple_obj_ref_expr_ast_manager_obj_ref_expr_ast_manager_void_p.dtor(this + seq.monadic.m_memberships, mut mem, sp)
+    defer vector_tuple_obj_ref_expr_ast_manager_obj_ref_expr_ast_manager_void_p.dtor(this + seq.monadic.m_last_search_memberships, mut mem, sp)
+    defer ptr_vector_void.dtor(this + seq.monadic.m_core, mut mem, sp)
+    defer cxx.function_bool_expr_p.dtor(this + seq.monadic.m_is_var, mut mem)
+    defer vector_vector_atom.dtor(this + seq.monadic.m_atoms, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + seq.monadic.m_regexes, mut mem, sp)
+    defer ptr_vector_expr.dtor(this + seq.monadic.m_vars, mut mem, sp)
+    defer obj_map_expr_unsigned_int.dtor(this + seq.monadic.m_var_idx, mut mem, sp)
+    defer vector_vector_view.dtor(this + seq.monadic.m_groups, mut mem, sp)
+    defer obj_map_expr_unsigned_long.dtor(this + seq.monadic.m_last_occ, mut mem, sp)
+    defer svector_frame.dtor_7(this + seq.monadic.m_stack, mut mem, sp)
+    defer cxx.vector_sig.dtor(this + seq.monadic.m_sig_buf, mut mem)
+    defer cxx.unordered_map_vector_sig_lbool_group_sig_hash.dtor(this + seq.monadic.m_group_cache, mut mem)
+    defer seq.live_states.dtor(this + seq.monadic.m_live_states, mut mem, sp)
+    defer seq.view_witness.dtor(this + seq.monadic.m_view_witness, mut mem, sp)
+    defer obj_ref_func_decl_ast_manager.dtor(this + seq.monadic.m_rev_decl, mut mem, sp)
+}
+
+// Which end of the problem the search reads from.  Reading a membership backwards is
+// sound because w in R iff rev(w) in rev(R), and it is worth doing because the two
+// directions can have wildly different derivative-automaton sizes: .*a.{k} needs
+// 2^(k+1) states read forwards and k+2 read backwards.  The reversal is internal --
+// every membership is reinterpreted together and witnesses are turned back around on
+// the way out -- so it is never visible to the caller.  `retry` reads forwards and
+// turns a decision around only when the forward search runs out of budget, which keeps
+// the cost of the second direction to the decisions that had no answer anyway.
+pub const seq.monadic.orientation.forward: i32 = 0
+
+pub const seq.monadic.orientation.reversed: i32 = 1
+
+pub const seq.monadic.orientation.retry: i32 = 2
+
+// struct seq.monadic.config
+pub const seq.monadic.config.sizeof: u64 = 20
+pub const seq.monadic.config.m_mode: u64 = 0  // i32
+pub const seq.monadic.config.m_solution: u64 = 4  // bool
+pub const seq.monadic.config.m_min_core: u64 = 5  // bool
+pub const seq.monadic.config.m_budget_limit: u64 = 8  // u32
+pub const seq.monadic.config.m_orientation: u64 = 12  // i32
+pub const seq.monadic.config.m_split_rounds: u64 = 16  // u32
+
+// whether solve()/check() record the solution
+// whether check() minimizes the unsat core (else: all deps)
+// value m_budget is reset to on each decide()
+// Refinement rounds allowed when decomposing an intersection of regexes; 0 = off.
+@inline @overflow(wrap) pub fn seq.monadic.config.ctor(this: u64, mode: i32, mut mem: [u8]) {
+    mem.set_i32(this + seq.monadic.config.m_mode, mode)
+    mem.set_bool(this + seq.monadic.config.m_solution, true)
+    mem.set_bool(this + seq.monadic.config.m_min_core, true)
+    mem.set_u32(this + seq.monadic.config.m_budget_limit, 1000000)
+    mem.set_i32(this + seq.monadic.config.m_orientation, 0)
+    mem.set_u32(this + seq.monadic.config.m_split_rounds, 0)
+}
+
+pub const seq.monadic.bail_reason.unsupported: i32 = 0
+
+pub const seq.monadic.bail_reason.state_cap: i32 = 1
+
+pub const seq.monadic.bail_reason.budget: i32 = 2
+
+pub const seq.monadic.bail_reason.state_expansion: i32 = 3
+
+pub const seq.monadic.bail_reason.resource: i32 = 4
+
+pub const seq.monadic.bail_reason.nullability: i32 = 5
+
+pub const seq.monadic.bail_reason.guard: i32 = 6
+
+pub const seq.monadic.bail_reason.not_reversible: i32 = 7
+
+pub const seq.monadic.bail_reason.num_reasons: i32 = 8
+
+// struct seq.monadic.statistics
+pub const seq.monadic.statistics.sizeof: u64 = 56
+pub const seq.monadic.statistics.m_cofactor_calls: u64 = 0  // u32
+pub const seq.monadic.statistics.m_states: u64 = 4  // u32
+pub const seq.monadic.statistics.m_max_state_expansion: u64 = 8  // u32
+pub const seq.monadic.statistics.m_split_calls: u64 = 12  // u32
+pub const seq.monadic.statistics.m_split_rounds: u64 = 16  // u32
+pub const seq.monadic.statistics.m_split_decided: u64 = 20  // u32
+pub const seq.monadic.statistics.m_bails: u64 = 24  // unsigned int[8]
+@inline @overflow(wrap) pub fn seq.monadic.statistics.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u32(this + seq.monadic.statistics.m_cofactor_calls, 0)
+    mem.set_u32(this + seq.monadic.statistics.m_states, 0)
+    mem.set_u32(this + seq.monadic.statistics.m_max_state_expansion, 0)
+    mem.set_u32(this + seq.monadic.statistics.m_split_calls, 0)
+    mem.set_u32(this + seq.monadic.statistics.m_split_rounds, 0)
+    mem.set_u32(this + seq.monadic.statistics.m_split_decided, 0)
+    mem.zero(this + seq.monadic.statistics.m_bails, 32)
+}
+
+// most inner steps any single product state took
+// decisions handed to the intersection split
+// refinement rounds spent across those decisions
+// ... that the split then decided
+@inline(always) @overflow(wrap) pub fn seq.monadic.statistics.inc_bail(this: u64, reason: i32, mut mem: [u8]) {
+    mem.set_u32(this + seq.monadic.statistics.m_bails + reason.to_u32().to_u64() * 4, mem.u32(this + seq.monadic.statistics.m_bails + reason.to_u32().to_u64() * 4) + 1)
+}
+
+// Times the search stopped because it ran out of allotted work, as opposed to
+// meeting something it cannot decide in any direction.
+@inline @overflow(wrap) pub fn seq.monadic.statistics.work_bails(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this + seq.monadic.statistics.m_bails + seq.monadic.bail_reason.budget.to_u32().to_u64() * 4) + mem.u32(this + seq.monadic.statistics.m_bails + seq.monadic.bail_reason.state_expansion.to_u32().to_u64() * 4)
+}
+
+// normalizes constant-element derivatives (folds
+// ground guards so dead states become re.empty)
+// pins derivative states / witnesses referenced later
+// global work budget (search nodes + product pops)
+// set when the budget is exhausted
+// var -> views, from the last decide()
+// var -> witness word, cached per refinement round
+// memoizes der_elem per (regex, element)
+// asserted (term in regex, dep) for check()
+// inputs used by the last internal decide()
+// dependencies of an unsat subset, filled by check() on l_false
+// predicate for whether a term is a sequence variable
+// result of the last public solve()/check()
+// result of the last internal decide()
+// whether prepare() reversed the current problem
+// reversed retry gave up once on this query
+// suppresses decide()'s intersection decomposition
+// while an unsat core is being minimized
+@inline(always) @overflow(wrap) pub fn seq.monadic.u(this: u64, mem: [u8]) -> u64 {
+    return seq_rewriter.u(mem.u64(this + seq.monadic.m_rw))
+}
+
+@inline(always) @overflow(wrap) pub fn seq.monadic.re(this: u64, mem: [u8]) -> u64 {
+    return seq_rewriter.u(mem.u64(this + seq.monadic.m_rw)) + seq_util.re
+}
+
+// A term atom: a sequence variable or a constant element (a value of the element sort).
+// struct seq.monadic.atom
+pub const seq.monadic.atom.sizeof: u64 = 40
+pub const seq.monadic.atom.is_var: u64 = 0  // bool
+pub const seq.monadic.atom.var: u64 = 8  // expr_ref
+pub const seq.monadic.atom.elem: u64 = 24  // expr_ref
+@inline(always) @overflow(wrap) pub fn seq.monadic.atom.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_ref_expr_ast_manager.dtor(this + seq.monadic.atom.var, mut mem, sp)
+    defer obj_ref_expr_ast_manager.dtor(this + seq.monadic.atom.elem, mut mem, sp)
+}
+@inline @overflow(wrap) pub fn seq.monadic.atom.ctor_atom_r(this: u64, a0: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_bool(this + seq.monadic.atom.is_var, mem.bool(a0 + seq.monadic.atom.is_var))
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_2(this + seq.monadic.atom.var, a0 + seq.monadic.atom.var, mut mem)
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r_2(this + seq.monadic.atom.elem, a0 + seq.monadic.atom.elem, mut mem)
+}
+@inline @overflow(wrap) pub fn seq.monadic.atom.ctor_atom_r_2(this: u64, a0: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_bool(this + seq.monadic.atom.is_var, mem.bool(a0 + seq.monadic.atom.is_var))
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(this + seq.monadic.atom.var, a0 + seq.monadic.atom.var, mut mem)
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(this + seq.monadic.atom.elem, a0 + seq.monadic.atom.elem, mut mem)
+}
+
+@inline @overflow(wrap) pub fn seq.monadic.atom.ctor_ast_manager_r_bool_expr_p_expr_p(this: u64, m: u64, is_var_: bool, var_: u64, elem: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_bool(this + seq.monadic.atom.is_var, is_var_)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(this + seq.monadic.atom.var, var_, m, mut mem)
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(this + seq.monadic.atom.elem, elem, m, mut mem)
+}
+
+// ---- depth-first search state; valid for the duration of one decide()/solve() ----
+// parsed atoms, one entry per membership
+// regex of each membership (parallel to m_atoms)
+// variables occurring in the memberships
+// variable -> index into m_vars / m_groups
+// views accumulated on the current branch
+// variable -> last (membership, atom) position
+// depth of groups whose emptiness test gave up
+// ---- the branch, as an explicit stack ------------------------------------------
+// The search runs on its own stack rather than on the C++ one, so a branch can be left
+// standing and picked up again later (see the public `iterator`).  Only VARIABLE atoms
+// branch, so one frame per variable atom is the whole branch, and everything a frame
+// has to undo on backtracking sits in the frame.
+// struct seq.monadic.frame
+pub const seq.monadic.frame.sizeof: u64 = 32
+pub const seq.monadic.frame.mi: u64 = 0  // u32
+pub const seq.monadic.frame.i: u64 = 4  // u32
+pub const seq.monadic.frame.R: u64 = 8  // u64
+pub const seq.monadic.frame.vi: u64 = 16  // u32
+pub const seq.monadic.frame.finalize: u64 = 20  // bool
+pub const seq.monadic.frame.last_atom: u64 = 21  // bool
+pub const seq.monadic.frame.next: u64 = 24  // u32
+pub const seq.monadic.frame.undef: u64 = 28  // bool
+
+// the variable atom this frame stands on ...
+// ... and the derivative state there: the view's source state
+// index of that variable in m_vars / m_groups
+// last occurrence of vi, so its group test is forced here
+// the variable ends its membership: a plain membership view
+// next live state of R to try (the forced case tries one)
+// whether this frame's view is one m_undef_vars counts
+// position the next frame will be pushed at: membership,
+// atom, and the derivative state there
+// a branch was passed over undecided, so running the tree
+// to its end no longer refutes anything
+// bumped per search: an `iterator` from an older one has
+// had its stack thrown away and says so instead of resuming
+// memo for the per-variable emptiness test, keyed by the sorted, deduplicated
+// signature of the variable's view group
+// struct seq.monadic.group_sig_hash
+pub const seq.monadic.group_sig_hash.sizeof: u64 = 1
+
+@inline @overflow(wrap) pub fn seq.monadic.group_sig_hash.op_call(this: u64, s: u64, mem: [u8]) -> u64 {
+    let h: u64 = 1469598103934665603
+    {
+        let __range2: u64 = s
+        let __begin2: u64 = cxx.vector_sig.begin_c(__range2, mem)
+        let __end2: u64 = cxx.vector_sig.end_c(__range2, mem)
+        while __begin2 != __end2 {
+            let p: u64 = __begin2
+            h = (h ^ mem.u32(p + seq.view_.sig.state).to_u64()) * 1099511628211
+            h = (h ^ mem.u32(p + seq.view_.sig.target).to_u64()) * 1099511628211
+            __begin2 += seq.view_.sig.sizeof
+        }
+    }
+    return h
+}
+
+// reused by group_nonempty (avoids allocating per lookup)
+// Names the reversed reading of a sequence variable while the search runs backwards.
+// The marker is stripped before witnesses are reported.
+// Brzozowski derivative of regex `r` by the concrete element `elem`.  Memoized on
+// (r, elem): the search revisits the same constant step on many branches.
+// Memoized nullability of a derivative state: l_true / l_false / l_undef (unknown).
+// Flatten a str.++ term into atoms; false on an unsupported shape (non-constant unit).
+// Rewrite re.reverse(r) away, giving a regex for the reversed language.  False when the
+// rewriter leaves a re.reverse behind, which it does for shapes it cannot push through
+// (a regex variable, an unexpanded derivative).  Reversing only some of the memberships
+// would put the system in a mixture of orientations, so a single failure makes prepare()
+// keep the whole problem forwards.
+// Wrap / unwrap the marker that names a variable's reversed reading.
+// Charge one search step against the budget and poll the global resource limit.
+// Returns true when the search must stop, having recorded the reason and set m_giveup.
+// One step is one product state or one node of the decomposition tree, which is what
+// the budget has always counted; the loops that expand a single state are bounded
+// separately (see product_nonempty) so that this meaning stays intact.
+// Run one decision in one direction with a given budget.  decide() layers the
+// orientation policy on top of this.
+@inline(always) @overflow(wrap) pub fn seq.monadic.work_bails(this: u64, mem: [u8]) -> u32 {
+    return seq.monadic.statistics.work_bails(this + seq.monadic.m_stats, mem)
+}
+
+// Drop all search state accumulated by the previous decide()/solve().
+// One pull of `iterator`: run the search to its next satisfying branch, from scratch
+// or on from the branch it stands on.
+// Parse every membership into atoms, register its variables and record each
+// variable's last occurrence.  False on an
+// unsupported shape, and on memberships over different sequence sorts.
+// Index of `v` in m_vars / m_groups, registering it on first sight.
+// ---- depth-first search over the monadic decomposition ---------------------------
+// Run the position forward over the forced steps -- a constant atom consumed by a
+// derivative, the end of a membership by a nullability test -- stopping at the next
+// variable atom or at the leaf.  l_undef abandons the branch.
+// Push a frame for the variable atom the position stands on.  False at the leaf.
+// Give `f` its next continuation and run the position on past it, skipping the ones
+// the accumulated intersection for f.vi refutes.  False once none is left.
+// Run the search up to the next accepting leaf.  `resume` picks it up at the leaf it
+// stands on and continues as if that leaf had failed.  l_false = tree exhausted.
+// Emptiness of the views accumulated for variable `vi` on the current branch,
+// memoized on their signature.  Duplicates are collapsed before the product search
+// (they constrain the variable identically).
+// All memberships consumed: every variable group has already been shown non-empty,
+// so this only records the branch as the solution.
+// Decide a CONJUNCTION of memberships jointly (the core algorithm behind check()):
+// explores the joint decomposition of all memberships depth-first.  A variable shared
+// by several memberships accumulates several views in the same branch, which are
+// intersected -- enforcing one consistent value across all memberships.  Does not
+// touch m_memberships or m_core; fills m_solution on l_true.
+// One pass of the orientation policy over `memberships` with an explicit budget.
+// `sticky` allows a failed reversed retry to disable retrying for the rest of the
+// query -- appropriate only for an attempt that was given the full budget.
+// ---- decomposition of intersections of regexes -------------------------------------
+// A membership t in R1 & ... & Rk makes the search explore the product of all k regexes
+// at once.  These decide instead a RELAXATION that keeps only some of the Ri, and grow
+// it on demand.  Dropping intersected regexes only enlarges the language, so a
+// relaxation that is unsatisfiable refutes the original, and a model that every dropped
+// Ri accepts satisfies it.  Anything else falls back to the undecomposed search.
+// The conjuncts of a membership: the arguments of its top-level intersection, flattened
+// through nested re.inter.  A membership that is not an intersection yields itself.
+// Whether `r` restricts the lengths of the words it accepts to a proper subset of a
+// residue class, i.e. contains a loop with equal bounds above 1.
+// Replace the variables of `term` by the values the recorded solution collapses to,
+// appending the resulting concrete elements to `elems`.  False if some part has no
+// value or is not a word.
+// Whether the recorded solution makes `term` a member of `r`, by deriving r along the
+// instantiated word.  l_undef when the word or a derivative cannot be evaluated.
+// materialize() without its precondition on the last top-level result, so that the
+// refinement loop can read the solution of a search it ran itself.  When
+// allow_unconstrained is false, a variable absent from the recorded relaxation is
+// reported as unknown instead of being assigned epsilon.
+// Decide `memberships` by refining a relaxation of their intersections, for at most
+// m_split_rounds rounds and `allowance` units of work in total.  l_undef leaves the
+// caller no worse off than before.
+// Given an unsatisfiable membership set, extract a minimal unsatisfiable subset by
+// deletion and collect the (non-null) dependencies of its members into m_core.
+@inline @overflow(wrap) pub fn seq.monadic.is_var(this: u64, term: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    return if cxx.function_bool_expr_p.to_bool(this + seq.monadic.m_is_var, mem) { cxx.function_bool_expr_p.op_call(this + seq.monadic.m_is_var, term, mut mem, sp)? } else { is_uninterp_expr_p(term, mem) }
+}
+
+@overflow(wrap) pub fn seq.monadic.ctor(this: u64, rw: u64, undo_trail: u64, mode: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    mem.set_u64(this + seq.monadic.m, seq_rewriter.m(rw, mem))
+    mem.set_u64(this + seq.monadic.m_rw, rw)
+    {
+        let t1: u64 = seq_rewriter.m(rw, mem)
+        mem.zero(fp, params_ref.sizeof)
+        params_ref.ctor(fp, mut mem)
+        defer params_ref.dtor(fp, mut mem, fp)
+        th_rewriter.ctor(this + seq.monadic.m_thrw, t1, fp, mut mem, fp)?
+    }
+    errdefer th_rewriter.dtor(this + seq.monadic.m_thrw, mut mem, fp)
+    mem.set_u64(this + seq.monadic.m_undo_trail, undo_trail)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + seq.monadic.m_pin, seq_rewriter.m(rw, mem), mut mem, fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + seq.monadic.m_pin, mut mem, fp)
+    mem.set_u32(this + seq.monadic.m_budget, 0)
+    mem.set_bool(this + seq.monadic.m_giveup, false)
+    seq.monadic.config.ctor(this + seq.monadic.m_config, mode, mut mem)
+    seq.monadic.statistics.ctor(this + seq.monadic.m_stats, mut mem)
+    obj_map_expr_vector_view.ctor(this + seq.monadic.m_solution, 8, mut mem, fp)?
+    errdefer obj_map_expr_vector_view.dtor(this + seq.monadic.m_solution, mut mem, fp)
+    obj_map_expr_expr_p.ctor(this + seq.monadic.m_split_words, 8, mut mem, fp)?
+    errdefer obj_map_expr_expr_p.dtor(this + seq.monadic.m_split_words, mut mem, fp)
+    obj_pair_map_expr_expr_expr_p.ctor(this + seq.monadic.m_der_cache, mut mem, fp)?
+    errdefer obj_pair_map_expr_expr_expr_p.dtor(this + seq.monadic.m_der_cache, mut mem, fp)
+    vector_tuple_obj_ref_expr_ast_manager_obj_ref_expr_ast_manager_void_p.ctor(this + seq.monadic.m_memberships, mut mem)
+    errdefer vector_tuple_obj_ref_expr_ast_manager_obj_ref_expr_ast_manager_void_p.dtor(this + seq.monadic.m_memberships, mut mem, fp)
+    vector_tuple_obj_ref_expr_ast_manager_obj_ref_expr_ast_manager_void_p.ctor(this + seq.monadic.m_last_search_memberships, mut mem)
+    errdefer vector_tuple_obj_ref_expr_ast_manager_obj_ref_expr_ast_manager_void_p.dtor(this + seq.monadic.m_last_search_memberships, mut mem, fp)
+    ptr_vector_void.ctor(this + seq.monadic.m_core, mut mem, fp)
+    errdefer ptr_vector_void.dtor(this + seq.monadic.m_core, mut mem, fp)
+    cxx.function_bool_expr_p.ctor(this + seq.monadic.m_is_var, mut mem)
+    errdefer cxx.function_bool_expr_p.dtor(this + seq.monadic.m_is_var, mut mem)
+    mem.set_i32(this + seq.monadic.m_last_result, 0)
+    mem.set_i32(this + seq.monadic.m_last_search_result, 0)
+    mem.set_bool(this + seq.monadic.m_reversed, false)
+    mem.set_bool(this + seq.monadic.m_retry_disabled, false)
+    mem.set_bool(this + seq.monadic.m_split_disabled, false)
+    vector_vector_atom.ctor(this + seq.monadic.m_atoms, mut mem)
+    errdefer vector_vector_atom.dtor(this + seq.monadic.m_atoms, mut mem, fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + seq.monadic.m_regexes, seq_rewriter.m(rw, mem), mut mem, fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + seq.monadic.m_regexes, mut mem, fp)
+    ptr_vector_expr.ctor(this + seq.monadic.m_vars, mut mem, fp)
+    errdefer ptr_vector_expr.dtor(this + seq.monadic.m_vars, mut mem, fp)
+    obj_map_expr_unsigned_int.ctor(this + seq.monadic.m_var_idx, 8, mut mem, fp)?
+    errdefer obj_map_expr_unsigned_int.dtor(this + seq.monadic.m_var_idx, mut mem, fp)
+    vector_vector_view.ctor(this + seq.monadic.m_groups, mut mem)
+    errdefer vector_vector_view.dtor(this + seq.monadic.m_groups, mut mem, fp)
+    obj_map_expr_unsigned_long.ctor(this + seq.monadic.m_last_occ, 8, mut mem, fp)?
+    errdefer obj_map_expr_unsigned_long.dtor(this + seq.monadic.m_last_occ, mut mem, fp)
+    mem.set_u32(this + seq.monadic.m_undef_vars, 0)
+    svector_frame.ctor_7(this + seq.monadic.m_stack, mut mem, fp)
+    errdefer svector_frame.dtor_7(this + seq.monadic.m_stack, mut mem, fp)
+    mem.set_u32(this + seq.monadic.m_pos_mi, 0)
+    mem.set_u32(this + seq.monadic.m_pos_i, 0)
+    mem.set_u64(this + seq.monadic.m_pos_R, 0)
+    mem.set_bool(this + seq.monadic.m_any_undef, false)
+    mem.set_u32(this + seq.monadic.m_search_gen, 0)
+    cxx.vector_sig.ctor(this + seq.monadic.m_sig_buf, mut mem)
+    errdefer cxx.vector_sig.dtor(this + seq.monadic.m_sig_buf, mut mem)
+    cxx.unordered_map_vector_sig_lbool_group_sig_hash.ctor(this + seq.monadic.m_group_cache, mut mem)
+    errdefer cxx.unordered_map_vector_sig_lbool_group_sig_hash.dtor(this + seq.monadic.m_group_cache, mut mem)
+    seq.live_states.ctor(this + seq.monadic.m_live_states, rw, mode, 4096, mut mem, fp)?
+    errdefer seq.live_states.dtor(this + seq.monadic.m_live_states, mut mem, fp)
+    seq.view_witness.ctor(this + seq.monadic.m_view_witness, undo_trail, rw, this + seq.monadic.m_live_states, mode, mut mem, fp)?
+    errdefer seq.view_witness.dtor(this + seq.monadic.m_view_witness, mut mem, fp)
+    obj_ref_func_decl_ast_manager.ctor_ast_manager_r(this + seq.monadic.m_rev_decl, seq_rewriter.m(rw, mem), mut mem)
+    errdefer obj_ref_func_decl_ast_manager.dtor(this + seq.monadic.m_rev_decl, mut mem, fp)
+    {
+        mem.set_u64(fp + 32 + seq.monadic.ctor.lambda371._1, this)
+        cxx.function_view_failure_reason.ctor_lambda__r(fp, fp + 32, mut mem)
+        defer cxx.function_view_failure_reason.dtor(fp, mut mem)
+        seq.view_witness.set_checkpoint(this + seq.monadic.m_view_witness, fp, mut mem, fp)
+    }
+}
+
+// class seq.monadic.ctor.lambda371
+pub const seq.monadic.ctor.lambda371.sizeof: u64 = 8
+pub const seq.monadic.ctor.lambda371._1: u64 = 0  // u64
+@inline @overflow(wrap) pub fn seq.monadic.ctor.lambda371.op_call(this: u64, mut mem: [u8]) -> i32 {
+    if !seq.monadic.out_of_budget(mem.u64(this + seq.monadic.ctor.lambda371._1), mut mem) {
+        return seq.view_failure_reason.none
+    }
+    return if mem.u32(mem.u64(this + seq.monadic.ctor.lambda371._1) + seq.monadic.m_budget) == 0 { seq.view_failure_reason.budget } else { seq.view_failure_reason.resource }
+}
+
+// Display asserted constraints, result artifacts, search state, caches, and counters.
+// Record the solution (default: enabled).  Callers that only want the verdict
+// switch it off; the search itself is unaffected.
+@inline(always) @overflow(wrap) pub fn seq.monadic.set_gen_solution(this: u64, b: bool, mut mem: [u8]) {
+    mem.set_bool(this + seq.monadic.m_config + seq.monadic.config.m_solution, b)
+}
+
+@inline(always) @overflow(wrap) pub fn seq.monadic.gen_solution(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this + seq.monadic.m_config + seq.monadic.config.m_solution)
+}
+
+// Per variable, the views its value has to satisfy, from the last solve()/check()
+// that returned l_true.  The state/target terms stay valid until the next one.
+@inline(always) @overflow(wrap) pub fn seq.monadic.solution(this: u64) -> u64 {
+    return this + seq.monadic.m_solution
+}
+
+// Collapse `var`'s views into one value: a word driving all of them to acceptance
+// at once -- the first the product search finds, not the shortest.  The only place
+// a word gets built; its sort is taken from the views, resp. from `var` when the
+// search left it unconstrained.  l_true = `word` set, l_false = empty intersection,
+// l_undef = no recorded solution, or the search gave up.
+// Decide  (str.in_re term R)  for a term that is a concatenation of string variables
+// (possibly repeated / several distinct) and constant characters.
+//   l_true = sat, l_false = unsat, l_undef = unsupported shape / gave up.
+// Enable/disable unsat-core minimization (default: enabled).  When disabled, core()
+// returns the dependencies of all asserted memberships (no deletion-based shrinking).
+// Work budget consumed by a single solve()/check(): each search node and each product
+// expansion costs one unit, and the search gives up (l_undef, bail_reason::budget) when
+// it runs out.  The budget is reset per decision, so it bounds one decision rather than
+// the session.  A budget of 0 gives up immediately; UINT_MAX is effectively unbounded.
+@inline(always) @overflow(wrap) pub fn seq.monadic.set_budget(this: u64, b: u32, mut mem: [u8]) {
+    mem.set_u32(this + seq.monadic.m_config + seq.monadic.config.m_budget_limit, b)
+}
+
+// Direction the search reads memberships in (default: forward).  Setting this to
+// `reversed` solves rev(term) in rev(R) instead, which is equisatisfiable and preserves
+// every length property; witnesses are reversed back before they are reported, so the
+// choice is not observable other than through the work it takes to reach an answer.
+@inline(always) @overflow(wrap) pub fn seq.monadic.set_orientation(this: u64, o: i32, mut mem: [u8]) {
+    mem.set_i32(this + seq.monadic.m_config + seq.monadic.config.m_orientation, o)
+}
+
+// Refinement rounds allowed for decomposing a membership in an intersection of regexes,
+// once both reading directions have run out of budget.  0 (the default) disables it, so
+// the search behaves exactly as before.
+@inline(always) @overflow(wrap) pub fn seq.monadic.set_split_rounds(this: u64, n: u32, mut mem: [u8]) {
+    mem.set_u32(this + seq.monadic.m_config + seq.monadic.config.m_split_rounds, n)
+}
+
+// Whether the last prepare() actually reversed the problem.  This can be false even
+// when the orientation is `reversed`, if some regex could not be reversed.
+@inline(always) @overflow(wrap) pub fn seq.monadic.set_is_var(this: u64, is_var_: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let _ = cxx.function_bool_expr_p.op_assign(this + seq.monadic.m_is_var, is_var_, mut mem, sp)
+}
+
+// Assert a membership  (term in regex)  to be decided jointly by the next check().
+// `d` carries the dependency used for unsat-core tracking and may be nullptr.
+// Memberships remain asserted until the constructor-provided trail is popped.
+// Replace the decided term of the membership carrying dependency `d` with `term`
+// (trailed, so the previous term is restored on pop).  Used to re-decide a membership
+// over the current expansion of its term once theory_seq's equalities define it as a
+// concatenation.  No-op if no membership carries `d`.
+// True if `term` is in the shape the solver can decide: a concatenation of string
+// constants, epsilon, seq.unit of constant elements, and sequence variables.  Callers
+// that rewrite a term before add()/set_term() (e.g. by expanding it through equalities)
+// can use this to avoid feeding a form that would only make check() bail.
+// Assert that `term` has at least `lo` elements.  A zero lower bound is a no-op.
+// Assert that `term` has at most `hi` elements.
+// Assert that `term` has exactly `len` elements.
+// Decide the CONJUNCTION of all memberships asserted via add() jointly: a variable
+// shared across memberships is constrained consistently (the DNFs are multiplied and
+// each variable's constraints intersected).  This is the natural extension of single-
+// membership solving to a Boolean combination of memberships (a disjunction is the
+// union of DNFs; a negated membership  ~(t in R)  is just  t in complement(R)).
+// Per-variable extra constraints are expressed as extra memberships (v in R').
+// Leaves the asserted memberships unchanged.  l_true = sat (empty conjunction is sat),
+// l_false = unsat, l_undef = gave up.  On l_false, core() holds the dependencies
+// of a minimal unsatisfiable subset.
+// Dependencies of a minimal unsatisfiable subset from the last check() that returned
+// l_false (nullptr dependencies are omitted).  Empty otherwise.
+@inline(always) @overflow(wrap) pub fn seq.monadic.core(this: u64) -> u64 {
+    return this + seq.monadic.m_core
+}
+
+// Lazy enumerator over the BRANCHES of the decomposition of a conjunction of
+// memberships: check() stops at the first satisfying branch, this hands them out one
+// at a time, so a caller can walk
+//     conjunction  <=>  OR_i (branch i's per-variable views)
+// as a lazy case split instead of materializing the disjunction.
+// The search state is the engine's, so exactly ONE iterator can be in flight: anybody
+// else's solve()/check() takes the stack away, and the iterator then gives up rather
+// than resuming.
+// next() returning false with gave_up() false means every branch not yet reported is
+// REFUTED, so the conjunction holds only if a reported branch does.  gave_up() means
+// the enumeration is incomplete and its end proves nothing.
+// class seq.monadic.iterator
+pub const seq.monadic.iterator.sizeof: u64 = 32
+pub const seq.monadic.iterator.m_engine: u64 = 0  // u64
+pub const seq.monadic.iterator.m_memberships: u64 = 8  // membership_vec
+pub const seq.monadic.iterator.m_limit: u64 = 16  // u32
+pub const seq.monadic.iterator.m_count: u64 = 20  // u32
+pub const seq.monadic.iterator.m_gen: u64 = 24  // u32
+pub const seq.monadic.iterator.m_started: u64 = 28  // bool
+pub const seq.monadic.iterator.m_done: u64 = 29  // bool
+pub const seq.monadic.iterator.m_giveup: u64 = 30  // bool
+
+// own copy: outlives the scope it was asserted in
+// cap on the number of branches reported
+// engine search this iterator's stack belongs to
+// Report the next branch as the views it commits each variable to.  While it
+// holds, materialize() collapses those views to concrete words.
+// Enumerate the branches of the conjunction of all memberships asserted via add().
+// The iterator snapshots them, so it outlives the trail scope they were asserted in.
+// `limit` caps the branches reported; hitting it is a give-up, not an exhaustion.

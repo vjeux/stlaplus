@@ -1,0 +1,288 @@
+namespace z3
+
+// Translated from model/model_macro_solver.h
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Abstract:
+//
+//    Macro solving utilities
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2010-12-17.
+//
+// --
+// class quantifier2macro_infos
+pub const quantifier2macro_infos.sizeof: u64 = 8
+@inline(always) @overflow(wrap) pub fn quantifier2macro_infos.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_quantifier2macro_infos + 16)
+}
+
+@inline(always) @overflow(wrap) pub fn quantifier2macro_infos.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_quantifier2macro_infos + 16)
+}
+@inline(always) @overflow(wrap) pub fn quantifier2macro_infos.delete_(this: u64, mut mem: [u8]) {
+    quantifier2macro_infos.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+//   \brief Base class for macro solvers.
+// class base_macro_solver
+pub const base_macro_solver.sizeof: u64 = 32
+pub const base_macro_solver.m: u64 = 8  // u64
+pub const base_macro_solver.m_q2info: u64 = 16  // u64
+pub const base_macro_solver.m_model: u64 = 24  // u64
+
+@inline(always) @overflow(wrap) pub fn base_macro_solver.get_qinfo(this: u64, q: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    return smt.model_finder.op_call(mem.u64(this + base_macro_solver.m_q2info), q, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn base_macro_solver.ctor(this: u64, m: u64, q2i: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_base_macro_solver + 16)
+    mem.set_u64(this + base_macro_solver.m, m)
+    mem.set_u64(this + base_macro_solver.m_q2info, q2i)
+    mem.set_u64(this + base_macro_solver.m_model, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn base_macro_solver.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_base_macro_solver + 16)
+}
+@inline(always) @overflow(wrap) pub fn base_macro_solver.delete_(this: u64, mut mem: [u8]) {
+    base_macro_solver.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+//       \brief Try to satisfy quantifiers in qs by using macro definitions.
+//       Store in new_qs the quantifiers that were not satisfied.
+//       Store in residue a subset of the quantifiers that were satisfied but contain information useful for the auf_solver.
+//   \brief The simple macro solver satisfies quantifiers that contain
+//   (conditional) macros for a function f that does not occur in any other quantifier.
+//
+//   Since f does not occur in any other quantifier, I don't need to track the dependencies
+//   of f. That is, recursive definition cannot be created.
+// class simple_macro_solver
+pub const simple_macro_solver.sizeof: u64 = 32
+@inline(always) @overflow(wrap) pub fn simple_macro_solver.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_simple_macro_solver + 16)
+    defer base_macro_solver.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn simple_macro_solver.delete_(this: u64, mut mem: [u8]) {
+    simple_macro_solver.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+//       \brief Return true if \c f is in (qs\{q})
+@inline(always) @overflow(wrap) pub fn simple_macro_solver.ctor(this: u64, m: u64, q2i: u64, mut mem: [u8]) {
+    base_macro_solver.ctor(this, m, q2i, mut mem)
+    mem.set_u64(this, T_simple_macro_solver + 16)
+}
+
+// class hint_macro_solver
+pub const hint_macro_solver.sizeof: u64 = 328
+pub const hint_macro_solver.m_q_f: u64 = 32  // q_f
+pub const hint_macro_solver.m_q_f_def: u64 = 56  // q_f_def
+pub const hint_macro_solver.m_qsets: u64 = 80  // ptr_vector<quantifier_set>
+pub const hint_macro_solver.m_f2defs: u64 = 88  // f2defs
+pub const hint_macro_solver.m_esets: u64 = 112  // ptr_vector<expr_set>
+pub const hint_macro_solver.m_forbidden: u64 = 120  // func_decl_set
+pub const hint_macro_solver.m_candidates: u64 = 144  // func_decl_set
+pub const hint_macro_solver.m_residue: u64 = 168  // qset
+pub const hint_macro_solver.m_satisfied: u64 = 208  // qsset
+pub const hint_macro_solver.m_fs: u64 = 256  // f2def
+pub const hint_macro_solver.m_visited: u64 = 280  // expr_mark
+pub const hint_macro_solver.m_acyclic: u64 = 304  // obj_hashtable<func_decl>
+
+//      This solver tries to satisfy quantifiers by using macros, cond_macros and hints.
+//      The idea is to satisfy a set of quantifiers Q = Q_{f_1} union ... union Q_{f_n}
+//      where Q_{f_i} is the set of quantifiers that contain the function f_i.
+//      Let f_i = def_i be macros (in this solver conditions are ignored).
+//      Let Q_{f_i = def_i} be the set of quantifiers where f_i = def_i is a macro.
+//      Then, the set Q can be satisfied using f_1 = def_1 ... f_n = def_n
+//      when
+//
+//      Q_{f_1} union ... union Q_{f_n} = Q_{f_1 = def_1} ... Q_{f_n = def_n} (*)
+//
+//      So, given a set of macros f_1 = def_1, ..., f_n = d_n, it is very easy to check
+//      whether they can be used to satisfy all quantifiers that use f_1, ..., f_n in
+//      non ground terms.
+//
+//      We can find the sets of f_1 = def_1, ..., f_n = def_n that satisfy Q using
+//      the following search procedure
+//            find(Q)
+//              for each f_i = def_i in Q
+//                  R = greedy(Q_{f_i = def_1}, Q_f_i \ Q_{f_i = def_i}, {f_i}, {f_i = def_i})
+//                  if (R != empty-set)
+//                    return R
+//            greedy(Satisfied, Residue, F, F_DEF)
+//              if Residue = empty-set return F_DEF
+//              for each f_j = def_j in Residue such that f_j not in F
+//                  New-Satisfied = Satisfied union Q_{f_j = def_j}
+//                  New-Residue = (Residue union Q_{f_j}) \ New-Satisfied
+//                  R = greedy(New-Satisfied, New-Residue, F \union {f_j}, F_DEF union {f_j = def_j})
+//                  if (R != empty-set)
+//                     return R
+//
+//      This search may be too expensive, and is exponential on the number of different function
+//      symbols.
+//      Some observations to prune the search space.
+//      1) If f_i occurs in a quantifier without macros, then f_i and any macro using it can be ignored during the search.
+//      2) If f_i = def_i is not a macro in a quantifier q, and there is no other f_j = def_j (i != j) in q,
+//         then f_i = def_i can be ignored during the search.
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.get_f_defs(this: u64, f: u64, mut mem: [u8], sp: u64) -> u64 {
+    return ({ let at = obj_map_func_decl_obj_hashtable_expr_p.op_index(this + hint_macro_solver.m_f2defs, f, mut mem, sp); mem.u64(at) })
+}
+
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.get_q_f(this: u64, f: u64, mut mem: [u8], sp: u64) -> u64 {
+    return ({ let at = obj_map_func_decl_obj_hashtable_quantifier_p.op_index(this + hint_macro_solver.m_q_f, f, mut mem, sp); mem.u64(at) })
+}
+
+// Search: main procedures
+// struct hint_macro_solver.ev_handler
+pub const hint_macro_solver.ev_handler.sizeof: u64 = 8
+pub const hint_macro_solver.ev_handler.m_owner: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.ev_handler.op_call(this: u64, q: u64, ins: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let qi: u64 = base_macro_solver.get_qinfo(mem.u64(this + hint_macro_solver.ev_handler.m_owner), q, mut mem, sp)
+    quantifier_macro_info.set_the_one(qi, 0, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.ev_handler.ctor(o: u64) -> u64 {
+    let this: u64 = 0
+    this = o
+    this
+}
+
+// set of function symbols (and associated interpretation) that were used to satisfy the quantifiers in m_satisfied.
+// struct hint_macro_solver.found_satisfied_subset
+pub const hint_macro_solver.found_satisfied_subset.sizeof: u64 = 1
+
+//       \brief Extract from m_residue, func_decls that can be used as macros to satisfy it.
+//       The candidates must not be elements of m_fs.
+//      \brief Try to reduce m_residue using the macros of f.
+//       \brief check if satisfied subset introduces a cyclic dependency.
+//
+//       f_1 = def_1(f_2), ..., f_n = def_n(f_1)
+// struct hint_macro_solver.occurs
+pub const hint_macro_solver.occurs.sizeof: u64 = 1
+
+// struct hint_macro_solver.occurs_check
+pub const hint_macro_solver.occurs_check.sizeof: u64 = 8
+pub const hint_macro_solver.occurs_check.m_cls: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.occurs_check.ctor(this: u64, hs: u64, mut mem: [u8]) {
+    mem.set_u64(this + hint_macro_solver.occurs_check.m_cls, hs)
+}
+
+@inline @overflow(wrap) pub fn hint_macro_solver.occurs_check.op_call_app_p(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if (obj_map_func_decl_expr_p.contains(mem.u64(this + hint_macro_solver.occurs_check.m_cls) + hint_macro_solver.m_fs, app.get_decl(n, mem), mut mem, fp) && ({ let t1: u64 = mem.u64(this + hint_macro_solver.occurs_check.m_cls) + hint_macro_solver.m_acyclic; mem.set_u64(fp, app.get_decl(n, mem)); !core_hashtable_obj_hash_entry_func_decl_obj_ptr_hash_func_decl_ptr_eq_func_decl.contains(t1, fp, mem) })) {
+        let e2 = rt.exception(hint_macro_solver.occurs.sizeof, 343, 0, mut mem)
+        mem.zero(e2, hint_macro_solver.occurs.sizeof)
+        fail Ex { v: e2 }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.occurs_check.op_call_var_p(this: u64, n: u64) {
+}
+
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.occurs_check.op_call_quantifier_p(this: u64, n: u64) {
+}
+
+//       \brief Try to reduce m_residue (if not empty) by selecting a function f
+//       that is a macro in the residue.
+//       \brief Try to find a set of quantifiers by starting to use the macros of f.
+//       This is the "find" procedure in the comments above.
+//       The set of satisfied quantifiers is in m_satisfied, and the remaining to be
+//       satisfied in m_residue. When the residue becomes empty we throw the exception found_satisfied_subset.
+//       \brief Copy the quantifiers from qcandidates to new_qs that are not in m_satisfied.
+//       \brief Use m_fs to set the interpretation of the function symbols that were used to satisfy the
+//       quantifiers in m_satisfied.
+@overflow(wrap) pub fn hint_macro_solver.ctor(this: u64, m: u64, q2i: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    base_macro_solver.ctor(this, m, q2i, mut mem)
+    errdefer base_macro_solver.dtor(this, mut mem)
+    mem.set_u64(this, T_hint_macro_solver + 16)
+    obj_map_func_decl_obj_hashtable_quantifier_p.ctor(this + hint_macro_solver.m_q_f, 8, mut mem, fp)?
+    errdefer obj_map_func_decl_obj_hashtable_quantifier_p.dtor(this + hint_macro_solver.m_q_f, mut mem, fp)
+    obj_pair_map_func_decl_expr_obj_hashtable_quantifier_p.ctor(this + hint_macro_solver.m_q_f_def, mut mem, fp)?
+    errdefer obj_pair_map_func_decl_expr_obj_hashtable_quantifier_p.dtor(this + hint_macro_solver.m_q_f_def, mut mem, fp)
+    ptr_vector_obj_hashtable_quantifier.ctor(this + hint_macro_solver.m_qsets, mut mem, fp)
+    errdefer ptr_vector_obj_hashtable_quantifier.dtor(this + hint_macro_solver.m_qsets, mut mem, fp)
+    obj_map_func_decl_obj_hashtable_expr_p.ctor(this + hint_macro_solver.m_f2defs, 8, mut mem, fp)?
+    errdefer obj_map_func_decl_obj_hashtable_expr_p.dtor(this + hint_macro_solver.m_f2defs, mut mem, fp)
+    ptr_vector_obj_hashtable_expr.ctor(this + hint_macro_solver.m_esets, mut mem, fp)
+    errdefer ptr_vector_obj_hashtable_expr.dtor(this + hint_macro_solver.m_esets, mut mem, fp)
+    obj_hashtable_func_decl.ctor_unsigned_int(this + hint_macro_solver.m_forbidden, 8, mut mem, fp)?
+    errdefer obj_hashtable_func_decl.dtor(this + hint_macro_solver.m_forbidden, mut mem, fp)
+    obj_hashtable_func_decl.ctor_unsigned_int(this + hint_macro_solver.m_candidates, 8, mut mem, fp)?
+    errdefer obj_hashtable_func_decl.dtor(this + hint_macro_solver.m_candidates, mut mem, fp)
+    mem.zero(fp, default_eh_quantifier_p.sizeof)
+    backtrackable_set_obj_hashtable_quantifier_quantifier_p.ctor(this + hint_macro_solver.m_residue, fp, mut mem, fp)?
+    errdefer backtrackable_set_obj_hashtable_quantifier_quantifier_p.dtor(this + hint_macro_solver.m_residue, mut mem, fp)
+    mem.set_u64(fp, hint_macro_solver.ev_handler.ctor(this))
+    backtrackable_set_obj_hashtable_quantifier_quantifier_p_ev_handler.ctor(this + hint_macro_solver.m_satisfied, fp, mut mem, fp)?
+    errdefer backtrackable_set_obj_hashtable_quantifier_quantifier_p_ev_handler.dtor(this + hint_macro_solver.m_satisfied, mut mem, fp)
+    obj_map_func_decl_expr_p.ctor(this + hint_macro_solver.m_fs, 8, mut mem, fp)?
+    errdefer obj_map_func_decl_expr_p.dtor(this + hint_macro_solver.m_fs, mut mem, fp)
+    mem.zero(fp, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(this + hint_macro_solver.m_visited, fp, mut mem, fp)
+    errdefer obj_mark_expr.dtor(this + hint_macro_solver.m_visited, mut mem, fp)
+    obj_hashtable_func_decl.ctor_unsigned_int(this + hint_macro_solver.m_acyclic, 8, mut mem, fp)?
+    errdefer obj_hashtable_func_decl.dtor(this + hint_macro_solver.m_acyclic, mut mem, fp)
+}
+
+@overflow(wrap) pub fn hint_macro_solver.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        mem.set_u64(this, T_hint_macro_solver + 16)
+        defer base_macro_solver.dtor(this, mut mem)
+        defer obj_map_func_decl_obj_hashtable_quantifier_p.dtor(this + hint_macro_solver.m_q_f, mut mem, sp)
+        defer obj_pair_map_func_decl_expr_obj_hashtable_quantifier_p.dtor(this + hint_macro_solver.m_q_f_def, mut mem, sp)
+        defer ptr_vector_obj_hashtable_quantifier.dtor(this + hint_macro_solver.m_qsets, mut mem, sp)
+        defer obj_map_func_decl_obj_hashtable_expr_p.dtor(this + hint_macro_solver.m_f2defs, mut mem, sp)
+        defer ptr_vector_obj_hashtable_expr.dtor(this + hint_macro_solver.m_esets, mut mem, sp)
+        defer obj_hashtable_func_decl.dtor(this + hint_macro_solver.m_forbidden, mut mem, sp)
+        defer obj_hashtable_func_decl.dtor(this + hint_macro_solver.m_candidates, mut mem, sp)
+        defer backtrackable_set_obj_hashtable_quantifier_quantifier_p.dtor(this + hint_macro_solver.m_residue, mut mem, sp)
+        defer backtrackable_set_obj_hashtable_quantifier_quantifier_p_ev_handler.dtor(this + hint_macro_solver.m_satisfied, mut mem, sp)
+        defer obj_map_func_decl_expr_p.dtor(this + hint_macro_solver.m_fs, mut mem, sp)
+        defer obj_mark_expr.dtor(this + hint_macro_solver.m_visited, mut mem, sp)
+        defer obj_hashtable_func_decl.dtor(this + hint_macro_solver.m_acyclic, mut mem, sp)
+        hint_macro_solver.reset(this, mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+@inline(always) @overflow(wrap) pub fn hint_macro_solver.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    hint_macro_solver.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+// \brief Satisfy clauses that are not in the AUF fragment but define conditional macros.
+// These clauses are eliminated even if the symbol being defined occurs in other quantifiers.
+// The auf_solver is ineffective in these clauses.
+//
+// \remark Full macros are used even if they are in the AUF fragment.
+// class non_auf_macro_solver
+pub const non_auf_macro_solver.sizeof: u64 = 48
+pub const non_auf_macro_solver.m_dependencies: u64 = 32  // u64
+pub const non_auf_macro_solver.m_mbqi_force_template: u64 = 40  // u32
+@inline(always) @overflow(wrap) pub fn non_auf_macro_solver.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_non_auf_macro_solver + 16)
+    defer base_macro_solver.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn non_auf_macro_solver.delete_(this: u64, mut mem: [u8]) {
+    non_auf_macro_solver.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+// Return true if r1 is a better macro than r2.
+@inline @overflow(wrap) pub fn non_auf_macro_solver.ctor(this: u64, m: u64, q2i: u64, d: u64, mut mem: [u8]) {
+    base_macro_solver.ctor(this, m, q2i, mut mem)
+    mem.set_u64(this, T_non_auf_macro_solver + 16)
+    mem.set_u64(this + non_auf_macro_solver.m_dependencies, d)
+    mem.set_u32(this + non_auf_macro_solver.m_mbqi_force_template, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn non_auf_macro_solver.set_mbqi_force_template(this: u64, n: u32, mut mem: [u8]) {
+    mem.set_u32(this + non_auf_macro_solver.m_mbqi_force_template, n)
+}

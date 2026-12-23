@@ -1,0 +1,201 @@
+namespace z3
+
+// Translated from ackermannization/ackr_helper.h
+
+// ++
+// Copyright (c) 2016 Microsoft Corporation
+//
+// Module Name:
+//
+//  ackr_helper.h
+//
+// Abstract:
+//
+//
+// Author:
+//
+// Mikolas Janota
+//
+// Revision History:
+// --
+// class ackr_helper
+pub const ackr_helper.sizeof: u64 = 32
+pub const ackr_helper.m_bvutil: u64 = 0  // bv_util
+pub const ackr_helper.m_autil: u64 = 16  // array_util
+
+// struct ackr_helper.app_occ
+pub const ackr_helper.app_occ.sizeof: u64 = 48
+pub const ackr_helper.app_occ.const_args: u64 = 0  // obj_hashtable<app>
+pub const ackr_helper.app_occ.var_args: u64 = 24  // obj_hashtable<app>
+@inline(always) @overflow(wrap) pub fn ackr_helper.app_occ.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer obj_hashtable_app.dtor(this + ackr_helper.app_occ.const_args, mut mem, sp)
+    defer obj_hashtable_app.dtor(this + ackr_helper.app_occ.var_args, mut mem, sp)
+}
+@inline @overflow(wrap) pub fn ackr_helper.app_occ.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    obj_hashtable_app.ctor(this + ackr_helper.app_occ.const_args, 8, mut mem, sp)?
+    errdefer obj_hashtable_app.dtor(this + ackr_helper.app_occ.const_args, mut mem, sp)
+    obj_hashtable_app.ctor(this + ackr_helper.app_occ.var_args, 8, mut mem, sp)?
+    errdefer obj_hashtable_app.dtor(this + ackr_helper.app_occ.var_args, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn ackr_helper.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    bv_util.ctor(this + ackr_helper.m_bvutil, m, mut mem, sp)
+    array_util.ctor(this + ackr_helper.m_autil, m, mut mem, sp)?
+}
+
+//       \brief  Determines if a given function should be Ackermannized.
+//
+//       This includes all uninterpreted functions but also "special" functions, e.g. OP_BSMOD0,
+//       which are not marked as uninterpreted but effectively are.
+@inline @overflow(wrap) pub fn ackr_helper.is_uninterp_fn(this: u64, a: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if is_uninterp_expr_p(a, mem) {
+        return true
+    }
+    let p: u64 = ast_manager.get_plugin(bv_util.get_manager(this + ackr_helper.m_bvutil, mem), app.get_family_id(a, mem), mut mem, sp)
+    return decl_plugin.is_considered_uninterpreted.v(p, app.get_decl(a, mem), mut mem, sp)?
+}
+
+//       \brief determines if a term is a candidate select for Ackerman reduction
+@inline(always) @overflow(wrap) pub fn ackr_helper.is_select(this: u64, a: u64, mem: [u8]) -> bool {
+    return array_recognizers.is_select(this + ackr_helper.m_autil, a, mem) && is_uninterp_const(app.get_arg(a, 0, mem), mem)
+}
+
+@inline @overflow(wrap) pub fn ackr_helper.mark_non_select_rec(this: u64, t: u64, visited: u64, non_select: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if obj_mark_expr.is_marked_expr_p_c(visited, t, mem) {
+        return
+    }
+    obj_mark_expr.mark_expr_p_bool(visited, t, true, mut mem, sp)?
+    obj_mark_expr.mark_expr_p_bool(non_select, t, true, mut mem, sp)?
+    if is_app(t, mem) {
+        {
+            let __range2: u64 = to_app_ast_p(t)
+            let __begin2: u64 = app.begin(__range2)
+            let __end2: u64 = app.end(__range2, mem)
+            while __begin2 != __end2 {
+                let arg: u64 = mem.u64(__begin2)
+                ackr_helper.mark_non_select_rec(this, arg, visited, non_select, mut mem, sp)?
+                __begin2 += 8
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn ackr_helper.mark_non_select(this: u64, a: u64, non_select: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if array_recognizers.is_select(this + ackr_helper.m_autil, a, mem) {
+        let first: bool = true
+        let visited = fp
+        mem.zero(fp + 24, default_t2uint_expr.sizeof)
+        obj_mark_expr.ctor_default_t2uint_expr_r(visited, fp + 24, mut mem, fp)
+        defer obj_mark_expr.dtor(visited, mut mem, fp)
+        {
+            let __range2: u64 = a
+            let __begin2: u64 = app.begin(__range2)
+            let __end2: u64 = app.end(__range2, mem)
+            while __begin2 != __end2 {
+                let arg: u64 = mem.u64(__begin2)
+                if first {
+                    first = false
+                } else {
+                    ackr_helper.mark_non_select_rec(this, arg, visited, non_select, mut mem, fp)?
+                }
+                __begin2 += 8
+            }
+        }
+    } else {
+        {
+            let __range2: u64 = a
+            let __begin2: u64 = app.begin(__range2)
+            let __end2: u64 = app.end(__range2, mem)
+            while __begin2 != __end2 {
+                let arg: u64 = mem.u64(__begin2)
+                obj_mark_expr.mark_expr_p_bool(non_select, arg, true, mut mem, fp)?
+                __begin2 += 8
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn ackr_helper.prune_non_select(this: u64, sels: u64, non_select: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let nons = fp
+    ptr_vector_app.ctor(nons, mut mem, fp)
+    defer ptr_vector_app.dtor(nons, mut mem, fp)
+    {
+        let __range1: u64 = sels
+        let __begin1 = fp + 8
+        core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_3a225ee4.st(__begin1, obj_map_app_app_occ_p.begin(__range1, mut mem, fp), mut mem)
+        let __end1: core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_3a225ee4 = obj_map_app_app_occ_p.end(__range1, mut mem, fp)
+        while core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_3a225ee4.op_ne(core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_3a225ee4.ld(__begin1, mem), __end1) {
+            let d1_: u64 = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_3a225ee4.op_deref(__begin1, mem)
+            if obj_mark_expr.is_marked_expr_p_c(non_select, mem.u64(d1_ + obj_map_app_app_occ_p.key_data.m_key), mem) {
+                let _ = vector_app_p_false.push_back_app_p_r(nons, d1_ + obj_map_app_app_occ_p.key_data.m_key, mut mem, fp)?
+                dealloc_app_occ(mem.u64(d1_ + obj_map_app_app_occ_p.key_data.m_value), mut mem, fp)?
+            }
+            let _ = core_hashtable_obj_map_app_obj_map_entry_obj_hash_obj_map_app_key_data_default_eq_obj_map_ap_3a225ee4.op_inc(__begin1, mut mem)
+        }
+    }
+    {
+        let __range1: u64 = nons
+        let __begin1: u64 = vector_app_p_false.begin(__range1, mem)
+        let __end1: u64 = vector_app_p_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let s: u64 = mem.u64(__begin1)
+            obj_map_app_app_occ_p.erase(sels, s, mut mem, fp)?
+            __begin1 += 8
+        }
+    }
+}
+
+//       \brief Calculates an upper bound for congruence lemmas given a map of function of occurrences.
+// \brief Calculate n choose 2. *
+// \brief Calculate n choose 2 guarded for overflow. Returns infinity if unsafe. *
+@overflow(wrap) pub fn ackr_helper.insert(this: u64, f2t: u64, s2t: u64, a: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if app.get_num_args(a, mem) == 0 {
+        return
+    }
+    let m: u64 = bv_util.get_manager(this + ackr_helper.m_bvutil, mem)
+    let ts = fp
+    mem.set_u64(ts, 0)
+    let is_const_args: bool = true
+    if ackr_helper.is_select(this, a, mem) {
+        let sel: u64 = to_app_ast_p(app.get_arg(a, 0, mem))
+        if !obj_map_app_app_occ_p.find(s2t, sel, ts, mut mem, fp) {
+            let t1: u64 = memory.allocate(48, mut mem, fp)?
+            mem.zero(t1, ackr_helper.app_occ.sizeof)
+            ackr_helper.app_occ.ctor(t1, mut mem, fp)?
+            mem.set_u64(ts, t1)
+            obj_map_app_app_occ_p.insert(s2t, sel, ts, mut mem, fp)?
+        }
+    } else if ackr_helper.is_uninterp_fn(this, a, mut mem, fp)? {
+        let fd: u64 = app.get_decl(a, mem)
+        if !obj_map_func_decl_app_occ_p.find(f2t, fd, ts, mut mem, fp) {
+            let t2: u64 = memory.allocate(48, mut mem, fp)?
+            mem.zero(t2, ackr_helper.app_occ.sizeof)
+            ackr_helper.app_occ.ctor(t2, mut mem, fp)?
+            mem.set_u64(ts, t2)
+            obj_map_func_decl_app_occ_p.insert(f2t, fd, ts, mut mem, fp)?
+        }
+        is_const_args = ast_manager.is_unique_value(m, app.get_arg(a, 0, mem), mut mem, fp)?
+    } else {
+        return
+    }
+    {
+        let i: u32 = 1
+        while is_const_args && i < app.get_num_args(a, mem) {
+            let t3: i32 = bool_i32(ast_manager.is_unique_value(m, app.get_arg(a, i, mem), mut mem, fp)?)
+            is_const_args = bool_i32(is_const_args) & t3 != 0
+            i += 1
+        }
+    }
+    if is_const_args {
+        let t4: u64 = mem.u64(ts) + ackr_helper.app_occ.const_args
+        mem.set_u64(fp + 8, a)
+        core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.insert_data_r_2(t4, fp + 8, mut mem, fp)?
+    } else {
+        let t5: u64 = mem.u64(ts) + ackr_helper.app_occ.var_args
+        mem.set_u64(fp + 8, a)
+        core_hashtable_obj_hash_entry_app_obj_ptr_hash_app_ptr_eq_app.insert_data_r_2(t5, fp + 8, mut mem, fp)?
+    }
+}

@@ -1,0 +1,130 @@
+namespace z3
+
+// Translated from util/stack.cpp
+
+// ++
+// Copyright (c) 2007 Microsoft Corporation
+//
+// Module Name:
+//
+//    stack.cpp
+//
+// Abstract:
+//    Low level stack (aka stack-based allocator).
+//
+// Author:
+//
+//    Leonardo (leonardo) 2011-02-27
+//
+// Notes:
+//
+// --
+@inline(always) @overflow(wrap) pub fn stack.store_mark_size_t(this: u64, m: u64, mut mem: [u8]) {
+    mem.set_u64(mem.u64(this + stack.m_curr_ptr), m)
+    mem.set_u64(this + stack.m_curr_ptr, mem.u64(this + stack.m_curr_ptr) + 8)
+}
+
+@inline(always) @overflow(wrap) pub fn stack.top_mark(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(mem.u64(this + stack.m_curr_ptr) + 18446744073709551608)
+}
+
+@inline(always) @overflow(wrap) pub fn ptr2mark(ptr: u64, external: bool) -> u64 {
+    return ptr | bool_u64(external)
+}
+
+@inline(always) @overflow(wrap) pub fn mark2ptr(m: u64) -> u64 {
+    return m & 18446744073709551614
+}
+
+@inline(always) @overflow(wrap) pub fn external_ptr(m: u64) -> bool {
+    return m & 1 != 0
+}
+
+@inline @overflow(wrap) pub fn stack.allocate_page(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    { let v = allocate_default_page(mem.u64(this + stack.m_curr_page), this + stack.m_free_pages, mut mem, sp)?; mem.set_u64(this + stack.m_curr_page, v) }
+    mem.set_u64(this + stack.m_curr_ptr, mem.u64(this + stack.m_curr_page))
+    mem.set_u64(this + stack.m_curr_end_ptr, end_of_default_page(mem.u64(this + stack.m_curr_page)))
+    stack.store_mark_size_t(this, m, mut mem)
+}
+
+@inline @overflow(wrap) pub fn stack.store_mark_void_p_bool(this: u64, ptr: u64, external: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    // mem is aligned
+    if mem.u64(this + stack.m_curr_ptr) + 8 > mem.u64(this + stack.m_curr_end_ptr) {
+        // doesn't fit in the current page
+        stack.allocate_page(this, ptr2mark(ptr, external), mut mem, sp)?
+    } else {
+        stack.store_mark_size_t(this, ptr2mark(ptr, external), mut mem)
+    }
+}
+
+@overflow(wrap) pub fn stack.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + stack.m_curr_page, 0)
+    mem.set_u64(this + stack.m_curr_ptr, 0)
+    mem.set_u64(this + stack.m_curr_end_ptr, 0)
+    mem.set_u64(this + stack.m_free_pages, 0)
+    stack.allocate_page(this, 0, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn stack.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        stack.reset(this, mut mem, sp)?
+        del_pages(mem.u64(this + stack.m_curr_page), mut mem, sp)?
+        del_pages(mem.u64(this + stack.m_free_pages), mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@overflow(wrap) pub fn stack.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    while !stack.empty(this, mem) {
+        stack.deallocate(this, mut mem, sp)?
+    }
+}
+
+@overflow(wrap) pub fn stack.top(this: u64, mem: [u8]) -> u64 {
+    let m: u64 = stack.top_mark(this, mem)
+    let r: u64 = mark2ptr(m)
+    if external_ptr(m) {
+        r = mem.u64(r)
+    }
+    return r
+}
+
+@overflow(wrap) pub fn stack.allocate_small(this: u64, size: u64, external: bool, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let new_curr_ptr: u64 = mem.u64(this + stack.m_curr_ptr) + size
+    let result: u64 = 0
+    if new_curr_ptr < mem.u64(this + stack.m_curr_end_ptr) {
+        result = mem.u64(this + stack.m_curr_ptr)
+        mem.set_u64(this + stack.m_curr_ptr, (new_curr_ptr >> 3) + bool_u64(new_curr_ptr & 7 != 0) << 3)
+    } else {
+        stack.allocate_page(this, stack.top_mark(this, mem), mut mem, sp)?
+        result = mem.u64(this + stack.m_curr_ptr)
+        mem.set_u64(this + stack.m_curr_ptr, mem.u64(this + stack.m_curr_ptr) + size)
+        mem.set_u64(this + stack.m_curr_ptr, (mem.u64(this + stack.m_curr_ptr) >> 3) + bool_u64(mem.u64(this + stack.m_curr_ptr) & 7 != 0) << 3)
+    }
+    stack.store_mark_void_p_bool(this, result, external, mut mem, sp)?
+    return result
+}
+
+@overflow(wrap) pub fn stack.allocate_big(this: u64, size: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let r: u64 = memory.allocate(1 * size, mut mem, sp)?
+    let mem_: u64 = stack.allocate_small(this, 8, true, mut mem, sp)?
+    mem.set_u64(mem_, r)
+    return r
+}
+
+@overflow(wrap) pub fn stack.deallocate(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let m: u64 = stack.top_mark(this, mem)
+    if mem.u64(this + stack.m_curr_ptr) == mem.u64(this + stack.m_curr_page) + 8 {
+        // mark is in the beginning of the page
+        let prev: u64 = prev_page(mem.u64(this + stack.m_curr_page), mem)
+        recycle_page(mem.u64(this + stack.m_curr_page), this + stack.m_free_pages, mut mem, sp)?
+        mem.set_u64(this + stack.m_curr_page, prev)
+        mem.set_u64(this + stack.m_curr_ptr, mark2ptr(m))
+        mem.set_u64(this + stack.m_curr_end_ptr, end_of_default_page(mem.u64(this + stack.m_curr_page)))
+    } else {
+        // mark is in the middle of the page
+        mem.set_u64(this + stack.m_curr_ptr, mark2ptr(m))
+    }
+    if external_ptr(m) {
+        dealloc_svect_char(mem.u64(mem.u64(this + stack.m_curr_ptr)), mut mem, sp)?
+    }
+}

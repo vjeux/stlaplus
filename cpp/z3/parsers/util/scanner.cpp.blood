@@ -1,0 +1,614 @@
+namespace z3
+
+// Translated from parsers/util/scanner.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    scanner.cpp
+//
+// Abstract:
+//
+//    <abstract>
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2008-03-31.
+//
+// Revision History:
+//
+// --
+@overflow(wrap) pub fn scanner.read_char(this: u64, mut mem: [u8]) -> i32 needs { Os } {
+    if mem.bool(this + scanner.m_is_interactive) {
+        mem.set_i32(this + scanner.m_pos, mem.i32(this + scanner.m_pos) + 1)
+        return cxx.istream.get(mem.u64(this + scanner.m_stream), mut mem)
+    }
+    if mem.u32(this + scanner.m_bpos) >= mem.u32(this + scanner.m_bend) {
+        let t1: i8 = mem.i8(this + scanner.m_last_char)
+        mem.set_i8(buffer_char.op_index(this + scanner.m_buffer, 0, mem), t1)
+        let _ = cxx.istream.read(mem.u64(this + scanner.m_stream), buffer_char.data(this + scanner.m_buffer, mem) + 1, (buffer_char.size(this + scanner.m_buffer, mem) - 1).to_i64(), mut mem)
+        mem.set_u32(this + scanner.m_bend, 1 + cxx.istream.gcount(mem.u64(this + scanner.m_stream), mem).to_u32())
+        mem.set_u32(this + scanner.m_bpos, 1)
+        mem.set_i8(this + scanner.m_last_char, mem.i8(buffer_char.op_index(this + scanner.m_buffer, mem.u32(this + scanner.m_bend) - 1, mem)))
+    }
+    mem.set_i32(this + scanner.m_pos, mem.i32(this + scanner.m_pos) + 1)
+    if mem.u32(this + scanner.m_bpos) < mem.u32(this + scanner.m_bend) {
+        let t2: u32 = mem.u32(this + scanner.m_bpos)
+        mem.set_u32(this + scanner.m_bpos, t2 + 1)
+        return mem.i8(buffer_char.op_index(this + scanner.m_buffer, t2, mem)).to_i32()
+    } else {
+        // increment m_bpos, so unread_char() will work properly
+        mem.set_u32(this + scanner.m_bpos, mem.u32(this + scanner.m_bpos) + 1)
+        return -1
+    }
+}
+
+@inline @overflow(wrap) pub fn scanner.unread_char(this: u64, mut mem: [u8]) needs { Os } {
+    mem.set_i32(this + scanner.m_pos, mem.i32(this + scanner.m_pos) - 1)
+    if mem.bool(this + scanner.m_is_interactive) {
+        let _ = cxx.istream.unget(mem.u64(this + scanner.m_stream), mut mem)
+    } else {
+        // at most one character can be unread.
+        mem.set_u32(this + scanner.m_bpos, mem.u32(this + scanner.m_bpos) - 1)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn scanner.state_ok(this: u64, mem: [u8]) -> bool {
+    return mem.u32(this + scanner.m_state).to_i32() != scanner.ERROR_TOKEN.to_i32() && mem.u32(this + scanner.m_state).to_i32() != scanner.EOF_TOKEN.to_i32()
+}
+
+@overflow(wrap) pub fn scanner.comment(this: u64, delimiter: i8, mut mem: [u8]) needs { Os } {
+    while scanner.state_ok(this, mem) {
+        let ch: i32 = scanner.read_char(this, mut mem)
+        if 10 == ch {
+            mem.set_i32(this + scanner.m_line, mem.i32(this + scanner.m_line) + 1)
+        }
+        if delimiter.to_i32() == ch || -1 == ch {
+            return
+        }
+    }
+}
+
+@overflow(wrap) pub fn scanner.read_symbol(this: u64, ch: i32, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let ch: i32 = ch
+    let escape: bool = false
+    if mem.bool(this + scanner.m_smt2) {
+        vector_char.pop_back(this + scanner.m_string, mut mem) // remove leading '|'
+    }
+    while ch != 124 || escape {
+        if ch == -1 {
+            // TODO: use error reporting
+            let _ = cxx.op_shl_ostream_r_char_p(mem.u64(this + scanner.m_err), S_ERROR_unexpected_end_of_file_7d88, mut mem)
+            return scanner.EOF_TOKEN
+        }
+        if ch == 10 {
+            mem.set_i32(this + scanner.m_line, mem.i32(this + scanner.m_line) + 1)
+        }
+        escape = ch == 92
+        mem.set_i8(fp, ch.to_i8())
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+        ch = scanner.read_char(this, mut mem)
+    }
+    if !mem.bool(this + scanner.m_smt2) {
+        mem.set_i8(fp, ch.to_i8())
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)? // don't add trailing '|'
+    }
+    mem.set_i8(fp, 0)
+    let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+    let _ = symbol.op_assign_char_p(this + scanner.m_id, vector_char.begin(this + scanner.m_string, mem), mut mem, fp)?
+    return scanner.ID_TOKEN
+}
+
+@overflow(wrap) pub fn scanner.read_id(this: u64, first_char: i8, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let jmp: i32 = 0
+    let pc1: i32 = 0
+    loop {
+        if pc1 <= 0 {
+            let ch: i32 = 0
+            vector_char.reset(this + scanner.m_string, mut mem)
+            vector_parameter.reset(this + scanner.m_params, mut mem, fp)
+            mem.set_i8(fp, first_char)
+            let _ = vector_char.push_back_char_r(this + scanner.m_string, fp, mut mem, fp)?
+            let is_arith: bool = mem.i8(this + scanner.m_normalized + first_char.to_u8().to_u64()).to_i32() == 43
+            let is_alpha: bool = mem.i8(this + scanner.m_normalized + first_char.to_u8().to_u64()).to_i32() == 97
+            ch = scanner.read_char(this, mut mem)
+            // In SMT2 "-20" is an identifier.
+            if !mem.bool(this + scanner.m_smt2) && scanner.state_ok(this, mem) && first_char.to_i32() == 45 && mem.i8(this + scanner.m_normalized + ch.to_u8().to_u64()).to_i32() == 48 {
+                return scanner.read_number(this, ch.to_i8(), false, mut mem, fp)?
+            }
+            if scanner.state_ok(this, mem) && first_char.to_i32() == 124 {
+                return scanner.read_symbol(this, ch, mut mem, fp)?
+            }
+            while scanner.state_ok(this, mem) {
+                let go2: i32 = match mem.i8(this + scanner.m_normalized + ch.to_u8().to_u64()).to_i32() { 43 => 0, 97 | 58 | 46 | 48 => 1, 91 => 2, _ => 3 }
+                loop {
+                    if go2 <= 0 {
+                        if is_arith {
+                            mem.set_i8(fp, ch.to_i8())
+                            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+                            break
+                        }
+                        // strings can have hyphens.
+                        if !is_alpha || ch != 45 {
+                            pc1 = 1
+                            jmp = 1
+                            break
+                        }
+                    }
+                    if go2 <= 1 {
+                        if is_arith {
+                            pc1 = 1
+                            jmp = 1
+                            break
+                        }
+                        mem.set_i8(fp, ch.to_i8())
+                        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+                        break
+                    }
+                    if go2 == 2 {
+                        mem.set_i8(fp, 0)
+                        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+                        let _ = symbol.op_assign_char_p(this + scanner.m_id, vector_char.begin(this + scanner.m_string, mem), mut mem, fp)?
+                        if scanner.read_params(this, mut mem, fp)? {
+                            return scanner.ID_TOKEN
+                        } else {
+                            return mem.u32(this + scanner.m_state)
+                        }
+                    }
+                    if go2 == 3 {
+                        pc1 = 1
+                        jmp = 1
+                        break
+                    }
+                    break
+                }
+                if jmp == 1 {
+                    break
+                }
+                ch = scanner.read_char(this, mut mem)
+            }
+            if jmp == 1 {
+                jmp = 0
+                continue
+            }
+            return mem.u32(this + scanner.m_state)
+        }
+        mem.set_i8(fp, 0)
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+        let _ = symbol.op_assign_char_p(this + scanner.m_id, vector_char.begin(this + scanner.m_string, mem), mut mem, fp)?
+        scanner.unread_char(this, mut mem)
+        return scanner.ID_TOKEN
+    }
+}
+
+@overflow(wrap) pub fn scanner.read_params(this: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let param_num: u32 = 0
+    while scanner.state_ok(this, mem) {
+        let ch: i32 = scanner.read_char(this, mut mem)
+        match mem.i8(this + scanner.m_normalized + ch.to_u8().to_u64()).to_i32() {
+            48 => {
+                param_num = 10 * param_num + (ch - 48).to_u32()
+            }
+            93 => {
+                {
+                    parameter.ctor_unsigned_int(fp, param_num, mut mem, fp)
+                    defer parameter.dtor(fp, mut mem, fp)
+                    let _ = vector_parameter.push_back_parameter_r_2(this + scanner.m_params, fp, mut mem, fp)?
+                }
+                return true
+            }
+            58 => {
+                {
+                    parameter.ctor_unsigned_int(fp, param_num, mut mem, fp)
+                    defer parameter.dtor(fp, mut mem, fp)
+                    let _ = vector_parameter.push_back_parameter_r_2(this + scanner.m_params, fp, mut mem, fp)?
+                }
+                param_num = 0
+            }
+            _ => {
+                vector_char.reset(this + scanner.m_string, mut mem)
+                mem.set_i8(fp, ch.to_i8())
+                let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+                loop {
+                    ch = scanner.read_char(this, mut mem)
+                    if ch == 58 || ch == 93 {
+                        mem.set_i8(fp, 0)
+                        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+                        {
+                            symbol.ctor_char_p(fp + 40, vector_char.data(this + scanner.m_string, mem), mut mem, fp)?
+                            mem.set_u64(fp + 48, mem.u64(fp + 40))
+                            parameter.ctor_symbol_r(fp, fp + 48, mut mem, fp)
+                            defer parameter.dtor(fp, mut mem, fp)
+                            let _ = vector_parameter.push_back_parameter_r_2(this + scanner.m_params, fp, mut mem, fp)?
+                        }
+                        param_num = 0
+                        if ch == 58 {
+                            scanner.unread_char(this, mut mem)
+                        } else {
+                            return true
+                        }
+                        break
+                    }
+                    if ch == -1 {
+                        // TODO: use error reporting
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(mem.u64(this + scanner.m_err), S_ERROR_unexpected_character_fe77, mut mem), ch, mut mem, fp), S_x_5f70, mut mem), ch, mut mem, fp), S_x_b17b, mut mem)
+                        mem.set_u32(this + scanner.m_state, scanner.ERROR_TOKEN)
+                        break
+                    }
+                    mem.set_i8(fp, ch.to_i8())
+                    let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+                }
+            }
+        }
+    }
+    return false
+}
+
+@overflow(wrap) pub fn scanner.read_number(this: u64, first_char: i8, is_pos: bool, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let divide_by: u32 = 0
+    {
+        rational.ctor_int(fp, first_char.to_i32() - 48, mut mem, fp)?
+        defer rational.dtor(fp, mut mem, fp)
+        let _ = rational.op_assign_rational_r(this + scanner.m_number, fp, mut mem)
+    }
+    mem.set_u32(this + scanner.m_state, scanner.INT_TOKEN)
+    loop {
+        let ch: i32 = scanner.read_char(this, mut mem)
+        if mem.i8(this + scanner.m_normalized + ch.to_u8().to_u64()).to_i32() == 48 {
+            {
+                rational.ctor_int(fp + 64, 10, mut mem, fp)?
+                defer rational.dtor(fp + 64, mut mem, fp)
+                op_mul_rational_r_rational_r(fp + 32, fp + 64, this + scanner.m_number, mut mem, fp)?
+                defer rational.dtor(fp + 32, mut mem, fp)
+                rational.ctor_int(fp + 96, ch - 48, mut mem, fp)?
+                defer rational.dtor(fp + 96, mut mem, fp)
+                op_add_rational_r_rational_r(fp, fp + 32, fp + 96, mut mem, fp)?
+                defer rational.dtor(fp, mut mem, fp)
+                let _ = rational.op_assign_rational_r(this + scanner.m_number, fp, mut mem)
+            }
+            if mem.u32(this + scanner.m_state).to_i32() == scanner.FLOAT_TOKEN.to_i32() {
+                divide_by += 1
+            }
+        } else if ch == 46 {
+            mem.set_u32(this + scanner.m_state, scanner.FLOAT_TOKEN)
+        } else {
+            scanner.unread_char(this, mut mem)
+            break
+        }
+    }
+    if !is_pos {
+        rational.neg(this + scanner.m_number, mut mem, fp)?
+    }
+    if mem.u32(this + scanner.m_state).to_i32() == scanner.FLOAT_TOKEN.to_i32() {
+        {
+            rational.ctor_int(fp + 32, 10, mut mem, fp)?
+            defer rational.dtor(fp + 32, mut mem, fp)
+            power(fp, fp + 32, divide_by, mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_div_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+        }
+    }
+    return mem.u32(this + scanner.m_state)
+}
+
+@overflow(wrap) pub fn scanner.read_string(this: u64, delimiter: i8, result: u32, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    vector_char.reset(this + scanner.m_string, mut mem)
+    vector_parameter.reset(this + scanner.m_params, mut mem, fp)
+    loop {
+        let ch: i32 = scanner.read_char(this, mut mem)
+        if !scanner.state_ok(this, mem) {
+            return mem.u32(this + scanner.m_state)
+        }
+        if ch == 10 {
+            mem.set_i32(this + scanner.m_line, mem.i32(this + scanner.m_line) + 1)
+        }
+        if ch == delimiter.to_i32() || ch == -1 {
+            mem.set_i8(fp, 0)
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            let _ = symbol.op_assign_char_p(this + scanner.m_id, vector_char.begin(this + scanner.m_string, mem), mut mem, fp)?
+            return result
+        }
+        if ch == 92 {
+            mem.set_i8(fp, '\\')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            ch = scanner.read_char(this, mut mem)
+        }
+        mem.set_i8(fp, ch.to_i8())
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+    }
+    return mem.u32(this + scanner.m_state)
+}
+
+@overflow(wrap) pub fn scanner.read_bv_literal(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if mem.bool(this + scanner.m_bv_token) {
+        let ch: i32 = scanner.read_char(this, mut mem)
+        if ch == 120 {
+            ch = scanner.read_char(this, mut mem)
+            {
+                rational.ctor_int(fp, 0, mut mem, fp)?
+                defer rational.dtor(fp, mut mem, fp)
+                let _ = rational.op_assign_rational_r(this + scanner.m_number, fp, mut mem)
+            }
+            mem.set_u32(this + scanner.m_bv_size, 0)
+            loop {
+                if 48 <= ch && ch <= 57 {
+                    {
+                        rational.ctor_int(fp, 16, mut mem, fp)?
+                        defer rational.dtor(fp, mut mem, fp)
+                        let _ = rational.op_mul_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                    }
+                    {
+                        rational.ctor_int(fp, ch - 48, mut mem, fp)?
+                        defer rational.dtor(fp, mut mem, fp)
+                        let _ = rational.op_add_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                    }
+                } else if 97 <= ch && ch <= 102 {
+                    {
+                        rational.ctor_int(fp, 16, mut mem, fp)?
+                        defer rational.dtor(fp, mut mem, fp)
+                        let _ = rational.op_mul_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                    }
+                    {
+                        rational.ctor_int(fp, 10 + (ch - 97), mut mem, fp)?
+                        defer rational.dtor(fp, mut mem, fp)
+                        let _ = rational.op_add_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                    }
+                } else if 65 <= ch && ch <= 70 {
+                    {
+                        rational.ctor_int(fp, 16, mut mem, fp)?
+                        defer rational.dtor(fp, mut mem, fp)
+                        let _ = rational.op_mul_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                    }
+                    {
+                        rational.ctor_int(fp, 10 + (ch - 65), mut mem, fp)?
+                        defer rational.dtor(fp, mut mem, fp)
+                        let _ = rational.op_add_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                    }
+                } else {
+                    scanner.unread_char(this, mut mem)
+                    mem.set_u32(this + scanner.m_state, if mem.u32(this + scanner.m_bv_size) == 0 { scanner.ERROR_TOKEN } else { scanner.BV_TOKEN })
+                    return mem.u32(this + scanner.m_state)
+                }
+                mem.set_u32(this + scanner.m_bv_size, mem.u32(this + scanner.m_bv_size) + 4)
+                ch = scanner.read_char(this, mut mem)
+            }
+        } else if ch == 98 {
+            ch = scanner.read_char(this, mut mem)
+            {
+                rational.ctor_int(fp, 0, mut mem, fp)?
+                defer rational.dtor(fp, mut mem, fp)
+                let _ = rational.op_assign_rational_r(this + scanner.m_number, fp, mut mem)
+            }
+            mem.set_u32(this + scanner.m_bv_size, 0)
+            while ch == 48 || ch == 49 {
+                {
+                    rational.ctor_int(fp, 2, mut mem, fp)?
+                    defer rational.dtor(fp, mut mem, fp)
+                    let _ = rational.op_mul_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                }
+                {
+                    rational.ctor_int(fp, ch - 48, mut mem, fp)?
+                    defer rational.dtor(fp, mut mem, fp)
+                    let _ = rational.op_add_assign_rational_r(this + scanner.m_number, fp, mut mem, fp)?
+                }
+                mem.set_u32(this + scanner.m_bv_size, mem.u32(this + scanner.m_bv_size) + 1)
+                ch = scanner.read_char(this, mut mem)
+            }
+            scanner.unread_char(this, mut mem)
+            mem.set_u32(this + scanner.m_state, if mem.u32(this + scanner.m_bv_size) == 0 { scanner.ERROR_TOKEN } else { scanner.BV_TOKEN })
+            return mem.u32(this + scanner.m_state)
+        } else {
+            mem.set_u32(this + scanner.m_state, scanner.ERROR_TOKEN)
+            return mem.u32(this + scanner.m_state)
+        }
+    } else {
+        // hack for the old parser
+        let ch: i32 = scanner.read_char(this, mut mem)
+        let is_hex: bool = false
+        mem.set_u32(this + scanner.m_state, scanner.ID_TOKEN)
+        vector_char.reset(this + scanner.m_string, mut mem)
+        vector_parameter.reset(this + scanner.m_params, mut mem, fp)
+        // convert to SMT1 format
+        mem.set_i8(fp, 'b')
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+        mem.set_i8(fp, 'v')
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+        if ch == 120 {
+            mem.set_i8(fp, 'h')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            mem.set_i8(fp, 'e')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            mem.set_i8(fp, 'x')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            is_hex = true
+        } else if ch == 98 {
+            mem.set_i8(fp, 'b')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            mem.set_i8(fp, 'i')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            mem.set_i8(fp, 'n')
+            let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+        } else {
+            // TODO: use error reporting
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(mem.u64(this + scanner.m_err), S_ERROR_unexpected_character_after_b9e7, mut mem), ch, mut mem, fp), S_x_5f70, mut mem), ch, mut mem, fp), S_x_b17b, mut mem)
+            mem.set_u32(this + scanner.m_state, scanner.ERROR_TOKEN)
+            return mem.u32(this + scanner.m_state)
+        }
+        loop {
+            let ch: i32 = scanner.read_char(this, mut mem)
+            if ch == 48 || ch == 49 || is_hex && (48 <= ch && ch <= 57 || 97 <= ch && ch <= 102 || 65 <= ch && ch <= 70) {
+                mem.set_i8(fp, ch.to_i8())
+                let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+            } else {
+                scanner.unread_char(this, mut mem)
+                break
+            }
+        }
+        mem.set_i8(fp, 0)
+        let _ = vector_char.push_back_char_r_2(this + scanner.m_string, fp, mut mem, fp)?
+        let _ = symbol.op_assign_char_p(this + scanner.m_id, vector_char.begin(this + scanner.m_string, mem), mut mem, fp)?
+        return mem.u32(this + scanner.m_state)
+    }
+    return 0
+}
+
+@overflow(wrap) pub fn scanner.ctor(this: u64, stream: u64, err: u64, smt2: bool, bv_token: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_i32(this + scanner.m_line, 1)
+    mem.set_i32(this + scanner.m_pos, 0)
+    symbol.ctor_char_p(this + scanner.m_id, S_x_3771, mut mem, fp)?
+    rational.ctor(this + scanner.m_number, mut mem)
+    errdefer rational.dtor(this + scanner.m_number, mut mem, fp)
+    mem.set_u32(this + scanner.m_bv_size, 4294967295)
+    mem.set_u32(this + scanner.m_state, scanner.ID_TOKEN)
+    vector_char.ctor(this + scanner.m_string, mut mem)
+    errdefer vector_char.dtor(this + scanner.m_string, mut mem, fp)
+    mem.set_u64(this + scanner.m_stream, stream)
+    mem.set_u64(this + scanner.m_err, err)
+    vector_parameter.ctor(this + scanner.m_params, mut mem)
+    errdefer vector_parameter.dtor(this + scanner.m_params, mut mem, fp)
+    buffer_char.ctor(this + scanner.m_buffer, mut mem)
+    errdefer buffer_char.dtor(this + scanner.m_buffer, mut mem, fp)
+    mem.set_u32(this + scanner.m_bpos, 1024)
+    mem.set_u32(this + scanner.m_bend, 1024)
+    mem.set_i8(this + scanner.m_last_char, 0)
+    mem.set_bool(this + scanner.m_smt2, smt2)
+    mem.set_bool(this + scanner.m_bv_token, bv_token)
+    let ch: i8 = 0
+    mem.set_bool(this + scanner.m_is_interactive, stream == mem.u64(cxx.cin))
+    let t1: u32 = mem.u32(this + scanner.m_bpos)
+    mem.set_i8(fp, 0)
+    buffer_char.resize(this + scanner.m_buffer, t1, fp, mut mem, fp)?
+    {
+        let i: i32 = 0
+        while i < 256 {
+            mem.set_i8(this + scanner.m_normalized + i.to_u64(), i.to_i8())
+            i += 1
+        }
+    }
+    mem.set_i8(this + scanner.m_normalized + 9, ' ')
+    mem.set_i8(this + scanner.m_normalized + 13, ' ')
+    // assert ('a' < 'z');
+    ch = 'b'
+    while ch.to_i32() <= 122 {
+        mem.set_i8(this + scanner.m_normalized + ch.to_i32().to_u64(), 'a')
+        ch += 1
+    }
+    ch = 'A'
+    while ch.to_i32() <= 90 {
+        mem.set_i8(this + scanner.m_normalized + ch.to_i32().to_u64(), 'a')
+        ch += 1
+    }
+    // assert ('0' < '9', '9' - '0' == 9);
+    ch = '1'
+    while ch.to_i32() <= 57 {
+        mem.set_i8(this + scanner.m_normalized + ch.to_i32().to_u64(), '0')
+        ch += 1
+    }
+    if mem.bool(this + scanner.m_smt2) {
+        // SMT2 3.1, "Symbols": ~ ! @ $ % ^ & * _ - + = < > . ? /
+        mem.set_i8(this + scanner.m_normalized + 126, 'a')
+        mem.set_i8(this + scanner.m_normalized + 33, 'a')
+        mem.set_i8(this + scanner.m_normalized + 64, 'a')
+        mem.set_i8(this + scanner.m_normalized + 36, 'a')
+        mem.set_i8(this + scanner.m_normalized + 37, 'a')
+        mem.set_i8(this + scanner.m_normalized + 94, 'a')
+        mem.set_i8(this + scanner.m_normalized + 38, 'a')
+        mem.set_i8(this + scanner.m_normalized + 42, 'a')
+        mem.set_i8(this + scanner.m_normalized + 95, 'a')
+        mem.set_i8(this + scanner.m_normalized + 45, 'a')
+        mem.set_i8(this + scanner.m_normalized + 43, 'a')
+        mem.set_i8(this + scanner.m_normalized + 61, 'a')
+        mem.set_i8(this + scanner.m_normalized + 60, 'a')
+        mem.set_i8(this + scanner.m_normalized + 62, 'a')
+        mem.set_i8(this + scanner.m_normalized + 46, 'a')
+        mem.set_i8(this + scanner.m_normalized + 63, 'a')
+        mem.set_i8(this + scanner.m_normalized + 47, 'a')
+        // SMT2 3.1, "Hexadecimals", "Binaries"
+        mem.set_i8(this + scanner.m_normalized + 35, '#')
+        mem.set_i8(this + scanner.m_normalized + 124, '+')
+    } else {
+        mem.set_i8(this + scanner.m_normalized + 61, '+')
+        mem.set_i8(this + scanner.m_normalized + 60, '+')
+        mem.set_i8(this + scanner.m_normalized + 62, '+')
+        mem.set_i8(this + scanner.m_normalized + 43, '+')
+        mem.set_i8(this + scanner.m_normalized + 45, '+')
+        mem.set_i8(this + scanner.m_normalized + 42, '+')
+        mem.set_i8(this + scanner.m_normalized + 47, '+')
+        mem.set_i8(this + scanner.m_normalized + 37, '+')
+        mem.set_i8(this + scanner.m_normalized + 126, '+')
+        mem.set_i8(this + scanner.m_normalized + 38, '+')
+        mem.set_i8(this + scanner.m_normalized + 64, '+')
+        mem.set_i8(this + scanner.m_normalized + 35, '+')
+        mem.set_i8(this + scanner.m_normalized + 124, '+')
+        mem.set_i8(this + scanner.m_normalized + 92, '+')
+        mem.set_i8(this + scanner.m_normalized + 46, '.')
+        mem.set_i8(this + scanner.m_normalized + 95, 'a')
+        mem.set_i8(this + scanner.m_normalized + 39, 'a')
+        mem.set_i8(this + scanner.m_normalized + 33, 'a')
+        mem.set_i8(this + scanner.m_normalized + 63, 'a')
+    }
+}
+
+@overflow(wrap) pub fn scanner.scan(this: u64, mut mem: [u8], sp: u64) -> u32 needs { Os } fails { Ex } {
+    while scanner.state_ok(this, mem) {
+        let ch: i32 = scanner.read_char(this, mut mem)
+        match mem.i8(this + scanner.m_normalized + ch.to_u8().to_u64()).to_i32() {
+            32 => {
+            }
+            10 => {
+                mem.set_i32(this + scanner.m_pos, 0)
+                mem.set_i32(this + scanner.m_line, mem.i32(this + scanner.m_line) + 1)
+            }
+            59 => {
+                scanner.comment(this, '\n', mut mem)
+            }
+            58 => {
+                return scanner.COLON
+            }
+            40 => {
+                return scanner.LEFT_PAREN
+            }
+            41 => {
+                return scanner.RIGHT_PAREN
+            }
+            63 | 36 | 97 | 43 | 46 => {
+                return scanner.read_id(this, ch.to_i8(), mut mem, sp)?
+            }
+            123 => {
+                return scanner.read_string(this, '}', scanner.COMMENT_TOKEN, mut mem, sp)?
+            }
+            34 => {
+                return scanner.read_string(this, '"', scanner.STRING_TOKEN, mut mem, sp)?
+            }
+            48 => {
+                return scanner.read_number(this, ch.to_i8(), true, mut mem, sp)?
+            }
+            35 => {
+                return scanner.read_bv_literal(this, mut mem, sp)?
+            }
+            -1 => {
+                if cxx.ios_base.bad(mem.u64(this + scanner.m_stream), mem) {
+                    let _ = cxx.op_shl_ostream_r_char_p(mem.u64(this + scanner.m_err), S_ERROR_I_O_failure_while_reading_i_76ca, mut mem)
+                    mem.set_u32(this + scanner.m_state, scanner.ERROR_TOKEN)
+                } else {
+                    mem.set_u32(this + scanner.m_state, scanner.EOF_TOKEN)
+                }
+            }
+            _ => {
+                // TODO: use error reporting
+                let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(mem.u64(this + scanner.m_err), S_ERROR_unexpected_character_fe77, mut mem), ch, mut mem, sp), S_x_5f70, mut mem), ch, mut mem, sp), S_x_b17b, mut mem)
+                mem.set_u32(this + scanner.m_state, scanner.ERROR_TOKEN)
+            }
+        }
+    }
+    return mem.u32(this + scanner.m_state)
+}

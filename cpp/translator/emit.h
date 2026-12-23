@@ -107,6 +107,8 @@ public:
   std::deque<GlobalDecl> work;
   std::set<std::string> done;
   std::deque<std::function<void()>> later;
+  std::map<const VarDecl *, size_t> rank;           // variables of the file in the order of their definitions
+  std::vector<std::pair<size_t, ir::Var>> vars;     // with what they are sorted by
 
   int sym(GlobalDecl GD);                       // registers it, and queues its body if there is one here
   int symVar(const VarDecl *V);

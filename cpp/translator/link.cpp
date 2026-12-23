@@ -43,6 +43,7 @@ struct Dispatch { string name; bool virt = false; int sym = -1, type = -1; vecto
 struct Linker {
   string out, ns = "x", root, program = "a.out";
   vector<string> unitFiles, runtimeFiles;
+  string absentFile, absentKeys;            // where to list the functions that are not ported
   vector<std::pair<string, string>> sources;       // how a file is shown -> where it is
 
   vector<ir::Sym> syms;
@@ -220,7 +221,9 @@ struct Linker {
   /// The runtime's function for a C function without a body here.
   const Runtime *external(int s, string &name) {
     if (funcOf.count(s)) return nullptr;
-    name = "c." + (syms[s].key.compare(0, 10, "__builtin_") == 0 ? syms[s].key.substr(10) : syms[s].key);
+    if (syms[s].key == "_ZSt19uncaught_exceptionsv") name = "rt.uncaught";
+    else if (syms[s].key == "_ZSt9terminatev") name = "rt.terminate_now";
+    else name = "c." + (syms[s].key.compare(0, 10, "__builtin_") == 0 ? syms[s].key.substr(10) : syms[s].key);
     auto it = runtime.find(name);
     return it == runtime.end() ? nullptr : &it->second;
   }
@@ -516,12 +519,18 @@ struct Linker {
         vector<string> a;
         bool first = false;
         for (auto &y : n.args) { a.push_back(text(y, x)); first |= a.back().find("mut mem") != string::npos; }
-        static const char *const names[] = {"a", "b", "d", "e"};
+        static const char *const names[] = {"at", "v", "w", "n"};
         string lets, l;
+        auto early = [&](size_t i) { return first && a[i].find("mem") != string::npos; };
         for (size_t i = 0; i < a.size(); i++) {
-          bool early = first && a[i].find("mem") != string::npos;
-          if (early) lets += string("let ") + names[i] + " = " + a[i] + "; ";
-          l += (i ? ", " : "") + (early ? names[i] : a[i]);
+          string n = i < 4 ? names[i] : "x" + to_string(i);
+          if (early(i)) {
+            // What comes after must not use a variable of this name.
+            auto used = [&](const string &n) { for (size_t j = 0; j < a.size(); j++) if ((j > i || !early(j)) && hasWord(a[j], n)) return true; return false; };
+            for (int k = 1; used(n); k++) n = names[i % 4] + to_string(k);
+            lets += "let " + n + " = " + a[i] + "; ";
+          }
+          l += (i ? ", " : "") + (early(i) ? n : a[i]);
         }
         l = "mem." + n.t + "(" + l + ")";
         s += !first ? l : writes(n.t) ? "{ " + lets + l + " }" : "({ " + lets + l + " })";
@@ -543,6 +552,12 @@ struct Linker {
     return s;
   }
   string recName1(int r) { auto it = recName.find(r); if (it != recName.end()) return it->second; return recName[r] = unique(recs[r].name, recs[r].key); }
+
+  static bool hasWord(const string &s, const string &w) {
+    auto part = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '.'; };
+    for (size_t i = s.find(w); i != string::npos; i = s.find(w, i + 1)) if ((!i || !part(s[i - 1])) && (i + w.size() >= s.size() || !part(s[i + w.size()]) || s[i + w.size()] == '.')) return true;
+    return false;
+  }
 
   static string dropEmpty(const string &s) {
     string r;
@@ -809,6 +824,7 @@ struct Linker {
     for (int i : v) {
       vector<ir::Param> ps;
       for (size_t k = 0; k < syms[i].ptypes.size(); k++) ps.push_back({"a" + to_string(k), syms[i].ptypes[k]});
+      absentKeys += syms[i].key + " " + syms[i].file + "\n";
       s += signature(symName[i], ps, stubNeed, syms[i].rtype) + " { rt.absent(\"" + clean(syms[i].name) + "\", mut mem)" + (syms[i].rtype.empty() ? "" : "; " + (zero(syms[i].rtype) == "0" ? "0" + syms[i].rtype : zero(syms[i].rtype))) + " }\n";
     }
     return s;
@@ -894,6 +910,7 @@ struct Linker {
       else if (a == "--namespace") ns = args[++i];
       else if (a == "--runtime") runtimeFiles.push_back(args[++i]);
       else if (a == "--program") program = args[++i];
+      else if (a == "--absent") absentFile = args[++i];
       else if (a == "--source") { string d = args[++i]; size_t e = d.find('='); sources.push_back({d.substr(0, e), d.substr(e + 1)}); }
       else if (a[0] == '@') { std::ifstream in(a.substr(1)); string l; while (in >> l) unitFiles.push_back(l); }
       else unitFiles.push_back(a);
@@ -912,6 +929,7 @@ struct Linker {
     nameAll();
     place();
     emitAll();
+    if (!absentFile.empty()) std::ofstream(absentFile) << absentKeys;
     std::cout << funcs.size() << " functions, " << recs.size() << " classes, " << vars.size() << " variables, " << stubs.size() << " functions not ported, " << liveTables.size() << " tables, " << top << " bytes" << std::endl;
     return 0;
   }

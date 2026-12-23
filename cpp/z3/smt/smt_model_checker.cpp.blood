@@ -1,0 +1,953 @@
+namespace z3
+
+// Translated from smt/smt_model_checker.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    smt_model_checker.cpp
+//
+// Abstract:
+//
+//    Model checker
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2010-12-03.
+//
+// Revision History:
+//
+// - to support lambdas/array models:
+//  binding sk -> (as-array k!0)
+//  then include definition for k!0 as part of binding.
+//  Binding instance can be a pointer into m_pinned expressions.
+//
+// --
+@overflow(wrap) pub fn smt.model_checker.ctor(this: u64, m: u64, p: u64, mf: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(this + smt.model_checker.m, m)
+    mem.set_u64(this + smt.model_checker.m_params, p)
+    array_util.ctor(this + smt.model_checker.m_autil, m, mut mem, fp)?
+    scoped_ptr_smt_params.ctor(this + smt.model_checker.m_fparams, 0, mut mem)
+    errdefer scoped_ptr_smt_params.dtor(this + smt.model_checker.m_fparams, mut mem, fp)
+    mem.set_u64(this + smt.model_checker.m_qm, 0)
+    mem.set_u64(this + smt.model_checker.m_context, 0)
+    mem.set_u64(this + smt.model_checker.m_root2value, 0)
+    mem.set_u64(this + smt.model_checker.m_model_finder, mf)
+    scoped_ptr_context_2.ctor(this + smt.model_checker.m_aux_context, 0, mut mem)
+    errdefer scoped_ptr_context_2.dtor(this + smt.model_checker.m_aux_context, mut mem, fp)
+    mem.set_u32(this + smt.model_checker.m_max_cexs, 1)
+    mem.set_u32(this + smt.model_checker.m_iteration_idx, 0)
+    mem.set_u64(this + smt.model_checker.m_curr_model, 0)
+    obj_map_expr_expr_p.ctor(this + smt.model_checker.m_value2expr, 8, mut mem, fp)?
+    errdefer obj_map_expr_expr_p.dtor(this + smt.model_checker.m_value2expr, mut mem, fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + smt.model_checker.m_fresh_exprs, m, mut mem, fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + smt.model_checker.m_fresh_exprs, mut mem, fp)
+    svector_instance.ctor(this + smt.model_checker.m_new_instances, mut mem, fp)
+    errdefer svector_instance.dtor(this + smt.model_checker.m_new_instances, mut mem, fp)
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + smt.model_checker.m_pinned_exprs, m, mut mem, fp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + smt.model_checker.m_pinned_exprs, mut mem, fp)
+    mem.zero(fp, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(this + smt.model_checker.m_visited, fp, mut mem, fp)
+    errdefer obj_mark_expr.dtor(this + smt.model_checker.m_visited, mut mem, fp)
+}
+
+@overflow(wrap) pub fn smt.model_checker.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer scoped_ptr_smt_params.dtor(this + smt.model_checker.m_fparams, mut mem, sp)
+        defer scoped_ptr_context_2.dtor(this + smt.model_checker.m_aux_context, mut mem, sp)
+        defer obj_map_expr_expr_p.dtor(this + smt.model_checker.m_value2expr, mut mem, sp)
+        defer ref_vector_expr_ast_manager.dtor(this + smt.model_checker.m_fresh_exprs, mut mem, sp)
+        defer svector_instance.dtor(this + smt.model_checker.m_new_instances, mut mem, sp)
+        defer ref_vector_expr_ast_manager.dtor(this + smt.model_checker.m_pinned_exprs, mut mem, sp)
+        defer obj_mark_expr.dtor(this + smt.model_checker.m_visited, mut mem, sp)
+        let _ = scoped_ptr_context_2.op_assign(this + smt.model_checker.m_aux_context, 0, mut mem, sp)? // delete aux context before fparams
+        let _ = scoped_ptr_smt_params.op_assign(this + smt.model_checker.m_fparams, 0, mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.get_flat_quantifier(this: u64, q_: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return smt.model_finder.get_flat_quantifier(mem.u64(this + smt.model_checker.m_model_finder), q_, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.set_qm(this: u64, qm: u64, mut mem: [u8]) {
+    mem.set_u64(this + smt.model_checker.m_qm, qm)
+    mem.set_u64(this + smt.model_checker.m_context, smt.quantifier_manager.get_context(mem.u64(this + smt.model_checker.m_qm), mem))
+}
+
+//       \brief Return a term in the context that evaluates to val.
+@overflow(wrap) pub fn smt.model_checker.get_term_from_ctx(this: u64, val: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    smt.model_checker.init_value2expr(this, mut mem, fp)?
+    let t = fp
+    mem.set_u64(t, 0)
+    let _ = obj_map_expr_expr_p.find_expr_p_expr_p_r_c(this + smt.model_checker.m_value2expr, val, t, mut mem, fp)
+    return mem.u64(t)
+}
+
+@overflow(wrap) pub fn smt.model_checker.get_type_compatible_term(this: u64, val: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let fresh_term: u64 = 0
+    if is_app(val, mem) && app.get_num_args(to_app_ast_p(val), mem) > 0 {
+        let args = fp
+        ptr_buffer_expr.ctor(args, mut mem, fp)
+        defer ptr_buffer_expr.dtor(args, mut mem, fp)
+        {
+            let __range2: u64 = to_app_ast_p(val)
+            let __begin2: u64 = app.begin(__range2)
+            let __end2: u64 = app.end(__range2, mem)
+            while __begin2 != __end2 {
+                let arg: u64 = mem.u64(__begin2)
+                { let v = smt.model_checker.get_type_compatible_term(this, arg, mut mem, fp)?; mem.set_u64(fp + 144, v) }
+                buffer_expr_p_false.push_back_expr_p_r_2(args, fp + 144, mut mem, fp)?
+                __begin2 += 8
+            }
+        }
+        fresh_term = ast_manager.mk_app_func_decl_p_unsigned_int_expr_p_p(mem.u64(this + smt.model_checker.m), app.get_decl(to_app_ast_p(val), mem), buffer_expr_p_false.size(args, mem), buffer_expr_p_false.data(args, mem), mut mem, fp)?
+    } else {
+        let sk_term: u64 = smt.model_checker.get_term_from_ctx(this, val, mut mem, fp)?
+        if sk_term != 0 {
+            return sk_term
+        }
+        {
+            let __range2: u64 = this + smt.model_checker.m_fresh_exprs
+            let __begin2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+            let __end2: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+            while __begin2 != __end2 {
+                let f: u64 = mem.u64(__begin2)
+                if expr.get_sort(f, mut mem, fp)? == expr.get_sort(val, mut mem, fp)? {
+                    return f
+                }
+                __begin2 += 8
+            }
+        }
+        fresh_term = ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this + smt.model_checker.m), S_sk_083b, expr.get_sort(val, mut mem, fp)?, true, mut mem, fp)?
+    }
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + smt.model_checker.m_fresh_exprs, fresh_term, mut mem, fp)?
+    smt.context.ensure_internalized(mem.u64(this + smt.model_checker.m_context), fresh_term, mut mem, fp)?
+    return fresh_term
+}
+
+@overflow(wrap) pub fn smt.model_checker.init_value2expr(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    if obj_map_expr_expr_p.empty(this + smt.model_checker.m_value2expr, mem) {
+        // populate m_value2expr
+        {
+            let __range2: u64 = mem.u64(this + smt.model_checker.m_root2value)
+            let __begin2 = fp
+            core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_95ace306.st(__begin2, obj_map_enode_app_p.begin(__range2, mut mem, fp), mut mem)
+            let __end2: core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_95ace306 = obj_map_enode_app_p.end(__range2, mut mem, fp)
+            while core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_95ace306.op_ne(core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_95ace306.ld(__begin2, mem), __end2) {
+                let kv: u64 = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_95ace306.op_deref(__begin2, mem)
+                let n: u64 = mem.u64(kv + obj_map_enode_app_p.key_data.m_key)
+                let val: u64 = mem.u64(kv + obj_map_enode_app_p.key_data.m_value)
+                n = smt.enode.get_eq_enode_with_min_gen(n, mem.u64(this + smt.model_checker.m_context), mut mem, fp)?
+                let e: u64 = smt.enode.get_expr(n, mem)
+                if !ast_manager.is_value(mem.u64(this + smt.model_checker.m), e, mut mem, fp)? {
+                    mem.set_u64(fp + 16, e)
+                    obj_map_expr_expr_p.insert_expr_p_expr_p_r(this + smt.model_checker.m_value2expr, val, fp + 16, mut mem, fp)?
+                }
+                let _ = core_hashtable_obj_map_enode_obj_map_entry_obj_hash_obj_map_enode_key_data_default_eq_obj_ma_95ace306.op_inc(__begin2, mut mem)
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn smt.model_checker.replace_value_from_ctx(ret: u64, this: u64, e: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 544
+    smt.model_checker.init_value2expr(this, mut mem, fp)?
+    let br = fp
+    smt.model_checker.replace_value_from_ctx.beta_reducer.ctor(br, this, mut mem, fp)?
+    defer smt.model_checker.replace_value_from_ctx.beta_reducer.dtor(br, mut mem, fp)
+    let result = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(result, mem.u64(this + smt.model_checker.m), mut mem)
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(result, mut mem, fp) } }
+    rewriter_tpl_beta_reducer_cfg_3.op_call_expr_p_expr_ref_r(br, e, result, mut mem, fp)?
+    r1 = true
+    return
+}
+
+// struct smt.model_checker.replace_value_from_ctx.beta_reducer_cfg
+pub const smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.sizeof: u64 = 8
+pub const smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.mc: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.ctor(this: u64, mc: u64, mut mem: [u8]) {
+    mem.set_u64(this + smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.mc, mc)
+}
+
+@inline @overflow(wrap) pub fn smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.get_subst(this: u64, e: u64, t: u64, pr: u64, mut mem: [u8], sp: u64) -> bool {
+    mem.set_u64(t, 0)
+    mem.set_u64(pr, 0)
+    let _ = obj_map_expr_expr_p.find_expr_p_expr_p_r_c(mem.u64(this + smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.mc) + smt.model_checker.m_value2expr, e, t, mut mem, sp)
+    return mem.u64(t) != 0
+}
+
+// struct smt.model_checker.replace_value_from_ctx.beta_reducer
+pub const smt.model_checker.replace_value_from_ctx.beta_reducer.sizeof: u64 = 544
+pub const smt.model_checker.replace_value_from_ctx.beta_reducer.m_cfg: u64 = 536  // u64
+@inline(always) @overflow(wrap) pub fn smt.model_checker.replace_value_from_ctx.beta_reducer.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, T_smt.model_checker.replace_value_from_ctx.beta_reducer + 16)
+    defer rewriter_tpl_beta_reducer_cfg_3.dtor(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn smt.model_checker.replace_value_from_ctx.beta_reducer.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    smt.model_checker.replace_value_from_ctx.beta_reducer.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn smt.model_checker.replace_value_from_ctx.beta_reducer.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    rewriter_tpl_beta_reducer_cfg_3.ctor(this, mem.u64(m + smt.model_checker.m), false, this + smt.model_checker.replace_value_from_ctx.beta_reducer.m_cfg, mut mem, sp)?
+    errdefer rewriter_tpl_beta_reducer_cfg_3.dtor(this, mut mem, sp)
+    mem.set_u64(this, T_smt.model_checker.replace_value_from_ctx.beta_reducer + 16)
+    smt.model_checker.replace_value_from_ctx.beta_reducer_cfg.ctor(this + smt.model_checker.replace_value_from_ctx.beta_reducer.m_cfg, m, mut mem)
+}
+
+@overflow(wrap) pub fn smt.model_checker.replace_model_values(ret: u64, this: u64, e: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 544
+    let r = fp
+    smt.model_checker.replace_model_values.mv_rw.ctor(r, this, mut mem, fp)?
+    defer smt.model_checker.replace_model_values.mv_rw.dtor(r, mut mem, fp)
+    let result = ret
+    let r1 = false
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(result, mem.u64(this + smt.model_checker.m), mut mem)
+    defer { if !r1 { obj_ref_expr_ast_manager.dtor(result, mut mem, fp) } }
+    rewriter_tpl_mv_cfg.op_call_expr_p_expr_ref_r(r, e, result, mut mem, fp)?
+    r1 = true
+    return
+}
+
+// struct smt.model_checker.replace_model_values.mv_cfg
+pub const smt.model_checker.replace_model_values.mv_cfg.sizeof: u64 = 8
+pub const smt.model_checker.replace_model_values.mv_cfg.mc: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.replace_model_values.mv_cfg.ctor(this: u64, mc: u64, mut mem: [u8]) {
+    mem.set_u64(this + smt.model_checker.replace_model_values.mv_cfg.mc, mc)
+}
+
+@inline @overflow(wrap) pub fn smt.model_checker.replace_model_values.mv_cfg.get_subst(this: u64, e: u64, t: u64, pr: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    mem.set_u64(t, 0)
+    mem.set_u64(pr, 0)
+    if ast_manager.is_model_value_expr_p_c(mem.u64(mem.u64(this + smt.model_checker.replace_model_values.mv_cfg.mc) + smt.model_checker.m), e, mem) {
+        { let v = smt.model_checker.get_type_compatible_term(mem.u64(this + smt.model_checker.replace_model_values.mv_cfg.mc), e, mut mem, sp)?; mem.set_u64(t, v) }
+    }
+    return mem.u64(t) != 0
+}
+
+// struct smt.model_checker.replace_model_values.mv_rw
+pub const smt.model_checker.replace_model_values.mv_rw.sizeof: u64 = 544
+pub const smt.model_checker.replace_model_values.mv_rw.m_mv_cfg: u64 = 536  // u64
+@inline(always) @overflow(wrap) pub fn smt.model_checker.replace_model_values.mv_rw.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, T_smt.model_checker.replace_model_values.mv_rw + 16)
+    defer rewriter_tpl_mv_cfg.dtor(this, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn smt.model_checker.replace_model_values.mv_rw.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    smt.model_checker.replace_model_values.mv_rw.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn smt.model_checker.replace_model_values.mv_rw.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    rewriter_tpl_mv_cfg.ctor(this, mem.u64(m + smt.model_checker.m), false, this + smt.model_checker.replace_model_values.mv_rw.m_mv_cfg, mut mem, sp)?
+    errdefer rewriter_tpl_mv_cfg.dtor(this, mut mem, sp)
+    mem.set_u64(this, T_smt.model_checker.replace_model_values.mv_rw + 16)
+    smt.model_checker.replace_model_values.mv_cfg.ctor(this + smt.model_checker.replace_model_values.mv_rw.m_mv_cfg, m, mut mem)
+}
+
+//       \brief Assert in m_aux_context, the constraint
+//
+//         sk = e_1 OR ... OR sk = e_n
+//
+//         where {e_1, ..., e_n} is the universe.
+@overflow(wrap) pub fn smt.model_checker.restrict_to_universe(this: u64, sk: u64, universe: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let eqs = fp
+    ptr_buffer_expr.ctor(eqs, mut mem, fp)
+    defer ptr_buffer_expr.dtor(eqs, mut mem, fp)
+    {
+        let __range1: u64 = universe
+        let __begin1 = fp + 144
+        core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.iterator.st(__begin1, core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.begin(__range1, mut mem, fp), mut mem)
+        let __end1: core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.iterator = core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.end(__range1, mut mem, fp)
+        while core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.iterator.op_ne(core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.iterator.ld(__begin1, mem), __end1) {
+            let e: u64 = mem.u64(core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.iterator.op_deref(__begin1, mem))
+            { let v = ast_manager.mk_eq(mem.u64(this + smt.model_checker.m), sk, e, mut mem, fp)?; mem.set_u64(fp + 160, v) }
+            buffer_expr_p_false.push_back_expr_p_r_2(eqs, fp + 160, mut mem, fp)?
+            let _ = core_hashtable_obj_hash_entry_expr_obj_ptr_hash_expr_ptr_eq_expr.iterator.op_inc(__begin1, mut mem)
+        }
+    }
+    let fml = fp + 144
+    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(fml, ast_manager.mk_or_ptr_buffer_expr_r(mem.u64(this + smt.model_checker.m), eqs, mut mem, fp)?, mem.u64(this + smt.model_checker.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(fml, mut mem, fp)
+    smt.context.assert_expr_expr_p(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), obj_ref_expr_ast_manager.to_expr_p(fml, mem), mut mem, fp)?
+}
+
+//       \brief Assert the negation of q after applying the interpretation in m_curr_model to the uninterpreted symbols in q.
+//
+//       The variables are replaced by skolem constants. These constants are stored in sks.
+@overflow(wrap) pub fn smt.model_checker.assert_neg_q_m(this: u64, q_: u64, sks: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 752
+    let tmp = fp
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(tmp, mem.u64(this + smt.model_checker.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(tmp, mut mem, fp)
+    if !proto_model.eval(mem.u64(this + smt.model_checker.m_curr_model), quantifier.get_expr(q_, mem), tmp, true, mut mem, fp)? {
+        return false
+    }
+    let subst_args = fp + 16
+    ptr_buffer_expr.ctor(subst_args, mut mem, fp)
+    defer ptr_buffer_expr.dtor(subst_args, mut mem, fp)
+    let num_decls: u32 = quantifier.get_num_decls(q_, mem)
+    mem.set_u64(fp + 160, 0)
+    buffer_expr_p_false.resize(subst_args, num_decls, fp + 160, mut mem, fp)?
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.resize_unsigned_int_expr_p(sks, num_decls, 0, mut mem, fp)?
+    {
+        let i: u32 = 0
+        while i < num_decls {
+            let s: u64 = quantifier.get_decl_sort(q_, num_decls - i - 1, mem)
+            let sk: u64 = ast_manager.mk_fresh_const_char_p_sort_p_bool(mem.u64(this + smt.model_checker.m), 0, s, true, mut mem, fp)?
+            ref_vector_expr_ast_manager.op_index_unsigned_int(fp + 160, sks, num_decls - i - 1, mut mem)
+            let _ = ref_vector_expr_ast_manager.element_ref.op_assign(fp + 160, sk, mut mem, fp)?
+            mem.set_u64(buffer_expr_p_false.op_index_unsigned_int(subst_args, num_decls - i - 1, mem), sk)
+            if proto_model.is_finite(mem.u64(this + smt.model_checker.m_curr_model), s, mut mem, fp) {
+                smt.model_checker.restrict_to_universe(this, sk, proto_model.get_known_universe(mem.u64(this + smt.model_checker.m_curr_model), s, mut mem, fp), mut mem, fp)?
+            }
+            i += 1
+        }
+    }
+    let s = fp + 160
+    var_subst.ctor(s, mem.u64(this + smt.model_checker.m), true, mut mem, fp)?
+    defer var_subst.dtor(s, mut mem, fp)
+    let sk_body = fp + 712
+    var_subst.op_call_expr_p_unsigned_int_expr_p_p(sk_body, s, obj_ref_expr_ast_manager.to_expr_p(tmp, mem), buffer_expr_p_false.size(subst_args, mem), buffer_expr_p_false.data(subst_args, mem), mut mem, fp)?
+    defer obj_ref_expr_ast_manager.dtor(sk_body, mut mem, fp)
+    let r = fp + 728
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(r, mem.u64(this + smt.model_checker.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(r, mut mem, fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(r, ast_manager.mk_not(mem.u64(this + smt.model_checker.m), obj_ref_expr_ast_manager.to_expr_p(sk_body, mem), mut mem, fp)?, mut mem, fp)?
+    smt.context.assert_expr_expr_p(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), obj_ref_expr_ast_manager.to_expr_p(r, mem), mut mem, fp)?
+    return true
+}
+
+@overflow(wrap) pub fn smt.model_checker.add_instance_quantifier_p_model_p_expr_ref_vector_r_bool(this: u64, q_: u64, cex: u64, sks: u64, use_inv: bool, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 704
+    if cex == 0 || ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.empty(sks, mem) {
+        return false
+    }
+    let autil = fp
+    array_util.ctor(autil, mem.u64(this + smt.model_checker.m), mut mem, fp)?
+    let num_decls: u32 = quantifier.get_num_decls(q_, mem)
+    // Remark: sks were created for the flat version of q.
+    let bindings = fp + 16
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(bindings, mem.u64(this + smt.model_checker.m), mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(bindings, mut mem, fp)
+    let def = fp + 32
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(def, mem.u64(this + smt.model_checker.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(def, mut mem, fp)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.resize_unsigned_int(bindings, num_decls, mut mem, fp)?
+    let max_generation = fp + 48
+    mem.set_u32(max_generation, 0)
+    {
+        let i: u32 = 0
+        while i < num_decls {
+            {
+                let sk: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(sks, num_decls - i - 1, mem)
+                let sk_d: u64 = app.get_decl(to_app_ast_p(sk), mem)
+                let sk_value = fp + 56
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(sk_value, model_core.get_some_const_interp(cex, sk_d, mut mem, fp)?, mem.u64(this + smt.model_checker.m), mut mem)
+                defer obj_ref_expr_ast_manager.dtor(sk_value, mut mem, fp)
+                if obj_ref_expr_ast_manager.op_not(sk_value, mem) {
+                    return false // get_some_value failed... giving up
+                }
+                if use_inv {
+                    let sk_term_gen = fp + 72
+                    mem.set_u32(sk_term_gen, 0)
+                    let sk_term: u64 = smt.model_finder.get_inv(mem.u64(this + smt.model_checker.m_model_finder), q_, i, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), cex, sk_term_gen, mut mem, fp)?
+                    if sk_term != 0 {
+                        // get_inv may return a model value in polymorphic settings;
+                        // this is handled downstream by get_type_compatible_term.
+                        mem.set_u32(max_generation, mem.u32(cxx.max_unsigned_int(sk_term_gen, max_generation, mem)))
+                        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sk_value, sk_term, mut mem, fp)?
+                    } else {
+                        return false
+                    }
+                } else {
+                    let sk_term: u64 = smt.model_checker.get_term_from_ctx(this, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), mut mem, fp)?
+                    if sk_term != 0 {
+                        let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sk_value, sk_term, mut mem, fp)?
+                    }
+                }
+                if smt.model_checker.contains_model_value(this, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), mut mem, fp)? {
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(sk_value, smt.model_checker.get_type_compatible_term(this, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), mut mem, fp)?, mut mem, fp)?
+                }
+                let f = fp + 72
+                mem.set_u64(f, 0)
+                let sk_term = fp + 80
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(sk_term, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), mem.u64(this + smt.model_checker.m), mut mem)
+                defer obj_ref_expr_ast_manager.dtor(sk_term, mut mem, fp)
+                if array_recognizers.is_as_array_expr_p_func_decl_p_r_c(autil, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), f, mut mem)? && model_core.get_func_interp(cex, mem.u64(f), mut mem, fp) != 0 && func_interp.get_interp(model_core.get_func_interp(cex, mem.u64(f), mut mem, fp), mut mem, fp)? != 0 {
+                    let body = fp + 96
+                    obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(body, func_interp.get_interp(model_core.get_func_interp(cex, mem.u64(f), mut mem, fp), mut mem, fp)?, mem.u64(this + smt.model_checker.m), mut mem)
+                    defer obj_ref_expr_ast_manager.dtor(body, mut mem, fp)
+                    let arity: u32 = func_decl.get_arity(mem.u64(f), mem)
+                    if arity > 1 {
+                        // func_interp::get_interp() refers to argument i as (:var i), whereas the lambda
+                        // (lambda ((x_0 S_0) .. (x_{n-1} S_{n-1})) body) built below refers to x_i as
+                        // (:var n-1-i): reverse the variable indices (the two coincide for arity 1).
+                        let rev = fp + 112
+                        ref_vector_expr_ast_manager.ctor_ast_manager_r(rev, mem.u64(this + smt.model_checker.m), mut mem, fp)
+                        defer ref_vector_expr_ast_manager.dtor(rev, mut mem, fp)
+                        {
+                            let j: u32 = 0
+                            while j < arity {
+                                let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(rev, ast_manager.mk_var(mem.u64(this + smt.model_checker.m), arity - 1 - j, func_decl.get_domain_unsigned_int_c(mem.u64(f), j, mem), mut mem, fp)?, mut mem, fp)?
+                                j += 1
+                            }
+                        }
+                        let vs = fp + 128
+                        var_subst.ctor(vs, mem.u64(this + smt.model_checker.m), false, mut mem, fp)?
+                        defer var_subst.dtor(vs, mut mem, fp)
+                        {
+                            var_subst.op_call_expr_p_unsigned_int_expr_p_p(fp + 680, vs, obj_ref_expr_ast_manager.to_expr_p(body, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(rev, mem), ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.data(rev, mem), mut mem, fp)?
+                            defer obj_ref_expr_ast_manager.dtor(fp + 680, mut mem, fp)
+                            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(body, fp + 680, mut mem, fp)
+                        }
+                    }
+                    {
+                        smt.model_checker.replace_value_from_ctx(fp + 112, this, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem, fp)?
+                        defer obj_ref_expr_ast_manager.dtor(fp + 112, mut mem, fp)
+                        let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(body, fp + 112, mut mem, fp)
+                    }
+                    if smt.model_checker.contains_model_value(this, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem, fp)? {
+                        // The array interpretation refers to model values that have no
+                        // representative in the main context (e.g. elements of an
+                        // uninterpreted sort). Instantiating with any term of the right
+                        // sort is sound, so map each such value to a type compatible term
+                        // (an existing term when available, a fresh constant otherwise)
+                        // instead of giving up on the instance.
+                        {
+                            smt.model_checker.replace_model_values(fp + 112, this, obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem, fp)?
+                            defer obj_ref_expr_ast_manager.dtor(fp + 112, mut mem, fp)
+                            let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r_2(body, fp + 112, mut mem, fp)
+                        }
+                        {
+                            if get_verbosity_level(mem) >= 10 {
+                                if is_threaded(mut mem) {
+                                    {
+                                        verbose_lock(mut mem)
+                                        {
+                                            let t1: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_array_interp_model_value_ddfc, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, fp), S_x_5f70, mut mem)
+                                            mk_pp.ctor(fp + 112, obj_ref_expr_ast_manager.to_expr_p(body, mem), mem.u64(this + smt.model_checker.m), 0, 0, 0, mut mem, fp)
+                                            defer mk_pp.dtor(fp + 112, mut mem, fp)
+                                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t1, fp + 112, mut mem, fp)?, S_x_0339, mut mem)
+                                        }
+                                        verbose_unlock(mut mem)
+                                    }
+                                } else {
+                                    {
+                                        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_array_interp_model_value_ddfc, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, fp), S_x_5f70, mut mem)
+                                        mk_pp.ctor(fp + 112, obj_ref_expr_ast_manager.to_expr_p(body, mem), mem.u64(this + smt.model_checker.m), 0, 0, 0, mut mem, fp)
+                                        defer mk_pp.dtor(fp + 112, mut mem, fp)
+                                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t2, fp + 112, mut mem, fp)?, S_x_0339, mut mem)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let sorts = fp + 112
+                    ptr_vector_sort.ctor_unsigned_int_sort_p_p(sorts, func_decl.get_arity(mem.u64(f), mem), func_decl.get_domain_c(mem.u64(f)), mut mem, fp)?
+                    defer ptr_vector_sort.dtor(sorts, mut mem, fp)
+                    let names = fp + 120
+                    svector_symbol.ctor(names, mut mem, fp)
+                    defer svector_symbol.dtor(names, mut mem, fp)
+                    {
+                        let i: u32 = 0
+                        while i < func_decl.get_arity(mem.u64(f), mem) {
+                            mem.set_u64(fp + 128, symbol.ctor_unsigned_int(i))
+                            let _ = vector_symbol_false.push_back_symbol_r_2(names, fp + 128, mut mem, fp)?
+                            i += 1
+                        }
+                    }
+                    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(body, ast_manager.mk_lambda(mem.u64(this + smt.model_checker.m), vector_sort_p_false.size(sorts, mem), vector_sort_p_false.data(sorts, mem), vector_symbol_false.data(names, mem), obj_ref_expr_ast_manager.to_expr_p(body, mem), mut mem, fp)?, mut mem, fp)?
+                    let _ = obj_ref_expr_ast_manager.op_assign_obj_ref_expr_ast_manager_r(sk_term, body, mut mem, fp)?
+                }
+                ref_vector_expr_ast_manager.set_unsigned_int_expr_p(bindings, num_decls - i - 1, obj_ref_expr_ast_manager.to_expr_p(sk_term, mem), mut mem, fp)?
+            }
+            i += 1
+        }
+    }
+    { let v = smt.quantifier_manager.get_generation(mem.u64(this + smt.model_checker.m_qm), q_, mut mem, fp); mem.set_u32(fp + 52, v) }
+    mem.set_u32(max_generation, mem.u32(cxx.max_unsigned_int(fp + 52, max_generation, mem)))
+    smt.model_checker.add_instance_quantifier_p_expr_ref_vector_r_unsigned_int(this, q_, bindings, mem.u32(max_generation), mut mem, fp)?
+    return true
+}
+
+@overflow(wrap) pub fn smt.model_checker.add_instance_quantifier_p_expr_ref_vector_r_unsigned_int(this: u64, q_: u64, bindings: u64, max_generation: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 48
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock(mut mem)
+                    let _ = op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_instance_b774, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, fp)
+                    {
+                        let __range4: u64 = bindings
+                        let __begin4: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range4, mem)
+                        let __end4: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range4, mem)
+                        while __begin4 != __end4 {
+                            let b: u64 = mem.u64(__begin4)
+                            {
+                                let t1: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_6bdd, mut mem)
+                                mk_pp.ctor(fp, b, mem.u64(this + smt.model_checker.m), 0, 0, 0, mut mem, fp)
+                                defer mk_pp.dtor(fp, mut mem, fp)
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t1, fp, mut mem, fp)?, S_x_5dd1, mut mem)
+                            }
+                            __begin4 += 8
+                        }
+                    }
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem)
+                    verbose_unlock(mut mem)
+                }
+            } else {
+                let _ = op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_instance_b774, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, fp)
+                {
+                    let __range4: u64 = bindings
+                    let __begin4: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range4, mem)
+                    let __end4: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range4, mem)
+                    while __begin4 != __end4 {
+                        let b: u64 = mem.u64(__begin4)
+                        {
+                            let t2: u64 = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_6bdd, mut mem)
+                            mk_pp.ctor(fp, b, mem.u64(this + smt.model_checker.m), 0, 0, 0, mut mem, fp)
+                            defer mk_pp.dtor(fp, mut mem, fp)
+                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_mk_ismt2_pp_r(t2, fp, mut mem, fp)?, S_x_5dd1, mut mem)
+                        }
+                        __begin4 += 8
+                    }
+                }
+                let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_x_0339, mut mem)
+            }
+        }
+    }
+    let offset: u32 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.size(this + smt.model_checker.m_pinned_exprs, mem)
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.append_ref_vector_core_expr_ref_ma_3ad3c2ae(this + smt.model_checker.m_pinned_exprs, bindings, mut mem, fp)?
+    let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(this + smt.model_checker.m_pinned_exprs, q_, mut mem, fp)?
+    smt.model_checker.instance.st(fp, smt.model_checker.instance.ctor(q_, offset, max_generation), mut mem)
+    let _ = vector_instance_false.push_back(this + smt.model_checker.m_new_instances, fp, mut mem, fp)?
+}
+
+@overflow(wrap) pub fn smt.model_checker.op_call(this: u64, n: u64, mut mem: [u8]) needs { Os } fails { Ex } {
+    if ast_manager.is_model_value_expr_p_c(mem.u64(this + smt.model_checker.m), n, mem) {
+        // || m_autil.is_as_array(n)
+        let e1 = rt.exception(smt.model_checker.is_model_value.sizeof, 495, 0, mut mem)
+        mem.zero(e1, smt.model_checker.is_model_value.sizeof)
+        fail Ex { v: e1 }
+    }
+}
+
+@overflow(wrap) pub fn smt.model_checker.contains_model_value(this: u64, n: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    if ast_manager.is_model_value_expr_p_c(mem.u64(this + smt.model_checker.m), n, mem) {
+        // || m_autil.is_as_array(n)
+        return true
+    }
+    if is_app(n, mem) && app.get_num_args(to_app_ast_p(n), mem) == 0 {
+        return false
+    }
+    obj_mark_expr.reset(this + smt.model_checker.m_visited, mut mem)
+    try {
+        for_each_expr_model_checker(this, this + smt.model_checker.m_visited, n, mut mem, sp)?
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 495, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, sp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+
+@overflow(wrap) pub fn smt.model_checker.add_blocking_clause(this: u64, cex: u64, sks: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let diseqs = fp
+    ref_buffer_expr_ast_manager.ctor(diseqs, mem.u64(this + smt.model_checker.m), mut mem, fp)
+    defer ref_buffer_expr_ast_manager.dtor(diseqs, mut mem, fp)
+    {
+        let __range1: u64 = sks
+        let __begin1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range1, mem)
+        let __end1: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            {
+                let sk: u64 = mem.u64(__begin1)
+                let sk_d: u64 = app.get_decl(to_app_ast_p(sk), mem)
+                let sk_value = fp + 152
+                obj_ref_expr_ast_manager.ctor_expr_p_ast_manager_r(sk_value, model_core.get_some_const_interp(cex, sk_d, mut mem, fp)?, mem.u64(this + smt.model_checker.m), mut mem)
+                defer obj_ref_expr_ast_manager.dtor(sk_value, mut mem, fp)
+                if obj_ref_expr_ast_manager.op_not(sk_value, mem) {
+                    return false // get_some_value failed... aborting add_blocking_clause
+                }
+                ref_buffer_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(diseqs, ast_manager.mk_not(mem.u64(this + smt.model_checker.m), ast_manager.mk_eq(mem.u64(this + smt.model_checker.m), sk, obj_ref_expr_ast_manager.to_expr_p(sk_value, mem), mut mem, fp)?, mut mem, fp)?, mut mem, fp)?
+            }
+            __begin1 += 8
+        }
+    }
+    let blocking_clause = fp + 152
+    obj_ref_expr_ast_manager.ctor_ast_manager_r(blocking_clause, mem.u64(this + smt.model_checker.m), mut mem)
+    defer obj_ref_expr_ast_manager.dtor(blocking_clause, mut mem, fp)
+    let _ = obj_ref_expr_ast_manager.op_assign_expr_p(blocking_clause, ast_manager.mk_or_ref_buffer_expr_ast_manager_r(mem.u64(this + smt.model_checker.m), diseqs, mut mem, fp)?, mut mem, fp)?
+    smt.context.assert_expr_expr_p(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), obj_ref_expr_ast_manager.to_expr_p(blocking_clause, mem), mut mem, fp)?
+    return true
+}
+
+// struct smt.scoped_ctx_push
+pub const smt.scoped_ctx_push.sizeof: u64 = 8
+pub const smt.scoped_ctx_push.c_: u64 = 0  // u64
+
+@inline(always) @overflow(wrap) pub fn smt.scoped_ctx_push.ctor(this: u64, c_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + smt.scoped_ctx_push.c_, c_)
+    smt.context.push(c_, mut mem, sp)?
+}
+
+@inline @overflow(wrap) pub fn smt.scoped_ctx_push.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        smt.context.pop(mem.u64(this + smt.scoped_ctx_push.c_), 1, mut mem, sp)?
+    } catch { Ex { v: e1 } => {
+        {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, sp)
+        }
+    } }
+}
+
+//       \brief Return true if q is satisfied by m_curr_model.
+@overflow(wrap) pub fn smt.model_checker.check_quantifier_p(this: u64, q_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let _push = fp
+    smt.scoped_ctx_push.ctor(_push, scoped_ptr_context_2.get(this + smt.model_checker.m_aux_context, mem), mut mem, fp)?
+    defer smt.scoped_ctx_push.dtor(_push, mut mem, fp)
+    let flat_q: u64 = smt.model_checker.get_flat_quantifier(this, q_, mut mem, fp)?
+    let sks = fp + 8
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(sks, mem.u64(this + smt.model_checker.m), mut mem, fp)
+    defer ref_vector_expr_ast_manager.dtor(sks, mut mem, fp)
+    if !smt.model_checker.assert_neg_q_m(this, flat_q, sks, mut mem, fp)? {
+        return false
+    }
+    let l1_ = fp + 24
+    let t1: u64 = smt.context.get_fparams(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), mem) + smt_params.base_theory_array_params + theory_array_params.m_array_fake_support
+    mem.set_bool(fp + 40, true)
+    flet_bool.ctor(l1_, t1, fp + 40, mut mem)
+    defer flet_bool.dtor(l1_, mut mem)
+    let l2_ = fp + 40
+    let t2: u64 = smt.context.get_fparams(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), mem) + smt_params.m_preprocess
+    mem.set_bool(fp + 56, true)
+    flet_bool.ctor(l2_, t2, fp + 56, mut mem)
+    defer flet_bool.dtor(l2_, mut mem)
+    let r: i32 = smt.context.check_unsigned_int_expr_p_p_bool(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), 0, 0, true, mut mem, fp)?
+    if r != l_true {
+        return smt.model_checker.is_safe_for_mbqi(this, q_, mut mem, fp)? && r == l_false // quantifier is satisfied by m_curr_model
+    }
+    let complete_cex = fp + 56
+    ref_model.ctor(complete_cex, mut mem)
+    defer ref_model.dtor(complete_cex, mut mem, fp)
+    smt.context.get_model(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), complete_cex, mut mem, fp)?
+    // try to find new instances using instantiation sets.
+    let _ = smt.model_finder.restrict_sks_to_inst_set(mem.u64(this + smt.model_checker.m_model_finder), scoped_ptr_context_2.get(this + smt.model_checker.m_aux_context, mem), q_, sks, mut mem, fp)?
+    let num_new_instances: u32 = 0
+    loop {
+        let l1_ = fp + 64
+        let t3: u64 = smt.context.get_fparams(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), mem) + smt_params.base_theory_array_params + theory_array_params.m_array_fake_support
+        mem.set_bool(fp + 80, true)
+        flet_bool.ctor(l1_, t3, fp + 80, mut mem)
+        defer flet_bool.dtor(l1_, mut mem)
+        let l2_ = fp + 80
+        let t4: u64 = smt.context.get_fparams(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), mem) + smt_params.m_preprocess
+        mem.set_bool(fp + 96, true)
+        flet_bool.ctor(l2_, t4, fp + 96, mut mem)
+        defer flet_bool.dtor(l2_, mut mem)
+        let r: i32 = smt.context.check_unsigned_int_expr_p_p_bool(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), 0, 0, true, mut mem, fp)?
+        if r != l_true {
+            break
+        }
+        let cex = fp + 96
+        ref_model.ctor(cex, mut mem)
+        defer ref_model.dtor(cex, mut mem, fp)
+        smt.context.get_model(scoped_ptr_context_2.op_arrow(this + smt.model_checker.m_aux_context, mem), cex, mut mem, fp)?
+        if !smt.model_checker.add_instance_quantifier_p_model_p_expr_ref_vector_r_bool(this, q_, ref_model.get(cex, mem), sks, true, mut mem, fp)? {
+            break
+        }
+        num_new_instances += 1
+        if num_new_instances >= mem.u32(this + smt.model_checker.m_max_cexs) || !smt.model_checker.add_blocking_clause(this, ref_model.get(cex, mem), sks, mut mem, fp)? {
+            // add_blocking_clause failed... stop the search for new counter-examples...
+            break
+        }
+    }
+    if num_new_instances == 0 {
+        // failed to create instances when restricting to inst sets... then use result of the complete model check
+        let _ = smt.model_checker.add_instance_quantifier_p_model_p_expr_ref_vector_r_bool(this, q_, ref_model.get(complete_cex, mem), sks, false, mut mem, fp)?
+    }
+    return false
+}
+
+@overflow(wrap) pub fn smt.model_checker.is_safe_for_mbqi(this: u64, q_: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 176
+    let sp_ = fp
+    special_relations_util.ctor(sp_, mem.u64(this + smt.model_checker.m), mut mem)
+    if !special_relations_util.has_special_relation(sp_, mut mem, fp)? {
+        return true
+    }
+    let visited = fp + 16
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    let p = fp + 160
+    smt.model_checker.is_safe_for_mbqi.proc.ctor(p, sp_, mut mem)
+    quick_for_each_expr_proc_proc_r_expr_fast_mark1_r_expr_p(p, visited, q_, mut mem, fp)?
+    return !mem.bool(p + smt.model_checker.is_safe_for_mbqi.proc.found)
+}
+
+// struct smt.model_checker.is_safe_for_mbqi.proc
+@derive(Copy, Eq) pub struct smt.model_checker.is_safe_for_mbqi.proc { pub sp_: u64, pub found: bool }
+@inline(always) @overflow(wrap) pub fn smt.model_checker.is_safe_for_mbqi.proc.ld(a: u64, mem: [u8]) -> smt.model_checker.is_safe_for_mbqi.proc { smt.model_checker.is_safe_for_mbqi.proc { sp_: mem.u64(a), found: mem.bool(a + 8) } }
+@inline(always) @overflow(wrap) pub fn smt.model_checker.is_safe_for_mbqi.proc.st(a: u64, v: smt.model_checker.is_safe_for_mbqi.proc, mut mem: [u8]) { mem.set_u64(a, v.sp_); mem.set_bool(a + 8, v.found) }
+pub const smt.model_checker.is_safe_for_mbqi.proc.zero: smt.model_checker.is_safe_for_mbqi.proc = smt.model_checker.is_safe_for_mbqi.proc { sp_: 0, found: false }
+pub const smt.model_checker.is_safe_for_mbqi.proc.sizeof: u64 = 16
+pub const smt.model_checker.is_safe_for_mbqi.proc.sp_: u64 = 0  // u64
+pub const smt.model_checker.is_safe_for_mbqi.proc.found: u64 = 8  // bool
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.is_safe_for_mbqi.proc.ctor(this: u64, sp_: u64, mut mem: [u8]) {
+    mem.set_u64(this + smt.model_checker.is_safe_for_mbqi.proc.sp_, sp_)
+    mem.set_bool(this + smt.model_checker.is_safe_for_mbqi.proc.found, false)
+}
+
+@inline @overflow(wrap) pub fn smt.model_checker.is_safe_for_mbqi.proc.op_call_app_p(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let t1: i32 = bool_i32(special_relations_util.is_special_relation_expr_p_c(mem.u64(this + smt.model_checker.is_safe_for_mbqi.proc.sp_), f, mut mem, sp)?)
+    mem.set_bool(this + smt.model_checker.is_safe_for_mbqi.proc.found, bool_i32(mem.bool(this + smt.model_checker.is_safe_for_mbqi.proc.found)) | t1 != 0)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.is_safe_for_mbqi.proc.op_call_expr_p(this: smt.model_checker.is_safe_for_mbqi.proc, e: u64) {
+}
+
+@overflow(wrap) pub fn smt.model_checker.init_aux_context(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    if !scoped_ptr_smt_params.to_bool(this + smt.model_checker.m_fparams, mem) {
+        let t1: u64 = memory.allocate(872, mut mem, fp)?
+        smt_params.ctor_smt_params_r(t1, smt.context.get_fparams(mem.u64(this + smt.model_checker.m_context), mem), mut mem, fp)?
+        let _ = scoped_ptr_smt_params.op_assign(this + smt.model_checker.m_fparams, t1, mut mem, fp)?
+        mem.set_u32(scoped_ptr_smt_params.op_arrow(this + smt.model_checker.m_fparams, mem) + smt_params.m_relevancy_lvl, 0) // no relevancy since the model checking problems are quantifier free
+        mem.set_u32(scoped_ptr_smt_params.op_arrow(this + smt.model_checker.m_fparams, mem) + smt_params.m_case_split_strategy, CS_ACTIVITY) // avoid warning messages about smt.case_split >= 3.
+        mem.set_bool(scoped_ptr_smt_params.op_arrow(this + smt.model_checker.m_fparams, mem) + smt_params.m_axioms2files, false)
+        mem.set_bool(scoped_ptr_smt_params.op_arrow(this + smt.model_checker.m_fparams, mem) + smt_params.m_lemmas2console, false)
+        let t2: u64 = mem.u64(symbol.null)
+        let t3: u64 = scoped_ptr_smt_params.op_arrow(this + smt.model_checker.m_fparams, mem) + smt_params.m_proof_log
+        mem.set_u64(t3, t2)
+    }
+    if !scoped_ptr_context_2.to_bool(this + smt.model_checker.m_aux_context, mem) {
+        let logic = fp
+        mem.set_u64(logic, symbol.ctor())
+        let p = fp + 8
+        params_ref.ctor(p, mut mem)
+        defer params_ref.dtor(p, mut mem, fp)
+        params_ref.set_bool_char_p_bool(p, S_solver_axioms2files_2dbb, false, mut mem, fp)?
+        params_ref.set_bool_char_p_bool(p, S_solver_lemmas2console_2605, false, mut mem, fp)?
+        params_ref.set_sym_char_p_symbol_r(p, S_solver_proof_log_4882, symbol.null, mut mem, fp)?
+        let _ = scoped_ptr_context_2.op_assign(this + smt.model_checker.m_aux_context, smt.context.mk_fresh(mem.u64(this + smt.model_checker.m_context), logic, scoped_ptr_smt_params.get(this + smt.model_checker.m_fparams, mem), p, mut mem, fp)?, mut mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn smt.model_checker.check_proto_model_p_obj_map_enode_app_p_r(this: u64, md: u64, root2value: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    mem.set_u64(this + smt.model_checker.m_root2value, root2value)
+    if smt.quantifier_manager.num_quantifiers(mem.u64(this + smt.model_checker.m_qm), mem) == 0 {
+        return true
+    }
+    if mem.u32(this + smt.model_checker.m_iteration_idx) >= mem.u32(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_max_iterations) {
+        {
+            if get_verbosity_level(mem) >= 1 {
+                if is_threaded(mut mem) {
+                    {
+                        verbose_lock(mut mem)
+                        let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_max_instantiations_957a, mut mem), mem.u32(this + smt.model_checker.m_iteration_idx), mut mem, fp), S_reached_3dfc, mut mem)
+                        verbose_unlock(mut mem)
+                    }
+                } else {
+                    let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_max_instantiations_957a, mut mem), mem.u32(this + smt.model_checker.m_iteration_idx), mut mem, fp), S_reached_3dfc, mut mem)
+                }
+            }
+        }
+        smt.context.set_reason_unknown(mem.u64(this + smt.model_checker.m_context), S_max_mbqi_instantiations_reached_c22a, mut mem)
+        return false
+    }
+    mem.set_u64(this + smt.model_checker.m_curr_model, md)
+    obj_map_expr_expr_p.reset(this + smt.model_checker.m_value2expr, mut mem, fp)?
+    proto_model.compress(md, mut mem, fp)?
+    if mem.bool(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_trace) {
+        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_started_d264, mut mem)
+    }
+    smt.model_checker.init_aux_context(this, mut mem, fp)?
+    let found_relevant = fp
+    mem.set_bool(found_relevant, false)
+    let num_failures = fp + 4
+    mem.set_u32(num_failures, 0)
+    smt.model_checker.check_quantifiers(this, found_relevant, num_failures, mut mem, fp)?
+    if mem.bool(found_relevant) {
+        mem.set_u32(this + smt.model_checker.m_iteration_idx, mem.u32(this + smt.model_checker.m_iteration_idx) + 1)
+    }
+    mem.set_u32(this + smt.model_checker.m_max_cexs, mem.u32(this + smt.model_checker.m_max_cexs) + mem.u32(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_max_cexs))
+    if mem.u32(num_failures) == 0 && !smt.context.validate_model(mem.u64(this + smt.model_checker.m_context), mut mem, fp)? {
+        mem.set_u32(num_failures, 1)
+        // this time force expanding recursive function definitions
+        // that are not forced true in the current model.
+        smt.model_checker.check_quantifiers(this, found_relevant, num_failures, mut mem, fp)?
+    }
+    if mem.u32(num_failures) == 0 {
+        proto_model.cleanup(mem.u64(this + smt.model_checker.m_curr_model), mut mem, fp)?
+    }
+    if mem.bool(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_trace) {
+        if mem.u32(num_failures) == 0 {
+            let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_succeeded_true_2a75, mut mem)
+        } else {
+            let _ = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_num_failures_1de6, mut mem), mem.u32(num_failures), mut mem, fp), S_x_0339, mut mem)
+        }
+    }
+    return mem.u32(num_failures) == 0
+}
+
+// (repeated from defined_names.cpp)
+// NB. The pattern for lambdas is incomplete.
+// consider store(a, i, v) == \lambda j . if i = j then v else a[j]
+// the instantiation rules for store(a, i, v) are:
+//     sotre(a, i, v)[j] = if i = j then v else a[j] with patterns {a[j], store(a, i, v)} { store(a, i, v)[j] }
+// The first pattern is not included.
+// TBD use a model-based scheme for extracting instantiations instead of
+// using multi-patterns.
+@overflow(wrap) pub fn smt.model_checker.check_quantifiers(this: u64, found_relevant: u64, num_failures: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let __range1: u64 = mem.u64(this + smt.model_checker.m_qm)
+        let __begin1: u64 = smt.quantifier_manager.begin(__range1, mem)
+        let __end1: u64 = smt.quantifier_manager.end(__range1, mem)
+        while __begin1 != __end1 {
+            let q_: u64 = mem.u64(__begin1)
+            if !(smt.quantifier_manager.mbqi_enabled(mem.u64(this + smt.model_checker.m_qm), q_, mut mem) && smt.context.is_relevant_expr_p_c(mem.u64(this + smt.model_checker.m_context), q_, mut mem) && smt.context.get_assignment_expr_p_c(mem.u64(this + smt.model_checker.m_context), q_, mut mem, sp) == l_true) {
+                if !smt.quantifier_manager.mbqi_enabled(mem.u64(this + smt.model_checker.m_qm), q_, mut mem) {
+                    mem.set_u32(num_failures, mem.u32(num_failures) + 1)
+                }
+                __begin1 += 8
+                continue
+            }
+            if mem.bool(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_trace) && op_ne_symbol_r_symbol_r(mem.u64(quantifier.get_qid(q_)), mem.u64(symbol.null)) {
+                {
+                    if get_verbosity_level(mem) >= 1 {
+                        if is_threaded(mut mem) {
+                            {
+                                verbose_lock(mut mem)
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_checking_bb6f, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, sp), S_x_0339, mut mem)
+                                verbose_unlock(mut mem)
+                            }
+                        } else {
+                            let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_checking_bb6f, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, sp), S_x_0339, mut mem)
+                        }
+                    }
+                }
+            }
+            mem.set_bool(found_relevant, true)
+            if !smt.model_checker.check_quantifier_p(this, q_, mut mem, sp)? {
+                if mem.bool(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_trace) || get_verbosity_level(mem) >= 5 {
+                    {
+                        if get_verbosity_level(mem) >= 0 {
+                            if is_threaded(mut mem) {
+                                {
+                                    verbose_lock(mut mem)
+                                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_failed_bef6, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, sp), S_x_0339, mut mem)
+                                    verbose_unlock(mut mem)
+                                }
+                            } else {
+                                let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_symbol(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_failed_bef6, mut mem), mem.u64(quantifier.get_qid(q_)), mut mem, sp), S_x_0339, mut mem)
+                            }
+                        }
+                    }
+                }
+                mem.set_u32(num_failures, mem.u32(num_failures) + 1)
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.init_search_eh(this: u64, mut mem: [u8]) {
+    mem.set_u32(this + smt.model_checker.m_max_cexs, mem.u32(mem.u64(this + smt.model_checker.m_params) + qi_params.m_mbqi_max_cexs))
+    mem.set_u32(this + smt.model_checker.m_iteration_idx, 0)
+}
+
+@overflow(wrap) pub fn smt.model_checker.restart_eh(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        if get_verbosity_level(mem) >= 100 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock(mut mem)
+                    if smt.model_checker.has_new_instances(this, mem) {
+                        let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_instantiating_new_instan_c364, mut mem)
+                    }
+                    verbose_unlock(mut mem)
+                }
+            } else {
+                if smt.model_checker.has_new_instances(this, mem) {
+                    let _ = cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_smt_mbqi_instantiating_new_instan_c364, mut mem)
+                }
+            }
+        }
+    }
+    smt.model_checker.assert_new_instances(this, mut mem, sp)?
+    smt.model_checker.reset_new_instances(this, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.has_new_instances(this: u64, mem: [u8]) -> bool {
+    return !vector_instance_false.empty(this + smt.model_checker.m_new_instances, mem)
+}
+
+@overflow(wrap) pub fn smt.model_checker.reset_new_instances(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.reset(this + smt.model_checker.m_pinned_exprs, mut mem, sp)?
+    vector_instance_false.reset(this + smt.model_checker.m_new_instances, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.model_checker.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    smt.model_checker.reset_new_instances(this, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.model_checker.assert_new_instances(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 160
+    let bindings = fp
+    ptr_buffer_enode.ctor(bindings, mut mem, fp)
+    defer ptr_buffer_enode.dtor(bindings, mut mem, fp)
+    let dummy = fp + 144
+    vector_tuple_enode_p_enode_p.ctor(dummy, mut mem)
+    defer vector_tuple_enode_p_enode_p.dtor(dummy, mut mem, fp)
+    {
+        let __range1: u64 = this + smt.model_checker.m_new_instances
+        let __begin1: u64 = vector_instance_false.begin(__range1, mem)
+        let __end1: u64 = vector_instance_false.end(__range1, mem)
+        while __begin1 != __end1 {
+            let inst: u64 = __begin1
+            let q_: u64 = mem.u64(inst + smt.model_checker.instance.m_q)
+            if smt.context.b_internalized(mem.u64(this + smt.model_checker.m_context), q_, mem) {
+                buffer_enode_p_false.reset(bindings, mut mem)
+                let num_decls: u32 = quantifier.get_num_decls(q_, mem)
+                let gen: u32 = mem.u32(inst + smt.model_checker.instance.m_generation)
+                let offset: u32 = mem.u32(inst + smt.model_checker.instance.m_bindings_offset)
+                {
+                    let i: u32 = 0
+                    while i < num_decls {
+                        let b: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.get_unsigned_int_c(this + smt.model_checker.m_pinned_exprs, offset + i, mem)
+                        if !smt.context.e_internalized(mem.u64(this + smt.model_checker.m_context), b, mut mem, fp) {
+                            smt.context.internalize_expr_p_bool_unsigned_int(mem.u64(this + smt.model_checker.m_context), b, false, gen, mut mem, fp)?
+                        }
+                        mem.set_u64(fp + 152, smt.context.get_enode(mem.u64(this + smt.model_checker.m_context), b, mem))
+                        buffer_enode_p_false.push_back_smt.enode_p_r_2(bindings, fp + 152, mut mem, fp)?
+                        i += 1
+                    }
+                }
+                let _ = smt.context.add_instance(mem.u64(this + smt.model_checker.m_context), q_, 0, num_decls, buffer_enode_p_false.data(bindings, mem), gen, gen, gen, dummy, true, mut mem, fp)?
+                // model-based
+            }
+            __begin1 += smt.model_checker.instance.sizeof
+        }
+    }
+}

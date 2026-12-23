@@ -1,0 +1,338 @@
+namespace z3
+
+// Translated from util/inf_rational.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    inf_rational.cpp
+//
+// Abstract:
+//
+//    Rational numbers with infenitesimals
+//
+// Author:
+//
+//    Nikolaj Bjorner (nbjorner) 2006-12-05.
+//
+// Revision History:
+//
+// --
+pub const inf_rational.m_zero: u64 = 292968  // inf_rational
+@inline(always) @overflow(wrap) pub fn inf_rational.m_zero.init(mut mem: [u8], sp: u64) needs { Os } {
+    inf_rational.ctor(inf_rational.m_zero, mut mem, sp)
+    rt.atexit(F_inf_rational.dtor, inf_rational.m_zero, mut mem)
+}
+
+pub const inf_rational.m_one: u64 = 293032  // inf_rational
+@inline(always) @overflow(wrap) pub fn inf_rational.m_one.init(mut mem: [u8], sp: u64) needs { Os } {
+    inf_rational.ctor(inf_rational.m_one, mut mem, sp)
+    rt.atexit(F_inf_rational.dtor, inf_rational.m_one, mut mem)
+}
+
+pub const inf_rational.m_minus_one: u64 = 293096  // inf_rational
+@inline(always) @overflow(wrap) pub fn inf_rational.m_minus_one.init(mut mem: [u8], sp: u64) needs { Os } {
+    inf_rational.ctor(inf_rational.m_minus_one, mut mem, sp)
+    rt.atexit(F_inf_rational.dtor, inf_rational.m_minus_one, mut mem)
+}
+
+@overflow(wrap) pub fn inf_mult(ret: u64, r1_: u64, r2_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let result = ret
+    let r1 = false
+    inf_rational.ctor(result, mut mem, fp)
+    defer { if !r1 { inf_rational.dtor(result, mut mem, fp) } }
+    {
+        op_mul_rational_r_rational_r(fp, r1_ + inf_rational.m_first, r2_ + inf_rational.m_first, mut mem, fp)?
+        defer rational.dtor(fp, mut mem, fp)
+        let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+    }
+    {
+        op_mul_rational_r_rational_r(fp + 32, r1_ + inf_rational.m_first, r2_ + inf_rational.m_second, mut mem, fp)?
+        defer rational.dtor(fp + 32, mut mem, fp)
+        op_mul_rational_r_rational_r(fp + 64, r1_ + inf_rational.m_second, r2_ + inf_rational.m_first, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        op_add_rational_r_rational_r(fp, fp + 32, fp + 64, mut mem, fp)?
+        defer rational.dtor(fp, mut mem, fp)
+        let _ = rational.op_assign_rational_r(result + inf_rational.m_second, fp, mut mem)
+    }
+    if rational.is_pos(r1_ + inf_rational.m_second, mem) && rational.is_neg(r2_ + inf_rational.m_second, mem) {
+        let _ = rational.op_dec(result + inf_rational.m_second, mut mem, fp)?
+    } else if rational.is_neg(r1_ + inf_rational.m_second, mem) && rational.is_pos(r2_ + inf_rational.m_second, mem) {
+        let _ = rational.op_dec(result + inf_rational.m_second, mut mem, fp)?
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn sup_mult(ret: u64, r1_: u64, r2_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let result = ret
+    let r1 = false
+    inf_rational.ctor(result, mut mem, fp)
+    defer { if !r1 { inf_rational.dtor(result, mut mem, fp) } }
+    {
+        op_mul_rational_r_rational_r(fp, r1_ + inf_rational.m_first, r2_ + inf_rational.m_first, mut mem, fp)?
+        defer rational.dtor(fp, mut mem, fp)
+        let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+    }
+    {
+        op_mul_rational_r_rational_r(fp + 32, r1_ + inf_rational.m_first, r2_ + inf_rational.m_second, mut mem, fp)?
+        defer rational.dtor(fp + 32, mut mem, fp)
+        op_mul_rational_r_rational_r(fp + 64, r1_ + inf_rational.m_second, r2_ + inf_rational.m_first, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        op_add_rational_r_rational_r(fp, fp + 32, fp + 64, mut mem, fp)?
+        defer rational.dtor(fp, mut mem, fp)
+        let _ = rational.op_assign_rational_r(result + inf_rational.m_second, fp, mut mem)
+    }
+    if rational.is_pos(r1_ + inf_rational.m_second, mem) && rational.is_pos(r2_ + inf_rational.m_second, mem) {
+        let _ = rational.op_inc(result + inf_rational.m_second, mut mem, fp)?
+    } else if rational.is_neg(r1_ + inf_rational.m_second, mem) && rational.is_neg(r2_ + inf_rational.m_second, mem) {
+        let _ = rational.op_inc(result + inf_rational.m_second, mut mem, fp)?
+    }
+    r1 = true
+    return
+}
+
+// Find rationals c, x, such that c + epsilon*x <= r1/r2
+//
+// let r1 = a + d_1
+// let r2 = b + d_2
+//
+// suppose b != 0:
+//      r1/b <= r1/r2
+// <=> { if b > 0, then r2 > 0, and cross multiplication does not change the sign }
+//     { if b < 0, then r2 < 0, and cross multiplication changes sign twice }
+//      r1 * r2 <= b * r1
+// <=>
+//      r1 * (b + d_2) <= r1 * b
+// <=>
+//      r1 * d_2 <= 0
+//
+// if r1 * d_2 > 0, then r1/(b + sign_of(r1)*1/2*|b|) <= r1/r2
+//
+// Not handled here:
+// if b = 0, then d_2 != 0
+//   if r1 * d_2 = 0 then it's 0.
+//   if r1 * d_2 > 0, then result is +oo
+//   if r1 * d_2 < 0, then result is -oo
+//
+@overflow(wrap) pub fn inf_div(ret: u64, r1_: u64, r2_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 192
+    let result = ret
+    let r1 = false
+    inf_rational.ctor(result, mut mem, fp)
+    defer { if !r1 { inf_rational.dtor(result, mut mem, fp) } }
+    if rational.is_neg(r2_ + inf_rational.m_second, mem) && inf_rational.is_neg(r1_, mem) {
+        {
+            abs(fp + 128, r2_ + inf_rational.m_first, mut mem, fp)?
+            defer rational.dtor(fp + 128, mut mem, fp)
+            rational.ctor_int(fp + 160, 2, mut mem, fp)?
+            defer rational.dtor(fp + 160, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 96, fp + 128, fp + 160, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_sub_rational_r_rational_r(fp + 64, r2_ + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_div_inf_rational_r_rational_r(fp, r1_, fp + 64, mut mem, fp)?
+            defer inf_rational.dtor(fp, mut mem, fp)
+            let _ = inf_rational.op_assign_inf_rational_r(result, fp, mut mem)
+        }
+    } else if rational.is_pos(r2_ + inf_rational.m_second, mem) && inf_rational.is_pos(r1_, mem) {
+        {
+            abs(fp + 128, r2_ + inf_rational.m_first, mut mem, fp)?
+            defer rational.dtor(fp + 128, mut mem, fp)
+            rational.ctor_int(fp + 160, 2, mut mem, fp)?
+            defer rational.dtor(fp + 160, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 96, fp + 128, fp + 160, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_add_rational_r_rational_r(fp + 64, r2_ + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_div_inf_rational_r_rational_r(fp, r1_, fp + 64, mut mem, fp)?
+            defer inf_rational.dtor(fp, mut mem, fp)
+            let _ = inf_rational.op_assign_inf_rational_r(result, fp, mut mem)
+        }
+    } else {
+        {
+            op_div_inf_rational_r_rational_r(fp, r1_, r2_ + inf_rational.m_first, mut mem, fp)?
+            defer inf_rational.dtor(fp, mut mem, fp)
+            let _ = inf_rational.op_assign_inf_rational_r(result, fp, mut mem)
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn sup_div(ret: u64, r1_: u64, r2_: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 192
+    let result = ret
+    let r1 = false
+    inf_rational.ctor(result, mut mem, fp)
+    defer { if !r1 { inf_rational.dtor(result, mut mem, fp) } }
+    if rational.is_pos(r2_ + inf_rational.m_second, mem) && inf_rational.is_neg(r1_, mem) {
+        {
+            abs(fp + 128, r2_ + inf_rational.m_first, mut mem, fp)?
+            defer rational.dtor(fp + 128, mut mem, fp)
+            rational.ctor_int(fp + 160, 2, mut mem, fp)?
+            defer rational.dtor(fp + 160, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 96, fp + 128, fp + 160, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_add_rational_r_rational_r(fp + 64, r2_ + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_div_inf_rational_r_rational_r(fp, r1_, fp + 64, mut mem, fp)?
+            defer inf_rational.dtor(fp, mut mem, fp)
+            let _ = inf_rational.op_assign_inf_rational_r(result, fp, mut mem)
+        }
+    } else if rational.is_neg(r2_ + inf_rational.m_second, mem) && inf_rational.is_pos(r1_, mem) {
+        {
+            abs(fp + 128, r2_ + inf_rational.m_first, mut mem, fp)?
+            defer rational.dtor(fp + 128, mut mem, fp)
+            rational.ctor_int(fp + 160, 2, mut mem, fp)?
+            defer rational.dtor(fp + 160, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 96, fp + 128, fp + 160, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_sub_rational_r_rational_r(fp + 64, r2_ + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_div_inf_rational_r_rational_r(fp, r1_, fp + 64, mut mem, fp)?
+            defer inf_rational.dtor(fp, mut mem, fp)
+            let _ = inf_rational.op_assign_inf_rational_r(result, fp, mut mem)
+        }
+    } else {
+        {
+            op_div_inf_rational_r_rational_r(fp, r1_, r2_ + inf_rational.m_first, mut mem, fp)?
+            defer inf_rational.dtor(fp, mut mem, fp)
+            let _ = inf_rational.op_assign_inf_rational_r(result, fp, mut mem)
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn inf_power(ret: u64, r: u64, n: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let is_even: bool = 0 == n & 1
+    let result = ret
+    let r1 = false
+    inf_rational.ctor(result, mut mem, fp)
+    defer { if !r1 { inf_rational.dtor(result, mut mem, fp) } }
+    if n == 1 {
+        let _ = inf_rational.op_assign_inf_rational_r_2(result, r, mut mem, fp)?
+    } else if rational.is_zero(r + inf_rational.m_second, mem) || rational.is_pos(r + inf_rational.m_first, mem) && rational.is_pos(r + inf_rational.m_second, mem) || rational.is_neg(r + inf_rational.m_first, mem) && rational.is_neg(r + inf_rational.m_second, mem) && is_even {
+        {
+            rational.expt(fp, r + inf_rational.m_first, n.to_i32(), mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+        }
+    } else if is_even {
+        // 0 will work.
+    } else if rational.is_zero(r + inf_rational.m_first, mem) {
+        let _ = rational.op_assign_rational_r_2(result + inf_rational.m_first, rational.minus_one(), mut mem, fp)?
+    } else if rational.is_pos(r + inf_rational.m_first, mem) {
+        {
+            rational.ctor_int(fp + 96, 2, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 64, r + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_sub_rational_r_rational_r(fp + 32, r + inf_rational.m_first, fp + 64, mut mem, fp)?
+            defer rational.dtor(fp + 32, mut mem, fp)
+            rational.expt(fp, fp + 32, n.to_i32(), mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+        }
+    } else {
+        {
+            rational.ctor_int(fp + 96, 2, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 64, r + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_add_rational_r_rational_r(fp + 32, r + inf_rational.m_first, fp + 64, mut mem, fp)?
+            defer rational.dtor(fp + 32, mut mem, fp)
+            rational.expt(fp, fp + 32, n.to_i32(), mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn sup_power(ret: u64, r: u64, n: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let is_even: bool = 0 == n & 1
+    let result = ret
+    let r1 = false
+    inf_rational.ctor(result, mut mem, fp)
+    defer { if !r1 { inf_rational.dtor(result, mut mem, fp) } }
+    if n == 1 {
+        let _ = inf_rational.op_assign_inf_rational_r_2(result, r, mut mem, fp)?
+    } else if rational.is_zero(r + inf_rational.m_second, mem) || rational.is_pos(r + inf_rational.m_first, mem) && rational.is_neg(r + inf_rational.m_second, mem) || rational.is_neg(r + inf_rational.m_first, mem) && rational.is_pos(r + inf_rational.m_second, mem) && is_even {
+        {
+            rational.expt(fp, r + inf_rational.m_first, n.to_i32(), mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+        }
+    } else if rational.is_zero(r + inf_rational.m_first, mem) || n == 0 {
+        let _ = rational.op_assign_rational_r_2(result + inf_rational.m_first, rational.one(), mut mem, fp)?
+    } else if rational.is_pos(r + inf_rational.m_first, mem) || is_even {
+        {
+            rational.ctor_int(fp + 96, 2, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 64, r + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_add_rational_r_rational_r(fp + 32, r + inf_rational.m_first, fp + 64, mut mem, fp)?
+            defer rational.dtor(fp + 32, mut mem, fp)
+            rational.expt(fp, fp + 32, n.to_i32(), mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+        }
+    } else {
+        // r (r.m_first) is negative, n is odd.
+        {
+            rational.ctor_int(fp + 96, 2, mut mem, fp)?
+            defer rational.dtor(fp + 96, mut mem, fp)
+            op_div_rational_r_rational_r(fp + 64, r + inf_rational.m_first, fp + 96, mut mem, fp)?
+            defer rational.dtor(fp + 64, mut mem, fp)
+            op_sub_rational_r_rational_r(fp + 32, r + inf_rational.m_first, fp + 64, mut mem, fp)?
+            defer rational.dtor(fp + 32, mut mem, fp)
+            rational.expt(fp, fp + 32, n.to_i32(), mut mem, fp)?
+            defer rational.dtor(fp, mut mem, fp)
+            let _ = rational.op_assign_rational_r(result + inf_rational.m_first, fp, mut mem)
+        }
+    }
+    r1 = true
+    return
+}
+
+@overflow(wrap) pub fn inf_root(ret: u64, r: u64, n: u32, mut mem: [u8], sp: u64) needs { Os } {
+    // use 0
+    mem.zero(ret, inf_rational.sizeof)
+    inf_rational.ctor(ret, mut mem, sp)
+    return
+}
+
+@overflow(wrap) pub fn sup_root(ret: u64, r: u64, n: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    // use r.
+    inf_rational.ctor_inf_rational_r(ret, r, mut mem, sp)?
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn initialize_inf_rational(mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    inf_rational.init(mut mem, sp)?
+}
+
+@overflow(wrap) pub fn inf_rational.init(mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = rational.op_assign_rational_r_2(inf_rational.m_zero + inf_rational.m_first, rational.zero(), mut mem, sp)?
+    let _ = rational.op_assign_rational_r_2(inf_rational.m_one + inf_rational.m_first, rational.one(), mut mem, sp)?
+    let _ = rational.op_assign_rational_r_2(inf_rational.m_minus_one + inf_rational.m_first, rational.minus_one(), mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn finalize_inf_rational(mut mem: [u8], sp: u64) needs { Os } {
+    inf_rational.finalize(mut mem, sp)
+}
+
+@overflow(wrap) pub fn inf_rational.finalize(mut mem: [u8], sp: u64) needs { Os } {
+    inf_rational.dtor(inf_rational.m_zero, mut mem, sp)
+    inf_rational.dtor(inf_rational.m_one, mut mem, sp)
+    inf_rational.dtor(inf_rational.m_minus_one, mut mem, sp)
+}

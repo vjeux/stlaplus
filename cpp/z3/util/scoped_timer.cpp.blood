@@ -1,0 +1,196 @@
+namespace z3
+
+// Translated from util/scoped_timer.cpp
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    scoped_timer.cpp
+//
+// Abstract:
+//
+//    <abstract>
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-04-26.
+//
+// Revision History:
+//
+//    Nuno Lopes (nlopes) 2019-02-04  - use C++11 goodies
+//
+// --
+pub const IDLE: u32 = 0
+
+pub const WORKING: u32 = 1
+
+pub const EXITING: u32 = 2
+
+// struct scoped_timer_state
+pub const scoped_timer_state.sizeof: u64 = 32
+pub const scoped_timer_state.m_thread: u64 = 0  // std::thread
+pub const scoped_timer_state.m_mutex: u64 = 1  // std::timed_mutex
+pub const scoped_timer_state.eh: u64 = 8  // u64
+pub const scoped_timer_state.ms: u64 = 16  // u32
+pub const scoped_timer_state.work: u64 = 20  // u32
+pub const scoped_timer_state.cv: u64 = 24  // std::condition_variable_any
+@inline @overflow(wrap) pub fn scoped_timer_state.ctor(this: u64, mut mem: [u8]) {
+    cxx.thread.ctor(this + scoped_timer_state.m_thread)
+    cxx.timed_mutex.ctor(this + scoped_timer_state.m_mutex)
+    mem.set_u32(this + scoped_timer_state.work, cxx.atomic_scoped_timer_work_state.ctor())
+    cxx.condition_variable.ctor(this + scoped_timer_state.cv)
+}
+
+pub const available_workers: u64 = 293488  // std::vector<scoped_timer_state *>
+@inline(always) @overflow(wrap) pub fn available_workers.init(mut mem: [u8]) needs { Os } {
+    cxx.vector_scoped_timer_state_p.ctor(available_workers, mut mem)
+    rt.atexit(F_cxx.vector_scoped_timer_state_p.dtor, available_workers, mut mem)
+}
+
+pub const workers: u64 = 293512  // std::mutex
+
+@overflow(wrap) pub fn thread_func(s: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let jmp: i32 = 0
+    cxx.mutex.lock()
+    loop {
+        let pc1: i32 = 0
+        loop {
+            if pc1 <= 0 {
+                mem.set_u64(fp + thread_func.lambda55._1, s)
+                cxx.condition_variable.wait_mutex_lambda(s + scoped_timer_state.cv, workers, fp, mut mem)
+                cxx.mutex.unlock()
+                if cxx.atomic_scoped_timer_work_state.to_scoped_timer_work_state(mem.u32(s + scoped_timer_state.work)).to_i32() == EXITING.to_i32() {
+                    return
+                }
+                { let v = cxx.chrono.steady_clock.now(mut mem, fp); mem.set_i64(fp, v) }
+                let t2: i64 = mem.i64(fp)
+                mem.set_i64(fp + 8, cxx.chrono.duration_long_ratio_1_1000.ctor_unsigned_int_r(mem.u32(s + scoped_timer_state.ms)))
+                let end: i64 = cxx.chrono.op_add_steady_clock_duration_long_ratio_1_1000000000_long_ratio_1_1000(t2, mem.i64(fp + 8))
+                while !cxx.timed_mutex.try_lock_until_time_point_steady_clock(end) {
+                    { let v = cxx.chrono.steady_clock.now(mut mem, fp); mem.set_i64(fp, v) }
+                    if cxx.chrono.op_ge_time_point_steady_clock_r_time_point_steady_clock_r(mem.i64(fp), end) {
+                        event_handler.op_call.v(mem.u64(s + scoped_timer_state.eh), TIMEOUT_EH_CALLER, mut mem, fp)?
+                        pc1 = 1
+                        jmp = 1
+                        break
+                    }
+                }
+                if jmp == 1 {
+                    jmp = 0
+                    continue
+                }
+                cxx.timed_mutex.unlock()
+            }
+            let t3: u32 = mem.u32(s + scoped_timer_state.work)
+            let t4: u32 = cxx.atomic_scoped_timer_work_state.op_assign(mut t3, IDLE)
+            mem.set_u32(s + scoped_timer_state.work, t3)
+            cxx.mutex.lock()
+            break
+        }
+    }
+}
+
+// class thread_func.lambda55
+pub const thread_func.lambda55.sizeof: u64 = 8
+pub const thread_func.lambda55._1: u64 = 0  // u64
+@inline(always) @overflow(wrap) pub fn thread_func.lambda55.op_call(this: u64, mem: [u8]) -> bool {
+    return cxx.atomic_scoped_timer_work_state.to_scoped_timer_work_state(mem.u32(mem.u64(this + thread_func.lambda55._1) + scoped_timer_state.work)).to_i32() != IDLE.to_i32()
+}
+
+@overflow(wrap) pub fn scoped_timer.ctor(this: u64, ms: u32, eh: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let fp = sp - 16
+    mem.set_u64(this + scoped_timer.s, 0)
+    if ms == 0 || ms == 4294967295 {
+        return
+    }
+    cxx.mutex.lock()
+    if cxx.vector_scoped_timer_state_p.empty(available_workers, mem) {
+        // start new thead
+        cxx.mutex.unlock()
+        let t1: u64 = c.malloc(scoped_timer_state.sizeof, mut mem)
+        scoped_timer_state.ctor(t1, mut mem)
+        mem.set_u64(this + scoped_timer.s, t1)
+        scoped_timer.init_state(this, ms, eh, mut mem)
+        cxx.thread.ctor_void_scoped_timer_state_p__r_scoped_timer_state_p_r(fp, F_thread_func, this + scoped_timer.s, mut mem)
+        let _ = cxx.thread.op_assign(mem.u64(this + scoped_timer.s) + scoped_timer_state.m_thread, fp)
+    } else {
+        // re-use existing thread
+        mem.set_u64(this + scoped_timer.s, mem.u64(cxx.vector_scoped_timer_state_p.back(available_workers, mem)))
+        cxx.vector_scoped_timer_state_p.pop_back(available_workers, mut mem)
+        scoped_timer.init_state(this, ms, eh, mut mem)
+        cxx.mutex.unlock()
+        cxx.condition_variable.notify_one()
+    }
+}
+
+@overflow(wrap) pub fn scoped_timer.dtor(this: u64, mut mem: [u8]) {
+    if !(mem.u64(this + scoped_timer.s) != 0) {
+        return
+    }
+    cxx.timed_mutex.unlock()
+    while cxx.atomic_scoped_timer_work_state.to_scoped_timer_work_state(mem.u32(mem.u64(this + scoped_timer.s) + scoped_timer_state.work)).to_i32() == WORKING.to_i32() {
+        cxx.this_thread.yield()
+    }
+    cxx.mutex.lock()
+    cxx.vector_scoped_timer_state_p.push_back(available_workers, this + scoped_timer.s, mut mem)
+    cxx.mutex.unlock()
+}
+
+@overflow(wrap) pub fn scoped_timer.initialize(mut mem: [u8]) {
+    if !mem.bool(scoped_timer.initialize.pthread_atfork_set) {
+        let _ = c.pthread_atfork(F_scoped_timer.finalize, 0, 0)
+        mem.set_bool(scoped_timer.initialize.pthread_atfork_set, true)
+    }
+}
+
+pub const scoped_timer.initialize.pthread_atfork_set: u64 = 293513  // bool
+
+@overflow(wrap) pub fn scoped_timer.finalize(mut mem: [u8], sp: u64) {
+    let fp = sp - 32
+    cxx.mutex.lock()
+    {
+        let __range1: u64 = available_workers
+        let __begin1: u64 = cxx.vector_scoped_timer_state_p.begin(__range1, mem)
+        let __end1: u64 = cxx.vector_scoped_timer_state_p.end(__range1, mem)
+        while __begin1 != __end1 {
+            let w: u64 = mem.u64(__begin1)
+            let t1: u32 = mem.u32(w + scoped_timer_state.work)
+            let t2: u32 = cxx.atomic_scoped_timer_work_state.op_assign(mut t1, EXITING)
+            mem.set_u32(w + scoped_timer_state.work, t1)
+            cxx.condition_variable.notify_one()
+            __begin1 += 8
+        }
+    }
+    let cleanup_workers = fp
+    cxx.vector_scoped_timer_state_p.ctor(cleanup_workers, mut mem)
+    defer cxx.vector_scoped_timer_state_p.dtor(cleanup_workers, mut mem)
+    cxx.swap_scoped_timer_state_p_allocator_scoped_timer_state_p(available_workers, cleanup_workers, mut mem)
+    cxx.mutex.unlock()
+    {
+        let __range1: u64 = cleanup_workers
+        let __begin1: u64 = cxx.vector_scoped_timer_state_p.begin(__range1, mem)
+        let __end1: u64 = cxx.vector_scoped_timer_state_p.end(__range1, mem)
+        while __begin1 != __end1 {
+            let w: u64 = mem.u64(__begin1)
+            cxx.thread.join()
+            let t3: u64 = w
+            if t3 != 0 {
+                c.free(t3, mut mem)
+            }
+            __begin1 += 8
+        }
+    }
+}
+
+@overflow(wrap) pub fn scoped_timer.init_state(this: u64, ms: u32, eh: u64, mut mem: [u8]) {
+    mem.set_u32(mem.u64(this + scoped_timer.s) + scoped_timer_state.ms, ms)
+    mem.set_u64(mem.u64(this + scoped_timer.s) + scoped_timer_state.eh, eh)
+    cxx.timed_mutex.lock()
+    let t1: u64 = mem.u64(this + scoped_timer.s) + scoped_timer_state.work
+    let t2: u32 = mem.u32(t1)
+    let t3: u32 = cxx.atomic_scoped_timer_work_state.op_assign(mut t2, WORKING)
+    mem.set_u32(t1, t2)
+}

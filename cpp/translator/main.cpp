@@ -36,8 +36,35 @@ struct Roots : RecursiveASTVisitor<Roots> {
   bool shouldVisitImplicitCode() const { return false; }
   bool here(SourceLocation L) { L = u.SM.getExpansionLoc(L); return u.SM.isInMainFile(L); }
   bool TraverseStmt(Stmt *) { return true; }
+  /// `template class C<int>;` defines every member here, `template void C<int>::f();` and `template void f(int);` only that function.
+  bool VisitClassTemplateDecl(ClassTemplateDecl *T) {
+    if (T->isCanonicalDecl()) for (auto *S : T->specializations()) members(S->getDefinition(), S->getSpecializationKind() == TSK_ExplicitInstantiationDefinition);
+    return true;
+  }
+  bool VisitFunctionTemplateDecl(FunctionTemplateDecl *T) {
+    if (T->isCanonicalDecl()) for (auto *F : T->specializations()) if (F->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition) define(F);
+    return true;
+  }
+  void members(const CXXRecordDecl *R, bool all) {
+    if (!R) return;
+    for (auto *D : R->decls()) {
+      if (auto *T = dyn_cast<FunctionTemplateDecl>(D)) { for (auto *F : T->specializations()) if (F->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition) define(F); }
+      else if (auto *F = dyn_cast<FunctionDecl>(D)) { if (all || F->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition) define(F); }
+      else if (auto *K = dyn_cast<CXXRecordDecl>(D)) { if (!K->isInjectedClassName() && K->isThisDeclarationADefinition()) members(K, all || K->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition); }
+      else if (auto *V = dyn_cast<VarDecl>(D)) if (V->getDefinition() && (all || V->getTemplateSpecializationKind() == TSK_ExplicitInstantiationDefinition)) { V = V->getDefinition(); u.later.push_back([this, V] { u.global(V); }); }
+    }
+  }
+  void define(FunctionDecl *F) {
+    const FunctionDecl *Def = nullptr;
+    if (F->isDependentContext() || F->isDeleted() || !F->isDefined(Def) || !Def->hasBody()) return;
+    if (auto *D = dyn_cast<CXXDestructorDecl>(F)) u.sym(GlobalDecl(D, Dtor_Complete));
+    else if (auto *K = dyn_cast<CXXConstructorDecl>(F)) u.sym(GlobalDecl(K, Ctor_Complete));
+    else u.sym(F);
+  }
   bool VisitFunctionDecl(FunctionDecl *F) {
-    if (!here(F->getLocation()) || F->isDependentContext() || F->getDescribedFunctionTemplate() || !F->isThisDeclarationADefinition() || F->isDeleted()) return true;
+    if (F->isDependentContext() || F->getDescribedFunctionTemplate() || !F->isThisDeclarationADefinition() || F->isDeleted()) return true;
+    // Functions of headers too when they are not inline: this file is the one that defines them.
+    if (!here(F->getLocation()) && !u.C.DeclMustBeEmitted(F)) return true;
     if (F->isDefaulted() && !F->hasBody()) return true;
     if (auto *M = dyn_cast<CXXMethodDecl>(F)) if (M->getParent()->isLambda()) return true;
     if (auto *D = dyn_cast<CXXDestructorDecl>(F)) u.sym(GlobalDecl(D, Dtor_Complete));
@@ -46,9 +73,12 @@ struct Roots : RecursiveASTVisitor<Roots> {
     return true;
   }
   bool VisitVarDecl(VarDecl *V) {
-    if (!here(V->getLocation()) || !V->hasGlobalStorage() || V->isStaticLocal() || V->getDeclContext()->isDependentContext() || isa<VarTemplateSpecializationDecl>(V) || V->getDescribedVarTemplate()) return true;
+    if (!V->hasGlobalStorage() || V->isStaticLocal() || V->getDeclContext()->isDependentContext() || isa<VarTemplateSpecializationDecl>(V) || V->getDescribedVarTemplate()) return true;
     if (V->isThisDeclarationADefinition() != VarDecl::Definition && V->isThisDeclarationADefinition() != VarDecl::TentativeDefinition) return true;
     if (V->isInvalidDecl()) return true;
+    // Variables of headers too when their initialization or destruction does something: nobody has to name them.
+    if (!here(V->getLocation()) && !u.C.DeclMustBeEmitted(V)) return true;
+    u.rank.emplace(V, u.rank.size());
     u.later.push_back([this, V] { u.global(V); });
     return true;
   }
@@ -95,7 +125,7 @@ static int translate(const char *self, const std::vector<std::string> &a) {
   fs::create_directories(tmp);
   std::ifstream in(a[0]);
   if (!in) { std::cerr << "cannot read " << a[0] << std::endl; return 2; }
-  std::vector<std::string> files, flags, unit, last = {"--source", "=" + src.string() + "/"};
+  std::vector<std::string> files, flags, unit, last = {"--source", "=" + src.string() + "/", "--absent", (tmp / "absent.txt").string()};
   std::string l, out = here.string();
   while (std::getline(in, l)) {
     std::istringstream w(l);

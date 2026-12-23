@@ -1,0 +1,163 @@
+namespace z3
+
+// Translated from ast/seq/seq_parikh.h
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    seq_parikh.h
+//
+// Abstract:
+//
+//    Parikh abstraction for word equations.
+//
+//    An observer (k, n) maps a word w to the multiset of pairs (factor, start position mod n)
+//    over the factors of w of length k.  Since w1 = w2 implies obs(w1) = obs(w2) for every
+//    observer, an unsatisfiable observation system refutes the equation.  The observer with
+//    k = n = 1 is the Parikh image; larger k and n refine it.
+//
+//    Each variable X gets a profile of integer counters, one per factor and residue, tied to
+//    len(X) by window marginals and to the neighbouring level by de-Bruijn flow.  A side of
+//    the equation is traversed block by block, rotating each block's counters by the running
+//    position clock and adding the factors that straddle block boundaries.  Empty blocks are
+//    handled exactly: a boundary factor connects a block to the next block that is non-empty.
+//
+//    The abstraction only refutes.  Nothing is claimed when the observation system is
+//    satisfiable - the abstraction sees factor frequencies, not their order, so it cannot
+//    for instance refute a X X Y = X b X X for any k and n.
+//
+//    k is capped at 2: a longer factor can span three or more blocks, which the boundary
+//    encoding does not cover.
+//
+//    Counters are shared between equations, so an index has to mean the same thing
+//    everywhere.  The projected alphabet therefore only grows, and both its size and the
+//    observer's modulus are part of the identity of the symbols indexed by them.
+//
+//    See Section 6 of C. Eisenhofer, T. Seiser, N. Bj??rner, and L. Kov??cs,
+//    "On Solving String Equations via Powers and Parikh Images", arXiv:2603.05273.
+//
+// Author:
+//
+//    Clemens Eisenhofer 2026
+//
+// --
+// class seq.parikh
+pub const seq.parikh.sizeof: u64 = 288
+pub const seq.parikh.m: u64 = 0  // u64
+pub const seq.parikh.m_util: u64 = 8  // seq_util
+pub const seq.parikh.m_autil: u64 = 192  // arith_util
+pub const seq.parikh.m_config: u64 = 208  // config
+pub const seq.parikh.m_defined: u64 = 232  // obj_hashtable<expr>
+pub const seq.parikh.m_pinned: u64 = 256  // expr_ref_vector
+pub const seq.parikh.m_p: u64 = 272  // u32
+pub const seq.parikh.m_mod: u64 = 276  // u32
+pub const seq.parikh.m_chars: u64 = 280  // unsigned_vector
+@inline @overflow(wrap) pub fn seq.parikh.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer seq_util.dtor(this + seq.parikh.m_util, mut mem, sp)
+    defer obj_hashtable_expr.dtor(this + seq.parikh.m_defined, mut mem, sp)
+    defer ref_vector_expr_ast_manager.dtor(this + seq.parikh.m_pinned, mut mem, sp)
+    defer svector_unsigned_int.dtor(this + seq.parikh.m_chars, mut mem, sp)
+}
+
+// struct seq.parikh.config
+pub const seq.parikh.config.sizeof: u64 = 20
+pub const seq.parikh.config.m_k: u64 = 0  // u32
+pub const seq.parikh.config.m_n: u64 = 4  // u32
+pub const seq.parikh.config.m_max_chars: u64 = 8  // u32
+pub const seq.parikh.config.m_max_size: u64 = 12  // u32
+pub const seq.parikh.config.m_max_counters: u64 = 16  // u32
+@inline @overflow(wrap) pub fn seq.parikh.config.ctor(this: u64, mut mem: [u8]) {
+    mem.set_u32(this + seq.parikh.config.m_k, 2)
+    mem.set_u32(this + seq.parikh.config.m_n, 2)
+    mem.set_u32(this + seq.parikh.config.m_max_chars, 6)
+    mem.set_u32(this + seq.parikh.config.m_max_size, 25)
+    mem.set_u32(this + seq.parikh.config.m_max_counters, 5000)
+}
+
+// maximal factor length, 0 disables the abstraction
+// maximal position modulus
+// how many distinct characters are kept apart
+// maximal number of factor coordinates |A|^k
+// one element of a side of the equation
+// struct seq.parikh.block
+@derive(Copy, Eq) pub struct seq.parikh.block { pub m_e: u64, pub m_char: u32, pub m_is_char: bool, pub m_unit: bool }
+@inline(always) @overflow(wrap) pub fn seq.parikh.block.ld(a: u64, mem: [u8]) -> seq.parikh.block { seq.parikh.block { m_e: mem.u64(a), m_char: mem.u32(a + 8), m_is_char: mem.bool(a + 12), m_unit: mem.bool(a + 13) } }
+@inline(always) @overflow(wrap) pub fn seq.parikh.block.st(a: u64, v: seq.parikh.block, mut mem: [u8]) { mem.set_u64(a, v.m_e); mem.set_u32(a + 8, v.m_char); mem.set_bool(a + 12, v.m_is_char); mem.set_bool(a + 13, v.m_unit) }
+pub const seq.parikh.block.zero: seq.parikh.block = seq.parikh.block { m_e: 0, m_char: 0, m_is_char: false, m_unit: false }
+pub const seq.parikh.block.sizeof: u64 = 16
+pub const seq.parikh.block.m_e: u64 = 0  // u64
+pub const seq.parikh.block.m_char: u64 = 8  // u32
+pub const seq.parikh.block.m_is_char: u64 = 12  // bool
+pub const seq.parikh.block.m_unit: u64 = 13  // bool
+@inline(always) @overflow(wrap) pub fn seq.parikh.block.ctor() -> seq.parikh.block {
+    let this: seq.parikh.block = seq.parikh.block { m_e: 0, m_char: 0, m_is_char: false, m_unit: false }
+    this.m_e = 0
+    this.m_char = 0
+    this.m_is_char = false
+    this.m_unit = false
+    this
+}
+
+// alphabet index, only if m_is_char
+// a unit over a concrete character
+// a unit, hence of length exactly one
+// size of the projected alphabet
+// modulus of the observer being built
+// projected characters, index m_chars.size() is the rest
+// Encode l = r.  `defs` receives the profile definitions, which constrain fresh symbols
+// only and are satisfiable on their own.  `eqs` receives the observation equalities,
+// which hold whenever l = r does.  Returns false if the equation is out of scope.
+// Modular length constraints for a single membership constraint str in re.
+// Appends to `out` assertions over a fresh integer skolem k that are implied by
+// str in L(re):
+//   len(str) = min_len + stride * k     (k a fresh integer)
+//   k >= 0
+//   k <= (max_len - min_len) / stride   (when re has a bounded maximal length)
+// where min_len/max_len are the minimal/maximal lengths of L(re) and stride is the
+// period of its length language (see compute_length_stride).  Does nothing when the
+// bounds already pin the length exactly, or when no useful stride exists.
+// Compute the stride (period) of the length language of a regex.
+// The stride k satisfies: all lengths in L(re) are congruent to
+// min_length(re) modulo k.  A stride of 1 means every integer
+// length is possible (no useful modular constraint).  A stride of
+// 0 is a sentinel meaning the language is empty or has a single
+// fixed length (already captured by bounds).
+// Examples:
+//   stride(to_re("ab"))   = 0  (fixed length 2)
+//   stride((ab)*)         = 2  (lengths 0, 2, 4, ...)
+//   stride((abc)*)        = 3  (lengths 0, 3, 6, ...)
+//   stride(a*b*)          = 1  (all lengths possible)
+//   stride((ab)*(cd)*)    = 2  (lengths 0, 2, 4, ...)
+//   stride((ab)*|(abc)*)  = 1  (lengths 0, 2, 3, 4, ...)
+// Exact semi-linear length encoding for a membership constraint str in re.
+// For a NON-EXTENDED (classical) regex R, appends to `out` an existential
+// Presburger encoding of the exact length set { |w| : w in L(R) }: an
+// equality  len(str) = <linear combination of fresh visit-count skolems>
+// together with the per-subterm flow constraints (concat: additive;
+// union: count = c1 + c2; star/plus/opt/loop: bounded child count with a
+// "count = 0 -> child count = 0" reachability guard).  This is linear in
+// |R| and, unlike the single gcd stride of membership_constraints, does
+// not collapse on unions - e.g. (aa)*|(aaa)* yields len = 2*c1 + 3*c2
+// with c1+c2 the active branch, i.e. exactly {2k} u {3k}.
+// Returns true and appends the encoding when R is classical; returns
+// false (leaving `out` unchanged) for extended regexes (intersection,
+// complement, diff, xor, of_pred, reverse, derivative, ...), in which
+// case the caller keeps the coarser membership_constraints fallback.
+// The visit-count skolems are keyed on (str, re) and a per-encoding DFS
+// index, so re-encoding the same membership reuses the same counters
+// instead of leaking new constants on every call.
+// Deterministic non-negative integer visit-count variable
+//   seq.rc(str_key, root_re, idx++)
+// pushes c >= 0 into out and bumps idx.
+// Emit the reachability guard  count = 0 -> c1 = 0.
+// Recursively encode the length set of a NON-EXTENDED (classical) regex by
+// introducing, per subterm, an integer "visit-count" variable and
+// Presburger flow constraints (paper "On the Complexity of Equational
+// Horn Clauses", Verma/Seidl/Schwentick).  `count` is the count expr of
+// the current subterm; on success pushes the subterm's structural
+// constraints into `out` and returns its linear length contribution in
+// `contrib`.  Returns false (caller discards) for any operator the flow
+// cannot capture exactly (intersection, complement, diff, xor, of_pred,
+// reverse, derivative, antimirov-union, ...).

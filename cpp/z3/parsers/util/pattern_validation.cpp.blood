@@ -1,0 +1,132 @@
+namespace z3
+
+// Translated from parsers/util/pattern_validation.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    pattern_validation.cpp
+//
+// Abstract:
+//
+//    Code for checking whether a pattern is valid or not.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2006-12-08.
+//
+// Revision History:
+//
+// --
+// struct pattern_validation_functor
+pub const pattern_validation_functor.sizeof: u64 = 40
+pub const pattern_validation_functor.m_found_vars: u64 = 0  // u64
+pub const pattern_validation_functor.m_num_bindings: u64 = 8  // u32
+pub const pattern_validation_functor.m_num_new_bindings: u64 = 12  // u32
+pub const pattern_validation_functor.m_result: u64 = 16  // bool
+pub const pattern_validation_functor.m_found_a_var: u64 = 17  // bool
+pub const pattern_validation_functor.m_bfid: u64 = 20  // i32
+pub const pattern_validation_functor.m_lfid: u64 = 24  // i32
+pub const pattern_validation_functor.m_line: u64 = 28  // u32
+pub const pattern_validation_functor.m_pos: u64 = 32  // u32
+
+@inline @overflow(wrap) pub fn pattern_validation_functor.ctor(this: u64, found_vars: u64, num_bindings: u32, num_new_bindings: u32, bfid: i32, lfid: i32, line: u32, pos: u32, mut mem: [u8]) {
+    mem.set_u64(this + pattern_validation_functor.m_found_vars, found_vars)
+    mem.set_u32(this + pattern_validation_functor.m_num_bindings, num_bindings)
+    mem.set_u32(this + pattern_validation_functor.m_num_new_bindings, num_new_bindings)
+    mem.set_bool(this + pattern_validation_functor.m_result, true)
+    mem.set_bool(this + pattern_validation_functor.m_found_a_var, false)
+    mem.set_i32(this + pattern_validation_functor.m_bfid, bfid)
+    mem.set_i32(this + pattern_validation_functor.m_lfid, lfid)
+    mem.set_u32(this + pattern_validation_functor.m_line, line)
+    mem.set_u32(this + pattern_validation_functor.m_pos, pos)
+}
+
+@inline @overflow(wrap) pub fn pattern_validation_functor.is_forbidden(this: u64, decl_: u64, mem: [u8]) -> bool {
+    let fid: i32 = decl.get_family_id(decl_, mem)
+    if fid == mem.i32(this + pattern_validation_functor.m_bfid) && decl.get_decl_kind(decl_, mem) != OP_EQ.to_i32() && decl.get_decl_kind(decl_, mem) != OP_TRUE.to_i32() && decl.get_decl_kind(decl_, mem) != OP_FALSE.to_i32() {
+        return true
+    }
+    if fid == mem.i32(this + pattern_validation_functor.m_lfid) {
+        return true
+    }
+    return false
+}
+
+@inline @overflow(wrap) pub fn pattern_validation_functor.op_call_app_p(this: u64, n: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let decl_: u64 = app.get_decl(to_app_ast_p(n), mem)
+    if pattern_validation_functor.is_forbidden(this, decl_, mem) {
+        let str_ = fp
+        symbol.str_(str_, decl.get_name(decl_), mut mem, fp)?
+        defer cxx.string.dtor(str_, mut mem)
+        mem.set_u64(fp + 32, mem.u32(this + pattern_validation_functor.m_line).to_u64())
+        mem.set_u64(fp + 40, mem.u32(this + pattern_validation_functor.m_pos).to_u64())
+        mem.set_u64(fp + 48, cxx.string.c_str(str_, mem))
+        warning_msg(S_d_d_s_cannot_be_used_in_patterns_4c56, fp + 32, mut mem, fp)?
+        mem.set_bool(this + pattern_validation_functor.m_result, false)
+    }
+}
+
+@inline @overflow(wrap) pub fn pattern_validation_functor.op_call_var_p(this: u64, v: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let idx: u32 = var.get_idx(to_var_ast_p(v), mem)
+    if idx >= mem.u32(this + pattern_validation_functor.m_num_bindings) {
+        mem.set_u64(fp + 0, mem.u32(this + pattern_validation_functor.m_line).to_u64())
+        mem.set_u64(fp + 8, mem.u32(this + pattern_validation_functor.m_pos).to_u64())
+        warning_msg(S_d_d_free_variables_cannot_be_used_7ac7, fp, mut mem, fp)?
+        mem.set_bool(this + pattern_validation_functor.m_result, false)
+        return
+    }
+    if idx < mem.u32(this + pattern_validation_functor.m_num_new_bindings) {
+        mem.set_bool(this + pattern_validation_functor.m_found_a_var, true)
+        uint_set.insert(mem.u64(this + pattern_validation_functor.m_found_vars), idx, mut mem, fp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn pattern_validation_functor.op_call_quantifier_p(this: u64, q: u64, mut mem: [u8]) {
+    mem.set_bool(this + pattern_validation_functor.m_result, false)
+}
+
+@overflow(wrap) pub fn pattern_validator.process(this: u64, found_vars: u64, num_bindings: u32, num_new_bindings: u32, n: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    // I'm traversing the DAG as a tree, this is not a problem since pattern are supposed to be small ASTs.
+    if ast.get_kind(n, mem).to_i32() == AST_VAR.to_i32() {
+        mem.set_u64(fp + 0, line.to_u64())
+        mem.set_u64(fp + 8, pos.to_u64())
+        warning_msg(S_d_d_invalid_pattern_variable_a47f, fp, mut mem, fp)?
+        return false
+    }
+    let f = fp
+    pattern_validation_functor.ctor(f, found_vars, num_bindings, num_new_bindings, mem.i32(this + pattern_validator.m_bfid), mem.i32(this + pattern_validator.m_lfid), line, pos, mut mem)
+    for_each_expr_pattern_validation_functor(f, n, mut mem, fp)?
+    if !mem.bool(f + pattern_validation_functor.m_result) {
+        return false
+    }
+    if !mem.bool(f + pattern_validation_functor.m_found_a_var) {
+        mem.set_u64(fp + 40, line.to_u64())
+        mem.set_u64(fp + 48, pos.to_u64())
+        warning_msg(S_d_d_pattern_does_not_contain_any_9fd4, fp + 40, mut mem, fp)?
+        return false
+    }
+    return true
+}
+
+@overflow(wrap) pub fn pattern_validator.op_call_unsigned_int_unsigned_int_expr_p_unsigned_int_unsigned_int(this: u64, num_bindings: u32, num_new_bindings: u32, n: u64, line: u32, pos: u32, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let found_vars = fp
+    uint_set.ctor(found_vars, mut mem, fp)
+    defer uint_set.dtor(found_vars, mut mem, fp)
+    if !pattern_validator.process(this, found_vars, num_bindings, num_new_bindings, n, line, pos, mut mem, fp)? {
+        return false
+    }
+    let r: bool = uint_set.num_elems(found_vars, mem) == num_new_bindings
+    if !r {
+        mem.set_u64(fp + 8, line.to_u64())
+        mem.set_u64(fp + 16, pos.to_u64())
+        warning_msg(S_d_d_pattern_does_not_contain_all_95aa, fp + 8, mut mem, fp)?
+    }
+    return r
+}

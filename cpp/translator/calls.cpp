@@ -548,6 +548,18 @@ void Body::agg(const Expr *E, const std::string &dest) {
       for (auto *F : R->fields()) if (i < I.size()) init(I[i++], F->getType(), add(atom(dest, "u64"), fieldOffset(F)));
       return;
     }
+    case Stmt::CXXInheritedCtorInitExprClass: {
+      // `using Base::Base;`: the constructor passes on what it got.
+      auto *D = cast<CXXInheritedCtorInitExpr>(E)->getConstructor();
+      if (!u.isMem(T) && u.pure(D).pure) break;
+      std::vector<std::string> a = {dest};
+      for (size_t i = 1; i < f.params.size(); i++) a.push_back(f.params[i].name);
+      Fx fx;
+      fx.rd = fx.wr = true;
+      writes();
+      hoist(mark('C', std::to_string(u.sym(GlobalDecl(D, Ctor_Complete))), a), fx);
+      return;
+    }
     case Stmt::CompoundLiteralExprClass: agg(cast<CompoundLiteralExpr>(E)->getInitializer(), dest); return;
     case Stmt::CXXThrowExprClass: throwExpr(cast<CXXThrowExpr>(E)); return;
     case Stmt::OpaqueValueExprClass: agg(cast<OpaqueValueExpr>(E)->getSourceExpr(), dest); return;

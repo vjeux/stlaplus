@@ -1,0 +1,291 @@
+namespace z3
+
+// Translated from smt/smt_enode.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    smt_enode.cpp
+//
+// Abstract:
+//
+//    <abstract>
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2008-02-19.
+//
+// Revision History:
+//
+// --
+//       \brief Initialize an enode in the given memory position.
+@overflow(wrap) pub fn smt.enode.init(m: u64, mem_: u64, app2enode: u64, owner: u64, generation: u32, suppress_args: bool, merge_tf: bool, iscope_lvl: u32, cgc_enabled: bool, update_children_parent: bool, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let t1: u64 = mem_
+    mem.zero(t1, smt.enode.sizeof)
+    smt.enode.ctor(t1, mut mem, fp)
+    let n: u64 = t1
+    mem.set_u64(n + smt.enode.m_owner, owner)
+    mem.set_u64(n + smt.enode.m_root, n)
+    mem.set_u64(n + smt.enode.m_next, n)
+    mem.set_u64(n + smt.enode.m_cg, 0)
+    mem.set_u32(n + smt.enode.m_class_size, 1)
+    mem.set_u32(n + smt.enode.m_generation, generation)
+    mem.set_u32(n + smt.enode.m_func_decl_id, 4294967295)
+    mem.set_bits_u32(n + smt.enode.m_mark, 0, 1, 0)
+    mem.set_bits_u32(n + smt.enode.m_mark2, 1, 1, 0)
+    mem.set_bits_u32(n + smt.enode.m_interpreted, 2, 1, 0)
+    mem.set_bits_u32(n + smt.enode.m_suppress_args, 3, 1, bool_u32(suppress_args))
+    mem.set_bits_u32(n + smt.enode.m_eq, 4, 1, bool_u32(ast_manager.is_eq_expr_p_c(m, owner, mem)))
+    mem.set_bits_u32(n + smt.enode.m_commutative, 5, 1, bool_u32(smt.enode.get_num_args(n, mem) == 2 && func_decl.is_commutative(smt.enode.get_decl(n, mem), mem)))
+    { let n1 = bool_u32(ast_manager.is_bool_expr_p_c(m, owner, mut mem, fp)?); mem.set_bits_u32(n + smt.enode.m_bool, 6, 1, n1) }
+    mem.set_bits_u32(n + smt.enode.m_merge_tf, 7, 1, bool_u32(merge_tf))
+    mem.set_bits_u32(n + smt.enode.m_cgc_enabled, 8, 1, bool_u32(cgc_enabled))
+    mem.set_u32(n + smt.enode.m_iscope_lvl, iscope_lvl)
+    mem.set_i8(n + smt.enode.m_lbl_hash, -1)
+    mem.set_bool(n + smt.enode.m_proof_is_logged, false)
+    mem.set_bits_u32(n + smt.enode.m_is_shared, 9, 2, 2)
+    let num_args: u32 = smt.enode.get_num_args(n, mem)
+    {
+        let i: u32 = 0
+        while i < num_args {
+            let arg: u64 = mem.u64(vector_enode_p_false.op_index_unsigned_int_c(app2enode, ast.get_id(app.get_arg(to_app_ast_p(owner), i, mem), mem), mem))
+            mem.set_u64(n + smt.enode.m_args + i.to_u64() * 8, arg)
+            mem.set_bits_u32(smt.enode.get_root(arg, mem) + smt.enode.m_is_shared, 9, 2, 2)
+            if update_children_parent {
+                let t2: u64 = smt.enode.get_root(arg, mem) + smt.enode.m_parents
+                mem.set_u64(fp, n)
+                let _ = vector_enode_p_false.push_back_smt.enode_p_r(t2, fp, mut mem, fp)?
+            }
+            i += 1
+        }
+    }
+    return n
+}
+
+@overflow(wrap) pub fn smt.enode.mk(m: u64, r: u64, app2enode: u64, owner: u64, generation: u32, suppress_args: bool, merge_tf: bool, iscope_lvl: u32, cgc_enabled: bool, update_children_parent: bool, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let sz: u32 = smt.enode.get_enode_size(if suppress_args || !is_app(owner, mem) { 0u32 } else { app.get_num_args(to_app_ast_p(owner), mem) })
+    let mem_: u64 = region_.allocate(r, sz.to_u64(), mut mem, sp)?
+    return smt.enode.init(m, mem_, app2enode, owner, generation, suppress_args, merge_tf, iscope_lvl, cgc_enabled, update_children_parent, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.enode.mk_dummy(m: u64, app2enode: u64, owner: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let sz: u32 = smt.enode.get_enode_size(app.get_num_args(owner, mem))
+    let mem_: u64 = memory.allocate(1 * sz.to_u64(), mut mem, sp)?
+    return smt.enode.init(m, mem_, app2enode, owner, 0, false, false, 0, true, false, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.enode.del_eh(this: u64, m: u64, update_children_parent: bool, mut mem: [u8], sp: u64) needs { Os } {
+    let num_args: u32 = smt.enode.get_num_args(this, mem)
+    {
+        let i: u32 = 0
+        while i < num_args {
+            let arg: u64 = smt.enode.get_arg(this, i, mem)
+            if update_children_parent {
+                vector_enode_p_false.pop_back(smt.enode.get_root(arg, mem) + smt.enode.m_parents, mut mem)
+            }
+            i += 1
+        }
+    }
+    smt.enode.dtor(this, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn smt.enode.get_num_th_vars(this: u64, mem: [u8]) -> u32 {
+    return id_var_list.size(this + smt.enode.m_th_var_list, mem)
+}
+
+//       \brief Return the theory var (in theory th_id) associated with
+//       the enode.
+//       Return null_theory_var if the enode is not associated
+//       with a variable of theory th_id
+@inline(always) @overflow(wrap) pub fn smt.enode.get_th_var(this: u64, th_id: i32, mem: [u8]) -> i32 {
+    return id_var_list.find(this + smt.enode.m_th_var_list, th_id, mem)
+}
+
+//       \brief Add the entry (v, id) to the list of theory variables.
+@inline(always) @overflow(wrap) pub fn smt.enode.add_th_var(this: u64, v: i32, id: i32, r: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    id_var_list.add_var(this + smt.enode.m_th_var_list, v, id, r, mut mem, sp)?
+}
+
+//       \brief Replace the entry (v', id) with the entry (v, id).
+//       The enode must have an entry (v', id)
+@inline(always) @overflow(wrap) pub fn smt.enode.replace_th_var(this: u64, v: i32, id: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    id_var_list.replace(this + smt.enode.m_th_var_list, v, id, mut mem, sp)?
+}
+
+//       \brief Delete theory variable. It assumes the
+//       enode is associated with a variable of the given theory.
+@inline(always) @overflow(wrap) pub fn smt.enode.del_th_var(this: u64, id: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    id_var_list.del_var(this + smt.enode.m_th_var_list, id, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.enode.set_lbl_hash(this: u64, ctx: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    // m_lbl_hash should be different from -1, if and only if,
+    // there is a pattern that contains the enode. So,
+    // I use a trail to restore the value of m_lbl_hash to -1.
+    {
+        value_trail_signed_char.ctor_signed_char_r(fp, this + smt.enode.m_lbl_hash, mut mem)
+        defer value_trail_signed_char.dtor(fp, mut mem)
+        smt.context.push_trail_value_trail_signed_char(ctx, fp, mut mem, fp)?
+    }
+    let h: u32 = hash_u(smt.enode.get_owner_id(this, mem))
+    mem.set_i8(this + smt.enode.m_lbl_hash, (h & approx_set_traits_unsigned_long_long.capacity - 1).to_i8())
+    // propagate modification to the root m_lbls set.
+    let r_lbls: u64 = mem.u64(this + smt.enode.m_root) + smt.enode.m_lbls
+    let t1: u64 = mem.u64(r_lbls)
+    mem.set_u32(fp, mem.i8(this + smt.enode.m_lbl_hash).to_u32())
+    if !approx_set_tpl_unsigned_int_u2u.may_contain(t1, mem.u32(fp)) {
+        {
+            value_trail_approx_set.ctor_approx_set_r(fp, r_lbls, mut mem)
+            defer value_trail_approx_set.dtor(fp, mut mem)
+            smt.context.push_trail_value_trail_approx_set(ctx, fp, mut mem, fp)?
+        }
+        mem.set_u32(fp, mem.i8(this + smt.enode.m_lbl_hash).to_u32())
+        let t2: u64 = mem.u64(r_lbls)
+        approx_set_tpl_unsigned_int_u2u.insert(mut t2, mem.u32(fp))
+        mem.set_u64(r_lbls, t2)
+    }
+}
+
+@overflow(wrap) pub fn smt.enode.get_eq_enode_with_min_gen(this: u64, ctx: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let r: u64 = this
+    let curr: u64 = this
+    let r_gen: u32 = smt.context.get_generation_enode_p_c(ctx, r, mut mem, sp)?
+    loop {
+        let curr_gen: u32 = smt.context.get_generation_enode_p_c(ctx, curr, mut mem, sp)?
+        if curr_gen == 0 {
+            return curr
+        }
+        if curr_gen < r_gen {
+            r = curr
+            r_gen = curr_gen
+        }
+        curr = mem.u64(curr + smt.enode.m_next)
+        if !(curr != this) { break }
+    }
+    return r
+}
+
+// "Equivalence" class structure.
+// Parent use-list
+// Proof tree
+// m_root is reachable from "this" by following the transitivity proof
+//       \brief Return true if the node is n or n is reached following the
+//       m_proof.m_target pointers
+@overflow(wrap) pub fn smt.enode.display_lbls(this: u64, out: u64, mut mem: [u8], sp: u64) needs { Os } {
+    let _ = op_shl_std.ostream_r_approx_set_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_approx_set_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_approx_set_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_approx_set_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(out, S_x_5f57, mut mem), smt.enode.get_owner_id(this, mem), mut mem, sp), S_x_81c6, mut mem), smt.enode.get_owner_id(smt.enode.get_root(this, mem), mem), mut mem, sp), S_lbls_63f4, mut mem), smt.enode.get_lbls_c(this), mut mem, sp), S_plbls_9cb3, mut mem), smt.enode.get_plbls_c(this), mut mem, sp), S_root_lbls_6f8b, mut mem), smt.enode.get_lbls(smt.enode.get_root(this, mem)), mut mem, sp), S_root_plbls_b9c8, mut mem), smt.enode.get_plbls(smt.enode.get_root(this, mem)), mut mem, sp)
+    if smt.enode.has_lbl_hash(this, mem) {
+        let _ = cxx.ostream.op_shl_int(cxx.op_shl_ostream_r_char_p(out, S_lbl_hash_52e5, mut mem), smt.enode.get_lbl_hash(this, mem).to_i32(), mut mem, sp)
+    }
+    let _ = cxx.op_shl_ostream_r_char_p(out, S_x_5f27, mut mem)
+}
+
+@overflow(wrap) pub fn smt.congruent_enode_p_enode_p_bool_r(n1_: u64, n2_: u64, comm: u64, mut mem: [u8]) -> bool {
+    mem.set_bool(comm, false)
+    if !smt.enode.is_app(n1_, mem) || smt.enode.get_decl(n1_, mem) != smt.enode.get_decl(n2_, mem) {
+        return false
+    }
+    let num_args: u32 = smt.enode.get_num_args(n1_, mem)
+    if num_args != smt.enode.get_num_args(n2_, mem) {
+        return false
+    }
+    if smt.enode.is_commutative(n1_, mem) {
+        let c1_1: u64 = smt.enode.get_root(smt.enode.get_arg(n1_, 0, mem), mem)
+        let c1_2: u64 = smt.enode.get_root(smt.enode.get_arg(n1_, 1, mem), mem)
+        let c2_1: u64 = smt.enode.get_root(smt.enode.get_arg(n2_, 0, mem), mem)
+        let c2_2: u64 = smt.enode.get_root(smt.enode.get_arg(n2_, 1, mem), mem)
+        if c1_1 == c2_1 && c1_2 == c2_2 {
+            return true
+        }
+        if c1_1 == c2_2 && c1_2 == c2_1 {
+            mem.set_bool(comm, true)
+            return true
+        }
+        return false
+    } else {
+        {
+            let i: u32 = 0
+            while i < num_args {
+                if smt.enode.get_root(smt.enode.get_arg(n1_, i, mem), mem) != smt.enode.get_root(smt.enode.get_arg(n2_, i, mem), mem) {
+                    return false
+                }
+                i += 1
+            }
+        }
+        return true
+    }
+}
+
+@overflow(wrap) pub fn smt.unmark_enodes(num_enodes: u32, enodes: u64, mut mem: [u8]) {
+    {
+        let i: u32 = 0
+        while i < num_enodes {
+            smt.enode.unset_mark(mem.u64(enodes + i.to_u64() * 8), mut mem)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn smt.unmark_enodes2(num_enodes: u32, enodes: u64, mut mem: [u8]) {
+    {
+        let i: u32 = 0
+        while i < num_enodes {
+            smt.enode.unset_mark2(mem.u64(enodes + i.to_u64() * 8), mut mem)
+            i += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn smt.tmp_enode.ctor(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    tmp_app.ctor(this + smt.tmp_enode.m_app, 0, mut mem, sp)?
+    errdefer tmp_app.dtor(this + smt.tmp_enode.m_app, mut mem, sp)
+    mem.set_u32(this + smt.tmp_enode.m_capacity, 0)
+    mem.set_u64(this + smt.tmp_enode.m_enode_data, 0)
+    smt.tmp_enode.set_capacity(this, 5, mut mem, sp)?
+}
+
+@overflow(wrap) pub fn smt.tmp_enode.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer tmp_app.dtor(this + smt.tmp_enode.m_app, mut mem, sp)
+        dealloc_svect_char(mem.u64(this + smt.tmp_enode.m_enode_data), mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@overflow(wrap) pub fn smt.tmp_enode.set_capacity(this: u64, new_capacity: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if mem.u64(this + smt.tmp_enode.m_enode_data) != 0 {
+        dealloc_svect_char(mem.u64(this + smt.tmp_enode.m_enode_data), mut mem, sp)?
+    }
+    mem.set_u32(this + smt.tmp_enode.m_capacity, new_capacity)
+    let sz: u32 = (112 + mem.u32(this + smt.tmp_enode.m_capacity).to_u64() * 8).to_u32()
+    { let v = memory.allocate(1 * sz.to_u64(), mut mem, sp)?; mem.set_u64(this + smt.tmp_enode.m_enode_data, v) }
+    let _ = c.memset(mem.u64(this + smt.tmp_enode.m_enode_data), 0, sz.to_u64(), mut mem)
+    let n: u64 = smt.tmp_enode.get_enode(this, mem)
+    mem.set_u64(n + smt.enode.m_owner, tmp_app.get_app(this + smt.tmp_enode.m_app, mem))
+    mem.set_u64(n + smt.enode.m_root, n)
+    mem.set_u64(n + smt.enode.m_next, n)
+    mem.set_u32(n + smt.enode.m_class_size, 1)
+    mem.set_bits_u32(n + smt.enode.m_cgc_enabled, 8, 1, 1)
+    mem.set_u32(n + smt.enode.m_func_decl_id, 4294967295)
+}
+
+@overflow(wrap) pub fn smt.tmp_enode.set(this: u64, f: u64, num_args: u32, args: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if num_args > mem.u32(this + smt.tmp_enode.m_capacity) {
+        smt.tmp_enode.set_capacity(this, num_args * 2, mut mem, sp)?
+    }
+    let r: u64 = smt.tmp_enode.get_enode(this, mem)
+    if app.get_decl(tmp_app.get_app(this + smt.tmp_enode.m_app, mem), mem) != f {
+        mem.set_u32(r + smt.enode.m_func_decl_id, 4294967295)
+    }
+    tmp_app.set_decl(this + smt.tmp_enode.m_app, f, mut mem)
+    tmp_app.set_num_args(this + smt.tmp_enode.m_app, num_args, mut mem)
+    mem.set_bits_u32(r + smt.enode.m_commutative, 5, 1, bool_u32(num_args == 2 && func_decl.is_commutative(f, mem)))
+    let _ = c.memcpy(smt.tmp_enode.get_enode(this, mem) + smt.enode.m_args, args, 8 * num_args.to_u64(), mut mem)
+    return r
+}
+
+@inline(always) @overflow(wrap) pub fn smt.tmp_enode.reset(this: u64, mut mem: [u8]) {
+    mem.set_u32(smt.tmp_enode.get_enode(this, mem) + smt.enode.m_func_decl_id, 4294967295)
+}

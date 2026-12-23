@@ -53,6 +53,9 @@ pub fn rt.signbit(x: f64) -> i32 { if (x.to_bits() >> 63) != 0 { 1 } else { 0 } 
 const EX_HEAD: u64 = 32
 /// Address of the exception that is handled now.
 const EX_CURRENT: u64 = 56
+/// How many are thrown and not caught yet.
+const EX_UNCAUGHT: u64 = 112
+pub fn rt.uncaught(mem: [u8]) -> i32 { mem.i32(EX_UNCAUGHT) }
 
 @overflow(wrap) pub fn rt.exception(size: u64, type_: u64, dtor: u64, mut mem: [u8]) -> u64 needs { Os } {
     let p = c.malloc(size + EX_HEAD, mut mem) + EX_HEAD
@@ -60,6 +63,7 @@ const EX_CURRENT: u64 = 56
     mem.set_u64(p - 24, dtor)
     mem.set_u64(p - 16, 0)
     mem.set_u64(p - 8, 0)
+    mem.set_i32(EX_UNCAUGHT, mem.i32(EX_UNCAUGHT) + 1)
     p
 }
 /// Where the part of a thrown object lies that a handler asks for, or 0.
@@ -68,6 +72,7 @@ const EX_CURRENT: u64 = 56
     if k < 0 { 0u64 } else { e + k.to_u64() }
 }
 @overflow(wrap) pub fn rt.begin_catch(e: u64, mut mem: [u8]) {
+    mem.set_i32(EX_UNCAUGHT, mem.i32(EX_UNCAUGHT) - 1)
     if mem.u64(e - 16) == 0 { mem.set_u64(e - 8, mem.u64(EX_CURRENT)) }
     mem.set_u64(e - 16, mem.u64(e - 16) + 1)
     mem.set_u64(EX_CURRENT, e)
@@ -87,8 +92,10 @@ const EX_CURRENT: u64 = 56
     let e = mem.u64(EX_CURRENT)
     if e == 0 { rt.stop("terminate called without an active exception\n", mut mem) }
     mem.set_u64(e - 16, mem.u64(e - 16) | 0x100000000)
+    mem.set_i32(EX_UNCAUGHT, mem.i32(EX_UNCAUGHT) + 1)
     Ex { v: e }
 }
+@cold pub fn rt.terminate_now(mut mem: [u8]) needs { Os } { rt.stop("terminate called\n", mut mem) }
 @cold pub fn rt.terminate(e: u64, mut mem: [u8]) needs { Os } { let t = mem.u64(e - 32); rt.stop("terminate called after throwing an exception of type $t\n", mut mem) }
 
 @overflow(wrap) pub fn rt.dyn_top(p: u64, mem: [u8]) -> u64 { if p == 0 { 0u64 } else { p + mem.u64(mem.u64(p) - 16) } }

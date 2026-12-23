@@ -1,0 +1,114 @@
+namespace z3
+
+// Translated from ast/rewriter/guard_set.h
+
+// ++
+// Copyright (c) 2026 Microsoft Corporation
+//
+// Module Name:
+//
+//    guard_set.h
+//
+// Abstract:
+//
+//    A conjunction of derivative cofactor guards over the element variable
+//    v0 = (:var 0), interpreted as the set of element values satisfying it.
+//    Two representations by element sort:
+// character sort:  the exact, compact seq::range_predicate.
+// any other sort:  the guard predicate kept symbolically and decided by a
+//        candidate basis -- the element values mentioned in the guards, plus one
+//        fresh value.  This is sound and complete for the
+//        {true,false,=,<=,and,or,not} grammar the derivatives emit (over a general
+//        element sort only equalities appear).
+//
+//    Extracted from seq_monadic.cpp.
+//
+// Author:
+//
+//    Nikolaj Bjorner / Margus Veanes 2026
+//
+// --
+// class guard_set
+pub const guard_set.sizeof: u64 = 80
+pub const guard_set.m: u64 = 0  // u64
+pub const guard_set.u: u64 = 8  // u64
+pub const guard_set.m_sort: u64 = 16  // u64
+pub const guard_set.m_v0: u64 = 24  // u64
+pub const guard_set.m_is_char: u64 = 32  // bool
+pub const guard_set.m_ok: u64 = 33  // bool
+pub const guard_set.m_rp_cache: u64 = 40  // u64
+pub const guard_set.m_rp: u64 = 48  // seq::range_predicate
+pub const guard_set.m_guard: u64 = 64  // expr_ref
+@inline(always) @overflow(wrap) pub fn guard_set.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer seq.range_predicate.dtor(this + guard_set.m_rp, mut mem, sp)
+    defer obj_ref_expr_ast_manager.dtor(this + guard_set.m_guard, mut mem, sp)
+}
+@inline @overflow(wrap) pub fn guard_set.ctor_guard_set_r(this: u64, a0: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + guard_set.m, mem.u64(a0 + guard_set.m))
+    mem.set_u64(this + guard_set.u, mem.u64(a0 + guard_set.u))
+    mem.set_u64(this + guard_set.m_sort, mem.u64(a0 + guard_set.m_sort))
+    mem.set_u64(this + guard_set.m_v0, mem.u64(a0 + guard_set.m_v0))
+    mem.set_bool(this + guard_set.m_is_char, mem.bool(a0 + guard_set.m_is_char))
+    mem.set_bool(this + guard_set.m_ok, mem.bool(a0 + guard_set.m_ok))
+    mem.set_u64(this + guard_set.m_rp_cache, mem.u64(a0 + guard_set.m_rp_cache))
+    seq.range_predicate.ctor_range_predicate_r(this + guard_set.m_rp, a0 + guard_set.m_rp, mut mem, sp)?
+    errdefer seq.range_predicate.dtor(this + guard_set.m_rp, mut mem, sp)
+    obj_ref_expr_ast_manager.ctor_obj_ref_expr_ast_manager_r(this + guard_set.m_guard, a0 + guard_set.m_guard, mut mem)
+    errdefer obj_ref_expr_ast_manager.dtor(this + guard_set.m_guard, mut mem, sp)
+}
+
+// Cache mapping guard expressions to their range predicates.
+// A null value in the map records that the guard is unsupported (avoiding retranslation).
+// m_fresh recycles the last allocated range_predicate so failed translations do not
+// incur an alloc/dealloc cycle on every miss.
+// Lifetime contract: expr* keys are assumed to outlive the cache (their lifetime is
+// managed by the caller -- e.g. by the cofactor_cache that owns the guard expressions).
+// class guard_set.cache
+pub const guard_set.cache.sizeof: u64 = 48
+pub const guard_set.cache.m_trail: u64 = 0  // expr_ref_vector
+pub const guard_set.cache.m_cache: u64 = 16  // obj_map<expr, seq::range_predicate *>
+pub const guard_set.cache.m_fresh: u64 = 40  // u64
+
+@inline @overflow(wrap) pub fn guard_set.cache.ctor(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(this + guard_set.cache.m_trail, m, mut mem, sp)
+    errdefer ref_vector_expr_ast_manager.dtor(this + guard_set.cache.m_trail, mut mem, sp)
+    obj_map_expr_range_predicate_p.ctor(this + guard_set.cache.m_cache, 8, mut mem, sp)?
+    errdefer obj_map_expr_range_predicate_p.dtor(this + guard_set.cache.m_cache, mut mem, sp)
+    mem.set_u64(this + guard_set.cache.m_fresh, 0)
+}
+
+@inline @overflow(wrap) pub fn guard_set.cache.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        defer ref_vector_expr_ast_manager.dtor(this + guard_set.cache.m_trail, mut mem, sp)
+        defer obj_map_expr_range_predicate_p.dtor(this + guard_set.cache.m_cache, mut mem, sp)
+        guard_set.cache.reset(this, mut mem, sp)?
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@inline @overflow(wrap) pub fn guard_set.cache.maybe_reset(this: u64, cap: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if obj_map_expr_range_predicate_p.size(this + guard_set.cache.m_cache, mem) > cap {
+        guard_set.cache.reset(this, mut mem, sp)?
+    }
+}
+
+// Returns true if g is in the cache; val is set to the cached entry
+// (val may be null = unsupported guard).
+@inline(always) @overflow(wrap) pub fn guard_set.cache.find(this: u64, g: u64, val: u64, mut mem: [u8], sp: u64) -> bool {
+    return obj_map_expr_range_predicate_p.find(this + guard_set.cache.m_cache, g, val, mut mem, sp)
+}
+
+// Returns a range_predicate* ready for guard_to_range_predicate to write into.
+// Reuses the previously recycled object when available; otherwise allocates one.
+// Records g -> p.  If p is non-null (translation succeeded), ownership is transferred
+// to the cache and m_fresh is cleared.  If p is null (unsupported), the object
+// previously returned by fresh() is retained in m_fresh for the next translation.
+// false: an unsupported guard was conjoined
+// char representation
+// generic representation (conjunction over v0)
+// ---- generic path: candidate basis ----
+// element values compared to v0 by the equalities in `g`.
+// evaluate `g` at v0 := cand ; l_undef on a construct outside the grammar.
+// a value of m_sort distinct from every element of `consts`, if one can be built.
+// AND in a cofactor guard g (a Boolean over v0).
+// l_false = empty, l_true = non-empty (sets *witness if non-null to a concrete
+// element of the set), l_undef = unknown / unsupported guard.

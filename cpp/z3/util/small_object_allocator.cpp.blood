@@ -1,0 +1,285 @@
+namespace z3
+
+// Translated from util/small_object_allocator.cpp
+
+// ++
+// Copyright (c) 2007 Microsoft Corporation
+//
+// Module Name:
+//
+//    small_object_allocator.cpp
+//
+// Abstract:
+//
+//    Small object allocator.
+//
+// Author:
+//
+//    Nikolaj bjorner (nbjorner) 2007-08-06.
+//
+// Revision History:
+//    Leonardo de Moura (leonardo) 2011-04-27
+//    Rewrote/Simplified the allocator
+//
+// --
+@overflow(wrap) pub fn small_object_allocator.ctor(this: u64, id: u64, mut mem: [u8]) {
+    {
+        let i: u32 = 0
+        while i < small_object_allocator.NUM_SLOTS {
+            mem.set_u64(this + small_object_allocator.m_chunks + i.to_u64() * 8, 0)
+            mem.set_u64(this + small_object_allocator.m_free_list + i.to_u64() * 8, 0)
+            i += 1
+        }
+    }
+    mem.set_u64(this + small_object_allocator.m_alloc_size, 0)
+}
+
+@overflow(wrap) pub fn small_object_allocator.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    try {
+        {
+            let i: u32 = 0
+            while i < small_object_allocator.NUM_SLOTS {
+                let c_: u64 = mem.u64(this + small_object_allocator.m_chunks + i.to_u64() * 8)
+                while c_ != 0 {
+                    let next: u64 = mem.u64(c_ + small_object_allocator.chunk.m_next)
+                    dealloc_chunk(c_, mut mem, sp)?
+                    c_ = next
+                }
+                i += 1
+            }
+        }
+    } catch { Ex { v } => { rt.terminate(v, mut mem) } }
+}
+
+@overflow(wrap) pub fn small_object_allocator.reset(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    {
+        let i: u32 = 0
+        while i < small_object_allocator.NUM_SLOTS {
+            let c_: u64 = mem.u64(this + small_object_allocator.m_chunks + i.to_u64() * 8)
+            while c_ != 0 {
+                let next: u64 = mem.u64(c_ + small_object_allocator.chunk.m_next)
+                dealloc_chunk(c_, mut mem, sp)?
+                c_ = next
+            }
+            mem.set_u64(this + small_object_allocator.m_chunks + i.to_u64() * 8, 0)
+            mem.set_u64(this + small_object_allocator.m_free_list + i.to_u64() * 8, 0)
+            i += 1
+        }
+    }
+    mem.set_u64(this + small_object_allocator.m_alloc_size, 0)
+}
+
+@overflow(wrap) pub fn small_object_allocator.deallocate(this: u64, size: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if size == 0 {
+        return
+    }
+    mem.set_u64(this + small_object_allocator.m_alloc_size, mem.u64(this + small_object_allocator.m_alloc_size) - size)
+    if size >= (small_object_allocator.SMALL_OBJ_SIZE - 8).to_u64() {
+        memory.deallocate(p, mut mem, sp)?
+        return
+    }
+    let slot_id: u32 = (size >> 3).to_u32()
+    if size & 7 != 0 {
+        slot_id += 1
+    }
+    mem.set_u64(p, mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8))
+    mem.set_u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8, p)
+}
+
+@overflow(wrap) pub fn small_object_allocator.allocate(this: u64, size: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let size: u64 = size
+    if size == 0 {
+        return 0
+    }
+    mem.set_u64(this + small_object_allocator.m_alloc_size, mem.u64(this + small_object_allocator.m_alloc_size) + size)
+    if size >= (small_object_allocator.SMALL_OBJ_SIZE - 8).to_u64() {
+        return memory.allocate(size, mut mem, sp)?
+    }
+    let slot_id: u32 = (size >> 3).to_u32()
+    if size & 7 != 0 {
+        slot_id += 1
+    }
+    if mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8) != 0 {
+        let r: u64 = mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8)
+        mem.set_u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8, mem.u64(r))
+        return r
+    }
+    let c_: u64 = mem.u64(this + small_object_allocator.m_chunks + slot_id.to_u64() * 8)
+    size = (slot_id << 3).to_u64()
+    if c_ != 0 {
+        let new_curr: u64 = mem.u64(c_ + small_object_allocator.chunk.m_curr) + size
+        if new_curr < c_ + small_object_allocator.chunk.m_data + small_object_allocator.CHUNK_SIZE.to_u64() {
+            let r: u64 = mem.u64(c_ + small_object_allocator.chunk.m_curr)
+            mem.set_u64(c_ + small_object_allocator.chunk.m_curr, new_curr)
+            return r
+        }
+    }
+    let t1: u64 = memory.allocate(8192, mut mem, sp)?
+    mem.zero(t1, small_object_allocator.chunk.sizeof)
+    small_object_allocator.chunk.ctor(t1, mut mem)
+    let new_c: u64 = t1
+    mem.set_u64(new_c + small_object_allocator.chunk.m_next, c_)
+    mem.set_u64(this + small_object_allocator.m_chunks + slot_id.to_u64() * 8, new_c)
+    let r: u64 = mem.u64(new_c + small_object_allocator.chunk.m_curr)
+    mem.set_u64(new_c + small_object_allocator.chunk.m_curr, mem.u64(new_c + small_object_allocator.chunk.m_curr) + size)
+    return r
+}
+
+@overflow(wrap) pub fn small_object_allocator.get_wasted_size(this: u64, mem: [u8]) -> u64 {
+    let r: u64 = 0
+    {
+        let slot_id: u32 = 0
+        while slot_id < small_object_allocator.NUM_SLOTS {
+            let slot_obj_size: u64 = (slot_id << 3).to_u64()
+            let ptr: u64 = mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8)
+            while ptr != 0 {
+                r += slot_obj_size
+                ptr = mem.u64(ptr)
+            }
+            slot_id += 1
+        }
+    }
+    return r
+}
+
+@overflow(wrap) pub fn small_object_allocator.get_num_free_objs(this: u64, mem: [u8]) -> u64 {
+    let r: u64 = 0
+    {
+        let slot_id: u32 = 0
+        while slot_id < small_object_allocator.NUM_SLOTS {
+            let ptr: u64 = mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8)
+            while ptr != 0 {
+                r += 1
+                ptr = mem.u64(ptr)
+            }
+            slot_id += 1
+        }
+    }
+    return r
+}
+
+// struct ptr_lt_chunk
+pub const ptr_lt_chunk.sizeof: u64 = 1
+// struct ptr_lt_char
+pub const ptr_lt_char.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn ptr_lt_chunk.op_call(p1_: u64, p2_: u64) -> bool {
+    return p1_ < p2_
+}
+@inline(always) @overflow(wrap) pub fn ptr_lt_char.op_call(p1_: u64, p2_: u64) -> bool {
+    return p1_ < p2_
+}
+
+@overflow(wrap) pub fn small_object_allocator.consolidate(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    {
+        if get_verbosity_level(mem) >= 20 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock(mut mem)
+                    let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_stla_precision(cxx.ostream.op_shl_ios_base_r__p_ios_base_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_allocator_consolidate_wasted_size_02ce, mut mem), small_object_allocator.get_wasted_size(this, mem), mut mem, fp), S_memory_07ee, mut mem), F_cxx.fixed, mut mem), cxx.setprecision(2), mut mem), memory.get_allocation_size(mut mem, fp).to_f64() / 1048576.0, mut mem, fp), S_x_5f54, mut mem), F_cxx.endl, mut mem, fp)
+                    verbose_unlock(mut mem)
+                }
+            } else {
+                let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_stla_precision(cxx.ostream.op_shl_ios_base_r__p_ios_base_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_allocator_consolidate_wasted_size_02ce, mut mem), small_object_allocator.get_wasted_size(this, mem), mut mem, fp), S_memory_07ee, mut mem), F_cxx.fixed, mut mem), cxx.setprecision(2), mut mem), memory.get_allocation_size(mut mem, fp).to_f64() / 1048576.0, mut mem, fp), S_x_5f54, mut mem), F_cxx.endl, mut mem, fp)
+            }
+        }
+    }
+    let chunks = fp
+    ptr_vector_chunk.ctor(chunks, mut mem, fp)
+    defer ptr_vector_chunk.dtor(chunks, mut mem, fp)
+    let free_objs = fp + 8
+    ptr_vector_char.ctor(free_objs, mut mem, fp)
+    defer ptr_vector_char.dtor(free_objs, mut mem, fp)
+    {
+        let slot_id: u32 = 1
+        while slot_id < small_object_allocator.NUM_SLOTS {
+            if mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8) == 0 {
+                slot_id += 1
+                continue
+            }
+            vector_chunk_p_false.reset(chunks, mut mem)
+            vector_char_p_false.reset(free_objs, mut mem)
+            let c_: u64 = mem.u64(this + small_object_allocator.m_chunks + slot_id.to_u64() * 8)
+            while c_ != 0 {
+                mem.set_u64(fp + 16, c_)
+                let _ = vector_chunk_p_false.push_back(chunks, fp + 16, mut mem, fp)?
+                c_ = mem.u64(c_ + small_object_allocator.chunk.m_next)
+            }
+            let ptr: u64 = mem.u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8)
+            while ptr != 0 {
+                mem.set_u64(fp + 16, ptr)
+                let _ = vector_char_p_false.push_back(free_objs, fp + 16, mut mem, fp)?
+                ptr = mem.u64(ptr)
+            }
+            let obj_size: u32 = slot_id << 3
+            let num_objs_per_chunk: u32 = small_object_allocator.CHUNK_SIZE / obj_size
+            if vector_char_p_false.size(free_objs, mem) < num_objs_per_chunk {
+                slot_id += 1
+                continue
+            }
+            let t1: u64 = vector_chunk_p_false.begin(chunks, mem)
+            let t2: u64 = vector_chunk_p_false.end(chunks, mem)
+            mem.zero(fp + 16, ptr_lt_chunk.sizeof)
+            cxx.sort_chunk_p_p_ptr_lt_chunk(t1, t2, fp + 16, mut mem, fp)
+            let t3: u64 = vector_char_p_false.begin(free_objs, mem)
+            let t4: u64 = vector_char_p_false.end(free_objs, mem)
+            mem.zero(fp + 16, ptr_lt_char.sizeof)
+            cxx.sort_char_p_p_ptr_lt_char(t3, t4, fp + 16, mut mem, fp)
+            let last_chunk: u64 = 0
+            let last_free_obj: u64 = 0
+            let chunk_idx: u32 = 0
+            let obj_idx: u32 = 0
+            let num_chunks: u32 = vector_chunk_p_false.size(chunks, mem)
+            let num_objs: u32 = vector_char_p_false.size(free_objs, mem)
+            while chunk_idx < num_chunks {
+                let curr_chunk: u64 = mem.u64(vector_chunk_p_false.op_index(chunks, chunk_idx, mem))
+                let curr_begin: u64 = curr_chunk + small_object_allocator.chunk.m_data
+                let curr_end: u64 = curr_begin + small_object_allocator.CHUNK_SIZE.to_u64()
+                let num_free_in_chunk: u32 = 0
+                let saved_obj_idx: u32 = obj_idx
+                while obj_idx < num_objs {
+                    let free_obj: u64 = mem.u64(vector_char_p_false.op_index(free_objs, obj_idx, mem))
+                    if free_obj > curr_end {
+                        break
+                    }
+                    obj_idx += 1
+                    num_free_in_chunk += 1
+                }
+                if num_free_in_chunk == num_objs_per_chunk {
+                    dealloc_chunk(curr_chunk, mut mem, fp)?
+                } else {
+                    mem.set_u64(curr_chunk + small_object_allocator.chunk.m_next, last_chunk)
+                    last_chunk = curr_chunk
+                    {
+                        let i: u32 = saved_obj_idx
+                        while i < obj_idx {
+                            // relink objects
+                            let free_obj: u64 = mem.u64(vector_char_p_false.op_index(free_objs, i, mem))
+                            mem.set_u64(free_obj, last_free_obj)
+                            last_free_obj = free_obj
+                            i += 1
+                        }
+                    }
+                }
+                chunk_idx += 1
+            }
+            mem.set_u64(this + small_object_allocator.m_chunks + slot_id.to_u64() * 8, last_chunk)
+            mem.set_u64(this + small_object_allocator.m_free_list + slot_id.to_u64() * 8, last_free_obj)
+            slot_id += 1
+        }
+    }
+    {
+        if get_verbosity_level(mem) >= 20 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock(mut mem)
+                    let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_stla_precision(cxx.ostream.op_shl_ios_base_r__p_ios_base_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_end_allocator_consolidate_wasted_984a, mut mem), small_object_allocator.get_wasted_size(this, mem), mut mem, fp), S_memory_07ee, mut mem), F_cxx.fixed, mut mem), cxx.setprecision(2), mut mem), memory.get_allocation_size(mut mem, fp).to_f64() / 1048576.0, mut mem, fp), S_x_5f54, mut mem), F_cxx.endl, mut mem, fp)
+                    verbose_unlock(mut mem)
+                }
+            } else {
+                let _ = cxx.ostream.op_shl_ostream_r__p_ostream_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_double(cxx.op_shl_ostream_r_stla_precision(cxx.ostream.op_shl_ios_base_r__p_ios_base_r(cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_long(cxx.op_shl_ostream_r_char_p(verbose_stream(mem), S_end_allocator_consolidate_wasted_984a, mut mem), small_object_allocator.get_wasted_size(this, mem), mut mem, fp), S_memory_07ee, mut mem), F_cxx.fixed, mut mem), cxx.setprecision(2), mut mem), memory.get_allocation_size(mut mem, fp).to_f64() / 1048576.0, mut mem, fp), S_x_5f54, mut mem), F_cxx.endl, mut mem, fp)
+            }
+        }
+    }
+}

@@ -1,0 +1,91 @@
+namespace z3
+
+// Translated from util/timeout.cpp
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    timeout.cpp
+//
+// Abstract:
+//
+//    Timeout support
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2006-10-02.
+//
+// Revision History:
+//
+//    Christoph (cwinter) 2012-02-14: Switch to scoped_timer for timeout support on all platforms.
+//
+// --
+pub const g_timeout: u64 = 293544  // u64
+
+pub const g_on_timeout: u64 = 293552  // u64
+
+@overflow(wrap) pub fn do_timeout(mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = cxx.op_shl_ostream_r_char_p(mem.u64(cxx.cout), S_timeout_b64c, mut mem)
+    let _ = cxx.ostream.flush.v(mem.u64(cxx.cout), mut mem)
+    if mem.u64(g_on_timeout) != 0 {
+        call_ptr1(mem.u64(g_on_timeout), mut mem, sp)?
+    }
+}
+
+// React to SIGXCPU (an external CPU limit, e.g. ulimit -t) like a -T timeout.
+@overflow(wrap) pub fn on_sigxcpu(a0: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = c.signal(24, 0)
+    do_timeout(mut mem, sp)?
+    let _ = raise(24, mut mem)
+}
+
+// class g_timeout_eh
+pub const g_timeout_eh.sizeof: u64 = 16
+@inline(always) @overflow(wrap) pub fn g_timeout_eh.ctor(this: u64, mut mem: [u8]) {
+    event_handler.ctor(this, mut mem)
+    mem.set_u64(this, T_g_timeout_eh + 16)
+}
+@inline(always) @overflow(wrap) pub fn g_timeout_eh.dtor(this: u64, mut mem: [u8]) {
+    mem.set_u64(this, T_g_timeout_eh + 16)
+    defer event_handler.dtor(this, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn g_timeout_eh.delete_(this: u64, mut mem: [u8]) {
+    g_timeout_eh.dtor(this, mut mem)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn g_timeout_eh.op_call(this: u64, caller_id: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u32(this + event_handler.m_caller_id, caller_id)
+    do_timeout(mut mem, sp)?
+    let e1 = rt.exception(z3_error.sizeof, 159, F_z3_error.dtor, mut mem)
+    z3_error.ctor_unsigned_int(e1, 102, mut mem)
+    fail Ex { v: e1 }
+}
+
+pub const eh: u64 = 293560  // g_timeout_eh
+@inline(always) @overflow(wrap) pub fn eh.init(mut mem: [u8]) needs { Os } {
+    g_timeout_eh.ctor(eh, mut mem)
+    rt.atexit(F_g_timeout_eh.dtor, eh, mut mem)
+}
+
+@overflow(wrap) pub fn set_timeout(ms: i64, mut mem: [u8], sp: u64) needs { Os } {
+    let t1: u64 = c.malloc(scoped_timer.sizeof, mut mem)
+    scoped_timer.ctor(t1, ms.to_u32(), eh, mut mem, sp)
+    mem.set_u64(g_timeout, t1)
+}
+
+@overflow(wrap) pub fn disable_timeout(mut mem: [u8]) {
+    let t1: u64 = mem.u64(g_timeout)
+    if t1 != 0 {
+        scoped_timer.dtor(t1, mut mem)
+        c.free(t1, mut mem)
+    }
+}
+
+@overflow(wrap) pub fn register_on_timeout_proc(proc: u64, mut mem: [u8]) {
+    mem.set_u64(g_on_timeout, proc)
+    // Handle external CPU limits (SIGXCPU) like our own timeouts.
+    let _ = c.signal(24, F_on_sigxcpu)
+}

@@ -1,0 +1,97 @@
+namespace z3
+
+// Translated from math/lp/nla_backoff.h
+
+// ++
+//  Copyright (c) 2026 Microsoft Corporation
+//
+//  Module Name:
+//
+//  nla_backoff.h
+//
+//  Abstract:
+//
+//  Scheduling policies for expensive nonlinear engines.
+//
+//  Author:
+//    Lev Nachmanson (levnach)
+//
+//  --
+// Exponential backoff: on success re-engage, otherwise double the delay
+// until the next run.
+// class nla.backoff
+@derive(Copy, Eq) pub struct nla.backoff { pub m_delay: u32, pub m_delay_bound: u32 }
+@inline(always) @overflow(wrap) pub fn nla.backoff.ld(a: u64, mem: [u8]) -> nla.backoff { nla.backoff { m_delay: mem.u32(a), m_delay_bound: mem.u32(a + 4) } }
+@inline(always) @overflow(wrap) pub fn nla.backoff.st(a: u64, v: nla.backoff, mut mem: [u8]) { mem.set_u32(a, v.m_delay); mem.set_u32(a + 4, v.m_delay_bound) }
+pub const nla.backoff.zero: nla.backoff = nla.backoff { m_delay: 0, m_delay_bound: 0 }
+pub const nla.backoff.sizeof: u64 = 8
+pub const nla.backoff.m_delay: u64 = 0  // u32
+pub const nla.backoff.m_delay_bound: u64 = 4  // u32
+@inline(always) @overflow(wrap) pub fn nla.backoff.ctor() -> nla.backoff {
+    let this: nla.backoff = nla.backoff { m_delay: 0, m_delay_bound: 0 }
+    this.m_delay = 0
+    this.m_delay_bound = 0
+    this
+}
+
+@inline(always) @overflow(wrap) pub fn nla.backoff.set_delay_bound(mut this: nla.backoff, b: u32) {
+    this.m_delay_bound = b
+}
+
+// counts the delay down; the engine runs when it is exhausted
+@inline(always) @overflow(wrap) pub fn nla.backoff.should_run(mut this: nla.backoff) -> bool {
+    if this.m_delay > 0 {
+        this.m_delay -= 1
+    }
+    return this.m_delay < 2
+}
+
+@inline @overflow(wrap) pub fn nla.backoff.update(this: u64, success: bool, mut mem: [u8], sp: u64) {
+    let fp = sp - 16
+    if success {
+        mem.set_u32(this + nla.backoff.m_delay_bound, mem.u32(this + nla.backoff.m_delay_bound) / 2)
+    } else if mem.u32(this + nla.backoff.m_delay_bound) < 1048576 {
+        mem.set_u32(fp, 2 * mem.u32(this + nla.backoff.m_delay_bound))
+        mem.set_u32(fp + 4, 1)
+        mem.set_u32(this + nla.backoff.m_delay_bound, mem.u32(cxx.max_unsigned_int(fp, fp + 4, mem)))
+    }
+    mem.set_u32(this + nla.backoff.m_delay, mem.u32(this + nla.backoff.m_delay_bound))
+}
+
+// Schedules the eager bound squeeze: eager while it improves bounds,
+// disabled after too many squeezes without check() finding nothing to refine.
+// class nla.squeeze_schedule
+@derive(Copy, Eq) pub struct nla.squeeze_schedule { pub m_fail_streak: u32, pub m_squeezes_since_sat_check: u32 }
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.ld(a: u64, mem: [u8]) -> nla.squeeze_schedule { nla.squeeze_schedule { m_fail_streak: mem.u32(a), m_squeezes_since_sat_check: mem.u32(a + 4) } }
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.st(a: u64, v: nla.squeeze_schedule, mut mem: [u8]) { mem.set_u32(a, v.m_fail_streak); mem.set_u32(a + 4, v.m_squeezes_since_sat_check) }
+pub const nla.squeeze_schedule.zero: nla.squeeze_schedule = nla.squeeze_schedule { m_fail_streak: 0, m_squeezes_since_sat_check: 0 }
+pub const nla.squeeze_schedule.sizeof: u64 = 8
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.ctor() -> nla.squeeze_schedule {
+    let this: nla.squeeze_schedule = nla.squeeze_schedule { m_fail_streak: 0, m_squeezes_since_sat_check: 0 }
+    this.m_fail_streak = 0
+    this.m_squeezes_since_sat_check = 0
+    this
+}
+
+// consecutive fruitless squeezes
+// squeezes since check() last found nothing to refine
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.enabled(this: nla.squeeze_schedule) -> bool {
+    return this.m_squeezes_since_sat_check < 50
+}
+
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.eager(this: nla.squeeze_schedule) -> bool {
+    return this.m_fail_streak < 3
+}
+
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.on_squeeze(mut this: nla.squeeze_schedule, improved_bounds: bool) {
+    this.m_squeezes_since_sat_check += 1
+    if improved_bounds {
+        this.m_fail_streak = 0
+    } else {
+        this.m_fail_streak += 1
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn nla.squeeze_schedule.on_nothing_to_refine(mut this: nla.squeeze_schedule) {
+    this.m_squeezes_since_sat_check /= 2
+}

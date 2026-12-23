@@ -1,0 +1,183 @@
+namespace z3
+
+// Translated from ast/ast_translation.h
+
+// ++
+// Copyright (c) 2008 Microsoft Corporation
+//
+// Module Name:
+//
+//    ast_translation.h
+//
+// Abstract:
+//
+//    AST translation functions
+//
+// Author:
+//
+//    Christoph Wintersteiger (t-cwinte) 2008-11-20
+//
+// Revision History:
+//
+//    2011-05-26: New local translation class.
+//
+// --
+// class ast_translation
+pub const ast_translation.sizeof: u64 = 88
+pub const ast_translation.m_from_manager: u64 = 0  // u64
+pub const ast_translation.m_to_manager: u64 = 8  // u64
+pub const ast_translation.m_frame_stack: u64 = 16  // svector<frame>
+pub const ast_translation.m_extra_children_stack: u64 = 24  // ptr_vector<ast>
+pub const ast_translation.m_result_stack: u64 = 32  // ptr_vector<ast>
+pub const ast_translation.m_cache: u64 = 40  // obj_map<ast, ast *>
+pub const ast_translation.m_loop_count: u64 = 64  // u32
+pub const ast_translation.m_hit_count: u64 = 68  // u32
+pub const ast_translation.m_miss_count: u64 = 72  // u32
+pub const ast_translation.m_insert_count: u64 = 76  // u32
+pub const ast_translation.m_num_process: u64 = 80  // u32
+
+// struct ast_translation.frame
+@derive(Copy, Eq) pub struct ast_translation.frame { pub m_n: u64, pub m_idx: u32, pub m_cpos: u32, pub m_rpos: u32 }
+@inline(always) @overflow(wrap) pub fn ast_translation.frame.ld(a: u64, mem: [u8]) -> ast_translation.frame { ast_translation.frame { m_n: mem.u64(a), m_idx: mem.u32(a + 8), m_cpos: mem.u32(a + 12), m_rpos: mem.u32(a + 16) } }
+@inline(always) @overflow(wrap) pub fn ast_translation.frame.st(a: u64, v: ast_translation.frame, mut mem: [u8]) { mem.set_u64(a, v.m_n); mem.set_u32(a + 8, v.m_idx); mem.set_u32(a + 12, v.m_cpos); mem.set_u32(a + 16, v.m_rpos) }
+pub const ast_translation.frame.zero: ast_translation.frame = ast_translation.frame { m_n: 0, m_idx: 0, m_cpos: 0, m_rpos: 0 }
+pub const ast_translation.frame.sizeof: u64 = 24
+
+// for sort and func_decl, since they have nested AST in their parameters
+@overflow(wrap) pub fn ast_translation.ctor(this: u64, from_: u64, to: u64, copy_plugins: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u64(this + ast_translation.m_from_manager, from_)
+    mem.set_u64(this + ast_translation.m_to_manager, to)
+    svector_frame.ctor_6(this + ast_translation.m_frame_stack, mut mem, sp)
+    errdefer svector_frame.dtor_6(this + ast_translation.m_frame_stack, mut mem, sp)
+    ptr_vector_ast.ctor(this + ast_translation.m_extra_children_stack, mut mem, sp)
+    errdefer ptr_vector_ast.dtor(this + ast_translation.m_extra_children_stack, mut mem, sp)
+    ptr_vector_ast.ctor(this + ast_translation.m_result_stack, mut mem, sp)
+    errdefer ptr_vector_ast.dtor(this + ast_translation.m_result_stack, mut mem, sp)
+    obj_map_ast_ast_p.ctor(this + ast_translation.m_cache, 8, mut mem, sp)?
+    errdefer obj_map_ast_ast_p.dtor(this + ast_translation.m_cache, mut mem, sp)
+    mem.set_u32(this + ast_translation.m_loop_count, 0)
+    mem.set_u32(this + ast_translation.m_hit_count, 0)
+    mem.set_u32(this + ast_translation.m_miss_count, 0)
+    mem.set_u32(this + ast_translation.m_insert_count, 0)
+    mem.set_u32(this + ast_translation.m_num_process, 0)
+    if from_ != to {
+        if copy_plugins {
+            ast_manager.copy_families_plugins(mem.u64(this + ast_translation.m_to_manager), mem.u64(this + ast_translation.m_from_manager), mut mem, sp)?
+        }
+        ast_manager.update_fresh_id(mem.u64(this + ast_translation.m_to_manager), mem.u64(this + ast_translation.m_from_manager), mut mem)
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn ast_translation.op_call_func_decl(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return ast_translation.translate_func_decl(this, n, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn ast_translation.op_call_expr_expr_p(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return ast_translation.translate_expr(this, n, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn ast_translation.op_call_sort(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return ast_translation.translate_sort(this, n, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn ast_translation.op_call_app(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return ast_translation.translate_app(this, n, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn ast_translation.op_call_quantifier(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return ast_translation.translate_quantifier(this, n, mut mem)
+}
+@inline(always) @overflow(wrap) pub fn ast_translation.op_call_var(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    return ast_translation.translate_var(this, n, mut mem)
+}
+
+@inline @overflow(wrap) pub fn ast_translation.translate_func_decl(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    if ast_translation.from_(this, mem) == ast_translation.to(this, mem) {
+        return n
+    }
+    let r: u64 = ast_translation.process(this, n, mut mem)
+    return r
+}
+@inline @overflow(wrap) pub fn ast_translation.translate_expr(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    if ast_translation.from_(this, mem) == ast_translation.to(this, mem) {
+        return n
+    }
+    let r: u64 = ast_translation.process(this, n, mut mem)
+    return r
+}
+@inline @overflow(wrap) pub fn ast_translation.translate_sort(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    if ast_translation.from_(this, mem) == ast_translation.to(this, mem) {
+        return n
+    }
+    let r: u64 = ast_translation.process(this, n, mut mem)
+    return r
+}
+@inline @overflow(wrap) pub fn ast_translation.translate_app(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    if ast_translation.from_(this, mem) == ast_translation.to(this, mem) {
+        return n
+    }
+    let r: u64 = ast_translation.process(this, n, mut mem)
+    return r
+}
+@inline @overflow(wrap) pub fn ast_translation.translate_quantifier(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    if ast_translation.from_(this, mem) == ast_translation.to(this, mem) {
+        return n
+    }
+    let r: u64 = ast_translation.process(this, n, mut mem)
+    return r
+}
+@inline @overflow(wrap) pub fn ast_translation.translate_var(this: u64, n: u64, mut mem: [u8]) -> u64 needs { Os } {
+    if ast_translation.from_(this, mem) == ast_translation.to(this, mem) {
+        return n
+    }
+    let r: u64 = ast_translation.process(this, n, mut mem)
+    return r
+}
+
+@inline(always) @overflow(wrap) pub fn ast_translation.from_(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + ast_translation.m_from_manager)
+}
+
+@inline(always) @overflow(wrap) pub fn ast_translation.to(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + ast_translation.m_to_manager)
+}
+
+@inline @overflow(wrap) pub fn ast_translation.op_call_expr_ref_vector_expr_ast_manager_r(ret: u64, this: u64, src: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let dst = ret
+    let r1 = false
+    ref_vector_expr_ast_manager.ctor_ast_manager_r(dst, ast_translation.to(this, mem), mut mem, sp)
+    defer { if !r1 { ref_vector_expr_ast_manager.dtor(dst, mut mem, sp) } }
+    {
+        let __range2: u64 = src
+        let __begin0: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.begin(__range2, mem)
+        let __end0: u64 = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.end(__range2, mem)
+        while __begin0 != __end0 {
+            let v: u64 = mem.u64(__begin0)
+            let _ = ref_vector_core_expr_ref_manager_wrapper_expr_ast_manager.push_back(dst, ast_translation.translate_expr(this, v, mut mem), mut mem, sp)?
+            __begin0 += 8
+        }
+    }
+    r1 = true
+    return
+}
+
+// Translation with non-persistent cache.
+// class expr_dependency_translation
+pub const expr_dependency_translation.sizeof: u64 = 16
+pub const expr_dependency_translation.m_translation: u64 = 0  // u64
+pub const expr_dependency_translation.m_buffer: u64 = 8  // ptr_vector<expr>
+@inline(always) @overflow(wrap) pub fn expr_dependency_translation.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    defer ptr_vector_expr.dtor(this + expr_dependency_translation.m_buffer, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn expr_dependency_translation.ctor(this: u64, t: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this + expr_dependency_translation.m_translation, t)
+    ptr_vector_expr.ctor(this + expr_dependency_translation.m_buffer, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn translate(d: u64, from_: u64, to: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    let fp = sp - 112
+    let t = fp
+    ast_translation.ctor(t, from_, to, true, mut mem, fp)?
+    defer ast_translation.dtor(t, mut mem)
+    let td = fp + 88
+    expr_dependency_translation.ctor(td, t, mut mem, fp)
+    defer expr_dependency_translation.dtor(td, mut mem, fp)
+    return expr_dependency_translation.op_call(td, d, mut mem)
+}

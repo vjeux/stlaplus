@@ -1,0 +1,732 @@
+namespace z3
+
+// Translated from math/lp/nla_order_lemmas.cpp
+
+// ++
+//  Copyright (c) 2017 Microsoft Corporation
+//
+//  Author:
+//    Nikolaj Bjorner (nbjorner)
+//    Lev Nachmanson (levnach)
+//  --
+// The order lemma is
+// a > b && c > 0 => ac > bc
+@overflow(wrap) pub fn nla.order.order_lemma(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if !smt_params_helper.arith_nl_order(nla.core.params(nla.common.c_(this, mem)), mut mem, sp)? {
+        return
+    }
+    let to_ref: u64 = nla.common.c_(this, mem) + nla.core.m_to_refine
+    let r: u32 = nla.common.random(this, mut mem)
+    let sz: u32 = indexed_uint_set.size(to_ref, mem)
+    {
+        let i: u32 = 0
+        while i < sz && !nla.common.done(this, mut mem, sp) {
+            let j: u32 = indexed_uint_set.op_index(to_ref, (i + r) % sz, mem)
+            nla.order.order_lemma_on_monic(this, nla.emonics.op_index_lpvar(nla.core.emons(nla.common.c_(this, mem)), j, mem), mut mem, sp)?
+            i += 1
+        }
+    }
+}
+
+// The order lemma is
+// a > b && c > 0 => ac > bc
+// Consider here some binary factorizations of m=ac and
+// try create order lemmas with either factor playing the role of c.
+@overflow(wrap) pub fn nla.order.order_lemma_on_monic(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    {
+        nla.factorization_factory_imp.ctor(fp, m, nla.common.u_(this, mem), mut mem)
+        let __range1: u64 = fp
+        defer nla.factorization_factory_imp.dtor(fp, mut mem)
+        let __begin1 = fp + 48
+        nla.factorization_factory.begin(__begin1, __range1, mut mem, fp)?
+        defer nla.const_iterator_mon.dtor(__begin1, mut mem, fp)
+        let __end1 = fp + 72
+        nla.factorization_factory.end(__end1, __range1, mut mem, fp)?
+        defer nla.const_iterator_mon.dtor(__end1, mut mem, fp)
+        let go1 = true
+        while {
+            if go1 {
+                go1 = false
+            } else {
+                {
+                    nla.const_iterator_mon.op_inc(fp + 96, __begin1, mut mem, fp)?
+                    defer nla.const_iterator_mon.dtor(fp + 96, mut mem, fp)
+                }
+            }
+            nla.const_iterator_mon.op_ne(__begin1, __end1, mem)
+        } {
+            let ac = fp + 96
+            nla.const_iterator_mon.op_deref(ac, __begin1, mut mem, fp)?
+            defer nla.factorization.dtor(ac, mut mem, fp)
+            if nla.factorization.size(ac, mem) != 2 {
+                continue
+            }
+            if nla.factorization.is_mon(ac, mem) {
+                nla.order.order_lemma_on_binomial(this, nla.factorization.mon(ac, mem), mut mem, fp)?
+            } else {
+                nla.order.order_lemma_on_factorization(this, m, ac, mut mem, fp)?
+            }
+            if nla.common.done(this, mut mem, fp) {
+                break
+            }
+        }
+    }
+}
+
+// Here ac is a monic of size 2
+// Trying to get an order lemma is
+// a > b && c > 0 => ac > bc,
+// with either variable of ac playing the role of c
+@overflow(wrap) pub fn nla.order.order_lemma_on_binomial(this: u64, ac: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let mult_val = fp
+    nla.common.mul_val(mult_val, this, ac, mut mem, fp)?
+    defer rational.dtor(mult_val, mut mem, fp)
+    let acv = fp + 32
+    nla.common.var_val(acv, this, ac, mut mem, fp)?
+    defer rational.dtor(acv, mut mem, fp)
+    let gt: bool = op_gt_rational_r_rational_r(acv, mult_val, mut mem, fp)?
+    let k: bool = false
+    loop {
+        nla.order.order_lemma_on_binomial_sign(this, ac, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(nla.mon_eq.vars(ac), bool_u32(k), mem)), mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(nla.mon_eq.vars(ac), bool_u32(!k), mem)), if gt { 1i32 } else { (-1i32) }, mut mem, fp)?
+        nla.order.order_lemma_on_factor_binomial_explore(this, ac, k, mut mem, fp)?
+        k = !k
+        if !(k) { break }
+    }
+}
+
+// \brief
+// sign = the sign of val(xy) - val(x) * val(y) != 0
+// y <= 0 or x < a or xy >= ay
+// y <= 0 or x > a or xy <= ay
+// y >= 0 or x < a or xy <= ay
+// y >= 0 or x > a or xy >= ay
+@overflow(wrap) pub fn nla.order.order_lemma_on_binomial_sign(this: u64, xy: u64, x: u32, y: u32, sign_: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 192
+    if !smt_params_helper.arith_nl_order_binomial_sign(nla.core.params(nla.common.c_(this, mem)), mut mem, fp)? {
+        return
+    }
+    let c2: bool = { let c1 = false; defer { if c1 { rational.dtor(fp, mut mem, fp) } }; !nla.core.var_is_int(nla.common.c_(this, mem), x, mem) && ({ nla.common.val(fp, this, x, mut mem, fp)?; c1 = true; rational.is_big(fp, mem) }) }
+    if c2 {
+        return
+    }
+    let sy: i32 = { nla.common.val(fp, this, y, mut mem, fp)?; defer rational.dtor(fp, mut mem, fp); nla.rat_sign(fp, mem) }
+    // throttle here
+    if nla.nla_throttle.insert_new_throttle_kind_lpvar_lpvar_lpvar_int_int(nla.core.throttle(nla.common.c_(this, mem)), nla.nla_throttle.BINOMIAL_SIGN_LEMMA, nla.mon_eq.var(xy, mem), x, y, sign_, sy, mut mem, fp)? {
+        return
+    }
+    let lemma = fp
+    nla.lemma_builder.ctor(lemma, nla.common.c_(this, mem), S_order_lemma_on_binomial_sign_9555, mut mem, fp)?
+    defer nla.lemma_builder.dtor(lemma, mut mem, fp)?
+    {
+        nla.ineq.ctor_lpvar_lp.lconstraint_kind_int(fp + 16, y, if sy == 1 { lp.LE } else { lp.GE }, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    } // negate sy
+    {
+        nla.common.val(fp + 88, this, x, mut mem, fp)?
+        defer rational.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp + 16, x, if sy * sign_ == 1 { lp.GT } else { lp.LT }, fp + 88, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    {
+        let t3: u32 = nla.mon_eq.var(xy, mem)
+        nla.common.val(fp + 152, this, x, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        op_neg_rational_r(fp + 120, fp + 152, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        lp.lar_term.ctor_lpvar_rational_r_lpvar(fp + 88, t3, fp + 120, y, mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, if sign_ == 1 { lp.LE } else { lp.GE }, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+}
+
+// We look for monics e = m.rvars()[k]*d and see if we can create an order lemma for m and  e
+@overflow(wrap) pub fn nla.order.order_lemma_on_factor_binomial_explore(this: u64, ac: u64, k: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let c_: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(nla.mon_eq.vars(ac), bool_u32(k), mem))
+    {
+        nla.emonics.products_of.st(fp, nla.emonics.get_products_of(nla.core.emons(nla.common.u_(this, mem)), c_, mut mem, fp), mut mem)
+        let __range1: u64 = fp
+        let __begin1 = fp + 24
+        nla.emonics.pf_iterator.st(__begin1, nla.emonics.products_of.begin(__range1, mut mem, fp)?, mut mem)
+        let __end1: nla.emonics.pf_iterator = nla.emonics.products_of.end(__range1, mut mem, fp)?
+        while nla.emonics.pf_iterator.op_ne(nla.emonics.pf_iterator.ld(__begin1, mem), __end1) {
+            let bd: u64 = nla.emonics.pf_iterator.op_deref(__begin1, mem)
+            if nla.mon_eq.var(bd, mem) == nla.mon_eq.var(ac, mem) {
+                let _ = nla.emonics.pf_iterator.op_inc(__begin1, mut mem)
+                continue
+            }
+            nla.order.order_lemma_on_factor_binomial_rm(this, ac, k, bd, mut mem, fp)?
+            if nla.common.done(this, mut mem, fp) {
+                break
+            }
+            let _ = nla.emonics.pf_iterator.op_inc(__begin1, mut mem)
+        }
+    }
+}
+
+// ac is a binomial
+// create order lemma on monics bd where d is equivalent to ac[k]
+@overflow(wrap) pub fn nla.order.order_lemma_on_factor_binomial_rm(this: u64, ac: u64, k: bool, bd: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let d = fp
+    mem.set_u32(fp + 12, nla.var_eqs_emonics.find_lpvar_c(nla.common.u_(this, mem) + nla.core.m_evars, mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(nla.mon_eq.vars(ac), bool_u32(k), mem)), mem))
+    nla.factor.st(d, nla.factor.ctor_lpvar_factor_type(nla.signed_var.var(mem.u32(fp + 12)), nla.factor_type.VAR), mut mem)
+    let b = fp + 12
+    nla.factor.st(b, nla.factor.ctor(), mut mem)
+    if nla.core.divide(nla.common.c_(this, mem), bd, d, b, mut mem, fp)? {
+        nla.order.order_lemma_on_binomial_ac_bd(this, ac, k, bd, b, nla.factor.var(nla.factor.ld(d, mem)), mut mem, fp)?
+    }
+}
+
+//  ac >= bd && |c| = |d| => ac/|c| >= bd/|d|
+@overflow(wrap) pub fn nla.order.order_lemma_on_binomial_ac_bd(this: u64, ac: u64, k: bool, bd: u64, b: u64, d: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 256
+    let a: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(nla.mon_eq.vars(ac), bool_u32(!k), mem))
+    let c_: u32 = mem.u32(vector_unsigned_int_false.op_index_unsigned_int_c(nla.mon_eq.vars(ac), bool_u32(k), mem))
+    let acv = fp
+    nla.common.var_val(acv, this, ac, mut mem, fp)?
+    defer rational.dtor(acv, mut mem, fp)
+    let av = fp + 32
+    nla.common.val(av, this, a, mut mem, fp)?
+    defer rational.dtor(av, mut mem, fp)
+    let c_sign = fp + 64
+    {
+        nla.common.val(fp + 96, this, c_, mut mem, fp)?
+        defer rational.dtor(fp + 96, mut mem, fp)
+        nla.rrat_sign(c_sign, fp + 96, mut mem, fp)?
+    }
+    defer rational.dtor(c_sign, mut mem, fp)
+    let d_sign = fp + 96
+    {
+        nla.common.val(fp + 128, this, d, mut mem, fp)?
+        defer rational.dtor(fp + 128, mut mem, fp)
+        nla.rrat_sign(d_sign, fp + 128, mut mem, fp)?
+    }
+    defer rational.dtor(d_sign, mut mem, fp)
+    let bdv = fp + 128
+    nla.common.var_val(bdv, this, bd, mut mem, fp)?
+    defer rational.dtor(bdv, mut mem, fp)
+    let bv = fp + 160
+    nla.common.val_factor(bv, this, b, mut mem, fp)?
+    defer rational.dtor(bv, mut mem, fp)
+    // Notice that ac/|c| = a*c_sign , and bd/|d| = b*d_sign
+    let av_c_s = fp + 192
+    op_mul_rational_r_rational_r(av_c_s, av, c_sign, mut mem, fp)?
+    defer rational.dtor(av_c_s, mut mem, fp)
+    let bv_d_s = fp + 224
+    op_mul_rational_r_rational_r(bv_d_s, bv, d_sign, mut mem, fp)?
+    defer rational.dtor(bv_d_s, mut mem, fp)
+    if op_ge_rational_r_rational_r(acv, bdv, mut mem, fp)? && op_lt_rational_r_rational_r(av_c_s, bv_d_s, mut mem, fp)? {
+        nla.order.generate_mon_ol(this, ac, a, c_sign, c_, bd, b, d_sign, d, lp.LT, mut mem, fp)?
+    } else if op_le_rational_r_rational_r(acv, bdv, mut mem, fp)? && op_gt_rational_r_rational_r(av_c_s, bv_d_s, mut mem, fp)? {
+        nla.order.generate_mon_ol(this, ac, a, c_sign, c_, bd, b, d_sign, d, lp.GT, mut mem, fp)?
+    }
+}
+
+// |c_sign| = 1, and c*c_sign > 0
+// |d_sign| = 1, and d*d_sign > 0
+// c and d are equivalent |c| == |d|
+// ac > bd => ac/|c| > bd/|d| => a*c_sign > b*d_sign
+// but the last inequality does not hold
+@overflow(wrap) pub fn nla.order.generate_mon_ol(this: u64, ac: u64, a: u32, c_sign: u64, c_par: u32, bd: u64, b: u64, d_sign: u64, d: u32, ab_cmp: i32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 224
+    // Check if this specific combination should be throttled
+    if nla.nla_throttle.insert_new_throttle_kind_lpvar_lpvar_rational_r_lpvar_lpvar_lpvar_rational_r_lpvar_llc(nla.core.throttle(nla.common.c_(this, mem)), nla.nla_throttle.ORDER_LEMMA, nla.mon_eq.var(ac, mem), a, c_sign, c_par, nla.mon_eq.var(bd, mem), nla.factor.var(nla.factor.ld(b, mem)), d_sign, d, ab_cmp, mut mem, fp)? {
+        return
+    }
+    let lemma = fp
+    nla.lemma_builder.ctor(lemma, nla.common.u_(this, mem), S_generate_mon_ol_f009, mut mem, fp)?
+    defer nla.lemma_builder.dtor(lemma, mut mem, fp)?
+    {
+        lp.lar_term.ctor_rational_r_lpvar(fp + 88, c_sign, c_par, mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, lp.LE, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    let _ = nla.lemma_builder.op_and_assign_lpvar(lemma, c_par, mut mem, fp)? // this explains c_par == +- d
+    {
+        op_neg_rational_r(fp + 152, d_sign, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        nla.factor.rat_sign(fp + 184, b, mut mem, fp)?
+        defer rational.dtor(fp + 184, mut mem, fp)
+        op_mul_rational_r_rational_r(fp + 120, fp + 152, fp + 184, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 88, c_sign, a, fp + 120, nla.factor.var(nla.factor.ld(b, mem)), mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, nla.negate(ab_cmp), 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    {
+        rational.ctor_int(fp + 120, 1, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        let t1: u32 = nla.mon_eq.var(ac, mem)
+        rational.ctor_int(fp + 152, -1, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 88, fp + 120, t1, fp + 152, nla.common.var_monic(this, bd, mem), mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, ab_cmp, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    let _ = nla.lemma_builder.op_and_assign_monic_r(lemma, bd, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, b, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_lpvar(lemma, d, mut mem, fp)?
+}
+
+// a > b  && c > 0 => ac > bc
+// a >< b && c > 0 => ac >< bc
+// a >< b && c < 0 => ac <> bc
+// ac[k] plays the role of c
+@overflow(wrap) pub fn nla.order.order_lemma_on_ac_and_bc(this: u64, rm_ac: u64, ac_f: u64, k: bool, rm_bd: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let b = fp
+    nla.factor.st(b, nla.factor.ctor(), mut mem)
+    return nla.core.divide(nla.common.c_(this, mem), rm_bd, nla.factorization.op_index_unsigned_int_c(ac_f, bool_u32(k), mem), b, mut mem, fp)? && nla.order.order_lemma_on_ac_and_bc_and_factors(this, rm_ac, nla.factorization.op_index_unsigned_int_c(ac_f, bool_u32(!k), mem), nla.factorization.op_index_unsigned_int_c(ac_f, bool_u32(k), mem), rm_bd, b, mut mem, fp)?
+}
+
+// Here m = ab, that is ab is binary factorization of m.
+// We try to find a monic n = cd, such that |b| = |d|
+// and get lemma m R n & |b| = |d| => ab/|b| R cd /|d|, where R is a relation
+@overflow(wrap) pub fn nla.order.order_lemma_on_factorization(this: u64, m: u64, ab: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let sign_: bool = false
+    {
+        let __range1: u64 = ab
+        let __begin1: u64 = nla.factorization.begin(__range1, mem)
+        let __end1: u64 = nla.factorization.end(__range1, mem)
+        while __begin1 != __end1 {
+            let f = fp
+            nla.factor.st(f, nla.factor.ld(__begin1, mem), mut mem)
+            let t1: i32 = bool_i32(mem.bool(nla.factor.sign(f)))
+            sign_ = bool_i32(sign_) ^ t1 != 0
+            __begin1 += nla.factor.sizeof
+        }
+    }
+    let rsign = fp
+    nla.sign_to_rat(rsign, sign_, mut mem, fp)?
+    defer rational.dtor(rsign, mut mem, fp)
+    let fv = fp + 32
+    {
+        nla.common.val(fp + 64, this, nla.common.var_factor(this, nla.factorization.op_index_unsigned_int_c(ab, 0, mem), mem), mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        nla.common.val(fp + 96, this, nla.common.var_factor(this, nla.factorization.op_index_unsigned_int_c(ab, 1, mem), mem), mut mem, fp)?
+        defer rational.dtor(fp + 96, mut mem, fp)
+        op_mul_rational_r_rational_r(fv, fp + 64, fp + 96, mut mem, fp)?
+    }
+    defer rational.dtor(fv, mut mem, fp)
+    let mv = fp + 64
+    {
+        nla.common.var_val(fp + 96, this, m, mut mem, fp)?
+        defer rational.dtor(fp + 96, mut mem, fp)
+        op_mul_rational_r_rational_r(mv, rsign, fp + 96, mut mem, fp)?
+    }
+    defer rational.dtor(mv, mut mem, fp)
+    if op_ne_rational_r_rational_r(mv, fv, mut mem, fp) && !nla.core.has_real_monic_r_c(nla.common.c_(this, mem), m, mem) {
+        let gt: bool = op_gt_rational_r_rational_r(mv, fv, mut mem, fp)?
+        {
+            let j: u32 = 0
+            let k: u32 = 1
+            while j < 2 {
+                {
+                    let lemma = fp + 96
+                    nla.lemma_builder.ctor(lemma, nla.common.u_(this, mem), S_order_lemma_on_factorization_59d4, mut mem, fp)?
+                    defer nla.lemma_builder.dtor(lemma, mut mem, fp)?
+                    nla.order.order_lemma_on_ab(this, lemma, m, rsign, nla.common.var_factor(this, nla.factorization.op_index_unsigned_int_c(ab, k, mem), mem), nla.common.var_factor(this, nla.factorization.op_index_unsigned_int_c(ab, j, mem), mem), gt, mut mem, fp)?
+                    let _ = nla.lemma_builder.op_and_assign_factorization_r(lemma, ab, mut mem, fp)?
+                    let _ = nla.lemma_builder.op_and_assign_monic_r(lemma, m, mut mem, fp)?
+                }
+                j += 1
+                k -= 1
+            }
+        }
+    }
+    {
+        let j: u32 = 0
+        while j < 2 {
+            nla.order.order_lemma_on_ac_explore(this, m, ab, j == 1, mut mem, fp)?
+            j += 1
+        }
+    }
+}
+
+@overflow(wrap) pub fn nla.order.order_lemma_on_ac_explore(this: u64, rm: u64, ac: u64, k: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let c_: nla.factor = nla.factor.ld(nla.factorization.op_index_unsigned_int_c(ac, bool_u32(k), mem), mem)
+    if nla.factor.is_var(c_) {
+        {
+            nla.emonics.use_list.st(fp, nla.emonics.get_use_list(nla.core.emons(nla.common.u_(this, mem)), nla.factor.var(c_), mut mem, fp), mut mem)
+            let __range2: u64 = fp
+            let __begin2 = fp + 16
+            nla.emonics.iterator.st(__begin2, nla.emonics.use_list.begin(__range2, mut mem, fp)?, mut mem)
+            let __end2: nla.emonics.iterator = nla.emonics.use_list.end(__range2, mut mem, fp)?
+            while nla.emonics.iterator.op_ne(nla.emonics.iterator.ld(__begin2, mem), __end2) {
+                let bc: u64 = nla.emonics.iterator.op_deref(__begin2, mem)
+                if nla.order.order_lemma_on_ac_and_bc(this, rm, ac, k, bc, mut mem, fp)? {
+                    return
+                }
+                let _ = nla.emonics.iterator.op_inc(__begin2, mut mem)
+            }
+        }
+    } else {
+        {
+            nla.emonics.products_of.st(fp, nla.emonics.get_products_of(nla.core.emons(nla.common.u_(this, mem)), nla.factor.var(c_), mut mem, fp), mut mem)
+            let __range2: u64 = fp
+            let __begin2 = fp + 24
+            nla.emonics.pf_iterator.st(__begin2, nla.emonics.products_of.begin(__range2, mut mem, fp)?, mut mem)
+            let __end2: nla.emonics.pf_iterator = nla.emonics.products_of.end(__range2, mut mem, fp)?
+            while nla.emonics.pf_iterator.op_ne(nla.emonics.pf_iterator.ld(__begin2, mem), __end2) {
+                let bc: u64 = nla.emonics.pf_iterator.op_deref(__begin2, mem)
+                if nla.order.order_lemma_on_ac_and_bc(this, rm, ac, k, bc, mut mem, fp)? {
+                    return
+                }
+                let _ = nla.emonics.pf_iterator.op_inc(__begin2, mut mem)
+            }
+        }
+    }
+}
+
+@overflow(wrap) pub fn nla.order.generate_ol_eq(this: u64, ac: u64, a: u64, c_: u64, bc: u64, b: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 240
+    let lemma = fp
+    nla.lemma_builder.ctor(lemma, nla.common.u_(this, mem), S_generate_ol_eq_82a1, mut mem, fp)?
+    defer nla.lemma_builder.dtor(lemma, mut mem, fp)?
+    {
+        if get_verbosity_level(mem) >= 100 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock(mut mem)
+                    {
+                        let t1: u64 = verbose_stream(mem)
+                        nla.common.var_val(fp + 16, this, ac, mut mem, fp)?
+                        defer rational.dtor(fp + 16, mut mem, fp)
+                        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t1, fp + 16, mut mem, fp)?, S_x_5f4d, mut mem)
+                        nla.common.mul_val(fp + 48, this, ac, mut mem, fp)?
+                        defer rational.dtor(fp + 48, mut mem, fp)
+                        let t3: u64 = cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t2, fp + 48, mut mem, fp)?, S_x_01f5, mut mem), ac, mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.var_val(fp + 80, this, bc, mut mem, fp)?
+                        defer rational.dtor(fp + 80, mut mem, fp)
+                        let t4: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t3, fp + 80, mut mem, fp)?, S_x_5f4d, mut mem)
+                        nla.common.mul_val(fp + 112, this, bc, mut mem, fp)?
+                        defer rational.dtor(fp + 112, mut mem, fp)
+                        let t5: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t4, fp + 112, mut mem, fp)?, S_x_01f5, mut mem), bc, mut mem, fp), S_x_5f27, mut mem), S_a_9910, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, a, mem), mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.val_factor(fp + 144, this, a, mut mem, fp)?
+                        defer rational.dtor(fp + 144, mut mem, fp)
+                        let t6: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t5, fp + 144, mut mem, fp)?, S_x_5f27, mut mem), S_b_7dcc, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, b, mem), mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.val_factor(fp + 176, this, b, mut mem, fp)?
+                        defer rational.dtor(fp + 176, mut mem, fp)
+                        let t7: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t6, fp + 176, mut mem, fp)?, S_x_5f27, mut mem), S_c_83bd, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, c_, mem), mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.val_factor(fp + 208, this, c_, mut mem, fp)?
+                        defer rational.dtor(fp + 208, mut mem, fp)
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t7, fp + 208, mut mem, fp)?, S_x_5f27, mut mem)
+                    }
+                    verbose_unlock(mut mem)
+                }
+            } else {
+                {
+                    let t8: u64 = verbose_stream(mem)
+                    nla.common.var_val(fp + 16, this, ac, mut mem, fp)?
+                    defer rational.dtor(fp + 16, mut mem, fp)
+                    let t9: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t8, fp + 16, mut mem, fp)?, S_x_5f4d, mut mem)
+                    nla.common.mul_val(fp + 48, this, ac, mut mem, fp)?
+                    defer rational.dtor(fp + 48, mut mem, fp)
+                    let t10: u64 = cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t9, fp + 48, mut mem, fp)?, S_x_01f5, mut mem), ac, mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.var_val(fp + 80, this, bc, mut mem, fp)?
+                    defer rational.dtor(fp + 80, mut mem, fp)
+                    let t11: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t10, fp + 80, mut mem, fp)?, S_x_5f4d, mut mem)
+                    nla.common.mul_val(fp + 112, this, bc, mut mem, fp)?
+                    defer rational.dtor(fp + 112, mut mem, fp)
+                    let t12: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t11, fp + 112, mut mem, fp)?, S_x_01f5, mut mem), bc, mut mem, fp), S_x_5f27, mut mem), S_a_9910, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, a, mem), mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.val_factor(fp + 144, this, a, mut mem, fp)?
+                    defer rational.dtor(fp + 144, mut mem, fp)
+                    let t13: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t12, fp + 144, mut mem, fp)?, S_x_5f27, mut mem), S_b_7dcc, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, b, mem), mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.val_factor(fp + 176, this, b, mut mem, fp)?
+                    defer rational.dtor(fp + 176, mut mem, fp)
+                    let t14: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t13, fp + 176, mut mem, fp)?, S_x_5f27, mut mem), S_c_83bd, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, c_, mem), mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.val_factor(fp + 208, this, c_, mut mem, fp)?
+                    defer rational.dtor(fp + 208, mut mem, fp)
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t14, fp + 208, mut mem, fp)?, S_x_5f27, mut mem)
+                }
+            }
+        }
+    }
+    // ac == bc
+    {
+        nla.ineq.ctor_lpvar_lp.lconstraint_kind_int(fp + 16, nla.factor.var(nla.factor.ld(c_, mem)), lp.EQ, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    } // c is not equal to zero
+    {
+        let t15: u32 = nla.mon_eq.var(ac, mem)
+        rational.ctor_int(fp + 152, 1, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        op_neg_rational_r(fp + 120, fp + 152, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        lp.lar_term.ctor_lpvar_rational_r_lpvar(fp + 88, t15, fp + 120, nla.mon_eq.var(bc, mem), mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, lp.NE, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    {
+        nla.factor.rat_sign(fp + 120, a, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        let t16: u32 = nla.factor.var(nla.factor.ld(a, mem))
+        nla.factor.rat_sign(fp + 184, b, mut mem, fp)?
+        defer rational.dtor(fp + 184, mut mem, fp)
+        op_neg_rational_r(fp + 152, fp + 184, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 88, fp + 120, t16, fp + 152, nla.factor.var(nla.factor.ld(b, mem)), mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, lp.EQ, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    let _ = nla.lemma_builder.op_and_assign_monic_r(lemma, ac, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, a, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_monic_r(lemma, bc, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, b, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, c_, mut mem, fp)?
+}
+
+@overflow(wrap) pub fn nla.order.generate_ol(this: u64, ac: u64, a: u64, c_: u64, bc: u64, b: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 288
+    let lemma = fp
+    nla.lemma_builder.ctor(lemma, nla.common.u_(this, mem), S_generate_ol_56a6, mut mem, fp)?
+    defer nla.lemma_builder.dtor(lemma, mut mem, fp)?
+    {
+        if get_verbosity_level(mem) >= 10 {
+            if is_threaded(mut mem) {
+                {
+                    verbose_lock(mut mem)
+                    {
+                        let t1: u64 = verbose_stream(mem)
+                        nla.common.var_val(fp + 16, this, ac, mut mem, fp)?
+                        defer rational.dtor(fp + 16, mut mem, fp)
+                        let t2: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t1, fp + 16, mut mem, fp)?, S_x_5f4d, mut mem)
+                        nla.common.mul_val(fp + 48, this, ac, mut mem, fp)?
+                        defer rational.dtor(fp + 48, mut mem, fp)
+                        let t3: u64 = cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t2, fp + 48, mut mem, fp)?, S_x_01f5, mut mem), ac, mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.var_val(fp + 80, this, bc, mut mem, fp)?
+                        defer rational.dtor(fp + 80, mut mem, fp)
+                        let t4: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t3, fp + 80, mut mem, fp)?, S_x_5f4d, mut mem)
+                        nla.common.mul_val(fp + 112, this, bc, mut mem, fp)?
+                        defer rational.dtor(fp + 112, mut mem, fp)
+                        let t5: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t4, fp + 112, mut mem, fp)?, S_x_01f5, mut mem), bc, mut mem, fp), S_x_5f27, mut mem), S_a_9910, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, a, mem), mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.val_factor(fp + 144, this, a, mut mem, fp)?
+                        defer rational.dtor(fp + 144, mut mem, fp)
+                        let t6: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t5, fp + 144, mut mem, fp)?, S_x_5f27, mut mem), S_b_7dcc, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, b, mem), mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.val_factor(fp + 176, this, b, mut mem, fp)?
+                        defer rational.dtor(fp + 176, mut mem, fp)
+                        let t7: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t6, fp + 176, mut mem, fp)?, S_x_5f27, mut mem), S_c_83bd, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, c_, mem), mut mem, fp), S_x_5f70, mut mem)
+                        nla.common.val_factor(fp + 208, this, c_, mut mem, fp)?
+                        defer rational.dtor(fp + 208, mut mem, fp)
+                        let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t7, fp + 208, mut mem, fp)?, S_x_5f27, mut mem)
+                    }
+                    verbose_unlock(mut mem)
+                }
+            } else {
+                {
+                    let t8: u64 = verbose_stream(mem)
+                    nla.common.var_val(fp + 16, this, ac, mut mem, fp)?
+                    defer rational.dtor(fp + 16, mut mem, fp)
+                    let t9: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t8, fp + 16, mut mem, fp)?, S_x_5f4d, mut mem)
+                    nla.common.mul_val(fp + 48, this, ac, mut mem, fp)?
+                    defer rational.dtor(fp + 48, mut mem, fp)
+                    let t10: u64 = cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t9, fp + 48, mut mem, fp)?, S_x_01f5, mut mem), ac, mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.var_val(fp + 80, this, bc, mut mem, fp)?
+                    defer rational.dtor(fp + 80, mut mem, fp)
+                    let t11: u64 = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t10, fp + 80, mut mem, fp)?, S_x_5f4d, mut mem)
+                    nla.common.mul_val(fp + 112, this, bc, mut mem, fp)?
+                    defer rational.dtor(fp + 112, mut mem, fp)
+                    let t12: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(nla.op_shl_std.ostream_r_monic_r(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t11, fp + 112, mut mem, fp)?, S_x_01f5, mut mem), bc, mut mem, fp), S_x_5f27, mut mem), S_a_9910, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, a, mem), mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.val_factor(fp + 144, this, a, mut mem, fp)?
+                    defer rational.dtor(fp + 144, mut mem, fp)
+                    let t13: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t12, fp + 144, mut mem, fp)?, S_x_5f27, mut mem), S_b_7dcc, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, b, mem), mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.val_factor(fp + 176, this, b, mut mem, fp)?
+                    defer rational.dtor(fp + 176, mut mem, fp)
+                    let t14: u64 = cxx.op_shl_ostream_r_char_p(cxx.ostream.op_shl_unsigned_int(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t13, fp + 176, mut mem, fp)?, S_x_5f27, mut mem), S_c_83bd, mut mem), S_v_0684, mut mem), nla.common.var_factor(this, c_, mem), mut mem, fp), S_x_5f70, mut mem)
+                    nla.common.val_factor(fp + 208, this, c_, mut mem, fp)?
+                    defer rational.dtor(fp + 208, mut mem, fp)
+                    let _ = cxx.op_shl_ostream_r_char_p(op_shl_std.ostream_r_rational_r(t14, fp + 208, mut mem, fp)?, S_x_5f27, mut mem)
+                }
+            }
+        }
+    }
+    // c > 0 and ac >= bc => a >= b
+    // c > 0 and ac <= bc => a <= b
+    // c < 0 and ac >= bc => a <= b
+    // c < 0 and ac <= bc => a >= b
+    {
+        let t15: u32 = nla.factor.var(nla.factor.ld(c_, mem))
+        nla.common.val(fp + 88, this, nla.factor.var(nla.factor.ld(c_, mem)), mut mem, fp)?
+        defer rational.dtor(fp + 88, mut mem, fp)
+        nla.ineq.ctor_lpvar_lp.lconstraint_kind_int(fp + 16, t15, if rational.is_neg(fp + 88, mem) { lp.GE } else { lp.LE }, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    {
+        rational.ctor_int(fp + 120, 1, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        let t16: u32 = nla.mon_eq.var(ac, mem)
+        rational.ctor_int(fp + 184, 1, mut mem, fp)?
+        defer rational.dtor(fp + 184, mut mem, fp)
+        op_neg_rational_r(fp + 152, fp + 184, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 88, fp + 120, t16, fp + 152, nla.mon_eq.var(bc, mem), mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.common.var_val(fp + 216, this, ac, mut mem, fp)?
+        defer rational.dtor(fp + 216, mut mem, fp)
+        nla.common.var_val(fp + 248, this, bc, mut mem, fp)?
+        defer rational.dtor(fp + 248, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, if op_lt_rational_r_rational_r(fp + 216, fp + 248, mut mem, fp)? { lp.GT } else { lp.LT }, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    // The value of factor k is val(k) = k.rat_sign()*val(k.var()).
+    // That is why we need to use the factor signs of a and b in the term,
+    // but the constraint of the lemma is defined by val(a) and val(b).
+    {
+        nla.factor.rat_sign(fp + 120, a, mut mem, fp)?
+        defer rational.dtor(fp + 120, mut mem, fp)
+        let t17: u32 = nla.factor.var(nla.factor.ld(a, mem))
+        nla.factor.rat_sign(fp + 184, b, mut mem, fp)?
+        defer rational.dtor(fp + 184, mut mem, fp)
+        op_neg_rational_r(fp + 152, fp + 184, mut mem, fp)?
+        defer rational.dtor(fp + 152, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 88, fp + 120, t17, fp + 152, nla.factor.var(nla.factor.ld(b, mem)), mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 88, mut mem, fp)
+        nla.common.val_factor(fp + 216, this, a, mut mem, fp)?
+        defer rational.dtor(fp + 216, mut mem, fp)
+        nla.common.val_factor(fp + 248, this, b, mut mem, fp)?
+        defer rational.dtor(fp + 248, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp + 16, fp + 88, if op_lt_rational_r_rational_r(fp + 216, fp + 248, mut mem, fp)? { lp.GE } else { lp.LE }, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp + 16, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp + 16, mut mem, fp)?
+    }
+    let _ = nla.lemma_builder.op_and_assign_monic_r(lemma, ac, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, a, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_monic_r(lemma, bc, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, b, mut mem, fp)?
+    let _ = nla.lemma_builder.op_and_assign_factor_r(lemma, c_, mut mem, fp)?
+}
+
+// We have ac = a*c and bc = b*c.
+// Suppose ac >= bc, then ac/|c| >= bc/|c|
+// Notice that ac/|c| = a*rat_sign(val(c)|, and similar fo bc/|c|.
+//
+@overflow(wrap) pub fn nla.order.order_lemma_on_ac_and_bc_and_factors(this: u64, ac: u64, a: u64, c_: u64, bc: u64, b: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 224
+    let c_sign = fp
+    {
+        nla.common.val_factor(fp + 32, this, c_, mut mem, fp)?
+        defer rational.dtor(fp + 32, mut mem, fp)
+        rational.ctor_int(c_sign, nla.rat_sign(fp + 32, mem), mut mem, fp)?
+    }
+    defer rational.dtor(c_sign, mut mem, fp)
+    let av_c_s = fp + 32
+    {
+        nla.common.val_factor(fp + 64, this, a, mut mem, fp)?
+        defer rational.dtor(fp + 64, mut mem, fp)
+        op_mul_rational_r_rational_r(av_c_s, fp + 64, c_sign, mut mem, fp)?
+    }
+    defer rational.dtor(av_c_s, mut mem, fp)
+    let bv_c_s = fp + 64
+    {
+        nla.common.val_factor(fp + 96, this, b, mut mem, fp)?
+        defer rational.dtor(fp + 96, mut mem, fp)
+        op_mul_rational_r_rational_r(bv_c_s, fp + 96, c_sign, mut mem, fp)?
+    }
+    defer rational.dtor(bv_c_s, mut mem, fp)
+    let c3: bool = {
+        nla.common.var_val(fp + 96, this, ac, mut mem, fp)?
+        defer rational.dtor(fp + 96, mut mem, fp)
+        nla.common.var_val(fp + 128, this, bc, mut mem, fp)?
+        defer rational.dtor(fp + 128, mut mem, fp)
+        let c1 = false
+        defer { if c1 { rational.dtor(fp + 160, mut mem, fp) } }
+        let c2 = false
+        defer { if c2 { rational.dtor(fp + 192, mut mem, fp) } }
+        op_gt_rational_r_rational_r(fp + 96, fp + 128, mut mem, fp)? && op_lt_rational_r_rational_r(av_c_s, bv_c_s, mut mem, fp)? || ({ nla.common.var_val(fp + 160, this, ac, mut mem, fp)?; c1 = true; nla.common.var_val(fp + 192, this, bc, mut mem, fp)?; c2 = true; op_lt_rational_r_rational_r(fp + 160, fp + 192, mut mem, fp)? && op_gt_rational_r_rational_r(av_c_s, bv_c_s, mut mem, fp)? })
+    }
+    if c3 {
+        nla.order.generate_ol(this, ac, a, c_, bc, b, mut mem, fp)?
+        return true
+    } else {
+        let c4: bool = { nla.common.var_val(fp + 96, this, ac, mut mem, fp)?; defer rational.dtor(fp + 96, mut mem, fp); nla.common.var_val(fp + 128, this, bc, mut mem, fp)?; defer rational.dtor(fp + 128, mut mem, fp); op_eq_rational_r_rational_r(fp + 96, fp + 128, mut mem, fp) && op_ne_rational_r_rational_r(av_c_s, bv_c_s, mut mem, fp) }
+        if c4 {
+            nla.order.generate_ol_eq(this, ac, a, c_, bc, b, mut mem, fp)?
+            return true
+        }
+    }
+    return false
+}
+
+//   given: sign * m = ab
+//   lemma b != val(b) || sign*m <= a*val(b)
+@overflow(wrap) pub fn nla.order.order_lemma_on_ab_gt(this: u64, lemma: u64, m: u64, sign_: u64, a: u32, b: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    // negate b == val(b)
+    {
+        nla.common.val(fp + 72, this, b, mut mem, fp)?
+        defer rational.dtor(fp + 72, mut mem, fp)
+        nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp, b, lp.NE, fp + 72, mut mem, fp)?
+        defer nla.ineq.dtor(fp, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp, mut mem, fp)?
+    }
+    // ab <= val(b)a
+    {
+        let t1: u32 = nla.mon_eq.var(m, mem)
+        nla.common.val(fp + 136, this, b, mut mem, fp)?
+        defer rational.dtor(fp + 136, mut mem, fp)
+        op_neg_rational_r(fp + 104, fp + 136, mut mem, fp)?
+        defer rational.dtor(fp + 104, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 72, sign_, t1, fp + 104, a, mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 72, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp, fp + 72, lp.LE, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp, mut mem, fp)?
+    }
+}
+
+//   given: sign * m = ab
+//   lemma b != val(b) || sign*m >= a*val(b)
+@overflow(wrap) pub fn nla.order.order_lemma_on_ab_lt(this: u64, lemma: u64, m: u64, sign_: u64, a: u32, b: u32, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 176
+    // negate b == val(b)
+    {
+        nla.common.val(fp + 72, this, b, mut mem, fp)?
+        defer rational.dtor(fp + 72, mut mem, fp)
+        nla.ineq.ctor_lpvar_lp.lconstraint_kind_rational_r(fp, b, lp.NE, fp + 72, mut mem, fp)?
+        defer nla.ineq.dtor(fp, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp, mut mem, fp)?
+    }
+    // ab >= val(b)a
+    {
+        let t1: u32 = nla.mon_eq.var(m, mem)
+        nla.common.val(fp + 136, this, b, mut mem, fp)?
+        defer rational.dtor(fp + 136, mut mem, fp)
+        op_neg_rational_r(fp + 104, fp + 136, mut mem, fp)?
+        defer rational.dtor(fp + 104, mut mem, fp)
+        lp.lar_term.ctor_rational_r_lpvar_rational_r_lpvar(fp + 72, sign_, t1, fp + 104, a, mut mem, fp)?
+        defer lp.lar_term.dtor(fp + 72, mut mem, fp)
+        nla.ineq.ctor_lp.lar_term_r_lp.lconstraint_kind_int(fp, fp + 72, lp.GE, 0, mut mem, fp)?
+        defer nla.ineq.dtor(fp, mut mem, fp)
+        let _ = nla.lemma_builder.op_or_assign(lemma, fp, mut mem, fp)?
+    }
+}
+
+@overflow(wrap) pub fn nla.order.order_lemma_on_ab(this: u64, lemma: u64, m: u64, sign_: u64, a: u32, b: u32, gt: bool, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    if gt {
+        nla.order.order_lemma_on_ab_gt(this, lemma, m, sign_, a, b, mut mem, sp)?
+    } else {
+        nla.order.order_lemma_on_ab_lt(this, lemma, m, sign_, a, b, mut mem, sp)?
+    }
+}

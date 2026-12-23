@@ -1,0 +1,158 @@
+namespace z3
+
+// Translated from model/func_interp.h
+
+// ++
+// Copyright (c) 2006 Microsoft Corporation
+//
+// Module Name:
+//
+//    func_interp.h
+//
+// Abstract:
+//
+//    Support for function graphs (aka interpretations for functions).
+//    They are used during model construction, and for evaluating expressions
+//    modulo a model.
+//
+//    Main goal: Remove some code duplication and make the evaluator more efficient.
+//
+//    Example of code duplication that existed in Z3:
+//      - smt_model_generator was creating func_values that were essentially partial func_interps
+//      - smt_model_generator was creating if-then-else (lambda) exprs representing func_values
+//      - the model object was converting these lambdas back into func_graphs (a limited version of func_interps).
+//      - the smt_model_finder needs to manipulate func_interps, but the func_values in smt_model_generator
+//        were private and too restrictive.
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2010-12-30.
+//
+// Revision History:
+//
+// --
+// class func_entry
+pub const func_entry.sizeof: u64 = 16
+pub const func_entry.m_args_are_values: u64 = 0  // bool
+pub const func_entry.m_result: u64 = 8  // u64
+pub const func_entry.m_args: u64 = 16  // expr *[0]
+
+// < true if is_value(m_args[i]) is true for all i in [0, arity)
+// m_result and m_args[i] must be ground terms.
+@inline(always) @overflow(wrap) pub fn func_entry.get_obj_size(arity: u32) -> u32 {
+    return (16 + arity.to_u64() * 8).to_u32()
+}
+
+@inline(always) @overflow(wrap) pub fn func_entry.args_are_values(this: u64, mem: [u8]) -> bool {
+    return mem.bool(this + func_entry.m_args_are_values)
+}
+
+@inline(always) @overflow(wrap) pub fn func_entry.get_result(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + func_entry.m_result)
+}
+
+@inline(always) @overflow(wrap) pub fn func_entry.get_arg(this: u64, idx: u32, mem: [u8]) -> u64 {
+    return mem.u64(this + func_entry.m_args + idx.to_u64() * 8)
+}
+
+@inline(always) @overflow(wrap) pub fn func_entry.get_args(this: u64) -> u64 {
+    return this + func_entry.m_args
+}
+
+//       \brief Return true if m.are_equal(m_args[i], args[i]) for all i in [0, arity)
+// struct func_entry_eq
+pub const func_entry_eq.sizeof: u64 = 4
+pub const func_entry_eq.m_arity: u64 = 0  // u32
+
+@inline(always) @overflow(wrap) pub fn func_entry_eq.ctor(arity: u32) -> u32 {
+    let this: u32 = 0
+    this = arity
+    this
+}
+
+@inline @overflow(wrap) pub fn func_entry_eq.op_call(this: u64, a: u64, b: u64, mem: [u8]) -> bool {
+    {
+        let i: u32 = 0
+        while i < mem.u32(this + func_entry_eq.m_arity) {
+            if func_entry.get_arg(a, i, mem) != func_entry.get_arg(b, i, mem) {
+                return false
+            }
+            i += 1
+        }
+    }
+    return true
+}
+
+// struct func_entry_hash
+pub const func_entry_hash.sizeof: u64 = 4
+pub const func_entry_hash.m_arity: u64 = 0  // u32
+
+// struct func_entry_hash.chasher
+pub const func_entry_hash.chasher.sizeof: u64 = 1
+
+@inline(always) @overflow(wrap) pub fn func_entry_hash.chasher.op_call(this: u64, e: u64, idx: u32, mem: [u8]) -> u32 {
+    return ast.get_id(func_entry.get_arg(e, idx, mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn func_entry_hash.ctor(arity: u32) -> u32 {
+    let this: u32 = 0
+    this = arity
+    this
+}
+
+@inline @overflow(wrap) pub fn func_entry_hash.op_call(this: u64, e: u64, mut mem: [u8], sp: u64) -> u32 {
+    let fp = sp - 16
+    let t1: u32 = mem.u32(this + func_entry_hash.m_arity)
+    mem.zero(fp, default_kind_hash_proc_func_entry_p.sizeof)
+    mem.zero(fp + 1, func_entry_hash.chasher.sizeof)
+    return get_composite_hash_func_entry_p_default_kind_hash_proc_func_entry_p_chasher(e, t1, fp, fp + 1, mem)
+}
+
+// class func_interp
+pub const func_interp.sizeof: u64 = 72
+pub const func_interp.m_manager: u64 = 0  // u64
+pub const func_interp.m_arity: u64 = 8  // u32
+pub const func_interp.m_entries: u64 = 16  // ptr_vector<func_entry>
+pub const func_interp.m_else: u64 = 24  // u64
+pub const func_interp.m_args_are_values: u64 = 32  // bool
+pub const func_interp.m_interp: u64 = 40  // u64
+pub const func_interp.m_array_interp: u64 = 48  // u64
+pub const func_interp.m_entry_table: u64 = 56  // u64
+pub const func_interp.m_key: u64 = 64  // u64
+
+// < true if forall e in m_entries e.args_are_values() == true
+// < cache for representing the whole interpretation as a single expression (it uses ite terms).
+// <! interp with lambda abstraction
+@inline(always) @overflow(wrap) pub fn func_interp.m(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + func_interp.m_manager)
+}
+
+@inline(always) @overflow(wrap) pub fn func_interp.get_arity(this: u64, mem: [u8]) -> u32 {
+    return mem.u32(this + func_interp.m_arity)
+}
+
+@inline(always) @overflow(wrap) pub fn func_interp.is_partial(this: u64, mem: [u8]) -> bool {
+    return mem.u64(this + func_interp.m_else) == 0
+}
+
+// A function interpretation is said to be simple if m_else is ground.
+// Return true if all arguments of the function graph are values.
+@inline(always) @overflow(wrap) pub fn func_interp.get_else(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + func_interp.m_else)
+}
+
+@inline(always) @overflow(wrap) pub fn func_interp.num_entries(this: u64, mem: [u8]) -> u32 {
+    return vector_func_entry_p_false.size(this + func_interp.m_entries, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn func_interp.begin(this: u64, mem: [u8]) -> u64 {
+    return vector_func_entry_p_false.begin_c(this + func_interp.m_entries, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn func_interp.end(this: u64, mem: [u8]) -> u64 {
+    return vector_func_entry_p_false.end_c(this + func_interp.m_entries, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn func_interp.get_entry_unsigned_int_c(this: u64, idx: u32, mem: [u8]) -> u64 {
+    return mem.u64(vector_func_entry_p_false.op_index_unsigned_int_c(this + func_interp.m_entries, idx, mem))
+}

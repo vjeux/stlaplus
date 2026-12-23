@@ -1,0 +1,674 @@
+namespace z3
+
+// Translated from tactic/goal.h
+
+// ++
+// Copyright (c) 2011 Microsoft Corporation
+//
+// Module Name:
+//
+//    goal.h
+//
+// Abstract:
+//
+//    A goal is essentially a set of formulas. Tactics are used to build
+//    proof and model finding procedures for these sets.
+//
+//    Remark: In a previous version of Z3, goals were called assertion_sets.
+//    Here is a summary of the main changes:
+//       - Goals track whether they are the result of applying over/under approximation steps.
+//         This prevent users from creating unsound strategies (e.g., user uses nia2sat, but does not check the sat_preserving flag).
+//       - Goals track dependencies (aka light proofs) for unsat core extraction, and building multi-tier solvers.
+//         This kind of dependency tracking is more powerful than the one used in the current Z3, since
+//         it does not prevent the use of preprocessing steps such as "Gaussian Elimination".
+//
+// Author:
+//
+//    Leonardo de Moura (leonardo) 2011-10-12
+//
+// Revision History:
+//
+// --
+// class goal
+pub const goal.sizeof: u64 = 128
+pub const goal.m_manager: u64 = 0  // u64
+pub const goal.m_mc: u64 = 8  // model_converter_ref
+pub const goal.m_pc: u64 = 16  // proof_converter_ref
+pub const goal.m_dc: u64 = 24  // dependency_converter_ref
+pub const goal.m_ref_count: u64 = 32  // u32
+pub const goal.m_reason_unknown: u64 = 40  // std::string
+pub const goal.m_forms: u64 = 72  // parray_manager_expr_array_config.ref
+pub const goal.m_proofs: u64 = 88  // parray_manager_expr_array_config.ref
+pub const goal.m_dependencies: u64 = 104  // parray_manager_expr_dependency_array_config.ref
+pub const goal.m_depth: u64 = 120  // u32 : 26
+pub const goal.m_models_enabled: u64 = 120  // u32 : 1
+pub const goal.m_proofs_enabled: u64 = 120  // u32 : 1
+pub const goal.m_core_enabled: u64 = 120  // u32 : 1
+pub const goal.m_inconsistent: u64 = 120  // u32 : 1
+pub const goal.m_precision: u64 = 120  // u32 : 2
+
+pub const goal.PRECISE: u32 = 0
+
+pub const goal.UNDER: u32 = 1
+
+// goal is the product of an under-approximation
+pub const goal.OVER: u32 = 2
+
+// goal is the product of an over-approximation
+pub const goal.UNDER_OVER: u32 = 3
+
+// goal is garbage: the produce of combined under and over approximation steps.
+// attributes
+// depth of the goal in the goal tree.
+// model generation is enabled.
+// proof production is enabled. m_manager.proofs_enabled() must be true if m_proofs_enabled == true
+// unsat core extraction is enabled.
+// true if the goal is known to be inconsistent.
+// PRECISE, UNDER, OVER.
+// Copy configuration: depth, models/proofs/cores flags, and precision from src.
+// The assertions are not copied
+@inline(always) @overflow(wrap) pub fn goal.inc_ref(this: u64, mut mem: [u8]) {
+    mem.set_u32(this + goal.m_ref_count, mem.u32(this + goal.m_ref_count) + 1)
+}
+
+@inline @overflow(wrap) pub fn goal.dec_ref(this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    mem.set_u32(this + goal.m_ref_count, mem.u32(this + goal.m_ref_count) - 1)
+    if mem.u32(this + goal.m_ref_count) == 0 {
+        dealloc_goal(this, mut mem, sp)?
+    }
+}
+
+@inline(always) @overflow(wrap) pub fn goal.m(this: u64, mem: [u8]) -> u64 {
+    return mem.u64(this + goal.m_manager)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.depth(this: u64, mem: [u8]) -> u32 {
+    return mem.bits_u32(this + goal.m_depth, 0, 26)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.models_enabled(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + goal.m_models_enabled, 26, 1) != 0
+}
+
+@inline(always) @overflow(wrap) pub fn goal.proofs_enabled(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + goal.m_proofs_enabled, 27, 1) != 0
+}
+
+@inline(always) @overflow(wrap) pub fn goal.unsat_core_enabled(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + goal.m_core_enabled, 28, 1) != 0
+}
+
+@inline(always) @overflow(wrap) pub fn goal.inconsistent(this: u64, mem: [u8]) -> bool {
+    return mem.bits_u32(this + goal.m_inconsistent, 29, 1) != 0
+}
+
+@inline(always) @overflow(wrap) pub fn goal.prec(this: u64, mem: [u8]) -> u32 {
+    return mem.bits_u32(this + goal.m_precision, 30, 2)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.inc_depth(this: u64, mut mem: [u8]) {
+    mem.set_bits_u32(this + goal.m_depth, 0, 26, mem.bits_u32(this + goal.m_depth, 0, 26) + 1)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.updt_prec(this: u64, d: u32, mut mem: [u8]) {
+    mem.set_bits_u32(this + goal.m_precision, 30, 2, goal.mk_union(goal.prec(this, mem), d))
+}
+
+// reset goal and precision and depth attributes.
+// reset goal but preserve precision and depth attributes.
+@inline(always) @overflow(wrap) pub fn goal.copy_from(this: u64, src: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    goal.copy_to(src, this, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal.assert_expr_expr_p(this: u64, f: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    goal.assert_expr_expr_p_expr_dependency_p(this, f, 0, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal.size(this: u64, mem: [u8]) -> u32 {
+    return ast_manager.size_expr_array_r_c(goal.m(this, mem), this + goal.m_forms, mem)
+}
+
+@inline @overflow(wrap) pub fn goal.form(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return if goal.inconsistent(this, mem) { ast_manager.mk_false(goal.m(this, mem), mem) } else { ast_manager.get_expr_array_r_unsigned_int_c(goal.m(this, mem), this + goal.m_forms, i, mut mem, sp)? }
+}
+
+@inline @overflow(wrap) pub fn goal.pr(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return if ast_manager.size_expr_array_r_c(goal.m(this, mem), this + goal.m_proofs, mem) > i { ast_manager.get_expr_array_r_unsigned_int_c(goal.m(this, mem), this + goal.m_proofs, i, mut mem, sp)? } else { 0u64 }
+}
+
+@inline @overflow(wrap) pub fn goal.dep(this: u64, i: u32, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    return if goal.unsat_core_enabled(this, mem) && i < ast_manager.size_expr_dependency_array_r_c(goal.m(this, mem), this + goal.m_dependencies, mem) { ast_manager.get_expr_dependency_array_r_unsigned_int_c(goal.m(this, mem), this + goal.m_dependencies, i, mut mem, sp)? } else { 0u64 }
+}
+
+@inline(always) @overflow(wrap) pub fn goal.dc(this: u64, mem: [u8]) -> u64 {
+    return ref_dependency_converter.get(this + goal.m_dc, mem)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.mc(this: u64, mem: [u8]) -> u64 {
+    return ref_model_converter.get(this + goal.m_mc, mem)
+}
+
+@inline @overflow(wrap) pub fn goal.pc(this: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } fails { Ex } {
+    if !goal.inconsistent(this, mem) {
+        return ref_proof_converter.get(this + goal.m_pc, mem)
+    }
+    return if goal.pr(this, 0, mut mem, sp)? != 0 { concat_proof_converter_p_proof_converter_p(ref_proof_converter.get(this + goal.m_pc, mem), proof2proof_converter(goal.m(this, mem), goal.pr(this, 0, mut mem, sp)?, mut mem), mut mem) } else { 0u64 }
+}
+
+@inline(always) @overflow(wrap) pub fn goal.add_dependency_converter_p(this: u64, d: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = ref_dependency_converter.op_assign(this + goal.m_dc, dependency_converter.concat(ref_dependency_converter.get(this + goal.m_dc, mem), d, mut mem), mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal.add_model_converter_p(this: u64, m: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = ref_model_converter.op_assign(this + goal.m_mc, concat_model_converter_p_model_converter_p(ref_model_converter.get(this + goal.m_mc, mem), m, mut mem, sp)?, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal.set(this: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let _ = ref_proof_converter.op_assign(this + goal.m_pc, p, mut mem, sp)?
+}
+
+@inline(always) @overflow(wrap) pub fn goal.get_reason_unknown(this: u64) -> u64 {
+    return this + goal.m_reason_unknown
+}
+
+// class goal.iterator
+@derive(Copy, Eq) pub struct goal.iterator { pub m_goal: u64, pub m_idx: u32 }
+@inline(always) @overflow(wrap) pub fn goal.iterator.ld(a: u64, mem: [u8]) -> goal.iterator { goal.iterator { m_goal: mem.u64(a), m_idx: mem.u32(a + 8) } }
+@inline(always) @overflow(wrap) pub fn goal.iterator.st(a: u64, v: goal.iterator, mut mem: [u8]) { mem.set_u64(a, v.m_goal); mem.set_u32(a + 8, v.m_idx) }
+pub const goal.iterator.zero: goal.iterator = goal.iterator { m_goal: 0, m_idx: 0 }
+pub const goal.iterator.sizeof: u64 = 16
+pub const goal.iterator.m_goal: u64 = 0  // u64
+pub const goal.iterator.m_idx: u64 = 8  // u32
+
+@inline(always) @overflow(wrap) pub fn goal.iterator.ctor(g: u64, idx: u32) -> goal.iterator {
+    let this: goal.iterator = goal.iterator { m_goal: 0, m_idx: 0 }
+    this.m_goal = g
+    this.m_idx = idx
+    this
+}
+
+@inline @overflow(wrap) pub fn goal.iterator.op_deref(ret: u64, this: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    { let v = goal.form(mem.u64(this + goal.iterator.m_goal), mem.u32(this + goal.iterator.m_idx), mut mem, fp)?; mem.set_u64(fp, v) }
+    { let v = goal.dep(mem.u64(this + goal.iterator.m_goal), mem.u32(this + goal.iterator.m_idx), mut mem, fp)?; mem.set_u64(fp + 8, v) }
+    { let v = goal.pr(mem.u64(this + goal.iterator.m_goal), mem.u32(this + goal.iterator.m_idx), mut mem, fp)?; mem.set_u64(fp + 16, v) }
+    cxx.make_tuple_expr_p_dependency_manager_dependency_p_app_p(ret, fp, fp + 8, fp + 16, mut mem, fp)
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn goal.iterator.op_inc(mut this: goal.iterator) {
+    this.m_idx += 1
+    return
+}
+
+@inline(always) @overflow(wrap) pub fn goal.iterator.op_eq(this: goal.iterator, other: goal.iterator) -> bool {
+    return this.m_goal == other.m_goal && this.m_idx == other.m_idx
+}
+
+@inline(always) @overflow(wrap) pub fn goal.iterator.op_ne(this: goal.iterator, other: goal.iterator) -> bool {
+    return !goal.iterator.op_eq(this, other)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.begin(this: u64) -> goal.iterator {
+    return goal.iterator.ctor(this, 0)
+}
+
+@inline(always) @overflow(wrap) pub fn goal.end(this: u64, mem: [u8]) -> goal.iterator {
+    return goal.iterator.ctor(this, goal.size(this, mem))
+}
+
+@inline(always) @overflow(wrap) pub fn is_decided_sref_buffer_goal(c_: u64, mem: [u8]) -> bool {
+    return ref_buffer_core_goal_ref_unmanaged_wrapper_goal.size(c_, mem) == 1 && goal.is_decided(ref_buffer_core_goal_ref_unmanaged_wrapper_goal.op_index(c_, 0, mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn is_decided_sat_sref_buffer_goal(c_: u64, mem: [u8]) -> bool {
+    return ref_buffer_core_goal_ref_unmanaged_wrapper_goal.size(c_, mem) == 1 && goal.is_decided_sat(ref_buffer_core_goal_ref_unmanaged_wrapper_goal.op_index(c_, 0, mem), mem)
+}
+
+@inline(always) @overflow(wrap) pub fn is_decided_unsat_sref_buffer_goal(c_: u64, mem: [u8]) -> bool {
+    return ref_buffer_core_goal_ref_unmanaged_wrapper_goal.size(c_, mem) == 1 && goal.is_decided_unsat(ref_buffer_core_goal_ref_unmanaged_wrapper_goal.op_index(c_, 0, mem), mem)
+}
+
+@inline @overflow(wrap) pub fn get_reason_unknown_sref_buffer_goal(ret: u64, c_: u64, mut mem: [u8]) {
+    if ref_buffer_core_goal_ref_unmanaged_wrapper_goal.size(c_, mem) == 1 {
+        cxx.string.ctor_string_r(ret, goal.get_reason_unknown(ref_buffer_core_goal_ref_unmanaged_wrapper_goal.op_index(c_, 0, mem)), mut mem)
+    } else {
+        cxx.string.ctor_char_p(ret, S_unknown_2d68, mut mem)
+    }
+    return
+}
+
+@inline @overflow(wrap) pub fn for_each_expr_at_proc_arith_degree_probe.proc_r_goal_r(proc: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let visited = fp
+    mem.zero(fp + 24, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(visited, fp + 24, mut mem, fp)
+    defer obj_mark_expr.dtor(visited, mut mem, fp)
+    {
+        let i: u32 = 0
+        while i < goal.size(s, mem) {
+            for_each_expr_proc_arith_degree_probe.proc_r_expr_mark_r_expr_p(proc, visited, goal.form(s, i, mut mem, fp)?, mut mem, fp)?
+            i += 1
+        }
+    }
+}
+@inline @overflow(wrap) pub fn for_each_expr_at_proc_arith_bw_probe.proc_r_goal_r(proc: u64, s: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let visited = fp
+    mem.zero(fp + 24, default_t2uint_expr.sizeof)
+    obj_mark_expr.ctor_default_t2uint_expr_r(visited, fp + 24, mut mem, fp)
+    defer obj_mark_expr.dtor(visited, mut mem, fp)
+    {
+        let i: u32 = 0
+        while i < goal.size(s, mem) {
+            for_each_expr_proc_arith_bw_probe.proc_r_expr_mark_r_expr_p(proc, visited, goal.form(s, i, mut mem, fp)?, mut mem, fp)?
+            i += 1
+        }
+    }
+}
+
+@inline @overflow(wrap) pub fn test__is_unbounded_proc(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_unbounded_proc(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 650, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qflira_functor(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qflira_functor(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 662, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qfauflira_functor(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qfauflira_functor(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 663, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_nira_functor(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_nira_functor(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 664, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qfufnra_functor(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qfufnra_functor(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 665, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__has_nlmul_goal_r_has_nlmul_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_has_nlmul(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 661, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_fp_qfnra_predicate_goal_r_is_non_fp_qfnra_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_fp_qfnra_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 696, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qffp_predicate_goal_r_is_non_qffp_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qffp_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 697, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_fpa_function_goal_r_is_fpa_function_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_fpa_function(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 700, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qffplra_predicate_goal_r_is_non_qffplra_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qffplra_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 701, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_propositional_predicate_goal_r_is_non_propositional_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_propositional_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 717, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qfbv_predicate_goal_r_is_non_qfbv_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qfbv_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 718, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qfaufbv_predicate_goal_r_is_non_qfaufbv_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qfaufbv_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 719, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+@inline @overflow(wrap) pub fn test__is_non_qfufbv_predicate_goal_r_is_non_qfufbv_predicate_r(g: u64, proc: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let visited = fp
+    ast_fast_mark_1.ctor(visited, mut mem, fp)
+    defer ast_fast_mark_1.dtor(visited, mut mem, fp)
+    try {
+        let sz: u32 = goal.size(g, mem)
+        {
+            let i: u32 = 0
+            while i < sz {
+                quick_for_each_expr_is_non_qfufbv_predicate(proc, visited, goal.form(g, i, mut mem, fp)?, mut mem, fp)?
+                i += 1
+            }
+        }
+    } catch { Ex { v: e1 } => {
+        if rt.catch_as(e1, 720, mem) != 0 {
+            rt.begin_catch(e1, mut mem)
+            defer rt.end_catch(e1, mut mem, fp)
+            return true
+        } else {
+            fail Ex { v: e1 }
+        }
+    } }
+    return false
+}
+
+@inline @overflow(wrap) pub fn test__has_nlmul_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let proc = fp
+    has_nlmul.ctor(proc, goal.m(g, mem), mut mem)
+    return test__has_nlmul_goal_r_has_nlmul_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_fp_qfnra_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let proc = fp
+    is_non_fp_qfnra_predicate.ctor(proc, goal.m(g, mem), mut mem, fp)?
+    return test__is_non_fp_qfnra_predicate_goal_r_is_non_fp_qfnra_predicate_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_qffp_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 128
+    let proc = fp
+    is_non_qffp_predicate.ctor(proc, goal.m(g, mem), mut mem, fp)?
+    return test__is_non_qffp_predicate_goal_r_is_non_qffp_predicate_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_fpa_function_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 64
+    let proc = fp
+    is_fpa_function.ctor(proc, goal.m(g, mem), mut mem, fp)?
+    return test__is_fpa_function_goal_r_is_fpa_function_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_qffplra_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 96
+    let proc = fp
+    is_non_qffplra_predicate.ctor(proc, goal.m(g, mem), mut mem, fp)?
+    return test__is_non_qffplra_predicate_goal_r_is_non_qffplra_predicate_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_propositional_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 16
+    let proc = fp
+    is_non_propositional_predicate.ctor(proc, goal.m(g, mem), mut mem)
+    return test__is_non_propositional_predicate_goal_r_is_non_propositional_predicate_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_qfbv_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let proc = fp
+    is_non_qfbv_predicate.ctor(proc, goal.m(g, mem), mut mem, fp)
+    return test__is_non_qfbv_predicate_goal_r_is_non_qfbv_predicate_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_qfaufbv_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 48
+    let proc = fp
+    is_non_qfaufbv_predicate.ctor(proc, goal.m(g, mem), mut mem, fp)?
+    return test__is_non_qfaufbv_predicate_goal_r_is_non_qfaufbv_predicate_r(g, proc, mut mem, fp)?
+}
+@inline @overflow(wrap) pub fn test__is_non_qfufbv_predicate_goal_r(g: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 32
+    let proc = fp
+    is_non_qfufbv_predicate.ctor(proc, goal.m(g, mem), mut mem, fp)
+    return test__is_non_qfufbv_predicate_goal_r_is_non_qfufbv_predicate_r(g, proc, mut mem, fp)?
+}
