@@ -14,7 +14,7 @@ The proof manager of TLA+ starts other programs to do its proofs. Two of them ar
 ## How the C++ is represented
 
 - Memory is one array of bytes. A pointer is an index into it, objects have the same layout as in C++ on x86-64, and every access is checked against the end of the array.
-- A function gets the memory as `mem`, and the end of the free stack as `sp`. Only locals whose address is needed lie on that stack (`fp`), all others are Blood variables. Functions that need neither do not get them.
+- A function gets the memory as `mem` (`mem.u32(a)` reads, `mem.set_u32(a, v)` writes), and the end of the free stack as `sp`. Only locals whose address is needed lie on that stack (`fp`), all others are Blood variables. Functions that need neither do not get them.
 - Small classes that are nothing but one number, such as `Lit`, are that number outside of memory.
 - `x.f(y)` is `X.f(x, y, ...)`. Overloads have their parameter types in the name. Each instance of a template is a function of its own.
 - Destructors are `defer`. A C++ exception is the failure `Ex`; a function that cannot throw does not have it.
@@ -39,6 +39,6 @@ clang++ -std=c++17 -O1 -fno-rtti cpp/translator/*.cpp -lclang-cpp -lLLVM-23 -o /
 
 ## How it is checked
 
-LS4: the proof manager's tests, examples and library, the TLA+ examples and the community modules give 505 temporal formulas, 434 of them different. On all 434 the port prints the same as the original and has the same exit code, also on 599 random ones and four that take seconds. It needs about twice the time of the original.
+LS4: the proof manager's tests, examples and library, the TLA+ examples and the community modules give 505 temporal formulas, 434 of them different. On all 434 the port prints the same as the original and has the same exit code, also on 599 random ones and four that take seconds. It needs 1.8 times the time of the original.
 
 What is missing: reading AIGER files (`-format=aiger`), which the proof manager does not use.

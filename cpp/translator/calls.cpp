@@ -661,7 +661,7 @@ Val Body::newExpr(const CXXNewExpr *E) {
   if (auto *K = dyn_cast<CXXConstructExpr>(I->IgnoreImplicit())) {
     auto *D = K->getConstructor();
     if (D->isTrivial()) {
-      if (K->requiresZeroInitialization()) { Fx fx; fx.wr = true; writes(); hoist("mem.zero(" + p.s + ", " + bin("*", P_MUL, count, sizeOf(T), "u64").s + ")", fx); }
+      if (K->requiresZeroInitialization()) { Fx fx; fx.wr = true; writes(); hoist(memory("zero", {p.s, bin("*", P_MUL, count, sizeOf(T), "u64").s}), fx); }
       return p;
     }
     std::string i = fresh("i");
@@ -684,10 +684,10 @@ Val Body::newExpr(const CXXNewExpr *E) {
     hoist(nest("while " + i + " < " + (count.lit ? count.s : count.at(P_REL + 1)) + " {", body, "}"), fx);
     return p;
   }
-  if (isa<ImplicitValueInitExpr>(I->IgnoreImplicit())) { Fx fx; fx.wr = true; writes(); hoist("mem.zero(" + p.s + ", " + bin("*", P_MUL, count, sizeOf(T), "u64").s + ")", fx); return p; }
+  if (isa<ImplicitValueInitExpr>(I->IgnoreImplicit())) { Fx fx; fx.wr = true; writes(); hoist(memory("zero", {p.s, bin("*", P_MUL, count, sizeOf(T), "u64").s}), fx); return p; }
   if (auto *L = dyn_cast<InitListExpr>(I->IgnoreImplicit())) {
     if (auto *S = L->getSemanticForm()) L = S;
-    if (L->hasArrayFiller() && isa<ImplicitValueInitExpr>(L->getArrayFiller()) && !u.destructible(T)) { Fx fx; fx.wr = true; writes(); hoist("mem.zero(" + p.s + ", " + bin("*", P_MUL, count, sizeOf(T), "u64").s + ")", fx); }
+    if (L->hasArrayFiller() && isa<ImplicitValueInitExpr>(L->getArrayFiller()) && !u.destructible(T)) { Fx fx; fx.wr = true; writes(); hoist(memory("zero", {p.s, bin("*", P_MUL, count, sizeOf(T), "u64").s}), fx); }
     for (unsigned i = 0; i < L->getNumInits(); i++) init(L->getInit(i), T, atom(plus(p.s, i * u.size(T)), "u64"));
     return p;
   }
@@ -717,7 +717,7 @@ void Body::deleteExpr(const CXXDeleteExpr *E) {
     if (u.destructible(T)) {
       uint64_t cookie = std::max<uint64_t>(8, u.alignOf(T));
       std::string i = fresh("i");
-      b.push_back("let " + i + ": u64 = mem.u64(" + p.s + " - 8)");
+      b.push_back("let " + i + ": u64 = " + memory("u64", {p.s + " - 8"}));
       b.push_back("while " + i + " > 0 { " + i + " -= 1; " + destroy(T, p.s + " + " + i + " * " + sizeOf(T).s) + " }");
       b.push_back(free(p.s + " - " + std::to_string(cookie)));
     } else b.push_back(free(p.s));

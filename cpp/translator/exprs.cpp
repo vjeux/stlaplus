@@ -177,7 +177,7 @@ Val Body::rv(const Expr *E) {
       Fx fx;
       fx.wr = true;
       writes();
-      hoist("mem.set_u64(" + l.a.s + ", " + t + " + 8)", fx);
+      hoist(memory("set_u64", {l.a.s, t + " + 8"}), fx);
       if (u.isMem(T)) return loadAt(atom(t, "u64"), C.VoidPtrTy);
       return loadAt(atom(t, "u64"), T);
     }

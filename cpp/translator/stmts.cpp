@@ -26,7 +26,7 @@ void Body::declare(const VarDecl *V) {
       // Initialized when the program first comes here.
       std::string g = mark('G', std::to_string(u.guard(V)));
       reads();
-      line("if mem.u8(" + g + ") == 0 {");
+      line("if " + memory("u8", {g}) + " == 0 {");
       ind++;
       Full x;
       begin(x);
@@ -35,7 +35,7 @@ void Body::declare(const VarDecl *V) {
       end(x);
       for (auto &p : x.top.pre) line(p);
       writes();
-      line("mem.set_u8(" + g + ", 1)");
+      line(memory("set_u8", {g, "1"}));
       if (u.destructible(T) && !T->isArrayType() && !T->isReferenceType()) line(mark('R', "rt.atexit", {mark('F', std::to_string(u.sym(GlobalDecl(T->getAsCXXRecordDecl()->getDestructor(), Dtor_Complete)))), a}));
       ind--;
       line("}");
@@ -829,7 +829,7 @@ void Body::tryStmt(const CXXTryStmt *S) {
         } else if (taken.count(V)) {
           L.k = Local::Addr;
           line("let " + n + " = " + slot(u.size(T), u.alignOf(T)));
-          line("mem.set_" + u.bty(T) + "(" + n + ", mem." + u.bty(T) + "(" + o + "))");
+          line(memory("set_" + u.bty(T), {n, memory(u.bty(T), {o})}));
         } else { L.k = Local::Reg; line("let " + n + ": " + u.bty(T) + " = " + loadAt(atom(o, "u64"), T).s); }
       }
       if (isa<CompoundStmt>(H->getHandlerBlock())) compound(cast<CompoundStmt>(H->getHandlerBlock())); else stmt(H->getHandlerBlock());

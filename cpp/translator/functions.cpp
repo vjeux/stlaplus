@@ -54,7 +54,7 @@ void Body::setVptrs(const CXXRecordDecl *R) {
   std::map<uint64_t, uint64_t> at;
   for (auto &p : u.U.recs[k].points) at[p.first.second] = p.second;
   writes();
-  for (auto &p : at) line("mem.set_u64(" + plus("this", p.first) + ", " + mark('T', std::to_string(k) + ";" + std::to_string(p.second)) + ")");
+  for (auto &p : at) line(memory("set_u64", {plus("this", p.first), mark('T', std::to_string(k) + ";" + std::to_string(p.second))}));
 }
 
 void Body::constructorInits(const CXXConstructorDecl *D) {

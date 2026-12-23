@@ -205,7 +205,7 @@ struct Linker {
       if (!std::regex_search(l, m, sig)) continue;
       Runtime r;
       string ps = m[2];
-      r.mem = ps.find("mut mem: Mem") != string::npos ? 2 : ps.find("mem: Mem") != string::npos ? 1 : 0;
+      r.mem = ps.find("mut mem: [u8]") != string::npos ? 2 : ps.find("mem: [u8]") != string::npos ? 1 : 0;
       r.sp = ps.find("sp: u64") != string::npos;
       r.needs = m[3].length() != 0;
       r.fails = m[4].length() != 0;
@@ -317,6 +317,8 @@ struct Linker {
   }
   Need dispatch(const Dispatch &d) { return {d.fail, d.sp, d.needs, d.mem}; }
 
+  static bool writes(const string &op) { return op.compare(0, 4, "set_") == 0 || op == "copy_object" || op == "zero"; }
+
   Need need(const Nodes &ns) {
     Need r;
     for (auto &n : ns) {
@@ -329,6 +331,7 @@ struct Linker {
         case 'J': r.fail = true; r.mem = std::max(r.mem, 2); r.needs = true; break;
         case 'L': r.mem = std::max(r.mem, 1); break;
         case 'W': r.mem = 2; break;
+        case 'M': r.mem = std::max(r.mem, writes(n.t) ? 2 : 1); break;
         case 'Y': {
           Need b = need(n.args[0]), h = need(n.args[1]);
           bool f = b.fail;
@@ -501,6 +504,22 @@ struct Linker {
       case 'I': s += to_string(n.a + 1); break;
       case 'L': s += recName1(n.a) + ".ld(" + text(n.args[0], x) + ", mem)"; break;
       case 'W': s += recName1(n.a) + ".st(" + text(n.args[0], x) + ", " + text(n.args[1], x) + ", mut mem)"; break;
+      case 'M': {
+        // The memory is lent to the operation before its operands are computed. If one of them changes memory, it comes first.
+        vector<string> a;
+        bool first = false;
+        for (auto &y : n.args) { a.push_back(text(y, x)); first |= a.back().find("mut mem") != string::npos; }
+        static const char *const names[] = {"a", "b", "d", "e"};
+        string lets, l;
+        for (size_t i = 0; i < a.size(); i++) {
+          bool early = first && a[i].find("mem") != string::npos;
+          if (early) lets += string("let ") + names[i] + " = " + a[i] + "; ";
+          l += (i ? ", " : "") + (early ? names[i] : a[i]);
+        }
+        l = "mem." + n.t + "(" + l + ")";
+        s += !first ? l : writes(n.t) ? "{ " + lets + l + " }" : "({ " + lets + l + " })";
+        break;
+      }
       case 'J': break;
       case 'E': if (x.f && (x.f->fail || need(x.f->body).fail)) s += text(n.args[0], x); break;
       case 'Q': if (need(n.args[1]).fail) s += "{ errdefer " + text(n.args[0], x) + "; " + text(n.args[1], x) + " }"; else s += text(n.args[1], x); break;
@@ -531,7 +550,7 @@ struct Linker {
     string s = "pub fn " + name + "(";
     bool first = true;
     for (auto &p : ps) { s += (first ? "" : ", ") + p.name + ": " + ty(p.type); first = false; }
-    if (n.mem) { s += (first ? "" : ", ") + string(n.mem == 2 ? "mut mem: Mem" : "mem: Mem"); first = false; }
+    if (n.mem) { s += (first ? "" : ", ") + string(n.mem == 2 ? "mut mem: [u8]" : "mem: [u8]"); first = false; }
     if (n.sp) s += (first ? "" : ", ") + string("sp: u64");
     return s + ")" + (ret.empty() ? "" : " -> " + ty(ret)) + rowOf(n);
   }
@@ -584,8 +603,8 @@ struct Linker {
         z += (i ? ", " : "") + f.name + ": " + (nested ? t + ".zero" : t == "bool" ? "false" : t[0] == 'f' ? "0.0" : "0");
       }
       s += " }\n";
-      s += "@inline(always) @overflow(wrap) pub fn " + recName[r] + ".ld(a: u64, mem: Mem) -> " + recName[r] + " { " + recName[r] + " { " + ld + " } }\n";
-      s += "@inline(always) @overflow(wrap) pub fn " + recName[r] + ".st(a: u64, v: " + recName[r] + ", mut mem: Mem) { " + st + " }\n";
+      s += "@inline(always) @overflow(wrap) pub fn " + recName[r] + ".ld(a: u64, mem: [u8]) -> " + recName[r] + " { " + recName[r] + " { " + ld + " } }\n";
+      s += "@inline(always) @overflow(wrap) pub fn " + recName[r] + ".st(a: u64, v: " + recName[r] + ", mut mem: [u8]) { " + st + " }\n";
       s += "pub const " + recName[r] + ".zero: " + recName[r] + " = " + recName[r] + " { " + z + " }\n";
     }
     if (c.size) s += "pub const " + recName[r] + ".sizeof: u64 = " + to_string(c.size) + "\n";
@@ -833,8 +852,8 @@ struct Linker {
         i = last + 1;
       }
     }
-    s += "\npub fn rt.load_static(mut mem: Mem) {\n" + calls + "}\n\n";
-    s += "/// Runs the initializers of all variables in the order of the files.\npub fn rt.start(mut mem: Mem, sp: u64) needs { Os }";
+    s += "\npub fn rt.load_static(mut mem: [u8]) {\n" + calls + "}\n\n";
+    s += "/// Runs the initializers of all variables in the order of the files.\npub fn rt.start(mut mem: [u8], sp: u64) needs { Os }";
     string b;
     bool fail = false;
     for (int i : inits) { Need n = callee(i); Ctx x{nullptr, "sp"}; b += "    " + symName.at(i) + "(" + hidden(n, x, true) + ")" + (n.fail ? "?" : "") + "\n"; fail |= n.fail; }
@@ -846,7 +865,7 @@ struct Linker {
       Need n = callee(mainSym);
       Func &m = funcs[funcOf[mainSym]];
       Ctx x{nullptr, "sp"};
-      s += "\npub fn rt.program(argc: i32, argv: u64, mut mem: Mem, sp: u64) -> i32 needs { Os } fails { Ex } {\n    rt.start(mut mem, sp)" + string(fail ? "?" : "") + "\n    " + symName[mainSym] + "(" + (m.f.params.size() ? "argc, argv" : "") + hidden(n, x, m.f.params.empty()) + ")" + (n.fail ? "?" : "") + "\n}\n";
+      s += "\npub fn rt.program(argc: i32, argv: u64, mut mem: [u8], sp: u64) -> i32 needs { Os } fails { Ex } {\n    rt.start(mut mem, sp)" + string(fail ? "?" : "") + "\n    " + symName[mainSym] + "(" + (m.f.params.size() ? "argc, argv" : "") + hidden(n, x, m.f.params.empty()) + ")" + (n.fail ? "?" : "") + "\n}\n";
     }
     return s;
   }

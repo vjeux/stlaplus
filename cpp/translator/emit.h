@@ -254,6 +254,8 @@ public:
   std::string destroy(QualType T, const std::string &addr);
   Val runtime(const std::string &name, std::vector<Val> args, const std::string &ty, bool rd, bool wr);
   static std::string mark(char k, const std::string &payload, const std::vector<std::string> &args = {});
+  /// An operation of the memory, such as `mem.u32(a)`. The linker writes it, because only it knows which operands change memory.
+  static std::string memory(const std::string &op, const std::vector<std::string> &args) { return mark('M', op, args); }
   Val conditional(const clang::AbstractConditionalOperator *E);
   QualType typeOf(const Expr *E) { return E->getType(); }
   Val sizeOf(QualType T);

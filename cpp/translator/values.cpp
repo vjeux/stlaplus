@@ -124,7 +124,7 @@ Val Body::loadAt(Val a, QualType T) {
   r.fx.rd = true;
   auto *R = T.getCanonicalType()->getAsRecordDecl();
   if (R && u.repr(R).kind == 2) { r.s = mark('L', std::to_string(u.rec(R)), {a.s}); return r; }
-  r.s = "mem." + r.ty + "(" + a.s + ")";
+  r.s = memory(r.ty, {a.s});
   return r;
 }
 
@@ -140,7 +140,7 @@ Val Body::load(const LV &l, QualType T) {
   r.ty = un;
   r.fx = l.a.fx;
   r.fx.rd = true;
-  r.s = "mem.bits_" + un + "(" + l.a.s + ", " + std::to_string(off) + ", " + std::to_string(n) + ")";
+  r.s = memory("bits_" + un, {l.a.s, std::to_string(off), std::to_string(n)});
   if (isSigned(t)) {
     std::string sh = std::to_string(w - n);
     r.s = "(" + r.s + " << " + sh + ").to_" + t + "() >> " + sh;
@@ -165,12 +165,12 @@ void Body::store(const LV &l, Val v, QualType T) {
     std::string un = unitType(C, l.bit), t = u.bty(l.bit->getType());
     uint64_t w = C.getTypeSize(l.bit->getType()), off = C.getFieldOffset(l.bit) % w, n = l.bit->getBitWidthValue();
     Val x = conv(v, un, t);
-    hoist("mem.set_bits_" + un + "(" + l.a.s + ", " + std::to_string(off) + ", " + std::to_string(n) + ", " + x.s + ")", fx);
+    hoist(memory("set_bits_" + un, {l.a.s, std::to_string(off), std::to_string(n), x.s}), fx);
     return;
   }
   auto *R = T.getCanonicalType()->getAsRecordDecl();
   if (R && u.repr(R).kind == 2) { hoist(mark('W', std::to_string(u.rec(R)), {l.a.s, v.s}), fx); return; }
-  hoist("mem.set_" + u.bty(T) + "(" + l.a.s + ", " + v.s + ")", fx);
+  hoist(memory("set_" + u.bty(T), {l.a.s, v.s}), fx);
 }
 
 void Body::copy(const std::string &dest, Val src, QualType T) {
@@ -179,7 +179,7 @@ void Body::copy(const std::string &dest, Val src, QualType T) {
   writes();
   Fx fx = src.fx;
   fx.rd = fx.wr = true;
-  hoist("mem.copy_bytes(" + dest + ", " + src.s + ", " + sizeOf(T).s + ")", fx);
+  hoist(memory("copy_object", {dest, src.s, sizeOf(T).s}), fx);
 }
 
 void Body::zeroAt(const std::string &dest, QualType T) {
@@ -187,7 +187,7 @@ void Body::zeroAt(const std::string &dest, QualType T) {
   Fx fx;
   fx.wr = true;
   if (!u.isMem(T)) { LV l; l.a = atom(dest, "u64"); store(l, atom(u.zero(T), u.bty(T)), T); return; }
-  hoist("mem.zero(" + dest + ", " + sizeOf(T).s + ")", fx);
+  hoist(memory("zero", {dest, sizeOf(T).s}), fx);
 }
 
 std::string Body::destroy(QualType T, const std::string &addr) {
