@@ -753,7 +753,7 @@ void Body::throwExpr(const CXXThrowExpr *E) {
   Fx fx;
   fx.rd = fx.wr = true;
   const Expr *S = E->getSubExpr();
-  if (!S) { hoist(mark('J', "") + "fail rt.rethrow(mut mem)", fx); writes(); return; }
+  if (!S) { hoist(mark('J', "", {"fail rt.rethrow(mut mem)"}), fx); writes(); return; }
   QualType T = S->getType().getUnqualifiedType();
   std::string d = "0";
   if (u.destructible(T)) {
@@ -764,5 +764,5 @@ void Body::throwExpr(const CXXThrowExpr *E) {
   writes();
   hoist("let " + e + " = " + mark('R', "rt.exception", {sizeOf(T).s, mark('I', std::to_string(u.typeId(T))), d}), fx);
   init(S, T, atom(e, "u64"));
-  hoist(mark('J', "") + "fail Ex { v: " + e + " }", fx);
+  hoist(mark('J', "", {"fail Ex { v: " + e + " }"}), fx);
 }

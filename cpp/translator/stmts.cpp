@@ -911,7 +911,7 @@ void Body::tryStmt(const CXXTryStmt *S) {
       ind--;
       cur = m;
     }
-    if (!all) { line("} else {"); ind++; line(mark('J', "") + "fail Ex { v: " + e + " }"); ind--; }
+    if (!all) { line("} else {"); ind++; line(mark('J', "", {"fail Ex { v: " + e + " }"})); ind--; }
     line("}");
     ind--;
   });

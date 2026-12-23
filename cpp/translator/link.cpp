@@ -36,6 +36,8 @@ struct Func {
   string name;
   int origin = 0;                 // unit
   bool fresh = false;             // hands `mut mem[..]` on, see runtime/mem.blood
+  bool small = false;             // becomes part of its callers
+  int cost = 0;                   // of a call, see `weight`
 };
 
 /// A function that finds out at run time which one to call.
@@ -173,7 +175,7 @@ struct Linker {
     }
     for (auto &f : u.fns) {
       int s = m.sym[f.sym];
-      if (funcOf.count(s)) continue;
+      if (funcOf.count(s) || instead.count(syms[s].name)) continue;
       funcOf[s] = funcs.size();
       Func g;
       g.f = f;
@@ -220,10 +222,12 @@ struct Linker {
   void walk(const Nodes &ns, const std::function<void(const Node &)> &g) { for (auto &n : ns) { if (n.k) g(n); for (auto &a : n.args) walk(a, g); } }
 
   /// The runtime's function for a C function without a body here.
+  set<string> instead;  // functions for which the runtime has its own version
   const Runtime *external(int s, string &name) {
     if (funcOf.count(s)) return nullptr;
     if (syms[s].key == "_ZSt19uncaught_exceptionsv") name = "rt.uncaught";
     else if (syms[s].key == "_ZSt9terminatev") name = "rt.terminate_now";
+    else if (instead.count(syms[s].name)) name = "rt." + syms[s].name;
     else name = "c." + (syms[s].key.compare(0, 10, "__builtin_") == 0 ? syms[s].key.substr(10) : syms[s].key);
     auto it = runtime.find(name);
     return it == runtime.end() ? nullptr : &it->second;
@@ -313,7 +317,7 @@ struct Linker {
     if (auto *r = external(s, x)) return {r->fails, r->sp, r->needs, r->mem};
     return stubNeed;
   }
-  Need stubNeed{false, false, true, 2};
+  Need stubNeed{false, false, true, 1};
   Need runtimeNeed(const string &n) {
     auto it = runtime.find(n);
     if (it == runtime.end()) die("no function " + n + " in the runtime");
@@ -332,7 +336,7 @@ struct Linker {
         case 'V': r |= dispatch(virt[n.a]); break;
         case 'P': r |= dispatch(ptr[n.a]); break;
         case 'R': r |= runtimeNeed(n.t); break;
-        case 'J': r.fail = true; r.mem = std::max(r.mem, 2); r.needs = true; break;
+        case 'J': r.fail = n.a < 0; r.mem = std::max(r.mem, r.fail ? 2 : 1); r.needs = true; break;
         case 'L': r.mem = std::max(r.mem, 1); break;
         case 'W': r.mem = 2; break;
         case 'M': r.mem = std::max(r.mem, writes(n.t) ? 2 : 1); break;
@@ -368,8 +372,56 @@ struct Linker {
     return n >= 3 || (n && loop);
   }
 
+  /// Functions up to this weight become part of their callers. With more the program gets longer but not quicker: what
+  /// it loses in the processor's instruction cache is as much as what it gains.
+  static constexpr int SMALL = 8;
+  /// How much a function does, roughly in instructions, with the small functions that it calls and that become part of it.
+  int weight(const Nodes &ns) {
+    int n = 0;
+    for (auto &x : ns) {
+      if (!x.k) {
+        if (x.t.find("while ") != string::npos || x.t.find("loop {") != string::npos) return 1000;
+        n += std::count(x.t.begin(), x.t.end(), '\n');
+      }
+      if (x.k == 'C') {
+        auto it = funcOf.find(x.a);
+        n += it == funcOf.end() ? 3 : smallWeight(it->second);
+      } else n += x.k == 'M' ? 1 : x.k == 'L' || x.k == 'W' ? 2 : x.k == 'V' || x.k == 'P' ? 6 : 0;
+      for (auto &a : x.args) n += weight(a);
+      if (n >= 1000) return 1000;
+    }
+    return n;
+  }
+  /// Marks a function when it is small, and says what a call of it costs. One that calls itself, also through others, is not small.
+  int smallWeight(int i) {
+    Func &f = funcs[i];
+    if (f.cost < 0) f.cost = 3;  // calls itself
+    if (!f.cost) {
+      f.cost = -1;
+      int n = weight(f.body);
+      if (f.cost < 0 && n <= SMALL) f.small = true, f.cost = std::max(n, 1);
+      else f.cost = 3;
+    }
+    return f.cost;
+  }
+
+  /// Functions of the program in which an exception stops it, because it cannot happen there; the configuration names them.
+  set<string> stops;
+  void stopInstead(Nodes &ns, int f) {
+    for (auto &n : ns) {
+      if (n.k == 'J') n.a = f;
+      for (auto &a : n.args) stopInstead(a, f);
+    }
+  }
+
   void analyze() {
+    for (auto &f : funcs) {
+      const string &n = syms[f.f.sym].name;
+      size_t p = n.rfind('.');
+      if (stops.count(p == string::npos ? n : n.substr(p + 1))) stopInstead(f.body, f.f.sym);
+    }
     for (auto &f : funcs) f.fresh = keeps(f.body);
+    for (size_t i = 0; i < funcs.size(); i++) smallWeight(i);
     for (auto &f : funcs) { f.mem = f.f.mem & ir::MEM_WRITE ? 2 : f.f.mem ? 1 : 0; f.sp = f.f.frame > 0; }
     bool changed = true;
     while (changed) {
@@ -385,7 +437,7 @@ struct Linker {
       auto step = [&](Dispatch &d) {
         Need n;
         for (auto &c : d.cands) n |= callee(c.sym);
-        n.mem = std::max(n.mem, 2);
+        n.mem = std::max(n.mem, 1);
         n.needs = true;
         if (d.type == -1 && !d.virt) n.fail = false;
         if ((n.fail && !d.fail) || (n.sp && !d.sp) || (n.needs && !d.needs) || n.mem > d.mem) changed = true;
@@ -525,7 +577,7 @@ struct Linker {
       case 'T': s += "T_" + recName1(n.a) + (n.b ? " + " + to_string(8 * n.b) : ""); break;
       case 'K': s += recName1(n.a); break;
       case 'Z': s += recName1(n.a) + ".sizeof"; break;
-      case 'O': s += fieldName(n.a, n.b); break;
+      case 'O': if (tagging) { s += '\1'; placeOf[fieldName(n.a, n.b)] = place(n.a, n.b); } s += fieldName(n.a, n.b); break;
       case 'N': s += constName.at(n.a); break;
       case 'A': { const string &c = constName.at(n.a); s += (c.find('.') == string::npos && islower((unsigned char)c[0]) ? this->ns + "." : string()) + c; break; }
       case 'I': s += to_string(n.a + 1); break;
@@ -535,8 +587,16 @@ struct Linker {
         // The memory is lent to the operation before its operands are computed. If one of them changes memory, it comes first.
         vector<string> a;
         bool first = false;
-        for (auto &y : n.args) { a.push_back(text(y, x)); first |= a.back().find("mut mem") != string::npos; }
-        static const char *const names[] = {"at", "v", "w", "n"};
+        const string &op = n.t;
+        size_t start = op.compare(0, 4, "set_") == 0 ? 4 : 0;
+        bool scalar = op != "copy_object" && op != "zero", bits = op.compare(start, 5, "bits_") == 0;
+        int outer = tagging;
+        for (auto &y : n.args) { tagging = scalar && a.empty(); a.push_back(text(y, x)); first |= a.back().find("mut mem") != string::npos; }
+        tagging = outer;
+        string at;
+        if (scalar) at = splitPlace(a[0]);
+        if (scalar && at.empty() && (start || bits)) at = "0";
+        static const char *const names[] = {"p", "v", "w", "n"};
         string lets, l;
         auto early = [&](size_t i) { return first && a[i].find("mem") != string::npos; };
         for (size_t i = 0; i < a.size(); i++) {
@@ -548,12 +608,13 @@ struct Linker {
             lets += "let " + n + " = " + a[i] + "; ";
           }
           l += (i ? ", " : "") + (early(i) ? n : a[i]);
+          if (!i && !at.empty()) l += ", " + at;
         }
         l = "mem." + n.t + "(" + l + ")";
         s += !first ? l : writes(n.t) ? "{ " + lets + l + " }" : "({ " + lets + l + " })";
         break;
       }
-      case 'J': break;
+      case 'J': s += n.a >= 0 ? "rt.absent(\"an exception in " + symName.at(n.a) + "\", mem)" : text(n.args[0], x); break;
       case 'E': if (x.f && (x.f->fail || need(x.f->body).fail)) s += text(n.args[0], x); break;
       case 'Q': if (need(n.args[1]).fail) s += "{ errdefer " + text(n.args[0], x) + "; " + text(n.args[1], x) + " }"; else s += text(n.args[1], x); break;
       case 'Y': {
@@ -569,6 +630,42 @@ struct Linker {
     return s;
   }
   string recName1(int r) { auto it = recName.find(r); if (it != recName.end()) return it->second; return recName[r] = unique(recs[r].name, recs[r].key); }
+
+  uint64_t place(int r, int f) { return f < 0 ? recs[r].bases[-1 - f].offset : recs[r].fields[f].offset; }
+  std::unordered_map<string, uint64_t> placeOf;
+  int tagging = 0;                          // places of fields get a mark in front, so that `splitPlace` knows them
+  /// Takes the constant part off the end of an address: the place of the field in its object.
+  /// Places from 64 KB on stay in the address, see BEHIND in runtime/mem.blood.
+  string splitPlace(string &a) {
+    string at;
+    uint64_t sum = 0;
+    auto clean = [](string s) { s.erase(std::remove(s.begin(), s.end(), '\1'), s.end()); return s; };
+    while (true) {
+      int d = 0;
+      size_t plus = string::npos;
+      bool other = false;
+      for (size_t i = 0; i < a.size(); i++) {
+        char c = a[i];
+        if (c == '(' || c == '[' || c == '{') d++;
+        else if (c == ')' || c == ']' || c == '}') d--;
+        else if (!d && c == ' ') {
+          if (a.compare(i, 3, " + ") == 0) plus = i;
+          else if (a.compare(i, 3, " - ") != 0 && a.compare(i, 3, " * ") != 0 && a.compare(i, 3, " / ") != 0 && a.compare(i, 3, " % ") != 0 && !(i && strchr("+-*/%", a[i - 1]))) other = true;
+        }
+      }
+      if (other || plus == string::npos) break;
+      string t = a.substr(plus + 3);
+      bool number = t.size() <= 4 && t.find_first_not_of("0123456789") == string::npos;
+      bool field = t[0] == '\1' && t.find_first_of(" ()[]{},", 1) == string::npos;
+      if (!number && !field) break;
+      sum += number ? std::stoull(t) : placeOf.at(t.substr(1));
+      if (sum > 65536 - 16) break;
+      at = clean(t) + (at.empty() ? "" : " + " + at);
+      a.erase(plus);
+    }
+    a = clean(a);
+    return at;
+  }
 
   static bool hasWord(const string &s, const string &w) {
     auto part = [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '.'; };
@@ -602,14 +699,13 @@ struct Linker {
       std::istringstream in(b);
       string l;
       while (std::getline(in, l)) t += "    " + l + "\n";
-      b = t + "    } catch { Ex { v } => { rt.terminate(v, mut mem) } }\n";
+      b = t + "    } catch { Ex { v } => { rt.terminate(v, mem) } }\n";
       if (!f.f.ret.empty()) b += "    return " + zero(f.f.ret) + "\n";
-      f.mem = 2;
+      f.mem = std::max(f.mem, 1);
       f.needs = true;
     }
-    int n = std::count(b.begin(), b.end(), '\n');
     string attr;
-    if (f.f.value || (n <= 2 && b.size() < 200 && !f.f.frame && b.find("while") == string::npos)) attr = "@inline(always) ";
+    if (f.f.value || f.small) attr = "@inline(always) ";
     else if (f.f.inline_ && b.size() < 1200) attr = "@inline ";
     string s = attr + "@overflow(wrap) " + signature(symName.at(f.f.sym), f.f.params, {f.fail, f.sp, f.needs, f.mem}, f.f.ret) + " {\n";
     if (f.f.frame) s += "    let fp = sp - " + to_string(f.f.frame) + "\n";
@@ -636,9 +732,9 @@ struct Linker {
         bool nested = f.rec >= 0 && recs[f.rec].value == 2;
         string t = ty(f.type);
         s += (i ? ", " : "") + string("pub ") + f.name + ": " + t;
-        string a = f.offset ? "a + " + to_string(f.offset) : "a";
-        ld += (i ? ", " : "") + f.name + ": " + (nested ? t + ".ld(" + a + ", mem)" : "mem." + t + "(" + a + ")");
-        st += (i ? "; " : "") + (nested ? t + ".st(" + a + ", v." + f.name + ", mut mem)" : "mem.set_" + t + "(" + a + ", v." + f.name + ")");
+        string a = f.offset ? "a + " + to_string(f.offset) : "a", b = f.offset ? "a, " + to_string(f.offset) : "a";
+        ld += (i ? ", " : "") + f.name + ": " + (nested ? t + ".ld(" + a + ", mem)" : "mem." + t + "(" + b + ")");
+        st += (i ? "; " : "") + (nested ? t + ".st(" + a + ", v." + f.name + ", mut mem)" : "mem.set_" + t + "(" + (f.offset ? b : "a, 0") + ", v." + f.name + ")");
         z += (i ? ", " : "") + f.name + ": " + (nested ? t + ".zero" : t == "bool" ? "false" : t[0] == 'f' ? "0.0" : "0");
       }
       s += " }\n";
@@ -785,7 +881,7 @@ struct Linker {
       if (d.type == -1 && !d.virt) n = {false, true, true, 2}, d.sp = true;
       string self = "a" + to_string(d.thisAt);
       s += "@overflow(wrap) " + signature(d.name, ps, n, d.rtype) + " {\n";
-      s += "    match " + (d.virt ? "mem.u64(mem.u64(" + self + ") + " + to_string(8 * syms[d.sym].slot) + ")" : string("f")) + " {\n";
+      s += "    match " + (d.virt ? "mem.u64(mem.u64(" + self + "), " + to_string(8 * syms[d.sym].slot) + ")" : string("f")) + " {\n";
       Ctx x{nullptr, "sp"};
       for (auto &c : d.cands) {
         auto it = funcOf.find(c.sym);
@@ -807,7 +903,7 @@ struct Linker {
         if (c.ret) call = "{ let r = " + call + "; if r == 0 { 0u64 } else { r + " + to_string(c.ret) + " } }";
         s += "        " + to_string(c.id) + " => " + call + ",\n";
       }
-      s += "        _ => { rt.bad_call(" + string(d.virt ? self : "f") + ", mut mem)" + (d.rtype.empty() ? "" : "; " + (zero(d.rtype) == "0" ? "0" + d.rtype : zero(d.rtype))) + " }\n    }\n}\n\n";
+      s += "        _ => { rt.bad_call(" + string(d.virt ? self : "f") + ", mem)" + (d.rtype.empty() ? "" : "; " + (zero(d.rtype) == "0" ? "0" + d.rtype : zero(d.rtype))) + " }\n    }\n}\n\n";
     };
     for (auto &p : virt) one(p.second);
     for (auto &p : ptr) one(p.second);
@@ -842,7 +938,7 @@ struct Linker {
       vector<ir::Param> ps;
       for (size_t k = 0; k < syms[i].ptypes.size(); k++) ps.push_back({"a" + to_string(k), syms[i].ptypes[k]});
       absentKeys += syms[i].key + " " + syms[i].file + "\n";
-      s += signature(symName[i], ps, stubNeed, syms[i].rtype) + " { rt.absent(\"" + clean(syms[i].name) + "\", mut mem)" + (syms[i].rtype.empty() ? "" : "; " + (zero(syms[i].rtype) == "0" ? "0" + syms[i].rtype : zero(syms[i].rtype))) + " }\n";
+      s += signature(symName[i], ps, stubNeed, syms[i].rtype) + " { rt.absent(\"" + clean(syms[i].name) + "\", mem)" + (syms[i].rtype.empty() ? "" : "; " + (zero(syms[i].rtype) == "0" ? "0" + syms[i].rtype : zero(syms[i].rtype))) + " }\n";
     }
     return s;
   }
@@ -927,6 +1023,8 @@ struct Linker {
       else if (a == "--namespace") ns = args[++i];
       else if (a == "--runtime") runtimeFiles.push_back(args[++i]);
       else if (a == "--program") program = args[++i];
+      else if (a == "--stops") stops.insert(args[++i]);
+      else if (a == "--instead") instead.insert(args[++i]);
       else if (a == "--absent") absentFile = args[++i];
       else if (a == "--source") { string d = args[++i]; size_t e = d.find('='); sources.push_back({d.substr(0, e), d.substr(e + 1)}); }
       else if (a[0] == '@') { std::ifstream in(a.substr(1)); string l; while (in >> l) unitFiles.push_back(l); }

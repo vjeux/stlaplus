@@ -1,4 +1,5 @@
 // Prints what the C++ language does: the output has to be the same when this file is translated to Blood.
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -150,5 +151,17 @@ static void control() {
   const char *s = "x\ty\"z\\\n"; say("len", strlen(s)); printf("%s", s); int sum = 0; for (int x : {5, 6, 7}) sum = sum * 10 + x; say("list", sum);
   int i = 0; int a = (i++, i++, i); say("comma", a * 10 + i); i = 5; i += i++ + 2; say("i", i); say("cond", i > 3 ? i < 5 ? 1 : 2 : 3); say("and", (i && a) + (i || 0) * 2 + (!i) * 4);
 }
+
+// ---- functions with any number of arguments
+static double add(int n, va_list ap) { double r = 0; for (int i = 0; i < n; i++) r += i % 2 ? va_arg(ap, double) : va_arg(ap, int); return r; }
+static double sum(int n, ...) { va_list ap; va_start(ap, n); double a = add(n, ap); va_end(ap); return a; }
+static void note(const char *f, ...) {
+  va_list ap, again; va_start(ap, f); va_copy(again, ap);
+  char b[64]; int n = vsnprintf(b, sizeof b, f, again); va_end(again);
+  printf("%d <%s> <", n, b); vprintf(f, ap); va_end(ap); printf(">\n");
+  va_start(ap, f); char c[64]; vsprintf(c, f, ap); va_end(ap); va_start(ap, f); vfprintf(stdout, f, ap); va_end(ap); printf(" %d\n", strcmp(b, c));
+}
+static void variadic() { printf("%.2f\n", sum(5, 1, 2.5, 3, 4.25, 5)); note("line %u, expected '%s' %c %ld", 7u, "and", 'x', -5l); note("%5.1f|%-6s|%06d|%x|%%", 3.14159, "ab", 42, 255); }
+
 int counter = 5; static Noisy global("global"); int later = counter * 2 + rec(5);
-int main() { integers(); floats(); structures(); classes(); exceptions(); control(); say("later", later); return 3; }
+int main() { integers(); floats(); structures(); classes(); exceptions(); control(); variadic(); say("later", later); return 3; }

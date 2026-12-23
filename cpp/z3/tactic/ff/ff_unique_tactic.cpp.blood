@@ -1,0 +1,690 @@
+namespace z3
+
+// Translated from tactic/ff/ff_unique_tactic.cpp
+
+// ++
+// Copyright (c) 2026 Romain Soulat
+//
+// Module Name:
+//
+//    ff_unique_tactic.cpp
+//
+// Abstract:
+//
+//    Uniqueness propagation for prime-field goals ("ff-unique").
+//
+//    Circuit determinism and equivalence queries assert two copies of the same
+//    constraint system with equal inputs and ask whether some output can
+//    differ. Such queries are decided by functional-dependency reasoning long
+//    before any Groebner basis is needed:
+//
+// a constraint a*y + r = 0, where y occurs once, linearly, with a
+//        constant a != 0, defines y := -r/a. Two definitions whose right-hand
+//        sides coincide once every variable is replaced by its class
+//        representative (and known constants are substituted) force equal
+//        left-hand sides, so the classes are merged;
+// a Boolean decomposition sum_i c*2^e_i*b_i + r = 0, with b_i*b_i = b_i,
+//        distinct e_i and 2^(max e_i + 1) <= p, has no modular wrap-around,
+//        so each b_i is the e_i-th binary digit of -r/c and is merged the
+//        same way;
+// a constraint reduced to a single linear occurrence of a class fixes
+//        its value; a constraint reduced to a non-zero constant, a merge of
+//        two different values, or an asserted disequality whose two sides
+//        coincide closes the branch.
+//
+//    When propagation stalls, the tactic splits on a Boolean class (both
+//    values), up to a bounded depth and node budget. UNSAT is reported only
+//    if every branch closes. Otherwise the goal is returned unchanged, plus
+//    the equalities derived at the root, which are consequences of the goal.
+//
+//    The shared core optionally records ring identities for affine propagation
+//    and zero-test matching with distinct outputs. Digit and branch proofs remain
+//    unsupported; the ordinary tactic
+//    still declines proof-enabled goals until all closing paths carry evidence.
+//
+// Author:
+//
+//    Romain Soulat
+//
+// --
+// class ff_unique_tactic
+pub const ff_unique_tactic.sizeof: u64 = 48
+pub const ff_unique_tactic.m: u64 = 16  // u64
+pub const ff_unique_tactic.p: u64 = 24  // params_ref
+pub const ff_unique_tactic.m_stats: u64 = 32  // statistics
+@inline @overflow(wrap) pub fn ff_unique_tactic.dtor(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    mem.set_u64(this, 0, T_ff_unique_tactic + 16)
+    defer tactic.dtor(this, mut mem)
+    defer params_ref.dtor(this + ff_unique_tactic.p, mut mem, sp)
+    defer statistics.dtor(this + ff_unique_tactic.m_stats, mut mem, sp)
+}
+@inline(always) @overflow(wrap) pub fn ff_unique_tactic.delete_(this: u64, mut mem: [u8], sp: u64) needs { Os } {
+    ff_unique_tactic.dtor(this, mut mem, sp)
+    c.free(this, mut mem)
+}
+
+@inline @overflow(wrap) pub fn ff_unique_tactic.ctor(this: u64, m: u64, p: u64, mut mem: [u8], sp: u64) needs { Os } {
+    tactic.ctor(this, mut mem)
+    mem.set_u64(this, 0, T_ff_unique_tactic + 16)
+    mem.set_u64(this, ff_unique_tactic.m, m)
+    params_ref.ctor_params_ref_r(this + ff_unique_tactic.p, p, mut mem, sp)
+    statistics.ctor(this + ff_unique_tactic.m_stats, mut mem, sp)
+}
+
+@inline(always) @overflow(wrap) pub fn ff_unique_tactic.name(this: u64) -> u64 {
+    return S_ff_unique_04ed
+}
+
+@inline @overflow(wrap) pub fn ff_unique_tactic.translate(this: u64, target: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = memory.allocate(48, mut mem, sp)
+    ff_unique_tactic.ctor(t1, target, this + ff_unique_tactic.p, mut mem, sp)
+    return t1
+}
+
+@inline(always) @overflow(wrap) pub fn ff_unique_tactic.cleanup(this: u64) {
+}
+
+@inline @overflow(wrap) pub fn ff_unique_tactic.collect_statistics(this: u64, st: u64, mut mem: [u8], sp: u64) needs { Os } {
+    statistics.copy_(st, this + ff_unique_tactic.m_stats, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn ff_unique_tactic.reset_statistics(this: u64, mut mem: [u8]) {
+    statistics.reset(this + ff_unique_tactic.m_stats, mut mem)
+}
+
+@inline(always) @overflow(wrap) pub fn ff_unique_tactic.updt_params(this: u64, q: u64, mut mem: [u8], sp: u64) needs { Os } {
+    params_ref.append(this + ff_unique_tactic.p, q, mut mem, sp)
+}
+
+@inline @overflow(wrap) pub fn ff_unique_tactic.collect_param_descrs(this: u64, ds: u64, mut mem: [u8], sp: u64) needs { Os } {
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(ds, S_ff_unique_5dc7, CPK_BOOL, S_uniqueness_propagation_with_Boole_8066, S_true_89c8, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(ds, S_ff_unique_depth_9d7e, CPK_UINT, S_maximum_nested_Boolean_splits_in_c34f, S_16_1f24, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(ds, S_ff_unique_nodes_e63d, CPK_UINT, S_maximum_search_nodes_in_uniquenes_e04b, S_50000_811b, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(ds, S_ff_unique_work_565f, CPK_UINT, S_local_work_allowance_for_the_enti_7d38, S_1000000_8e58, 0, mut mem, sp)
+    param_descrs.insert_char_p_param_kind_char_p_char_p_char_p(ds, S_ff_unique_equalities_bd02, CPK_BOOL, S_add_root_level_derived_equalities_c3a1, S_false_b0e4, 0, mut mem, sp)
+}
+
+@overflow(wrap) pub fn ff_unique_tactic.op_call(this: u64, g: u64, result: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 144
+    let budget = fp
+    {
+        let t1: u64 = ast_manager.limit(mem.u64(this, ff_unique_tactic.m))
+        smt_params_helper.ctor(fp + 96, this + ff_unique_tactic.p, mut mem[..], fp)
+        defer smt_params_helper.dtor(fp + 96, mut mem[..], fp)
+        let t2: u32 = smt_params_helper.ff_unique_work(fp + 96, mut mem[..], fp)
+        cxx.function_void_unsigned_long.ctor(fp + 112, mut mem[..])
+        defer cxx.function_void_unsigned_long.dtor(fp + 112, mem)
+        ff_unique.unique_budget.ctor(budget, t1, t2, fp + 112, mut mem[..], fp)
+    }
+    defer ff_unique.unique_budget.dtor(budget, mem)
+    try {
+        ff_unique_tactic.run(this, g, result, budget, mut mem[..], fp)?
+    } catch { Ex { v: e3 } => {
+        if rt.catch_as(e3, 725, mem) != 0 {
+            rt.begin_catch(e3, mut mem)
+            defer rt.end_catch(e3, mut mem[..], fp)
+            // No assertion is changed during the speculative computation.
+            ref_buffer_core_goal_ref_unmanaged_wrapper_goal.reset(result, mut mem[..], fp)
+            ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem[..], fp)
+        } else {
+            fail Ex { v: e3 }
+        }
+    } }
+    statistics.update_char_p_double(this + ff_unique_tactic.m_stats, S_ff_unique_work_6b9a, ff_unique.unique_budget.work(budget, mem).to_f64(), mut mem[..], fp)
+    statistics.update_char_p_unsigned_int(this + ff_unique_tactic.m_stats, S_ff_unique_exhausted_edac, if mem.bool(budget, ff_unique.unique_budget.exhausted) { 1u32 } else { 0u32 }, mut mem[..], fp)
+    statistics.update_char_p_unsigned_int(this + ff_unique_tactic.m_stats, S_ff_unique_stalled_74ce, if mem.bool(budget, ff_unique.unique_budget.stalled) { 1u32 } else { 0u32 }, mut mem[..], fp)
+}
+
+@overflow(wrap) pub fn ff_unique_tactic.run(this: u64, g: u64, result: u64, budget: u64, mut mem: [u8], sp: u64) needs { Os } fails { Ex } {
+    let fp = sp - 832
+    let var_id = fp
+    let vars = fp + 24
+    let eqs = fp + 48
+    let neqs = fp + 72
+    let bools = fp + 96
+    let prime = fp + 136
+    let memo = fp + 168
+    let todo = fp + 192
+    let solver = fp + 200
+    let root = fp + 312
+    let on1: i32 = 0
+    defer { if on1 > 0 { ff_unique_tactic.run.cleanup1(fp, on1, mut mem[..], fp) } }
+    ref_buffer_core_goal_ref_unmanaged_wrapper_goal.reset(result, mut mem[..], fp)
+    let c2: bool = { smt_params_helper.ctor(fp + 520, this + ff_unique_tactic.p, mut mem[..], fp); defer smt_params_helper.dtor(fp + 520, mut mem[..], fp); !smt_params_helper.ff_unique(fp + 520, mut mem[..], fp) || goal.proofs_enabled(ref_goal.op_arrow(g, mem), mem) || goal.inconsistent(ref_goal.op_arrow(g, mem), mem) }
+    if c2 {
+        ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem[..], fp)
+        return
+    }
+    let ff = fp + 520
+    ff_util.ctor(ff, mem.u64(this, ff_unique_tactic.m), mut mem[..], fp)
+    let field: u64 = 0
+    obj_map_expr_unsigned_int.ctor(var_id, 8, mut mem[..], fp)
+    on1 = 1
+    cxx.vector_expr_p.ctor(vars, mut mem[..])
+    on1 = 2
+    cxx.vector_poly.ctor(eqs, mut mem[..])
+    on1 = 3
+    cxx.vector_poly.ctor(neqs, mut mem[..])
+    on1 = 4
+    cxx.set_unsigned_int.ctor(bools, mut mem[..])
+    on1 = 5
+    rational.ctor(prime, mut mem[..])
+    on1 = 6
+    let max_terms: u32 = 256
+    let unsupported: bool = false
+    obj_map_expr_poly.ctor(memo, 8, mut mem[..], fp)
+    on1 = 7
+    // Iterative postorder traversal: SMT lets can describe arbitrarily
+    // deep DAGs. A memo entry exists only after every operand succeeds.
+    let encode = fp + 536
+    mem.set_u64(encode, ff_unique_tactic.run.lambda116._1, budget)
+    mem.set_u64(encode, ff_unique_tactic.run.lambda116._2, memo)
+    mem.set_u64(encode, ff_unique_tactic.run.lambda116._3, ff)
+    mem.set_u64(encode, ff_unique_tactic.run.lambda116._4, var_id)
+    mem.set_u64(encode, ff_unique_tactic.run.lambda116._5, vars)
+    mem.set_u64(encode, ff_unique_tactic.run.lambda116._6, prime)
+    // A one-term polynomial can still have
+    // exponentially growing degree.
+    // Collect top-level field equalities and disequalities.
+    ptr_vector_expr.ctor(todo, mut mem[..], fp)
+    on1 = 8
+    {
+        let i: u32 = 0
+        while i < goal.size(ref_goal.op_arrow(g, mem), mem) {
+            { let v = goal.form(ref_goal.op_arrow(g, mem), i, mut mem[..], fp); mem.set_u64(fp, 584, v) }
+            let _ = vector_expr_p_false.push_back_expr_p_r_2(todo, fp + 584, mut mem[..], fp)
+            i += 1
+        }
+    }
+    while !vector_expr_p_false.empty(todo, mem) && !unsupported {
+        ff_unique.unique_budget.charge(budget, 1, mut mem[..])?
+        let f: u64 = mem.u64(vector_expr_p_false.back(todo, mem))
+        vector_expr_p_false.pop_back(todo, mut mem[..])
+        let a = fp + 584
+        let b = fp + 592
+        let n = fp + 600
+        let positive: bool = true
+        if ast_manager.is_and_expr_p_c(mem.u64(this, ff_unique_tactic.m), f, mem) {
+            {
+                let __range4: u64 = to_app_ast_p(f)
+                let __begin4: u64 = app.begin(__range4)
+                let __end4: u64 = app.end(__range4, mem)
+                while __begin4 != __end4 {
+                    let arg: u64 = mem.u64(__begin4)
+                    mem.set_u64(fp, 608, arg)
+                    let _ = vector_expr_p_false.push_back_expr_p_r(todo, fp + 608, mut mem[..], fp)
+                    __begin4 += 8
+                }
+            }
+            continue
+        }
+        if ast_manager.is_not_expr_p_expr_p_r_c(mem.u64(this, ff_unique_tactic.m), f, n, mut mem[..]) {
+            positive = false
+            f = mem.u64(n)
+        }
+        if !ast_manager.is_eq_expr_p_expr_p_r_expr_p_r_c(mem.u64(this, ff_unique_tactic.m), f, a, b, mut mem[..]) || !ff_util.is_ff_expr_p_c(ff, mem.u64(a), mem) {
+            continue
+        }
+        if !(field != 0) {
+            field = expr.get_sort(mem.u64(a), mem)
+            let _ = rational.op_assign_rational_r_2(prime, ff_util.modulus(ff, field, mut mem[..]), mut mem[..], fp)
+        } else if field != expr.get_sort(mem.u64(a), mem) {
+            unsupported = true
+            break
+        }
+        let pa = fp + 608
+        ff_unique.poly.ctor(pa, mut mem[..], fp)
+        defer ff_unique.poly.dtor(pa, mut mem[..], fp)
+        let pb = fp + 656
+        ff_unique.poly.ctor(pb, mut mem[..], fp)
+        defer ff_unique.poly.dtor(pb, mut mem[..], fp)
+        if !ff_unique_tactic.run.lambda116.op_call(encode, mem.u64(a), pa, mut mem[..], fp)? || !ff_unique_tactic.run.lambda116.op_call(encode, mem.u64(b), pb, mut mem[..], fp)? {
+            continue
+        }
+        {
+            let __range3: u64 = pb
+            let __begin3 = fp + 704
+            mem.set_u64(__begin3, 0, cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_2a77b5c0(__range3, mem))
+            let __end3: u64 = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_fb602c1f(__range3)
+            while cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_false.op_ne_false(mem.u64(__begin3), __end3) {
+                let d3_: u64 = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_false.op_deref(__begin3, mem)
+                let mm: u64 = cxx.get_0_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r(d3_)
+                let c_: u64 = cxx.get_1_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r(d3_)
+                let slot: u64 = cxx.map_vector_unsigned_int_rational.op_index_std.vector_unsigned_int_r(pa, mm, mut mem[..], fp)
+                {
+                    op_sub_rational_r_rational_r(fp + 744, slot, c_, mut mem[..], fp)?
+                    defer rational.dtor(fp + 744, mut mem[..], fp)
+                    mod_rational_r_rational_r(fp + 712, fp + 744, prime, mut mem[..], fp)
+                    defer rational.dtor(fp + 712, mut mem[..], fp)
+                    let _ = rational.op_assign_rational_r(slot, fp + 712, mut mem[..])
+                }
+                if rational.is_zero(slot, mem) {
+                    let _ = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_8d61c39c(pa, mm, mut mem[..], fp)
+                }
+                let _ = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_false.op_inc(__begin3, mut mem[..])
+            }
+        }
+        cxx.vector_poly.push_back(if positive { eqs } else { neqs }, pa, mut mem[..], fp)
+    }
+    if unsupported || !(field != 0) || cxx.vector_poly.empty(neqs, mem) || !ast_manager.inc(mem.u64(this, ff_unique_tactic.m), mut mem[..]) {
+        ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem[..], fp)
+        return
+    }
+    {
+        let __range2: u64 = eqs
+        let __begin2: u64 = cxx.vector_poly.begin(__range2, mem)
+        let __end2: u64 = cxx.vector_poly.end(__range2, mem)
+        while __begin2 != __end2 {
+            let f: u64 = __begin2
+            if cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_9703ad49(f, mem) != 2 {
+                __begin2 += ff_unique.poly.sizeof
+                continue
+            }
+            let a = fp + 584
+            mem.set_u64(a, 0, cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_abfff72e(f, mem))
+            let b = fp + 592
+            { let v = cxx.next_stla_tree_iterator_pair_vector_unsigned_int_rational_true(mem.u64(a), 1, mut mem[..], fp); mem.set_u64(b, 0, v) }
+            if cxx.vector_unsigned_int.size(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(a, mem) + cxx.pair_vector_unsigned_int_rational.first, mem) == 1 {
+                cxx.swap_stla_tree_iterator_pair_vector_unsigned_int_rational_true(a, b, mut mem[..])
+            }
+            let c6: bool = {
+                let c4 = false
+                defer { if c4 { rational.dtor(fp + 632, mut mem[..], fp) } }
+                let c5 = false
+                defer { if c5 { rational.dtor(fp + 600, mut mem[..], fp) } }
+                cxx.vector_unsigned_int.size(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(a, mem) + cxx.pair_vector_unsigned_int_rational.first, mem) == 2 && mem.u32(cxx.vector_unsigned_int.op_index_size_t_c(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(a, mem) + cxx.pair_vector_unsigned_int_rational.first, 0, mem)) == mem.u32(cxx.vector_unsigned_int.op_index_size_t_c(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(a, mem) + cxx.pair_vector_unsigned_int_rational.first, 1, mem)) && cxx.vector_unsigned_int.size(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(b, mem) + cxx.pair_vector_unsigned_int_rational.first, mem) == 1 && mem.u32(cxx.vector_unsigned_int.op_index_size_t_c(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(b, mem) + cxx.pair_vector_unsigned_int_rational.first, 0, mem)) == mem.u32(cxx.vector_unsigned_int.op_index_size_t_c(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(a, mem) + cxx.pair_vector_unsigned_int_rational.first, 0, mem)) && ({ op_add_rational_r_rational_r(fp + 632, cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(a, mem) + cxx.pair_vector_unsigned_int_rational.second, cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(b, mem) + cxx.pair_vector_unsigned_int_rational.second, mut mem[..], fp)?; c4 = true; mod_rational_r_rational_r(fp + 600, fp + 632, prime, mut mem[..], fp); c5 = true; rational.is_zero(fp + 600, mem) })
+            }
+            if c6 {
+                let _ = cxx.stla_tree_unsigned_int_unsigned_int_stla_identity_less_unsigned_int_false.insert_unsigned_int_r(bools, cxx.vector_unsigned_int.op_index_size_t_c(cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_arrow(b, mem) + cxx.pair_vector_unsigned_int_rational.first, 0, mem), mut mem[..], fp)
+            }
+            __begin2 += ff_unique.poly.sizeof
+        }
+    }
+    {
+        smt_params_helper.ctor(fp + 584, this + ff_unique_tactic.p, mut mem[..], fp)
+        defer smt_params_helper.dtor(fp + 584, mut mem[..], fp)
+        ff_unique.unique_solver.ctor(solver, prime, budget, eqs, neqs, smt_params_helper.ff_unique_nodes(fp + 584, mut mem[..], fp), 0, mut mem[..], fp)?
+    }
+    on1 = 9
+    ff_unique.unique_solver.state.ctor(root, mut mem[..], fp)
+    on1 = 10
+    let n: u32 = cxx.vector_expr_p.size(vars, mem).to_u32()
+    cxx.vector_unsigned_int.resize_size_t(root + ff_unique.unique_solver.state.parent, n.to_u64(), mut mem[..])
+    {
+        let i: u32 = 0
+        while i < n {
+            mem.set_u32(cxx.vector_unsigned_int.op_index_size_t(root + ff_unique.unique_solver.state.parent, i.to_u64(), mem), 0, i)
+            i += 1
+        }
+    }
+    cxx.vector_rational.resize(root + ff_unique.unique_solver.state.val, n.to_u64(), mut mem[..], fp)
+    cxx.vector_bool.assign(root + ff_unique.unique_solver.state.has_val, n.to_u64(), false, mut mem[..], fp)
+    cxx.vector_bool.assign(root + ff_unique.unique_solver.state.is_bool, n.to_u64(), false, mut mem[..], fp)
+    {
+        let __range2: u64 = bools
+        let __begin2 = fp + 584
+        mem.set_u64(__begin2, 0, cxx.stla_tree_unsigned_int_unsigned_int_stla_identity_less_unsigned_int_false.begin(__range2, mem))
+        let __end2: u64 = cxx.stla_tree_unsigned_int_unsigned_int_stla_identity_less_unsigned_int_false.end(__range2)
+        while cxx.stla_tree_iterator_unsigned_int_true.op_ne_true(mem.u64(__begin2), __end2) {
+            let b: u32 = mem.u32(cxx.stla_tree_iterator_unsigned_int_true.op_deref(__begin2, mem))
+            cxx.vector_bool.op_index(fp + 592, root + ff_unique.unique_solver.state.is_bool, b.to_u64(), mut mem[..])
+            let _ = cxx.vector_bool.reference.op_assign(fp + 592, true, mut mem[..])
+            let _ = cxx.stla_tree_iterator_unsigned_int_true.op_inc(__begin2, mut mem[..])
+        }
+    }
+    cxx.vector_vector_unsigned_int.resize(root + ff_unique.unique_solver.state.members, n.to_u64(), mut mem[..])
+    {
+        let i: u32 = 0
+        while i < n {
+            mem.set_u32(fp, 584, i)
+            let _ = cxx.vector_unsigned_int.op_assign_initializer_list_unsigned_int(cxx.vector_vector_unsigned_int.op_index(root + ff_unique.unique_solver.state.members, i.to_u64(), mem), cxx.initializer_list_unsigned_int { m_begin: fp + 584, m_size: 1 }, mut mem[..])
+            i += 1
+        }
+    }
+    let closed: bool = false
+    ff_unique.unique_budget.start_propagation(budget, mut mem[..])
+    try {
+        {
+            ff_unique.unique_solver.state.ctor_state_r(fp + 584, root, mut mem[..], fp)
+            defer ff_unique.unique_solver.state.dtor(fp + 584, mut mem[..], fp)
+            mem.set_u32(fp, 792, 64)
+            smt_params_helper.ctor(fp + 800, this + ff_unique_tactic.p, mut mem[..], fp)
+            defer smt_params_helper.dtor(fp + 800, mut mem[..], fp)
+            { let v = smt_params_helper.ff_unique_depth(fp + 800, mut mem[..], fp); mem.set_u32(fp, 816, v) }
+            closed = ff_unique.unique_solver.search(solver, fp + 584, mem.u32(cxx.min_unsigned_int(fp + 792, fp + 816, mem)), mut mem[..], fp)?
+        }
+    } catch { Ex { v: e7 } => {
+        if rt.catch_as(e7, 725, mem) != 0 {
+            rt.begin_catch(e7, mut mem)
+            defer rt.end_catch(e7, mut mem[..], fp)
+            closed = false
+        } else {
+            fail Ex { v: e7 }
+        }
+    } }
+    statistics.update_char_p_unsigned_int(this + ff_unique_tactic.m_stats, S_ff_unique_nodes_766b, ff_unique.unique_solver.nodes(solver, mem), mut mem[..], fp)
+    statistics.update_char_p_unsigned_int(this + ff_unique_tactic.m_stats, S_ff_unique_splits_7592, mem.u32(solver, ff_unique.unique_solver.m_splits), mut mem[..], fp)
+    if closed {
+        statistics.update_char_p_unsigned_int(this + ff_unique_tactic.m_stats, S_ff_unique_unsat_d5ed, 1, mut mem[..], fp)
+        let deps = fp + 584
+        obj_ref_dependency_manager_dependency_ast_manager.ctor_ast_manager_r(deps, mem.u64(this, ff_unique_tactic.m), mut mem[..])
+        defer obj_ref_dependency_manager_dependency_ast_manager.dtor(deps, mut mem[..], fp)
+        {
+            let i: u32 = 0
+            while i < goal.size(ref_goal.op_arrow(g, mem), mem) {
+                let _ = obj_ref_dependency_manager_dependency_ast_manager.op_assign_dependency_manager_expr_dependen_5826d28e(deps, ast_manager.mk_join_expr_dependency_p_expr_dependency_p(mem.u64(this, ff_unique_tactic.m), obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), goal.dep(ref_goal.op_arrow(g, mem), i, mut mem[..], fp), mut mem[..], fp), mut mem[..], fp)
+                i += 1
+            }
+        }
+        goal.reset(ref_goal.op_arrow(g, mem), mut mem[..], fp)
+        goal.assert_expr_expr_p_proof_p_expr_dependency_p(ref_goal.op_arrow(g, mem), ast_manager.mk_false(mem.u64(this, ff_unique_tactic.m), mem), 0, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), mut mem[..], fp)?
+        goal.inc_depth(ref_goal.op_arrow(g, mem), mut mem[..])
+        ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem[..], fp)
+        return
+    }
+    let c8: bool = { smt_params_helper.ctor(fp + 584, this + ff_unique_tactic.p, mut mem[..], fp); defer smt_params_helper.dtor(fp + 584, mut mem[..], fp); smt_params_helper.ff_unique_equalities(fp + 584, mut mem[..], fp) && ast_manager.inc(mem.u64(this, ff_unique_tactic.m), mut mem[..]) }
+    if c8 {
+        // Root-level consequences only (no split assumptions).
+        let st = fp + 584
+        ff_unique.unique_solver.state.ctor_state_r(st, root, mut mem[..], fp)
+        defer ff_unique.unique_solver.state.dtor(st, mut mem[..], fp)
+        try {
+            if ff_unique.unique_solver.propagate(solver, st, mut mem[..], fp)? {
+                let deps = fp + 792
+                obj_ref_dependency_manager_dependency_ast_manager.ctor_ast_manager_r(deps, mem.u64(this, ff_unique_tactic.m), mut mem[..])
+                defer obj_ref_dependency_manager_dependency_ast_manager.dtor(deps, mut mem[..], fp)
+                {
+                    let i: u32 = 0
+                    while i < goal.size(ref_goal.op_arrow(g, mem), mem) {
+                        let _ = obj_ref_dependency_manager_dependency_ast_manager.op_assign_dependency_manager_expr_dependen_5826d28e(deps, ast_manager.mk_join_expr_dependency_p_expr_dependency_p(mem.u64(this, ff_unique_tactic.m), obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), goal.dep(ref_goal.op_arrow(g, mem), i, mut mem[..], fp), mut mem[..], fp), mut mem[..], fp)
+                        i += 1
+                    }
+                }
+                goal.reset(ref_goal.op_arrow(g, mem), mut mem[..], fp)
+                goal.assert_expr_expr_p_proof_p_expr_dependency_p(ref_goal.op_arrow(g, mem), ast_manager.mk_false(mem.u64(this, ff_unique_tactic.m), mem), 0, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), mut mem[..], fp)?
+                ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem[..], fp)
+                return
+            }
+            let deps = fp + 792
+            obj_ref_dependency_manager_dependency_ast_manager.ctor_ast_manager_r(deps, mem.u64(this, ff_unique_tactic.m), mut mem[..])
+            defer obj_ref_dependency_manager_dependency_ast_manager.dtor(deps, mut mem[..], fp)
+            {
+                let i: u32 = 0
+                while i < goal.size(ref_goal.op_arrow(g, mem), mem) {
+                    let _ = obj_ref_dependency_manager_dependency_ast_manager.op_assign_dependency_manager_expr_dependen_5826d28e(deps, ast_manager.mk_join_expr_dependency_p_expr_dependency_p(mem.u64(this, ff_unique_tactic.m), obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), goal.dep(ref_goal.op_arrow(g, mem), i, mut mem[..], fp), mut mem[..], fp), mut mem[..], fp)
+                    i += 1
+                }
+            }
+            let added: u32 = 0
+            {
+                let v: u32 = 0
+                while v < n {
+                    let r: u32 = ff_unique.unique_solver.state.find(st, v, mut mem[..])
+                    if r != v {
+                        goal.assert_expr_expr_p_proof_p_expr_dependency_p(ref_goal.op_arrow(g, mem), ast_manager.mk_eq(mem.u64(this, ff_unique_tactic.m), mem.u64(cxx.vector_expr_p.op_index(vars, v.to_u64(), mem)), mem.u64(cxx.vector_expr_p.op_index(vars, r.to_u64(), mem)), mut mem[..], fp)?, 0, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), mut mem[..], fp)?
+                        added += 1
+                    } else {
+                        cxx.vector_bool.op_index(fp + 808, st + ff_unique.unique_solver.state.has_val, v.to_u64(), mut mem[..])
+                        if cxx.vector_bool.reference.to_bool(fp + 808, mem) {
+                            goal.assert_expr_expr_p_proof_p_expr_dependency_p(ref_goal.op_arrow(g, mem), ast_manager.mk_eq(mem.u64(this, ff_unique_tactic.m), mem.u64(cxx.vector_expr_p.op_index(vars, v.to_u64(), mem)), ff_util.mk_numeral(ff, cxx.vector_rational.op_index(st + ff_unique.unique_solver.state.val, v.to_u64(), mem), field, mut mem[..], fp)?, mut mem[..], fp)?, 0, obj_ref_dependency_manager_dependency_ast_manager.to_dependency_manager_expr_dependency_config.dependency_p(deps, mem), mut mem[..], fp)?
+                            added += 1
+                        }
+                    }
+                    v += 1
+                }
+            }
+            statistics.update_char_p_unsigned_int(this + ff_unique_tactic.m_stats, S_ff_unique_equalities_6db9, added, mut mem[..], fp)
+        } catch { Ex { v: e9 } => {
+            if rt.catch_as(e9, 725, mem) != 0 {
+                rt.begin_catch(e9, mut mem)
+                defer rt.end_catch(e9, mut mem[..], fp)
+            } else {
+                fail Ex { v: e9 }
+            }
+        } }
+    }
+    ref_buffer_core_goal_ref_unmanaged_wrapper_goal.push_back(result, ref_goal.get(g, mem), mut mem[..], fp)
+}
+@overflow(wrap) pub fn ff_unique_tactic.run.cleanup1(fp: u64, on: i32, mut mem: [u8], sp: u64) needs { Os } {
+    if on >= 10 { ff_unique.unique_solver.state.dtor(fp + 312, mut mem, sp) }
+    if on >= 9 { ff_unique.unique_solver.dtor(fp + 200, mut mem, sp) }
+    if on >= 8 { ptr_vector_expr.dtor(fp + 192, mut mem, sp) }
+    if on >= 7 { obj_map_expr_poly.dtor(fp + 168, mut mem, sp) }
+    if on >= 6 { rational.dtor(fp + 136, mut mem, sp) }
+    if on >= 5 { cxx.set_unsigned_int.dtor(fp + 96, mut mem) }
+    if on >= 4 { cxx.vector_poly.dtor(fp + 72, mut mem, sp) }
+    if on >= 3 { cxx.vector_poly.dtor(fp + 48, mut mem, sp) }
+    if on >= 2 { cxx.vector_expr_p.dtor(fp + 24, mut mem) }
+    if on >= 1 { obj_map_expr_unsigned_int.dtor(fp, mut mem, sp) }
+}
+
+pub const ff_unique_tactic.run.max_terms: u32 = 256
+
+// class ff_unique_tactic.run.lambda116
+pub const ff_unique_tactic.run.lambda116.sizeof: u64 = 48
+pub const ff_unique_tactic.run.lambda116._1: u64 = 0  // u64
+pub const ff_unique_tactic.run.lambda116._2: u64 = 8  // u64
+pub const ff_unique_tactic.run.lambda116._3: u64 = 16  // u64
+pub const ff_unique_tactic.run.lambda116._4: u64 = 24  // u64
+pub const ff_unique_tactic.run.lambda116._5: u64 = 32  // u64
+pub const ff_unique_tactic.run.lambda116._6: u64 = 40  // u64
+@overflow(wrap) pub fn ff_unique_tactic.run.lambda116.op_call(this: u64, root: u64, out: u64, mut mem: [u8], sp: u64) -> bool needs { Os } fails { Ex } {
+    let fp = sp - 320
+    let pending = fp
+    ff_unique_tactic.run.lambda116.op_call.frame.st(fp + 24, ff_unique_tactic.run.lambda116.op_call.frame { e: root, next: 0 }, mut mem)
+    cxx.vector_frame.ctor_initializer_list_frame(pending, cxx.initializer_list_frame { m_begin: fp + 24, m_size: 1 }, mut mem[..])
+    defer cxx.vector_frame.dtor(pending, mut mem[..])
+    while !cxx.vector_frame.empty(pending, mem) {
+        ff_unique.unique_budget.charge(mem.u64(this, ff_unique_tactic.run.lambda116._1), 1, mut mem[..])?
+        let e: u64 = mem.u64(cxx.vector_frame.back(pending, mem), ff_unique_tactic.run.lambda116.op_call.frame.e)
+        if obj_map_expr_poly.contains(mem.u64(this, ff_unique_tactic.run.lambda116._2), e, mut mem[..], fp) {
+            cxx.vector_frame.pop_back(pending, mut mem[..])
+            continue
+        }
+        let v = fp + 24
+        rational.ctor(v, mut mem[..])
+        defer rational.dtor(v, mut mem[..], fp)
+        let numeral: bool = ff_util.is_numeral_expr_p_rational_r_c(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, v, mut mem[..], fp)
+        let interpreted: bool = ff_util.is_interp(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem)
+        if interpreted && !numeral {
+            let a: u64 = to_app_ast_p(e)
+            if !ff_util.is_add_expr_p_c(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem) && !ff_util.is_mul_expr_p_c(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem) && !ff_util.is_neg_expr_p_c(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem) && !ff_util.is_bitsum(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem) {
+                return false
+            }
+            let f: u64 = cxx.vector_frame.back(pending, mem)
+            if mem.u32(f, ff_unique_tactic.run.lambda116.op_call.frame.next) < app.get_num_args(a, mem) {
+                let t1: u32 = mem.u32(f, ff_unique_tactic.run.lambda116.op_call.frame.next)
+                mem.set_u32(f, ff_unique_tactic.run.lambda116.op_call.frame.next, t1 + 1)
+                let child: u64 = app.get_arg(a, t1, mem)
+                if !obj_map_expr_poly.contains(mem.u64(this, ff_unique_tactic.run.lambda116._2), child, mut mem[..], fp) {
+                    ff_unique_tactic.run.lambda116.op_call.frame.st(fp + 56, ff_unique_tactic.run.lambda116.op_call.frame { e: child, next: 0 }, mut mem)
+                    cxx.vector_frame.push_back(pending, fp + 56, mut mem[..])
+                }
+                continue
+            }
+        }
+        let r = fp + 56
+        ff_unique.poly.ctor(r, mut mem[..], fp)
+        defer ff_unique.poly.dtor(r, mut mem[..], fp)
+        if numeral {
+            if !rational.is_zero(v, mem) {
+                {
+                    cxx.vector_unsigned_int.ctor(fp + 104, mut mem[..])
+                    defer cxx.vector_unsigned_int.dtor(fp + 104, mut mem[..])
+                    let _ = rational.op_assign_rational_r_2(cxx.map_vector_unsigned_int_rational.op_index_std.vector_unsigned_int_r_2(r, fp + 104, mut mem[..], fp), v, mut mem[..], fp)
+                }
+            }
+        } else if !interpreted {
+            let fresh: bool = !obj_map_expr_unsigned_int.contains(mem.u64(this, ff_unique_tactic.run.lambda116._4), e, mut mem[..], fp)
+            let t2: u64 = mem.u64(this, ff_unique_tactic.run.lambda116._4)
+            mem.set_u32(fp, 104, cxx.vector_expr_p.size(mem.u64(this, ff_unique_tactic.run.lambda116._5), mem).to_u32())
+            let id: u64 = obj_map_expr_unsigned_int.insert_if_not_there(t2, e, fp + 104, mut mem[..], fp)
+            if fresh {
+                let t3: u64 = mem.u64(this, ff_unique_tactic.run.lambda116._5)
+                mem.set_u64(fp, 112, e)
+                cxx.vector_expr_p.push_back(t3, fp + 112, mut mem[..])
+            }
+            {
+                rational.ctor_int(fp + 112, 1, mut mem[..], fp)
+                defer rational.dtor(fp + 112, mut mem[..], fp)
+                mem.set_u32(fp, 168, mem.u32(id))
+                cxx.vector_unsigned_int.ctor_initializer_list_unsigned_int(fp + 144, cxx.initializer_list_unsigned_int { m_begin: fp + 168, m_size: 1 }, mut mem[..])
+                defer cxx.vector_unsigned_int.dtor(fp + 144, mut mem[..])
+                let _ = rational.op_assign_rational_r(cxx.map_vector_unsigned_int_rational.op_index_std.vector_unsigned_int_r_2(r, fp + 144, mut mem[..], fp), fp + 112, mut mem[..])
+            }
+        } else {
+            let a: u64 = to_app_ast_p(e)
+            let mul: bool = ff_util.is_mul_expr_p_c(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem)
+            if mul {
+                {
+                    rational.ctor_int(fp + 104, 1, mut mem[..], fp)
+                    defer rational.dtor(fp + 104, mut mem[..], fp)
+                    cxx.vector_unsigned_int.ctor(fp + 136, mut mem[..])
+                    defer cxx.vector_unsigned_int.dtor(fp + 136, mut mem[..])
+                    let _ = rational.op_assign_rational_r(cxx.map_vector_unsigned_int_rational.op_index_std.vector_unsigned_int_r_2(r, fp + 136, mut mem[..], fp), fp + 104, mut mem[..])
+                }
+            }
+            let w = fp + 104
+            rational.ctor_int(w, 1, mut mem[..], fp)
+            defer rational.dtor(w, mut mem[..], fp)
+            {
+                let __range6: u64 = a
+                let __begin6: u64 = app.begin(__range6)
+                let __end6: u64 = app.end(__range6, mem)
+                while __begin6 != __end6 {
+                    {
+                        let arg: u64 = mem.u64(__begin6)
+                        let x: u64 = obj_map_expr_poly.find(mem.u64(this, ff_unique_tactic.run.lambda116._2), arg, mut mem[..], fp)
+                        if mul {
+                            let nr = fp + 136
+                            ff_unique.poly.ctor(nr, mut mem[..], fp)
+                            defer ff_unique.poly.dtor(nr, mut mem[..], fp)
+                            {
+                                let __range8: u64 = r
+                                let __begin8 = fp + 184
+                                mem.set_u64(__begin8, 0, cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_2a77b5c0(__range8, mem))
+                                let __end8: u64 = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_fb602c1f(__range8)
+                                while cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_false.op_ne_false(mem.u64(__begin8), __end8) {
+                                    {
+                                        let d4_: u64 = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_false.op_deref(__begin8, mem)
+                                        let m1_: u64 = cxx.get_0_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r_2(d4_)
+                                        let c1_: u64 = cxx.get_1_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r_2(d4_)
+                                        {
+                                            let __range9: u64 = x
+                                            let __begin9 = fp + 192
+                                            mem.set_u64(__begin9, 0, cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_abfff72e(__range9, mem))
+                                            let __end9: u64 = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_2770e05a(__range9)
+                                            while cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_ne_true(mem.u64(__begin9), __end9) {
+                                                {
+                                                    let d5_: u64 = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_deref(__begin9, mem)
+                                                    let m2_: u64 = cxx.get_0_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r_2(d5_)
+                                                    let c2_: u64 = cxx.get_1_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r_2(d5_)
+                                                    // A one-term polynomial can still have
+                                                    // exponentially growing degree.
+                                                    if cxx.vector_unsigned_int.size(m1_, mem) + cxx.vector_unsigned_int.size(m2_, mem) > 1024 {
+                                                        return false
+                                                    }
+                                                    ff_unique.unique_budget.charge(mem.u64(this, ff_unique_tactic.run.lambda116._1), 1 + cxx.vector_unsigned_int.size(m1_, mem) + cxx.vector_unsigned_int.size(m2_, mem), mut mem[..])?
+                                                    let mm = fp + 200
+                                                    cxx.vector_unsigned_int.ctor(mm, mut mem[..])
+                                                    defer cxx.vector_unsigned_int.dtor(mm, mut mem[..])
+                                                    let _ = cxx.merge_unsigned_int_p_unsigned_int_p_back_insert_iterator_vector_unsigned_int(cxx.vector_unsigned_int.begin_c(m1_, mem), cxx.vector_unsigned_int.end_c(m1_, mem), cxx.vector_unsigned_int.begin_c(m2_, mem), cxx.vector_unsigned_int.end_c(m2_, mem), cxx.back_inserter_vector_unsigned_int(mm, mut mem[..], fp), mut mem[..], fp)
+                                                    let slot: u64 = cxx.map_vector_unsigned_int_rational.op_index_std.vector_unsigned_int_r(nr, mm, mut mem[..], fp)
+                                                    {
+                                                        op_mul_rational_r_rational_r(fp + 288, c1_, c2_, mut mem[..], fp)?
+                                                        defer rational.dtor(fp + 288, mut mem[..], fp)
+                                                        op_add_rational_r_rational_r(fp + 256, slot, fp + 288, mut mem[..], fp)?
+                                                        defer rational.dtor(fp + 256, mut mem[..], fp)
+                                                        mod_rational_r_rational_r(fp + 224, fp + 256, mem.u64(this, ff_unique_tactic.run.lambda116._6), mut mem[..], fp)
+                                                        defer rational.dtor(fp + 224, mut mem[..], fp)
+                                                        let _ = rational.op_assign_rational_r(slot, fp + 224, mut mem[..])
+                                                    }
+                                                    if rational.is_zero(slot, mem) {
+                                                        let _ = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_8d61c39c(nr, mm, mut mem[..], fp)
+                                                    }
+                                                    if cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_9703ad49(nr, mem) > ff_unique_tactic.run.max_terms.to_u64() {
+                                                        return false
+                                                    }
+                                                }
+                                                let _ = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_inc(__begin9, mut mem[..])
+                                            }
+                                        }
+                                    }
+                                    let _ = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_false.op_inc(__begin8, mut mem[..])
+                                }
+                            }
+                            cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_9130a136(r, nr, mut mem[..], fp)
+                        } else {
+                            {
+                                let __range8: u64 = x
+                                let __begin8 = fp + 136
+                                mem.set_u64(__begin8, 0, cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_abfff72e(__range8, mem))
+                                let __end8: u64 = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_2770e05a(__range8)
+                                while cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_ne_true(mem.u64(__begin8), __end8) {
+                                    let d6_: u64 = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_deref(__begin8, mem)
+                                    let mm: u64 = cxx.get_0_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r_2(d6_)
+                                    let c_: u64 = cxx.get_1_vector_unsigned_int_rational_pair_vector_unsigned_int_allocator_unsigned_int_rational_r_2(d6_)
+                                    ff_unique.unique_budget.charge(mem.u64(this, ff_unique_tactic.run.lambda116._1), 1 + cxx.vector_unsigned_int.size(mm, mem), mut mem[..])?
+                                    let slot: u64 = cxx.map_vector_unsigned_int_rational.op_index_std.vector_unsigned_int_r(r, mm, mut mem[..], fp)
+                                    {
+                                        if ff_util.is_neg_expr_p_c(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem) {
+                                            op_neg_rational_r(fp + 208, c_, mut mem[..], fp)
+                                        } else {
+                                            op_mul_rational_r_rational_r(fp + 208, w, c_, mut mem[..], fp)?
+                                        }
+                                        defer rational.dtor(fp + 208, mut mem[..], fp)
+                                        op_add_rational_r_rational_r(fp + 176, slot, fp + 208, mut mem[..], fp)?
+                                        defer rational.dtor(fp + 176, mut mem[..], fp)
+                                        mod_rational_r_rational_r(fp + 144, fp + 176, mem.u64(this, ff_unique_tactic.run.lambda116._6), mut mem[..], fp)
+                                        defer rational.dtor(fp + 144, mut mem[..], fp)
+                                        let _ = rational.op_assign_rational_r(slot, fp + 144, mut mem[..])
+                                    }
+                                    if rational.is_zero(slot, mem) {
+                                        let _ = cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_8d61c39c(r, mm, mut mem[..], fp)
+                                    }
+                                    if cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_9703ad49(r, mem) > ff_unique_tactic.run.max_terms.to_u64() {
+                                        return false
+                                    }
+                                    let _ = cxx.stla_tree_iterator_pair_vector_unsigned_int_rational_true.op_inc(__begin8, mut mem[..])
+                                }
+                            }
+                            if ff_util.is_bitsum(mem.u64(this, ff_unique_tactic.run.lambda116._3), e, mem) {
+                                {
+                                    rational.ctor_int(fp + 200, 2, mut mem[..], fp)
+                                    defer rational.dtor(fp + 200, mut mem[..], fp)
+                                    op_mul_rational_r_rational_r(fp + 168, w, fp + 200, mut mem[..], fp)?
+                                    defer rational.dtor(fp + 168, mut mem[..], fp)
+                                    mod_rational_r_rational_r(fp + 136, fp + 168, mem.u64(this, ff_unique_tactic.run.lambda116._6), mut mem[..], fp)
+                                    defer rational.dtor(fp + 136, mut mem[..], fp)
+                                    let _ = rational.op_assign_rational_r(w, fp + 136, mut mem[..])
+                                }
+                            }
+                        }
+                    }
+                    __begin6 += 8
+                }
+            }
+        }
+        obj_map_expr_poly.insert(mem.u64(this, ff_unique_tactic.run.lambda116._2), e, r, mut mem[..], fp)
+        cxx.vector_frame.pop_back(pending, mut mem[..])
+    }
+    ff_unique.unique_budget.charge(mem.u64(this, ff_unique_tactic.run.lambda116._1), cxx.stla_tree_vector_unsigned_int_pair_vector_unsigned_int_rational_stla_first_less_vector_u_9703ad49(obj_map_expr_poly.find(mem.u64(this, ff_unique_tactic.run.lambda116._2), root, mut mem[..], fp), mem), mut mem[..])?
+    let _ = ff_unique.poly.op_assign_poly_r_2(out, obj_map_expr_poly.find(mem.u64(this, ff_unique_tactic.run.lambda116._2), root, mut mem[..], fp), mut mem[..], fp)
+    return true
+}
+
+// struct ff_unique_tactic.run.lambda116.op_call.frame
+@derive(Copy, Eq) pub struct ff_unique_tactic.run.lambda116.op_call.frame { pub e: u64, pub next: u32 }
+@inline(always) @overflow(wrap) pub fn ff_unique_tactic.run.lambda116.op_call.frame.ld(a: u64, mem: [u8]) -> ff_unique_tactic.run.lambda116.op_call.frame { ff_unique_tactic.run.lambda116.op_call.frame { e: mem.u64(a), next: mem.u32(a, 8) } }
+@inline(always) @overflow(wrap) pub fn ff_unique_tactic.run.lambda116.op_call.frame.st(a: u64, v: ff_unique_tactic.run.lambda116.op_call.frame, mut mem: [u8]) { mem.set_u64(a, 0, v.e); mem.set_u32(a, 8, v.next) }
+pub const ff_unique_tactic.run.lambda116.op_call.frame.zero: ff_unique_tactic.run.lambda116.op_call.frame = ff_unique_tactic.run.lambda116.op_call.frame { e: 0, next: 0 }
+pub const ff_unique_tactic.run.lambda116.op_call.frame.sizeof: u64 = 16
+pub const ff_unique_tactic.run.lambda116.op_call.frame.e: u64 = 0  // u64
+pub const ff_unique_tactic.run.lambda116.op_call.frame.next: u64 = 8  // u32
+
+// namespace
+@overflow(wrap) pub fn mk_ff_unique_tactic(m: u64, p: u64, mut mem: [u8], sp: u64) -> u64 needs { Os } {
+    let t1: u64 = memory.allocate(48, mut mem, sp)
+    ff_unique_tactic.ctor(t1, m, p, mut mem, sp)
+    return t1
+}

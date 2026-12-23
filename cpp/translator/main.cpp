@@ -141,7 +141,7 @@ static int translate(const char *self, const std::vector<std::string> &a) {
     else if (k == "strip") { unit.push_back("--strip"); unit.push_back(v); }
     else if (k == "headers") { std::string h = fs::canonical(here / v).string() + "/"; flags.push_back("-isystem"); flags.push_back(h); unit.push_back("--dir"); unit.push_back(h + "=cxx/"); last.push_back("--source"); last.push_back("cxx/=" + h); }
     else if (k == "runtime") { last.push_back("--runtime"); last.push_back((here / v).string()); }
-    else if (k == "namespace" || k == "program") { last.push_back("--" + k); last.push_back(v); }
+    else if (k == "namespace" || k == "program" || k == "stops" || k == "instead") { last.push_back("--" + k); last.push_back(v); }
     else if (k == "out") out = (here / v).string();
     else { std::cerr << "unknown word in the configuration: " << k << std::endl; return 2; }
   }
