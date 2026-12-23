@@ -165,18 +165,17 @@ pub fn caml_float_compare(a: f64, b: f64) -> i64 { V.cmp_float(a, b) }
 /// Mix an OCaml string
 @overflow(wrap) fn VM.mix_string(vm: VM, a: u32, s: V) -> u32 {
     let h = a
-    let len = vm.bytes(s)
+    let p = s.at()
+    let n = vm.ld(p - 1) >> 10
     // Mix by 32-bit blocks (little-endian)
     let i: u64 = 0
-    while i + 4 <= len { h = mix(h, (vm.ld(s.at() + (i >> 3)) >> ((i & 4) << 3)).to_u32()); i += 4 }
+    while i + 1 < n { let x = vm.ld(p + i); h = mix(mix(h, x.to_u32()), (x >> 32).to_u32()); i += 1 }
+    // The last word has up to 7 bytes, and says in its last one how many are missing.
+    let x = vm.ld(p + i)
+    let len = n * 8 - 1 - (x >> 56)
+    if (len & 4) != 0 { h = mix(h, x.to_u32()); x = x >> 32 }
     // Finish with up to 3 bytes
-    if (len & 3) != 0 {
-        let w: u32 = 0
-        if (len & 3) == 3 { w = vm.u8(s, i + 2).to_u32() << 16 }
-        if (len & 3) >= 2 { w = w | (vm.u8(s, i + 1).to_u32() << 8) }
-        w = w | vm.u8(s, i).to_u32()
-        h = mix(h, w)
-    }
+    if (len & 3) != 0 { h = mix(h, (x & ((1 << ((len & 3) << 3)) - 1)).to_u32()) }
     // Finally, mix in the length.  Ignore the upper 32 bits, generally 0.
     h ^ len.to_u32()
 }
@@ -189,27 +188,27 @@ pub fn caml_float_compare(a: f64, b: f64) -> i64 { V.cmp_float(a, b) }
     vm.hash(count, limit, seed, obj)
 }
 @overflow(wrap) fn VM.hash(vm: VM, count: i64, limit: i64, seed: i64, obj: V) -> i64 {
-    let queue: [u64; 256] = [0; 256] // Queue of values to examine
     let sz: u64 = if limit < 0 || limit > 256 { 256 } else { limit.to_u64() }
     let num = count
     let h = seed.to_u32()
-    queue[0] = obj.v
+    vm.st(QUEUE, obj.v)
     let rd: u64 = 0
     let wr: u64 = 1
     while rd < wr && num > 0 {
-        let v = V { v: queue[rd] }
+        let v = V { v: vm.ld(QUEUE + rd) }
         rd += 1
         let hops: u32 = 0
         loop {
             if v.is_int() { h = mix_intnat(h, v.v.to_i64()); num -= 1; break }
-            let t = vm.tag(v)
+            let head = vm.header(v)
+            let t = head & 255
             if t < TAG_FORCING || t == TAG_LAZY || t == TAG_FORCING {
                 // Mix in the tag and size, but do not count this towards [num]
-                let n = vm.words(v)
+                let n = head >> 10
                 h = mix(h, ((n << 10) | t).to_u32())
                 // Copy fields into queue, not exceeding the total size [sz]
                 let i: u64 = 0
-                while i < n && wr < sz { queue[wr] = vm.f(v, i).v; wr += 1; i += 1 }
+                while i < n && wr < sz { vm.st(QUEUE + wr, vm.f(v, i).v); wr += 1; i += 1 }
                 break
             }
             match t {

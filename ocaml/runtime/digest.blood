@@ -2,42 +2,93 @@
 // National de Recherche en Informatique et en Automatique, LGPL 2.1 with the linking exception, see LICENSE in this
 // directory). The code of md5.c is in the public domain; it was written by Colin Plumb in 1993.
 
-const MD5_K: str = "d76aa478e8c7b756242070dbc1bdceeef57c0faf4787c62aa8304613fd469501698098d88b44f7afffff5bb1895cd7be6b901122fd987193a679438e49b40821f61e2562c040b340265e5a51e9b6c7aad62f105d02441453d8a1e681e7d3fbc821e1cde6c33707d6f4d50d87455a14eda9e3e905fcefa3f8676f02d98d2a4c8afffa39428771f6816d9d6122fde5380ca4beea444bdecfa9f6bb4b60bebfbc70289b7ec6eaa127fad4ef308504881d05d9d4d039e6db99e51fa27cf8c4ac5665f4292244432aff97ab9423a7fc93a039655b59c38f0ccc92ffeff47d85845dd16fa87e4ffe2ce6e0a30143144e0811a1f7537e82bd3af2352ad7d2bbeb86d391"
-
 /// One MD5 computation: the state, the bytes that do not fill a chunk yet, and how many there were in all.
-struct Md5 { buf: [u32; 4], rest: Vec<u8>, count: u64, k: [u32; 64] }
-@overflow(wrap) fn Md5.new() -> Md5 {
-    let m = Md5 { buf: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], rest: Vec.new(), count: 0, k: [0; 64] }
-    let t: [u8] = MD5_K
-    let i: u64 = 0
-    while i < 64 { let j: u64 = 0; let v: u32 = 0; while j < 8 { v = (v << 4) | digit(t[i * 8 + j]).to_u32(); j += 1 }; m.k[i] = v; i += 1 }
-    m
-}
+struct Md5 { buf: [u32; 4], rest: Vec<u8>, count: u64 }
+fn Md5.new() -> Md5 { Md5 { buf: [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476], rest: Vec.new(), count: 0 } }
+
+// The four core functions - F1 is optimized somewhat
+@inline(always) fn f1(x: u32, y: u32, z: u32) -> u32 { z ^ (x & (y ^ z)) }
+@inline(always) fn f2(x: u32, y: u32, z: u32) -> u32 { f1(z, x, y) }
+@inline(always) fn f3(x: u32, y: u32, z: u32) -> u32 { x ^ y ^ z }
+@inline(always) fn f4(x: u32, y: u32, z: u32) -> u32 { y ^ (x | ~z) }
+/// This is the central step in the MD5 algorithm.
+@inline(always) @overflow(wrap) fn step(f: u32, w: u32, x: u32, data: u32, k: u32, s: u32) -> u32 { let t = w + f + data + k; ((t << s) | (t >> (32 - s))) + x }
+/// The core of the MD5 algorithm, this alters an existing MD5 hash to reflect the addition of 16 longwords of new data.
 @overflow(wrap) fn Md5.transform(mut m: Md5, b: [u8], from: u64) {
+    let t = b[from..from + 64]
     let x: [u32; 16] = [0; 16]
     let i: u64 = 0
-    while i < 16 { let j = from + i * 4; x[i] = b[j].to_u32() | (b[j + 1].to_u32() << 8) | (b[j + 2].to_u32() << 16) | (b[j + 3].to_u32() << 24); i += 1 }
+    while i < 16 { let y = t[i * 4..i * 4 + 4]; x[i] = y[0].to_u32() | (y[1].to_u32() << 8) | (y[2].to_u32() << 16) | (y[3].to_u32() << 24); i += 1 }
     let a = m.buf[0]
-    let b_ = m.buf[1]
+    let b = m.buf[1]
     let c = m.buf[2]
     let d = m.buf[3]
-    let s: [u32; 16] = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
-    i = 0
-    while i < 64 {
-        let r = i / 16
-        let f: u32 = if r == 0 { d ^ (b_ & (c ^ d)) } else if r == 1 { c ^ (d & (b_ ^ c)) } else if r == 2 { b_ ^ c ^ d } else { c ^ (b_ | ~d) }
-        let g = if r == 0 { i } else if r == 1 { (5 * i + 1) % 16 } else if r == 2 { (3 * i + 5) % 16 } else { (7 * i) % 16 }
-        let w = a + f + m.k[i] + x[g]
-        let n = s[r * 4 + i % 4]
-        w = ((w << n) | (w >> (32 - n))) + b_
-        a = d
-        d = c
-        c = b_
-        b_ = w
-        i += 1
-    }
+    a = step(f1(b, c, d), a, b, x[0], 0xd76aa478, 7)
+    d = step(f1(a, b, c), d, a, x[1], 0xe8c7b756, 12)
+    c = step(f1(d, a, b), c, d, x[2], 0x242070db, 17)
+    b = step(f1(c, d, a), b, c, x[3], 0xc1bdceee, 22)
+    a = step(f1(b, c, d), a, b, x[4], 0xf57c0faf, 7)
+    d = step(f1(a, b, c), d, a, x[5], 0x4787c62a, 12)
+    c = step(f1(d, a, b), c, d, x[6], 0xa8304613, 17)
+    b = step(f1(c, d, a), b, c, x[7], 0xfd469501, 22)
+    a = step(f1(b, c, d), a, b, x[8], 0x698098d8, 7)
+    d = step(f1(a, b, c), d, a, x[9], 0x8b44f7af, 12)
+    c = step(f1(d, a, b), c, d, x[10], 0xffff5bb1, 17)
+    b = step(f1(c, d, a), b, c, x[11], 0x895cd7be, 22)
+    a = step(f1(b, c, d), a, b, x[12], 0x6b901122, 7)
+    d = step(f1(a, b, c), d, a, x[13], 0xfd987193, 12)
+    c = step(f1(d, a, b), c, d, x[14], 0xa679438e, 17)
+    b = step(f1(c, d, a), b, c, x[15], 0x49b40821, 22)
+    a = step(f2(b, c, d), a, b, x[1], 0xf61e2562, 5)
+    d = step(f2(a, b, c), d, a, x[6], 0xc040b340, 9)
+    c = step(f2(d, a, b), c, d, x[11], 0x265e5a51, 14)
+    b = step(f2(c, d, a), b, c, x[0], 0xe9b6c7aa, 20)
+    a = step(f2(b, c, d), a, b, x[5], 0xd62f105d, 5)
+    d = step(f2(a, b, c), d, a, x[10], 0x02441453, 9)
+    c = step(f2(d, a, b), c, d, x[15], 0xd8a1e681, 14)
+    b = step(f2(c, d, a), b, c, x[4], 0xe7d3fbc8, 20)
+    a = step(f2(b, c, d), a, b, x[9], 0x21e1cde6, 5)
+    d = step(f2(a, b, c), d, a, x[14], 0xc33707d6, 9)
+    c = step(f2(d, a, b), c, d, x[3], 0xf4d50d87, 14)
+    b = step(f2(c, d, a), b, c, x[8], 0x455a14ed, 20)
+    a = step(f2(b, c, d), a, b, x[13], 0xa9e3e905, 5)
+    d = step(f2(a, b, c), d, a, x[2], 0xfcefa3f8, 9)
+    c = step(f2(d, a, b), c, d, x[7], 0x676f02d9, 14)
+    b = step(f2(c, d, a), b, c, x[12], 0x8d2a4c8a, 20)
+    a = step(f3(b, c, d), a, b, x[5], 0xfffa3942, 4)
+    d = step(f3(a, b, c), d, a, x[8], 0x8771f681, 11)
+    c = step(f3(d, a, b), c, d, x[11], 0x6d9d6122, 16)
+    b = step(f3(c, d, a), b, c, x[14], 0xfde5380c, 23)
+    a = step(f3(b, c, d), a, b, x[1], 0xa4beea44, 4)
+    d = step(f3(a, b, c), d, a, x[4], 0x4bdecfa9, 11)
+    c = step(f3(d, a, b), c, d, x[7], 0xf6bb4b60, 16)
+    b = step(f3(c, d, a), b, c, x[10], 0xbebfbc70, 23)
+    a = step(f3(b, c, d), a, b, x[13], 0x289b7ec6, 4)
+    d = step(f3(a, b, c), d, a, x[0], 0xeaa127fa, 11)
+    c = step(f3(d, a, b), c, d, x[3], 0xd4ef3085, 16)
+    b = step(f3(c, d, a), b, c, x[6], 0x04881d05, 23)
+    a = step(f3(b, c, d), a, b, x[9], 0xd9d4d039, 4)
+    d = step(f3(a, b, c), d, a, x[12], 0xe6db99e5, 11)
+    c = step(f3(d, a, b), c, d, x[15], 0x1fa27cf8, 16)
+    b = step(f3(c, d, a), b, c, x[2], 0xc4ac5665, 23)
+    a = step(f4(b, c, d), a, b, x[0], 0xf4292244, 6)
+    d = step(f4(a, b, c), d, a, x[7], 0x432aff97, 10)
+    c = step(f4(d, a, b), c, d, x[14], 0xab9423a7, 15)
+    b = step(f4(c, d, a), b, c, x[5], 0xfc93a039, 21)
+    a = step(f4(b, c, d), a, b, x[12], 0x655b59c3, 6)
+    d = step(f4(a, b, c), d, a, x[3], 0x8f0ccc92, 10)
+    c = step(f4(d, a, b), c, d, x[10], 0xffeff47d, 15)
+    b = step(f4(c, d, a), b, c, x[1], 0x85845dd1, 21)
+    a = step(f4(b, c, d), a, b, x[8], 0x6fa87e4f, 6)
+    d = step(f4(a, b, c), d, a, x[15], 0xfe2ce6e0, 10)
+    c = step(f4(d, a, b), c, d, x[6], 0xa3014314, 15)
+    b = step(f4(c, d, a), b, c, x[13], 0x4e0811a1, 21)
+    a = step(f4(b, c, d), a, b, x[4], 0xf7537e82, 6)
+    d = step(f4(a, b, c), d, a, x[11], 0xbd3af235, 10)
+    c = step(f4(d, a, b), c, d, x[2], 0x2ad7d2bb, 15)
+    b = step(f4(c, d, a), b, c, x[9], 0xeb86d391, 21)
     m.buf[0] += a
-    m.buf[1] += b_
+    m.buf[1] += b
     m.buf[2] += c
     m.buf[3] += d
 }

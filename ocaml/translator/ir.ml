@@ -69,7 +69,12 @@ and fn = {
   mutable named : bool;  (** defined by a [LetFun], so its closure has a variable *)
   mutable loops : bool;  (** calls itself as the last thing it does *)
   mutable rooted : (int, unit) Hashtbl.t;  (** variables that the collector must see: they are used after something that may collect *)
+  mutable group : group option;
 }
+
+(** Functions that call each other as the last thing they do, as often as they like. OCaml jumps then, so the stack does not
+    grow; here such a function says what to call next, and [finish] does it. *)
+and group = { members : fn list; finish : string  (** the name of the function that does these calls *) }
 
 (** A toplevel value that is computed when the program starts. *)
 and glob = { gname : string; gunit : string; mutable gslot : int; grepr : repr; mutable gused : bool }

@@ -412,7 +412,7 @@ let new_fn st cx ?(stub = false) name loc =
   ignore st;
   {
     fid = fresh (); funit = st.src.Load.short; fmod = cx.prefix; fname; params = []; body = dummy; ret = V; free = []; feff = pure; tupled = 0;
-    cvar = var name V; valued = false; code = -1; floc = loc; ftype = ""; stub; live = false; named = false; loops = false; rooted = Hashtbl.create 1;
+    cvar = var name V; valued = false; code = -1; floc = loc; ftype = ""; stub; live = false; named = false; loops = false; rooted = Hashtbl.create 1; group = None;
   }
 
 let finish st f = st.pending <- f :: st.pending

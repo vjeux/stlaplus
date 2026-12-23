@@ -25,6 +25,7 @@ type c = {
   mutable temps : int;
   mutable wraps : bool;
   mutable varying : bool list;  (** which parameters change when the function calls itself *)
+  mutable last : exp option;  (** a call after which the function has nothing to do *)
   flush : c -> Location.t -> unit;  (** writes the comments that come before a place *)
 }
 
@@ -134,6 +135,12 @@ let type_name = function I -> "i64" | B -> "bool" | F -> "f64" | V -> "V" | U ->
 
 let sp c = if c.depth = 0 then "sp" else (c.wraps <- true; Printf.sprintf "sp + %d" c.depth)
 
+(** For a call that is the last thing a function does. What the function kept for the collector is not needed any more, and the
+    call gets its place, as in OCaml. *)
+let leaving c e = match c.last with Some x when x == e -> { c with depth = 0 } | _ -> c
+
+let same_group (f : fn) (g : fn) = match f.group, g.group with Some a, Some b -> a == b | _ -> false
+
 let char_text ch =
   match ch with
   | '\'' -> "'\\''" | '\\' -> "'\\\\'" | '\n' -> "'\\n'" | '\t' -> "'\\t'" | '\r' -> "'\\r'"
@@ -238,6 +245,9 @@ let test_text (s, p) r ls =
 (** Things that the runtime does not have although the program could need them. *)
 let missing : (string, unit) Hashtbl.t = Hashtbl.create 10
 
+(** The codes of functions that got so many arguments. *)
+let given_codes : (int * int, int) Hashtbl.t = Hashtbl.create 1000
+
 (** The largest number of arguments in a call of an unknown function. *)
 let most = ref 0
 
@@ -291,19 +301,23 @@ let rec value c r e : string * int =
   | Call (f, l) ->
       let xs = List.map2 (fun (p : var) a -> p, coerce p.vrepr a) f.params l in
       let texts = operands c (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
-      call_text c f (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) (List.map2 (fun (p, _) t -> p, t) xs texts))
+      call_text (leaving c e) f (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) (List.map2 (fun (p, _) t -> p, t) xs texts))
   | Apply (f, l) -> (
       let n = List.length l in
       most := max n !most;
       let texts = operands c (List.map (fun a -> V, a) l @ [ V, f ]) in
       let args = List.filteri (fun i _ -> i < n) texts and f = List.nth texts n in
-      Printf.sprintf "vm.apply%d(%s, %s, %s)?" n (fst f) (String.concat ", " (List.map fst args)) (sp c), 10)
+      Printf.sprintf "vm.apply%d(%s, %s, %s)?" n (fst f) (String.concat ", " (List.map fst args)) (sp (leaving c e)), 10)
   | Send (o, m, l) ->
       let texts = operands ~front:true c (List.map (fun a -> V, a) (o :: l)) in
-      Printf.sprintf "vm.send%d(%s, M.%s, %s)?" (List.length l) (fst (List.hd texts)) (Names.ident m) (String.concat ", " (List.map fst (List.tl texts) @ [ sp c ])), 10
+      Printf.sprintf "vm.send%d(%s, M.%s, %s)?" (List.length l) (fst (List.hd texts)) (Names.ident m) (String.concat ", " (List.map fst (List.tl texts) @ [ sp (leaving c e) ])), 10
   | Op _ when ring e ->
       let s, p = arith c e in
       if bits e <= 63 then s, p else (c.wraps <- true; Printf.sprintf "i63(%s)" s, 10)
+  | Op ({ name = "partial"; _ }, ({ d = FnVal g; _ } | { d = Conv { d = FnVal g; _ }; _ }) :: l) when g.free = [] ->
+      (* It has a code of its own. *)
+      let texts = List.map fst (operands c (List.map (fun a -> V, a) l)) in
+      Printf.sprintf "vm.closure(%d, \"%s\", [%s], %s)" (Hashtbl.find given_codes (g.fid, List.length l)) (last_part g.fname) (String.concat ", " texts) (sp c), 10
   | Op (o, l) ->
       let texts = operands c (List.map2 (fun r a -> r, a) o.args l) in
       if o.name = "absent" then Hashtbl.replace missing (List.nth (String.split_on_char '"' o.text) 1) ();
@@ -400,7 +414,10 @@ and context c (f : fn) = (if f.feff.vm then [ "vm" ] else []) @ if f.feff.gc the
 
 and call_text c f args =
   let extra = List.map (fun v -> name c v) f.free in
-  Printf.sprintf "%s(%s)%s" (global_name c f.fname) (String.concat ", " (args @ extra @ context c f)) (if f.feff.fail then "?" else ""), 10
+  let s = Printf.sprintf "%s(%s)%s" (global_name c f.fname) (String.concat ", " (args @ extra @ context c f)) (if f.feff.fail then "?" else "") in
+  match f.group with
+  | Some g -> Printf.sprintf "%s(%s%s)%s" (global_name c g.finish) s (String.concat "" (List.map (fun x -> ", " ^ x) (context c f))) (if f.feff.fail then "?" else ""), 10
+  | None -> s, 10
 
 (** A closure for a function that uses variables around it. *)
 and closure c f missing =
@@ -492,17 +509,28 @@ and block c m r e =
       let texts = operands c (List.map (fun ((p : var), a) -> p.vrepr, a) xs) in
       let l = List.filteri (fun i _ -> List.nth c.varying i) (List.map2 (fun ((p : var), _) t -> p, t) xs texts) in
       line c (Printf.sprintf "continue(%s)" (String.concat ", " (List.filter_map (fun ((p : var), t) -> if p.vrepr = U then None else Some (fst t)) l)))
-  | _ when diverges e -> stmt c e
+  | Call (f, l) when m.tail && same_group c.f f ->
+      c.flush c e.loc;
+      let d = c.depth in
+      let given = List.filter_map (fun ((p : var), a) -> if p.vrepr = U then (stmt c a; None) else Some (V, coerce V (coerce p.vrepr a))) (List.combine f.params l) in
+      let texts = operands c given @ List.map (fun (v : var) -> convert c v.vrepr V (name c v, 10)) f.free in
+      c.depth <- d;
+      let rec place i = function g :: _ when g == f -> i | _ :: l -> place (i + 1) l | [] -> assert false in
+      deliver c m r (Printf.sprintf "vm.next(%d, \"%s\", [%s])" (place 0 (Option.get f.group).members) (last_part f.fname) (String.concat ", " (List.map fst texts)), 10)  | _ when diverges e -> stmt c e
   | If _ | Cases _ | Try _ -> complex c "" m r e
   | _ when r = U || e.r = U ->
+      if m.tail then c.last <- Some (call_of e);
       stmt c e;
       deliver c m r (if r = U then "", 10 else "UNIT", 10)
   | _ ->
       c.flush c e.loc;
       let d = c.depth in
+      if m.tail then c.last <- Some (call_of e);
       let t = value c r e in
       c.depth <- d;
       deliver c m r t
+
+and call_of e = match e.d with Conv a -> call_of a | _ -> e
 
 (** Makes the closures of local functions that are used as values. *)
 and closures c l b =
@@ -850,7 +878,7 @@ let varying f =
 (** The text of a function. *)
 let func ~space ~flush ?(public = true) f =
   let c =
-    { f; space; buf = Buffer.create 1000; ind = 1; names = Hashtbl.create 20; scope = []; slots = Hashtbl.create 10; depth = 0; deepest = 0; temps = 0; wraps = false; varying = []; flush }
+    { f; space; buf = Buffer.create 1000; ind = 1; names = Hashtbl.create 20; scope = []; slots = Hashtbl.create 10; depth = 0; deepest = 0; temps = 0; wraps = false; varying = []; last = None; flush }
   in
   let used _ = true in
   let ps = List.filter (fun v -> v.vrepr <> U) f.params in
@@ -885,10 +913,28 @@ let func ~space ~flush ?(public = true) f =
   in
   head ^ Buffer.contents c.buf ^ "}\n"
 
+(** The function that does the calls for a group. *)
+let finish_text ~space (g : group) =
+  ignore space;
+  let f = List.hd g.members in
+  let short (f : fn) = last_part f.fname in
+  let from r s = match r with V -> s | I -> s ^ ".i()" | B -> s ^ ".b()" | F | U -> failwith (f.fname ^ ": a number that is not in a word") in
+  let b = Buffer.create 1000 in
+  Printf.bprintf b "/// %s call each other as the last thing they do, as often as it takes. OCaml jumps then. Here they say what comes next, and this does it.\n" (match List.rev_map short g.members with x :: l -> String.concat ", " (List.rev l) ^ " and " ^ x | [] -> "");
+  Printf.bprintf b "pub fn %s(x: V, vm: VM, sp: u64) -> V%s%s {\n    loop (x: V = x) {\n        if x != NEXT { return x }\n        continue(match vm.what_next() {\n" g.finish (if f.feff.os then " needs { Os }" else "") (if f.feff.fail then " fails { Ex }" else "");
+  let n = List.length g.members in
+  List.iteri
+    (fun i (f : fn) ->
+      let args = List.mapi (fun i (p : var) -> from p.vrepr (Printf.sprintf "vm.given(%d)" i)) (List.filter (fun (p : var) -> p.vrepr <> U) f.params @ f.free) in
+      Printf.bprintf b "            %s => %s(%s, vm, sp)%s\n" (if i = n - 1 then "_" else string_of_int i) (short f) (String.concat ", " args) (if f.feff.fail then "?" else ""))
+    g.members;
+  Printf.bprintf b "        })\n    }\n}\n";
+  Buffer.contents b
+
 let no_fn =
   { fid = 0; funit = ""; fmod = ""; fname = ""; params = []; body = Ir.unit_; ret = U; free = []; feff = pure; tupled = 0; cvar = var "x" V; valued = false; code = -1;
-    floc = Location.none; ftype = ""; stub = false; live = true; named = false; loops = false; rooted = Hashtbl.create 1 }
+    floc = Location.none; ftype = ""; stub = false; live = true; named = false; loops = false; rooted = Hashtbl.create 1; group = None }
 
 (** For text outside of functions. *)
 let nowhere () =
-  { f = no_fn; space = ""; buf = Buffer.create 10; ind = 0; names = Hashtbl.create 1; scope = []; slots = Hashtbl.create 1; depth = 0; deepest = 0; temps = 0; wraps = false; varying = []; flush = (fun _ _ -> ()) }
+  { f = no_fn; space = ""; buf = Buffer.create 10; ind = 0; names = Hashtbl.create 1; scope = []; slots = Hashtbl.create 1; depth = 0; deepest = 0; temps = 0; wraps = false; varying = []; last = None; flush = (fun _ _ -> ()) }

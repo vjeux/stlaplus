@@ -417,6 +417,51 @@ and tail_step self = function
   | Switch (_, arms, _) -> List.exists (fun (_, l) -> List.exists (tail_step self) l) arms
   | Bind _ -> false
 
+(** The functions that a function calls as the last thing it does. *)
+let last_calls f =
+  let r = ref [] in
+  let rec go e =
+    match e.d with
+    | Call (g, _) -> if not (List.memq g !r) then r := g :: !r
+    | Let (_, _, b) | Seq (_, b) | LetFun (_, b) | LetRec (_, b) | Try (_, _, b) -> go b
+    | If (_, a, b) -> go a; go b
+    | Cases l -> List.iter step l
+    | _ -> ()
+  and step = function
+    | Done e -> go e
+    | When (_, l) | Attempt (_, _, _, l) -> List.iter step l
+    | Switch (_, arms, _) -> List.iter (fun (_, l) -> List.iter step l) arms
+    | Bind _ -> ()
+  in
+  go f.body;
+  List.rev !r
+
+(** The groups of functions that call each other as the last thing they do. *)
+let circles (fs : fn list) =
+  let index = Hashtbl.create 1000 and low = Hashtbl.create 1000 and on = Hashtbl.create 1000 in
+  let n = ref 0 and stack = ref [] and out = ref [] in
+  let get t f = Hashtbl.find t f.fid in
+  let rec go f =
+    Hashtbl.replace index f.fid !n;
+    Hashtbl.replace low f.fid !n;
+    incr n;
+    stack := f :: !stack;
+    Hashtbl.replace on f.fid ();
+    List.iter
+      (fun g ->
+        if g.ret = f.ret then
+          if not (Hashtbl.mem index g.fid) then (go g; Hashtbl.replace low f.fid (min (get low f) (get low g)))
+          else if Hashtbl.mem on g.fid then Hashtbl.replace low f.fid (min (get low f) (get index g)))
+      (last_calls f);
+    if get low f = get index f then begin
+      let rec pop acc = match !stack with g :: l -> stack := l; Hashtbl.remove on g.fid; if g == f then g :: acc else pop (g :: acc) | [] -> acc in
+      let c = pop [] in
+      if List.length c > 1 then out := c :: !out
+    end
+  in
+  List.iter (fun f -> if not (Hashtbl.mem index f.fid) then go f) fs;
+  List.rev !out
+
 let roots f =
   f.loops <- tail_calls f f.body;
   Hashtbl.reset table;

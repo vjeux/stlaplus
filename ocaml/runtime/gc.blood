@@ -35,6 +35,9 @@ pub const B_NEW: u64 = 8
 /// Added to the color while a small collection marks.
 pub const YOUNG: u64 = 0x10000
 
+/// How many references wait for their headers while the collector marks.
+pub const AHEAD: u64 = 32
+
 /// How many places a log can have.
 pub const LOG: u64 = 1048576
 /// A collection of everything comes when this many lines are old, at the earliest.
@@ -261,6 +264,7 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     let top = vm.ld(G_TOP) * 4
     while i < top { set_at64(vm.gc.lines, i, 0); i += 1 }
     vm.collect(sp, true)
+    vm.st(G_MARKED, vm.ld(G_MARKED) + vm.ld(G_OLD))
     vm.st(G_PROMOTED, vm.ld(G_PROMOTED) + std.num.max<u64>(vm.ld(G_OLD), before) - before)
     vm.st(G_WANT_ALL, 0)
     vm.st(G_NEXT_ALL, std.num.max<u64>(2 * vm.ld(G_ALIVE), vm.ld(G_FIRST_ALL)))
@@ -313,14 +317,38 @@ fn VM.free_block(vm: VM) -> u64 { let b = vm.take_free(); if b == 0 { b = vm.fre
     while line <= last { let k = line >> 6; set_at64(vm.gc.lines, k, at64(vm.gc.lines, k) | (1u64 << (line & 63))); line += 1 }
 }
 @overflow(wrap) fn VM.scan(vm: VM, from: u64, end: u64, color: u64, mut work: Vec<u64>) { let a = from; while a < end { vm.reach(vm.ld(a), color, mut work); a += 1 } }
+/// Marks everything that the objects in `work` refer to. Most of the time goes into waiting for headers that are not in the
+/// cache. So a reference waits in a queue after its header was asked for, and the processor can wait for many at once.
 @overflow(wrap) pub fn VM.trace(vm: VM, color: u64, mut work: Vec<u64>) {
-    while work.len() > 0 {
-        let p = work[work.len() - 1]
-        work.truncate(work.len() - 1)
-        let n = vm.ld(p - 1) >> 10
-        let i = n
-        while i > 0 { i -= 1; vm.reach(vm.ld(p + i), color, mut work) }
-        vm.keep_lines(p, n)
+    let queue: [u64; 64] = [0; 64]
+    let first: u64 = 0
+    let end: u64 = 0
+    loop {
+        while end - first < AHEAD && work.len() > 0 {
+            let p = work[work.len() - 1]
+            work.truncate(work.len() - 1)
+            let n = vm.ld(p - 1) >> 10
+            vm.keep_lines(p, n)
+            let i = n
+            if n > 64 - AHEAD { while i > 0 { i -= 1; vm.reach(vm.ld(p + i), color, mut work) }; continue }
+            while i > 0 {
+                i -= 1
+                let x = vm.ld(p + i)
+                let q = x >> 1
+                if (x & 1) != 0 || q < vm.gc.start { continue }
+                if (color & YOUNG) != 0 && (at(vm.gc.blocks, q / BLOCK) & B_NEW) == 0 { continue }
+                let _ = vm.ld(q - 1)
+                queue[end & 63] = q
+                end += 1
+            }
+        }
+        if first == end { return }
+        let q = queue[first & 63]
+        first += 1
+        let h = vm.ld(q - 1)
+        if (h & COLOR) == (color & COLOR) { continue }
+        vm.st(q - 1, (h & ~COLOR) | (color & COLOR))
+        if (h & 255) < NO_SCAN { work.push(q) } else { vm.keep_lines(q, h >> 10) }
     }
 }
 /// Finds out which memory blocks are free, and which have room, after a collection of everything.

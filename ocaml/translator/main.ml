@@ -32,6 +32,9 @@ let roots : string list ref = ref []
 let program_dir = ref ""
 let programs : (string * Program.unit_out list ref) list ref = ref []
 let with_effects : string list ref = ref []
+
+(** Functions, one for each group of functions that call each other without an end. *)
+let in_circles : string list ref = ref []
 let loading : (string, unit) Hashtbl.t = Hashtbl.create 100
 let done_ : (string, Program.unit_out) Hashtbl.t = Hashtbl.create 100
 let verbose = ref false
@@ -137,8 +140,29 @@ let instruction l =
       l := !l @ [ u ]
   | "instead" :: n :: f :: _ -> Hashtbl.replace own n f
   | "effects" :: _ -> with_effects := !program :: !with_effects
+  | "circle" :: ns -> in_circles := !in_circles @ ns
   | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
+
+(** Finds the functions that run in circles: the lexers, which read as much as there is, and what the instructions name. *)
+let circles live =
+  let left = ref !in_circles in
+  List.iter
+    (fun (l : Ir.fn list) ->
+      let named, others = List.partition (fun n -> List.exists (fun (f : Ir.fn) -> f.fname = n) l) !left in
+      left := others;
+      let lexer = List.exists (fun (f : Ir.fn) -> String.starts_with ~prefix:"__ocaml_lex_" (Emit.last_part f.fname)) l in
+      let text = String.concat " " (List.map (fun (f : Ir.fn) -> f.fname) l) in
+      let fits (f : Ir.fn) = f.ret = Ir.V && List.for_all (fun (v : Ir.var) -> v.vrepr <> Ir.F) (f.params @ f.free) && List.length (f.params @ f.free) <= 8 in
+      if (named <> [] || lexer) && List.for_all fits l then begin
+        let l = List.sort (fun (a : Ir.fn) (b : Ir.fn) -> compare (a.floc.loc_start.pos_cnum, a.fid) (b.floc.loc_start.pos_cnum, b.fid)) l in
+        let g = { Ir.members = l; finish = (List.hd l).fname ^ "_finish" } in
+        List.iter (fun (f : Ir.fn) -> f.group <- Some g) l
+      end
+      else if named <> [] then failwith ("these functions call each other, but not in a way that can become a circle: " ^ text)
+      else if !verbose then prerr_endline ("  these need the stack for calls that are jumps in OCaml: " ^ text))
+    (Analyze.circles live);
+  if !left <> [] then failwith ("no circle of functions with " ^ String.concat " " !left)
 
 let main () =
   let file = ref "" in
@@ -179,6 +203,7 @@ let main () =
   Program.classes live;
   Analyze.effects live;
   phase "effects";
+  circles live;
   List.iter Analyze.roots live;
   phase "roots";
   Program.number live;

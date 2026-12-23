@@ -48,10 +48,42 @@ server sends states every half second while it proves something; of those only t
 
 **Zenon** keeps its formulas in a weak hash table. When OCaml's collector clears an entry, a later formula gets a new name for
 its bound variable, so the names in Zenon's proofs depend on when the collector runs, which the port does not imitate
-exactly. Of 519 obligations, 441 gave the same output with the usual settings; the others that ended in 20 seconds had other
-names or numbers in the proof. To see that nothing else differs, both programs were also built with the ordinary hash table
-that `expr.ml` has in a comment beside the weak one: 512 were the same, 3 did not end in 20 seconds with either, and 4 stopped
-in the port at Zenon's limit for its memory, which counts words that OCaml's collector would already have given back.
+exactly. Of the 519 obligations about 450 gave the same output with the usual settings, and the port found every proof that the
+original found; the others have other names or numbers in the proof. To see that nothing else differs, both programs were also
+built with the ordinary hash table that `expr.ml` has in a comment beside the weak one. Then 515 were the same and none was
+different; 3 did not end in 60 seconds with either program, and one only with the original.
+
+Zenon stops when its memory gets larger than a gigabyte. It asks the collector for the size, and here the two collectors
+cannot agree exactly, so close to that limit one of the programs may go on a little longer than the other.
+
+**With real provers.** The runs above use recorded answers of the provers, so that both programs get the same ones. In another
+one, a complete installation of the original and a complete one of the ports, made as described below, proved all 579 modules,
+one prover at a time and without anything recorded (`tests/installations.ml`):
+
+- 577 modules end in the same way with the same obligations proved, and 574 of them have the same output. In the other three a
+  proof took longer, so there is one more message that says that it is still running.
+- 6,212 of 6,217 obligations have the same result, from the same prover and for the same reason. The other 5 are long proofs by
+  Z3, 4 in `AtomicBakery` and 1 in `Bakery`, which the port of Z3 did not end within the time that the module gives them.
+- The original needed 1,027 seconds for all modules, the port 1,247 seconds.
+
+That was before Z3 was built with a compiler profile. With it, the two modules were run three times: twice all of their 184
+obligations had the same result, once one of them ran out of time. This is how long Z3 takes for the five, alone, in seconds of
+processor time on a busy machine:
+
+| Obligation | Limit | Original | Port |
+|---|---|---|---|
+| `AtomicBakery`, line 223 | 5 | 4.2 to 4.5 | 4.8 to 5.1 |
+| `AtomicBakery`, line 297 | 5 | 3.4 to 3.6 | 3.8 to 4.3 |
+| `AtomicBakery`, line 313 | 20 | 10.4 to 11.6 | 12.3 to 13.2 |
+| `AtomicBakery`, line 315 | 20 | 11.4 to 11.6 | 13.0 to 14.5 |
+| `Bakery`, line 370 | 60 | 42.1 to 43.9 | 48.5 to 50.7 |
+
+So the first one depends on how busy the machine is. `--stretch 2` gives every prover twice the time.
+
+## Speed
+
+Zenon needs about 1.8 times the processor time of the original for the same search: 269 seconds against 144 for the 515
+obligations. `tlapm` itself needs 1.6 times the time of the original on a large module (`VoteProof`, 50 seconds against 32).
 
 ## Reading the translation
 
@@ -71,7 +103,32 @@ blood build main -o stla_ocaml
 ./stla_ocaml ptl_to_trp -i formula.ptl
 ```
 
-The program to run is the first argument, or the name under which the file is called.
+The program to run is the name under which the file is called, or else the first argument. So one file can be `tlapm`,
+`tlapm_lsp`, `zenon` and `ptl_to_trp`.
+
+## A proof manager with all of its provers
+
+The proof manager looks for its library and its provers beside its own directory. These commands, from the root of a checkout,
+make a complete one in `$D`: `tlapm` and its language server, Zenon and `ptl_to_trp` from this directory, Z3 and LS4 from
+`cpp`, Isabelle from `sml`. Nothing of the original is in it.
+
+```
+D=$HOME/stla; B=$D/lib/tlapm/backends; I=$B/Isabelle-install
+mkdir -p $D/bin $B/bin $I/poly $I/heaps $I/etc
+cp -r ocaml/library $D/lib/tlapm/stdlib
+(cd ocaml && blood build main -o $D/bin/tlapm)
+ln $D/bin/tlapm $D/bin/tlapm_lsp
+ln $D/bin/tlapm $B/bin/zenon
+ln $D/bin/tlapm $B/bin/ptl_to_trp
+(cd cpp/ls4 && blood build --lto thin --pgo use=ls4.profdata -o $B/bin/ls4)
+(cd cpp/z3 && blood build --lto thin --pgo use=z3.profdata -o $B/bin/z3)
+(cd sml && blood build -o $I/poly/poly && $I/poly/poly --build isabelle --save $I/heaps/Options)
+printf Isabelle2025 > $I/etc/ISABELLE_IDENTIFIER
+$D/bin/tlapm Example.tla
+```
+
+Building takes about ten minutes and 9 GB of memory, the state of Isabelle half a minute. `cpp/README.md` says what the
+`.profdata` files are and which version of Clang they need; without `--pgo` it works too, but Z3 is slower.
 
 To make the Blood files again, build `translator` with dune and call it with `programs.txt`; the head of that file says which
 directories it wants.

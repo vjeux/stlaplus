@@ -101,6 +101,10 @@ pub const G_PROMOTED: u64 = 50
 pub const G_LONG: u64 = 51
 /// A memory block is used again if so many of its lines are free.
 pub const G_ROOM: u64 = 52
+/// What to call next, and with what (up to eight values), see [VM.next].
+pub const G_NEXT: u64 = 53
+/// Words that the collections of everything found alive, for the statistics.
+pub const G_MARKED: u64 = 62
 /// When the clock was asked first.
 pub const G_STARTED: u64 = 49
 /// Values of the runtime itself that the collector looks at.
@@ -116,6 +120,9 @@ pub const G_ROOTS_END: u64 = 80
 pub const DATA_START: u64 = 1024
 pub const GLOBALS_START: u64 = DATA_END
 pub const GLOBALS_END: u64 = GLOBALS_START + GLOBALS
+/// Values that the generic hash function still has to look at.
+pub const QUEUE: u64 = GLOBALS_END
+pub const QUEUE_END: u64 = QUEUE + 256
 
 // Tags (runtime/caml/mlvalues.h).
 pub const TAG_FORCING: u64 = 244
@@ -141,6 +148,8 @@ pub const FALSE: V = V { v: 1 }
 
 // ---------------------------------------------------------------- memory
 
+/// So many words at the end of the memory belong to nothing.
+pub const SLACK: u64 = 8
 @inline(always) pub fn VM.ld(vm: VM, a: u64) -> u64 { let m: [std.sync.Atomic<u64>] = vm.mem.view_of(); m[a].load(std.sync.Ordering.Relaxed) }
 @inline(always) pub fn VM.st(vm: VM, a: u64, x: u64) { let m: [std.sync.Atomic<u64>] = vm.mem.view_of(); m[a].store(x, std.sync.Ordering.Relaxed) }
 
@@ -190,10 +199,22 @@ pub const FALSE: V = V { v: 1 }
 /// Index of the first field.
 @inline(always) pub fn V.at(x: V) -> u64 { x.v >> 1 }
 @inline(always) pub fn V.block(p: u64) -> V { V { v: p << 1 } }
-@inline(always) @overflow(wrap) pub fn VM.header(vm: VM, x: V) -> u64 { vm.ld((x.v >> 1) - 1) }
+@inline(always) @overflow(wrap) pub fn VM.header(vm: VM, x: V) -> u64 {
+    let p = x.v >> 1
+    let m: [std.sync.Atomic<u64>] = vm.mem.view_of()
+    let b = m[p - 1..p + SLACK]
+    b[0].load(std.sync.Ordering.Relaxed)
+}
 @inline(always) pub fn VM.tag(vm: VM, x: V) -> u64 { vm.header(x) & 255 }
 @inline(always) pub fn VM.words(vm: VM, x: V) -> u64 { vm.header(x) >> 10 }
-@inline(always) @overflow(wrap) pub fn VM.f(vm: VM, x: V, i: u64) -> V { V { v: vm.ld((x.v >> 1) + i) } }
+/// A field. For the first fields the check is whether 8 words from there lie in the memory: it is the same for all fields of a
+/// block, so the compiler does it once.
+@inline(always) @overflow(wrap) pub fn VM.f(vm: VM, x: V, i: u64) -> V {
+    let p = x.v >> 1
+    let m: [std.sync.Atomic<u64>] = vm.mem.view_of()
+    if i < SLACK { let b = m[p..p + SLACK]; return V { v: b[i].load(std.sync.Ordering.Relaxed) } }
+    V { v: m[p + i].load(std.sync.Ordering.Relaxed) }
+}
 @inline(always) @overflow(wrap) pub fn VM.set(vm: VM, x: V, i: u64, v: V) {
     let p = x.v >> 1
     vm.st(p + i, v.v)
@@ -227,6 +248,20 @@ pub const FALSE: V = V { v: 1 }
 
 @inline(always) @overflow(wrap) pub fn VM.global(vm: VM, i: u64) -> V { V { v: vm.ld(GLOBALS_START + i) } }
 @inline(always) @overflow(wrap) pub fn VM.set_global(vm: VM, i: u64, x: V) { vm.st(GLOBALS_START + i, x.v) }
+
+// ---------------------------------------------------------------- calls that need no stack
+
+/// What a function gives when another call has to follow it.
+pub const NEXT: V = V { v: 0 }
+/// Says which function of a group comes next. Nothing may happen before it is called.
+@inline(always) pub fn VM.next(vm: VM, k: u64, name: str, l: [V]) -> V {
+    vm.st(G_NEXT, k)
+    let i: u64 = 0
+    while i < l.len() { vm.st(G_NEXT + 1 + i, l[i].v); i += 1 }
+    NEXT
+}
+@inline(always) pub fn VM.what_next(vm: VM) -> u64 { vm.ld(G_NEXT) }
+@inline(always) pub fn VM.given(vm: VM, i: u64) -> V { V { v: vm.ld(G_NEXT + 1 + i) } }
 
 // ---------------------------------------------------------------- allocation
 
@@ -523,12 +558,23 @@ pub fn VM.nativeint_xor(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm)
     let i: u64 = 0
     if (at & 7) == 0 {
         while i + 8 <= n {
-            let w = b[i].to_u64() | (b[i + 1].to_u64() << 8) | (b[i + 2].to_u64() << 16) | (b[i + 3].to_u64() << 24) | (b[i + 4].to_u64() << 32) | (b[i + 5].to_u64() << 40) | (b[i + 6].to_u64() << 48) | (b[i + 7].to_u64() << 56)
+            let c = b[i..i + 8]
+            let w = c[0].to_u64() | (c[1].to_u64() << 8) | (c[2].to_u64() << 16) | (c[3].to_u64() << 24) | (c[4].to_u64() << 32) | (c[5].to_u64() << 40) | (c[6].to_u64() << 48) | (c[7].to_u64() << 56)
             vm.st(r.at() + ((at + i) >> 3), w)
             i += 8
         }
     }
     while i < n { vm.set_u8(r, at + i, b[i].to_u64()); i += 1 }
+}
+@inline(always) fn put_word(mut c: [u8], w: u64) {
+    c[0] = w.to_u8()
+    c[1] = (w >> 8).to_u8()
+    c[2] = (w >> 16).to_u8()
+    c[3] = (w >> 24).to_u8()
+    c[4] = (w >> 32).to_u8()
+    c[5] = (w >> 40).to_u8()
+    c[6] = (w >> 48).to_u8()
+    c[7] = (w >> 56).to_u8()
 }
 /// The bytes of a string from `from` on.
 @overflow(wrap) pub fn VM.text(vm: VM, x: V, from: u64, n: u64) -> Vec<u8> {
@@ -537,14 +583,7 @@ pub fn VM.nativeint_xor(vm: VM, a: V, b: V, sp: u64) -> V { vm.nativeint(a.j(vm)
     if (from & 7) == 0 {
         while i + 8 <= n {
             let w = vm.ld(x.at() + ((from + i) >> 3))
-            r[i] = w.to_u8()
-            r[i + 1] = (w >> 8).to_u8()
-            r[i + 2] = (w >> 16).to_u8()
-            r[i + 3] = (w >> 24).to_u8()
-            r[i + 4] = (w >> 32).to_u8()
-            r[i + 5] = (w >> 40).to_u8()
-            r[i + 6] = (w >> 48).to_u8()
-            r[i + 7] = (w >> 56).to_u8()
+            put_word(mut r[i..i + 8], w)
             i += 8
         }
     }
@@ -629,11 +668,12 @@ pub fn VM.put64(vm: VM, x: V, i: i64, n: V) fails { Ex } { vm.set_raw(x, i, 8, n
         if x != y { return if std.u64.swap_bytes(x) < std.u64.swap_bytes(y) { -1 } else { 1 } }
         i += 8
     }
-    while i < least {
-        let x = vm.u8(a, i)
-        let y = vm.u8(b, i)
-        if x != y { return if x < y { -1 } else { 1 } }
-        i += 1
+    if i < least {
+        // Up to 7 bytes: only the lower ones of a word.
+        let some = (1 << ((least - i) << 3)) - 1
+        let x = vm.ld(p + (i >> 3)) & some
+        let y = vm.ld(q + (i >> 3)) & some
+        if x != y { return if std.u64.swap_bytes(x) < std.u64.swap_bytes(y) { -1 } else { 1 } }
     }
     if n < m { -1 } else if n > m { 1 } else { 0 }
 }

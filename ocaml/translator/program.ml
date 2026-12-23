@@ -151,28 +151,44 @@ let classes (fs : fn list) =
 
 let arity f = if f.tupled > 0 then 1 else List.length f.params
 
-let by_arity : (int, fn list) Hashtbl.t = Hashtbl.create 20
+(** What closures can be: a function that waits for all its arguments, or one that got the first ones already. *)
+type closure = { cf : fn; given : int; ccode : int }
+
+let by_arity : (int, closure list) Hashtbl.t = Hashtbl.create 20
 
 let number fs =
+  let add f given =
+    let n = arity f - given in
+    let l = try Hashtbl.find by_arity n with Not_found -> [] in
+    (* Number 0 is a function that got only some of its arguments, when it was not known which function it is. *)
+    let code = ((List.length l + 1) * 256) + n in
+    Hashtbl.replace by_arity n ({ cf = f; given; ccode = code } :: l);
+    code
+  in
+  List.iter (fun f -> if f.valued then f.code <- add f 0) fs;
   List.iter
     (fun f ->
-      if f.valued then begin
-        let n = arity f in
-        let l = try Hashtbl.find by_arity n with Not_found -> [] in
-        (* Number 0 is a function that got only some of its arguments. *)
-        f.code <- ((List.length l + 1) * 256) + n;
-        Hashtbl.replace by_arity n (f :: l)
-      end)
+      Analyze.iter_exp
+        (fun e ->
+          match e.d with
+          | Op ({ name = "partial"; _ }, ({ d = FnVal g; _ } | { d = Conv { d = FnVal g; _ }; _ }) :: l) when g.free = [] ->
+              let k = g.fid, List.length l in
+              if not (Hashtbl.mem Emit.given_codes k) then Hashtbl.replace Emit.given_codes k (add g (List.length l))
+          | _ -> ())
+        f.body)
     fs
 
 let from_v r s = match r with I -> s ^ ".i()" | B -> s ^ ".b()" | F -> s ^ ".fl(vm)" | V -> s | U -> "UNIT"
 
-let arm f =
-  let ps = if f.tupled > 0 then List.mapi (fun i (p : var) -> from_v p.vrepr (Printf.sprintf "vm.f(a1, %d)" i)) f.params else List.concat (List.mapi (fun i (p : var) -> if p.vrepr = U then [] else [ from_v p.vrepr (Printf.sprintf "a%d" (i + 1)) ]) f.params) in
-  let ex = List.mapi (fun i (v : var) -> from_v v.vrepr (Printf.sprintf "vm.f(env, %d)" (i + 1))) f.free in
+(** What a closure does with its arguments. *)
+let entry { cf = f; given; _ } =
+  let ps =
+    if f.tupled > 0 then List.mapi (fun i (p : var) -> from_v p.vrepr (Printf.sprintf "vm.f(a1, %d)" i)) f.params
+    else List.concat (List.mapi (fun i (p : var) -> if p.vrepr = U then [] else [ from_v p.vrepr (if i < given then Printf.sprintf "vm.f(f, %d)" (i + 1) else Printf.sprintf "a%d" (i + 1 - given)) ]) f.params) in
+  let ex = List.mapi (fun i (v : var) -> from_v v.vrepr (Printf.sprintf "vm.f(f, %d)" (i + 1))) f.free in
   let call = Printf.sprintf "%s(%s)%s" f.fname (String.concat ", " (ps @ ex @ (if f.feff.vm then [ "vm" ] else []) @ if f.feff.gc then [ "sp" ] else [])) (if f.feff.fail then "?" else "") in
-  let v = match f.ret with V -> call | I -> Printf.sprintf "V.int(%s)" call | B -> Printf.sprintf "V.bool(%s)" call | F -> Printf.sprintf "vm.flt(%s, sp)" call | U -> Printf.sprintf "{ %s; UNIT }" call in
-  Printf.sprintf "%d => %s" (f.code / 256) v
+  let call = match f.group with Some g -> Printf.sprintf "%s(%s, vm, sp)%s" g.finish call (if f.feff.fail then "?" else "") | None -> call in
+  match f.ret with V -> call | I -> Printf.sprintf "V.int(%s)" call | B -> Printf.sprintf "V.bool(%s)" call | F -> Printf.sprintf "vm.flt(%s, sp)" call | U -> Printf.sprintf "%s; UNIT" call
 
 let max_arity () = Hashtbl.fold (fun n _ m -> max n m) by_arity (max 8 !Emit.most)
 
@@ -184,55 +200,65 @@ let apply_file () =
   let ps n = String.concat ", " (List.init n (fun i -> Printf.sprintf "a%d: V" (i + 1))) in
   let xs a z = String.concat ", " (List.init (max 0 (z - a + 1)) (fun i -> Printf.sprintf "a%d" (a + i))) in
   p "// Calls of functions that are values. Written by the translator.\n\n";
-  p "// The first word of a closure has the number of its code and, in the last 8 bits, how many arguments it takes.\n";
+  p "// The first word of a closure has the number of its code and, in the last 8 bits, how many arguments it takes. All functions\n// for so many arguments have the same parameters in the same order: so each of them just jumps to the next.\n";
   for n = 1 to top do
     let fs = List.rev (try Hashtbl.find by_arity n with Not_found -> []) in
+    let head = Printf.sprintf "(vm: VM, f: V, %s, sp: u64) -> V %s" (ps n) effects in
+    (* The code goes along where a register is left for it. *)
+    let along = n <= 2 in
+    let choose = if along then Printf.sprintf "(vm: VM, f: V, %s, sp: u64, code: u64) -> V %s" (ps n) effects else head in
+    let code = if along then "code" else "vm.info(f)" and pass = if along then ", code" else "" in
+    let call_it = Printf.sprintf "    let code = vm.info(f)\n    if (code & 255) == %d { return vm.call%d(f, %s, sp%s)? }\n" n n (xs 1 n) pass in
     p "\n/// Applies a function to %d argument%s.\n" n (if n = 1 then "" else "s");
-    p "@overflow(wrap) pub fn VM.apply%d(vm: VM, f: V, %s, sp: u64) -> V %s {\n" n (ps n) effects;
-    p "    if vm.ld(G_ASK) != 0 { vm.root(sp, f); %svm.run_pending(sp + %d)? }\n" (String.concat "" (List.init n (fun i -> Printf.sprintf "vm.root(sp + %d, a%d); " (i + 1) (i + 1)))) (n + 1);
-    p "    let info = vm.info(f)\n";
-    p "    let takes = info & 255\n";
-    p "    if takes == %d { return vm.call%d(info >> 8, %s, f, sp)? }\n" n n (xs 1 n);
+    p "pub fn VM.apply%d%s {\n" n head;
+    p "    if vm.ld(G_ASK) != 0 { return vm.asked%d(f, %s, sp)? }\n" n (xs 1 n);
+    p "%s    vm.other%d(f, %s, sp)?\n}\n" call_it n (xs 1 n);
+    p "/// The same after signals and finalizers had their turn.\n";
+    p "@cold @overflow(wrap) fn VM.asked%d%s {\n" n head;
+    p "    vm.root(sp, f)\n%s    vm.run_pending(sp + %d)?\n" (String.concat "" (List.init n (fun i -> Printf.sprintf "    vm.root(sp + %d, a%d)\n" (i + 1) (i + 1)))) (n + 1);
+    p "%s    vm.other%d(f, %s, sp)?\n}\n" call_it n (xs 1 n);
+    p "/// The same for a function that takes more arguments, or fewer.\n";
+    p "@overflow(wrap) fn VM.other%d%s {\n" n head;
     if n > 1 then begin
+      p "    let takes = vm.info(f) & 255\n";
       p "    if takes > %d { return vm.partial(f, [%s], sp) }\n" n (xs 1 n);
       for k = 1 to n - 1 do
         (* Too many: the result takes the rest. *)
         p "    %s{\n" (if k = n - 1 then "" else Printf.sprintf "if takes == %d " k);
         for j = k + 1 to n do p "        vm.root(sp + %d, a%d)\n" (j - k - 1) j done;
-        p "        let g = vm.call%d(info >> 8, %s, f, sp + %d)?\n" k (xs 1 k) (n - k);
+        p "        let g = vm.call%d(f, %s, sp + %d%s)?\n" k (xs 1 k) (n - k) (if k <= 2 then ", vm.info(f)" else "");
         p "        return vm.apply%d(g, %s, sp)?\n" (n - k) (xs (k + 1) n);
         p "    }\n"
       done
     end
     else p "    vm.partial(f, [a1], sp)\n";
     p "}\n";
-    p "pub fn VM.call%d(vm: VM, code: u64, %s, env: V, sp: u64) -> V %s {\n" n (ps n) effects;
-    p "    if code == 0 { return vm.resume%d(env, %s, sp)? }\n" n (xs 1 n);
-    (* A match with thousands of arms compiles slowly. *)
+    p "/// Finds the code of a function that takes %d argument%s.\n" n (if n = 1 then "" else "s");
+    let case (c : closure) = Printf.sprintf "%d => return vm.c%d_%d(f, %s, sp)?" (c.ccode / 256) n (c.ccode / 256) (xs 1 n) in
+    let zero = Printf.sprintf "0 => return vm.resume%d(f, %s, sp)?" n (xs 1 n) in
+    let wrong = Printf.sprintf "        _ => return vm.wrong%d(f, %s, sp)?\n    }\n}\n" n (xs 1 n) in
+    let choice name l = p "%s%s {\n    match %s >> 8 {\n" name choose code; List.iter (fun s -> p "        %s\n" s) l; p "%s" wrong in
+    (* The compiler takes long for a function with thousands of cases. *)
     let groups = (List.length fs / 128) + 1 in
-    if groups = 1 then begin
-      p "    match code {\n";
-      List.iter (fun f -> p "        %s\n" (arm f)) fs;
-      p "        _ => V.trap(\"code of a closure\")\n    }\n}\n"
-    end
+    if groups = 1 then choice (Printf.sprintf "pub fn VM.call%d" n) (zero :: List.map case fs)
     else begin
-      p "    match code >> 7 {\n";
-      for g = 0 to groups - 1 do p "        %d => vm.call%d_%d(code, %s, env, sp)?\n" g n g (xs 1 n) done;
-      p "        _ => V.trap(\"code of a closure\")\n    }\n}\n";
+      p "pub fn VM.call%d%s {\n    match %s >> 15 {\n" n choose code;
+      for g = 0 to groups - 1 do p "        %d => return vm.call%d_%d(f, %s, sp%s)?\n" g n g (xs 1 n) pass done;
+      p "%s" wrong;
       for g = 0 to groups - 1 do
-        p "fn VM.call%d_%d(vm: VM, code: u64, %s, env: V, sp: u64) -> V %s {\n    match code {\n" n g (ps n) effects;
-        List.iter (fun f -> if f.code / 256 / 128 = g then p "        %s\n" (arm f)) fs;
-        p "        _ => V.trap(\"code of a closure\")\n    }\n}\n"
+        choice (Printf.sprintf "fn VM.call%d_%d" n g) ((if g = 0 then [ zero ] else []) @ List.filter_map (fun (c : closure) -> if c.ccode / 256 / 128 = g then Some (case c) else None) fs)
       done
     end;
+    p "@cold fn VM.wrong%d%s { V.trap(\"code of a closure\") }\n" n head;
     p "/// Goes on with a function that got its first arguments before.\n";
-    p "pub fn VM.resume%d(vm: VM, env: V, %s, sp: u64) -> V %s {\n" n (ps n) effects;
-    p "    let f = vm.f(env, 1)\n    match vm.size(env) - 2 {\n";
+    p "pub fn VM.resume%d%s {\n" n head;
+    p "    let g = vm.f(f, 1)\n    match vm.size(f) - 2 {\n";
     for m = 1 to top - n do
-      let old = String.concat ", " (List.init m (fun i -> Printf.sprintf "vm.f(env, %d)" (i + 2))) in
-      p "        %d => vm.call%d(vm.info(f) >> 8, %s, %s, f, sp)?\n" m (m + n) old (xs 1 n)
+      let old = String.concat ", " (List.init m (fun i -> Printf.sprintf "vm.f(f, %d)" (i + 2))) in
+      p "        %d => vm.call%d(g, %s, %s, sp%s)?\n" m (m + n) old (xs 1 n) (if m + n <= 2 then ", vm.info(g)" else "")
     done;
-    p "        _ => V.trap(\"arguments of a closure\")\n    }\n}\n"
+    p "        _ => V.trap(\"arguments of a closure\")\n    }\n}\n";
+    List.iter (fun (c : closure) -> p "@inline(never) fn VM.c%d_%d%s { %s }\n" n (c.ccode / 256) head (entry c)) fs
   done;
   for n = 0 to min 7 (top - 1) do
     p "/// Calls a method.\n";
@@ -311,7 +337,10 @@ let unit_file dir u =
     if f.floc != Location.none then
       take from until (fun (s, _) -> List.iter (fun l -> Buffer.add_string rest (if l = "" then "    //\n" else "    // " ^ l ^ "\n")) (comment_lines s));
     let t = if Buffer.length rest = 0 then t else String.sub t 0 (String.length t - 2) ^ Buffer.contents rest ^ "}\n" in
-    Buffer.add_string b t
+    Buffer.add_string b t;
+    match f.group with
+    | Some g when List.for_all (fun (h : fn) -> h == f || start h.floc < from || (start h.floc = from && h.fid < f.fid)) g.members -> sep (); Buffer.add_string b (Emit.finish_text ~space:src.Load.space g)
+    | _ -> ()
   in
   let pos = ref 0 in
   (* The head of the file, which names the authors. *)
