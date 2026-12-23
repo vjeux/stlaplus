@@ -81,6 +81,7 @@ Val Body::conv(Val v, const std::string &to, const std::string &from) {
     r.s = "bool_" + to + "(" + v.s + ")";
     return r;
   }
+  if (from[0] == 'f' && !v.s.empty() && isdigit((unsigned char)v.s[v.s.size() - 1]) && (isdigit((unsigned char)v.s[0]) || v.s[0] == '-') && v.s.find_first_not_of("0123456789.e+-") == std::string::npos) { v.s = (v.s[0] == '-' ? "(" : "") + v.s + from + (v.s[0] == '-' ? ")" : ""); v.p = P_ATOM; }
   if (to == "bool") { r.s = v.at(P_EQ + 1) + (from[0] == 'f' ? " != 0.0" : " != 0"); r.p = P_EQ; return r; }
   if (from[0] == 'f' && isInt(to)) { r.s = from + "_" + to + "(" + v.s + ")"; return r; }
   r.s = v.at(P_ATOM) + ".to_" + to + "()";
@@ -367,6 +368,7 @@ LV Body::lv(const Expr *E) {
     case Stmt::CompoundAssignOperatorClass: return compound(cast<CompoundAssignOperator>(E));
     case Stmt::ConditionalOperatorClass: {
       auto *K = cast<ConditionalOperator>(E);
+      if (auto *X = throwSide(K)) return lv(X);
       Val c = rv(K->getCond());
       Pend pc(*this, c);
       auto place = [&](const Expr *X) { return inner([&] { LV y = lv(X); if (y.k != LV::Mem) u.fail(X->getExprLoc(), "choice between places that have no address"); return y.a; }); };
@@ -441,6 +443,15 @@ LV Body::lv(const Expr *E) {
       p.a = atom(slot(u.size(S->getType()), u.alignOf(S->getType())), "u64");
       store(p, v, S->getType());
       return p;
+    }
+    case Stmt::CXXTypeidExprClass: {
+      // The number of a type stands for the address of its `type_info`.
+      auto *I = cast<CXXTypeidExpr>(E);
+      if (I->isTypeOperand()) { l.a = atom(mark('I', std::to_string(u.typeId(I->getTypeOperand(C)))), "u64"); return l; }
+      QualType T = I->getExprOperand()->getType();
+      if (!I->isPotentiallyEvaluated()) { l.a = atom(mark('I', std::to_string(u.typeId(T))), "u64"); return l; }
+      l.a = loadAt(bin("-", P_ADD, loadAt(lv(I->getExprOperand()).a, C.VoidPtrTy), number(8), "u64"), C.VoidPtrTy);
+      return l;
     }
     case Stmt::StringLiteralClass: {
       auto *S = cast<StringLiteral>(E);

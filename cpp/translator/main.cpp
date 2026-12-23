@@ -68,6 +68,7 @@ struct Consumer : ASTConsumer {
     auto FE = C.getSourceManager().getFileEntryRefForID(C.getSourceManager().getMainFileID());
     U.tu = u.where(C.getSourceManager().getLocForStartOfFile(C.getSourceManager().getMainFileID()), nullptr);
     (void)FE;
+    u.collectOuter(C.getTranslationUnitDecl());
     Roots(u).TraverseDecl(C.getTranslationUnitDecl());
     u.run();
     ir::Out o;
@@ -106,6 +107,7 @@ static int translate(const char *self, const std::vector<std::string> &a) {
     else if (k == "files") { std::ifstream f(here / v); while (std::getline(f, v)) if (!v.empty() && v[0] != '#') files.push_back(v); }
     else if (k == "flag") flags.push_back(v);
     else if (k == "include") flags.push_back("-I" + (src / v).string());
+    else if (k == "own") { std::string h = fs::canonical(here / v).string() + "/"; flags.push_back("-I" + h); unit.push_back("--dir"); unit.push_back(h + "=" + v + "/"); last.push_back("--source"); last.push_back(v + "/=" + h); }
     else if (k == "strip") { unit.push_back("--strip"); unit.push_back(v); }
     else if (k == "headers") { std::string h = fs::canonical(here / v).string() + "/"; flags.push_back("-isystem"); flags.push_back(h); unit.push_back("--dir"); unit.push_back(h + "=cxx/"); last.push_back("--source"); last.push_back("cxx/=" + h); }
     else if (k == "runtime") { last.push_back("--runtime"); last.push_back((here / v).string()); }

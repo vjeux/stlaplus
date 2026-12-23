@@ -245,7 +245,7 @@ static const char *operatorName(OverloadedOperatorKind k, unsigned params) {
 
 std::string Unit::idFunction(const FunctionDecl *F) {
   std::string scope = scopeOf(F->getDeclContext()), n;
-  unsigned params = F->getNumParams() + (isa<CXXMethodDecl>(F) && !F->isStatic() ? 1 : 0);
+  unsigned params = F->getNumParams() + (hasThis(F) ? 1 : 0);
   if (isa<CXXConstructorDecl>(F)) n = "ctor";
   else if (isa<CXXDestructorDecl>(F)) n = "dtor";
   else if (auto *V = dyn_cast<CXXConversionDecl>(F)) n = "to_" + idType(V->getConversionType());
@@ -326,17 +326,20 @@ void Unit::signature(const FunctionProtoType *P, std::vector<std::string> &ps, s
   if (P->isVariadic()) ps.push_back("u64");
 }
 
-int Unit::ftype(QualType T) {
+int Unit::ftype(QualType T, bool method) {
   T = T.getCanonicalType();
   if (auto *P = T->getAs<FunctionProtoType>()) T = C.getFunctionType(P->getReturnType(), P->getParamTypes(), FunctionProtoType::ExtProtoInfo());
-  std::string k = T.getCanonicalType().getAsString();
+  std::string k = (method ? "this " : "") + T.getCanonicalType().getAsString();
   auto r = ftypeIdx.try_emplace(k, U.ftypes.size());
   if (r.second) {
     int i = r.first->second;
     U.ftypes.emplace_back();
     ir::FType t;
     t.key = k;
-    if (auto *P = T->getAs<FunctionProtoType>()) signature(P, t.ptypes, t.rtype);
+    if (auto *P = T->getAs<FunctionProtoType>()) {
+      signature(P, t.ptypes, t.rtype);
+      if (method) t.ptypes.insert(t.ptypes.begin() + (!P->getReturnType()->isReferenceType() && isMem(P->getReturnType()) ? 1 : 0), "u64");
+    }
     U.ftypes[i] = t;
   }
   return r.first->second;
@@ -441,10 +444,10 @@ int Unit::sym(GlobalDecl GD) {
     }
   }
   if (auto *P = F->getType()->getAs<FunctionProtoType>()) s.noexcept_ = P->canThrow() == CT_Cannot;
-  s.type = U.ftypes[ftype(F->getType())].key;
+  s.type = U.ftypes[ftype(F->getType(), hasThis(F))].key;
   if (auto *P = F->getType()->getAs<FunctionProtoType>()) {
     signature(P, s.ptypes, s.rtype);
-    if (isa<CXXMethodDecl>(F) && !F->isStatic()) s.ptypes.insert(s.ptypes.begin() + (!P->getReturnType()->isReferenceType() && isMem(P->getReturnType()) ? 1 : 0), "u64");
+    if (hasThis(F)) s.ptypes.insert(s.ptypes.begin() + (!P->getReturnType()->isReferenceType() && isMem(P->getReturnType()) ? 1 : 0), "u64");
   } else if (F->getReturnType()->isVoidType()) s.rtype = ""; else s.rtype = bty(F->getReturnType());
   s.file = where(F->getLocation(), nullptr);
   const FunctionDecl *Def = nullptr;
@@ -899,6 +902,23 @@ void Unit::function(GlobalDecl GD) {
   b.run(GD);
   U.fns.push_back(std::move(f));
   context = old;
+}
+
+/// Names that stand at the start of dotted names. No variable may have one of them.
+void Unit::collectOuter(const DeclContext *DC) {
+  for (auto *D : DC->decls()) {
+    if (auto *L = dyn_cast<LinkageSpecDecl>(D)) { collectOuter(L); continue; }
+    if (auto *N = dyn_cast<NamespaceDecl>(D)) {
+      bool skip = N->isAnonymousNamespace() || N->isInline();
+      for (auto &x : strip) skip |= x == N->getNameAsString();
+      if (skip) collectOuter(N); else outer.insert(ident(N->getNameAsString()));
+      continue;
+    }
+    if (auto *T = dyn_cast<ClassTemplateDecl>(D)) { outer.insert(ident(T->getNameAsString())); continue; }
+    if (auto *T = dyn_cast<TagDecl>(D)) if (T->getIdentifier()) outer.insert(ident(T->getNameAsString()));
+    if (auto *T = dyn_cast<TypedefNameDecl>(D)) if (T->getUnderlyingType()->getAsTagDecl()) outer.insert(ident(T->getNameAsString()));
+    if (auto *F = dyn_cast<FunctionDecl>(D)) if (F->getIdentifier() && !isa<CXXMethodDecl>(F)) outer.insert(ident(F->getNameAsString()));
+  }
 }
 
 void Unit::run() {

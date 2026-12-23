@@ -97,7 +97,7 @@ struct Linker {
         case 'K': case 'Z': case 'L': case 'W': n.a = m.rec.at(stoi(p)); break;
         case 'T': n.a = m.rec.at(stoi(p)); n.b = stoi(p.substr(p.find(';') + 1)); break;
         case 'O': { n.a = m.rec.at(stoi(p)); string f = p.substr(p.find(';') + 1); n.b = f[0] == 'b' ? -1 - stoi(f.substr(1)) : stoi(f); break; }
-        case 'N': n.a = m.con.at(stoi(p)); break;
+        case 'N': case 'A': n.a = m.con.at(stoi(p)); break;
         case 'I': n.a = m.type.at(stoi(p)); break;
         default: n.t = p;
       }
@@ -237,7 +237,7 @@ struct Linker {
         case 'S': usedStrings.insert(n.a); break;
         case 'T': liveTables.insert(n.a); break;
         case 'F': taken.insert(n.a); break;
-        case 'N': usedConsts.insert(n.a); break;
+        case 'N': case 'A': usedConsts.insert(n.a); break;
         case 'V': virt[n.a]; break;
         case 'P': ptr[n.a]; break;
         case 'Z': case 'K': case 'L': case 'W': usedRecs.insert(n.a); break;
@@ -280,9 +280,9 @@ struct Linker {
       d.type = p.first;
       d.ptypes = ftypes[p.first].ptypes;
       d.rtype = ftypes[p.first].rtype;
-      for (int s : taken) if (syms[s].type == ftypes[p.first].key && syms[s].parent < 0) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
+      for (int s : taken) if (!isDtor(s) && syms[s].type == ftypes[p.first].key && syms[s].parent < 0) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
       // Methods through pointers to members, and functions made of lambdas.
-      for (int s : taken) if (syms[s].type == ftypes[p.first].key && syms[s].parent >= 0) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
+      for (int s : taken) if (!isDtor(s) && syms[s].type == ftypes[p.first].key && syms[s].parent >= 0) d.cands.push_back({ids[{s, 0, 0}], s, 0, 0});
       std::sort(d.cands.begin(), d.cands.end(), [](auto &a, auto &b) { return a.id < b.id; });
     }
     // Destructors of thrown and of static objects.
@@ -399,7 +399,7 @@ struct Linker {
     for (int r : rs) recName[r] = unique(recs[r].name, recs[r].key);
     for (int r : rs) {
       names.insert(recName[r] + ".sizeof");
-      for (int f : usedFields[r]) names.insert(fieldName(r, f));
+      for (int f : usedFields[r]) fieldNames[{r, f}] = unique(recName[r] + "." + (f < 0 ? "base_" + lastPart(recs[recs[r].bases[-1 - f].rec].name) : recs[r].fields[f].name), recs[r].key + to_string(f));
     }
     map<string, vector<int>> same;
     vector<int> all;
@@ -424,7 +424,8 @@ struct Linker {
     }
     return y.name;
   }
-  string fieldName(int r, int f) { return recName[r] + "." + (f < 0 ? "base_" + lastPart(recs[recs[r].bases[-1 - f].rec].name) : recs[r].fields[f].name); }
+  map<std::pair<int, int>, string> fieldNames;
+  string fieldName(int r, int f) { return fieldNames.at({r, f}); }
   static string lastPart(const string &s) { size_t p = s.rfind('.'); return p == string::npos ? s : s.substr(p + 1); }
 
   static string stringName(const string &s, const string &key) {
@@ -470,8 +471,13 @@ struct Linker {
     if (n.sp) s += (first ? "" : ", ") + x.sp;
     return s;
   }
-  string call(const string &name, const Node &n, const Need &d, const Ctx &x) {
-    string s = name + "(";
+  /// How a function is called from another one. In `A.f`, Blood takes `f` for the function itself.
+  string from(const string &name, const Ctx &x) {
+    if (!x.f || name.find('.') != string::npos) return name;
+    return lastPart(symName.at(x.f->f.sym)) == name ? ns + "." + name : name;
+  }
+  string call(const string &name0, const Node &n, const Need &d, const Ctx &x) {
+    string name = from(name0, x), s = name + "(";
     for (size_t i = 0; i < n.args.size(); i++) s += (i ? ", " : "") + text(n.args[i], x);
     return s + hidden(d, x, n.args.empty()) + ")" + (d.fail ? "?" : "");
   }
@@ -501,6 +507,7 @@ struct Linker {
       case 'Z': s += recName1(n.a) + ".sizeof"; break;
       case 'O': s += fieldName(n.a, n.b); break;
       case 'N': s += constName.at(n.a); break;
+      case 'A': { const string &c = constName.at(n.a); s += (c.find('.') == string::npos && islower((unsigned char)c[0]) ? this->ns + "." : string()) + c; break; }
       case 'I': s += to_string(n.a + 1); break;
       case 'L': s += recName1(n.a) + ".ld(" + text(n.args[0], x) + ", mem)"; break;
       case 'W': s += recName1(n.a) + ".st(" + text(n.args[0], x) + ", " + text(n.args[1], x) + ", mut mem)"; break;
@@ -772,15 +779,24 @@ struct Linker {
     };
     for (auto &p : virt) one(p.second);
     for (auto &p : ptr) one(p.second);
-    // Which classes a class is derived from, for exceptions and dynamic_cast.
-    s += "/// Where the part of type `to` lies in an object of type `from`, or -1.\npub fn rt.class_part(from_: u64, to: u64) -> i64 {\n    match from_ {\n";
-    for (size_t i = 0; i < types.size(); i++) {
-      map<int, int64_t> parts;
-      std::function<void(int, int64_t)> go = [&](int r, int64_t o) { parts.try_emplace(r, o); for (auto &b : recs[r].bases) go(b.rec, o + b.offset); };
-      if (types[i].rec >= 0) go(types[i].rec, 0);
-      string arms;
-      for (size_t j = 0; j < types.size(); j++) if (j != i && types[j].rec >= 0 && parts.count(types[j].rec)) arms += to_string(j + 1) + " => " + to_string(parts[types[j].rec]) + ", ";
-      s += "        " + to_string(i + 1) + " => match to { " + to_string(i + 1) + " => 0, " + arms + "_ => -1 },  // " + clean(types[i].key) + "\n";
+    // Which classes a class is derived from, for exceptions and dynamic_cast. Only classes that the program asks for.
+    set<int> asked;
+    for (auto &f : funcs) walk(f.body, [&](const Node &n) { if (n.k == 'I') asked.insert(n.a); });
+    s += "/// Where the part of type `to` lies in an object of type `from`, or -1.\npub fn rt.class_part(from_: u64, to: u64) -> i64 {\n    if from_ == to { return 0 }\n    match to {\n";
+    for (int to : asked) {
+      if (types[to].rec < 0) continue;
+      map<int64_t, string> at;
+      for (size_t i = 0; i < types.size(); i++) {
+        if (int(i) == to || types[i].rec < 0) continue;
+        int64_t o = -1;
+        std::function<void(int, int64_t)> go = [&](int r, int64_t k) { if (r == types[to].rec && o < 0) o = k; for (auto &b : recs[r].bases) go(b.rec, k + b.offset); };
+        go(types[i].rec, 0);
+        if (o >= 0) { string &l = at[o]; l += (l.empty() ? "" : " | ") + to_string(i + 1); }
+      }
+      if (at.empty()) continue;
+      s += "        " + to_string(to + 1) + " => match from_ { ";
+      for (auto &q : at) s += q.second + " => " + to_string(q.first) + ", ";
+      s += "_ => -1 },  // " + clean(types[to].key) + "\n";
     }
     s += "        _ => -1,\n    }\n}\n";
     return s;
@@ -889,7 +905,7 @@ struct Linker {
       // Whether the first parameter is the place of the result.
       auto it = funcOf.find(i);
       if (it != funcOf.end() && !funcs[it->second].f.params.empty() && funcs[it->second].f.params[0].name == "ret") memRet.insert(i);
-      else if (syms[i].func && syms[i].parent >= 0 && syms[i].rtype.empty()) { const string &t = syms[i].type; if (t.compare(0, 5, "void ") != 0) memRet.insert(i); }
+      else if (syms[i].func && syms[i].parent >= 0 && syms[i].rtype.empty()) { const string &t = syms[i].type; if (t.compare(0, 10, "this void ") != 0 && t.compare(0, 5, "void ") != 0) memRet.insert(i); }
     }
     collect();
     analyze();

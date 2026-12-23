@@ -10,7 +10,7 @@ using namespace clang;
 std::string Body::local(const std::string &n) {
   std::string s = u.ident(n);
   auto generated = [](const std::string &x) { size_t i = 0; while (i < x.size() && isalpha((unsigned char)x[i])) i++; if (i == 0 || i > 2 || i == x.size()) return false; for (; i < x.size(); i++) if (!isdigit((unsigned char)x[i])) return false; return true; };
-  if (generated(s) || s == "va" || s == "ret" || s.compare(0, 5, "bool_") == 0 || s.compare(0, 4, "f64_") == 0) s += "_";
+  if (generated(s) || u.outer.count(s) || s == "va" || s == "ret" || s.compare(0, 5, "bool_") == 0 || s.compare(0, 4, "f64_") == 0) s += "_";
   used.insert(s);
   return s;
 }
@@ -95,7 +95,7 @@ void Body::declare(const VarDecl *V) {
   }
   if (u.destructible(T)) {
     std::string d = destroy(T, n);
-    if (inRet) line("defer { if !" + nrvoFlags[V] + " { " + d + " } }"); else line("defer " + d);
+    if (inRet) line("defer { if !" + nrvoFlags[V] + " { " + d + " } }"); else if (flagOf.count(V)) line(flagOf[V]); else line("defer " + d);
   }
   bindings();
 }
@@ -191,7 +191,8 @@ static bool mentions(const Stmt *S, const ValueDecl *V) {
   return false;
 }
 
-void Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
+std::vector<Body::Flagged> Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
+  std::vector<Flagged> r;
   // One scope in C++, several here: variables that more than one part uses stand before them.
   for (size_t i = 0; i < parts.size(); i++) for (auto *S : parts[i]) {
     const Stmt *X = S;
@@ -205,7 +206,6 @@ void Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
       for (size_t j = 0; j < parts.size() && !shared; j++) if (j != i) for (auto *Y : parts[j]) if (mentions(Y, V)) { shared = true; break; }
       if (!shared) continue;
       QualType T = V->getType();
-      if (u.destructible(T) && !T->isReferenceType()) u.fail(V->getLocation(), "a variable with a destructor in several parts of a scope");
       std::string n = local(V->getNameAsString());
       Local &L = locals[V];
       L.name = n;
@@ -213,11 +213,71 @@ void Body::share(const std::vector<std::vector<const Stmt *>> &parts) {
       else if (u.isMem(T) || taken.count(V)) { L.k = Local::Addr; line("let " + n + " = " + slot(u.size(T), u.alignOf(T))); }
       else { L.k = Local::Reg; line("let " + n + ": " + u.bty(T) + " = " + u.zero(T)); }
       hoisted.insert(V);
+      if (u.destructible(T) && !T->isReferenceType()) {
+        // Destroyed only if the program came past its declaration.
+        std::string on = fresh("on"), d = destroy(T, n);
+        line("let " + on + " = false");
+        line("defer { if " + on + " { " + d + " } }");
+        flagOf[V] = on + " = true";
+        r.push_back({int(i), on, d});
+      }
     }
+  }
+  return r;
+}
+
+/// Each `defer` is one more level of nesting, and there may be about 100; and each way out of the block repeats all of them.
+/// When a block has many variables with destructors, 16 of them share one, and a function of its own destroys them.
+/// A number says how many are there.
+void Body::group(const CompoundStmt *S) {
+  std::vector<const VarDecl *> vs;
+  for (auto *X : S->body()) if (auto *D = dyn_cast<DeclStmt>(X)) for (auto *K : D->decls()) {
+    auto *V = dyn_cast<VarDecl>(K);
+    if (!V || !V->hasLocalStorage() || V->getType()->isReferenceType() || !u.destructible(V->getType()) || hoisted.count(V)) continue;
+    if (V->isNRVOVariable()) continue;
+    vs.push_back(V);
+  }
+  if (vs.size() <= 12) return;
+  for (size_t i = 0; i < vs.size(); i += 16) {
+    std::string on = fresh("on"), body;
+    int k = 0;
+    for (size_t j = i; j < vs.size() && j < i + 16; j++) {
+      auto *V = vs[j];
+      QualType T = V->getType();
+      std::string n = local(V->getNameAsString()), a = slot(u.size(T), std::max<uint64_t>(u.alignOf(T), C.getDeclAlign(V).getQuantity()));
+      locals[V].name = n;
+      locals[V].k = Local::Addr;
+      line("let " + n + " = " + a);
+      hoisted.insert(V);
+      k++;
+      flagOf[V] = on + " = " + std::to_string(k);
+      body = "    if on >= " + std::to_string(k) + " { " + destroy(T, a) + " }\n" + body;
+    }
+    ir::Sym s;
+    int num = ++cleanups;
+    s.key = u.U.syms[f.sym].key + "$cleanup" + std::to_string(num);
+    s.name = u.U.syms[f.sym].name + ".cleanup" + std::to_string(num);
+    s.suffix = u.U.syms[f.sym].suffix;
+    s.func = true;
+    s.file = f.file;
+    s.internal = u.U.syms[f.sym].internal;
+    int id = u.U.syms.size();
+    u.U.syms.push_back(s);
+    ir::Fn g;
+    g.sym = id;
+    g.file = f.file;
+    g.offset = f.offset;
+    g.order = 3;
+    g.params = {{"fp", "u64"}, {"on", "i32"}};
+    g.body = body;
+    u.U.fns.push_back(std::move(g));
+    line("let " + on + ": i32 = 0");
+    line("defer { if " + on + " > 0 { " + mark('C', std::to_string(id), {"fp", on}) + " } }");
   }
 }
 
 void Body::compound(const CompoundStmt *S) {
+  group(S);
   bool labels = false;
   for (auto *X : S->body()) if (auto *L = label(X)) if (L->getDecl()->isUsed() || L->getDecl()->isReferenced() || true) labels = true;
   if (!labels) {
@@ -241,12 +301,23 @@ void Body::compound(const CompoundStmt *S) {
     }
     parts.back().push_back(Y);
   }
-  share(parts);
+  // What stands before the first label runs once, unless it jumps itself.
+  std::function<bool(const Stmt *)> jumps = [&](const Stmt *X) {
+    if (!X || isa<LambdaExpr>(X)) return false;
+    if (auto *G = dyn_cast<GotoStmt>(X)) return l.targets.count(G->getLabel()) != 0;
+    for (auto *K : X->children()) if (jumps(K)) return true;
+    return false;
+  };
+  bool early = true;
+  for (auto *X : parts[0]) early &= !jumps(X);
+  size_t from = 0;
+  if (early) { for (auto *X : parts[0]) stmt(X); parts[0].clear(); from = 1; }
+  l.flags = share(parts);
   line("let " + l.pc + ": i32 = 0");
   std::string pc = l.pc;
   once(l, [&] {
     bool open = true;
-    for (size_t i = 0; i < parts.size(); i++) {
+    for (size_t i = from; i < parts.size(); i++) {
       bool last = i + 1 == parts.size();
       if (!last) { line("if " + pc + " <= " + std::to_string(i) + " {"); ind++; }
       uint64_t m = cur;
@@ -339,6 +410,7 @@ std::string Body::cond(const Expr *E, bool loop) {
   end(x);
   cur = m;
   auto paren = [](const Val &v) { return v.p == P_BLOCK || v.s.find('{') != std::string::npos ? "(" + v.s + ")" : v.s; };
+  if (v.lit) v.s = typed(v);
   if (x.top.pre.empty()) return paren(v);
   if (loop) return "(" + block(x.top.pre, v.s) + ")";
   if (x.scope) { std::string c = fresh("c"); line("let " + c + ": " + v.ty + " = " + block(x.top.pre, v.s)); return c; }
@@ -596,7 +668,11 @@ void Body::jump(const void *target, int kind) {
     Level &l = levels[i];
     bool hit = kind == 0 ? l.brk == target : kind == 1 ? l.cont == target : l.targets.count(static_cast<const LabelDecl *>(target)) != 0;
     if (!hit) { crossed.push_back(i); continue; }
-    if (kind == 2) line(l.pc + " = " + std::to_string(l.targets[static_cast<const LabelDecl *>(target)]));
+    if (kind == 2) {
+      int to = l.targets[static_cast<const LabelDecl *>(target)];
+      for (size_t k = l.flags.size(); k-- > 0;) if (l.flags[k].part >= to) line("if " + l.flags[k].on + " { " + l.flags[k].on + " = false; " + l.flags[k].destroy + " }");
+      line(l.pc + " = " + std::to_string(to));
+    }
     if (crossed.empty()) { leave(i, kind); return; }
     int code = 0;
     for (auto &j : jumps) if (j.target == (kind == 2 ? l.labels : target) && j.kind == kind) code = j.code;
@@ -687,6 +763,8 @@ void Body::switchStmt(const SwitchStmt *S) {
       auto *R = dyn_cast<DeclRefExpr>(X);
       if (R && isa<EnumConstantDecl>(R->getDecl()) && u.bty(X->getType()) == st) v = rv(X);
       else v = number(E->EvaluateKnownConstInt(C), S->getCond()->getType());
+      // A name without a dot and in lower case would be a new variable here. The linker takes care of that.
+      if (v.s.size() > 2 && v.s[0] == ir::OPEN && v.s[1] == 'N') v.s[1] = 'A';
       p += (p.empty() ? "" : " | ") + v.s;
     }
     return p;

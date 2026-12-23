@@ -79,6 +79,9 @@ struct ClassRepr {
 /// What the translation knows about a function that can work without memory.
 struct Pure { bool pure = false, mutThis = false, self = false; };
 
+/// Whether a function belongs to an object. The definition of a static method outside of its class does not say `static`.
+inline bool hasThis(const clang::FunctionDecl *F) { auto *M = llvm::dyn_cast<clang::CXXMethodDecl>(F); return M && !M->isStatic(); }
+
 class Unit;
 
 /// One TU.
@@ -110,7 +113,8 @@ public:
   int str(const std::string &bytes);
   int rec(const clang::RecordDecl *RD);
   int typeId(QualType T);
-  int ftype(QualType T);
+  /// The type of a function that is called through a pointer. A method gets its object first.
+  int ftype(QualType T, bool method = false);
   void signature(const clang::FunctionProtoType *P, std::vector<std::string> &ps, std::string &r);
   int constant(const clang::ValueDecl *D, const std::string &value, const std::string &ty);
   std::string anyClass(const clang::RecordDecl *RD) { return std::string(1, ir::OPEN) + "K" + std::to_string(rec(RD)) + ir::CLOSE; }
@@ -145,6 +149,8 @@ public:
   void global(const VarDecl *V);
   void function(GlobalDecl GD);
   void run();
+  std::set<std::string> outer;
+  void collectOuter(const clang::DeclContext *DC);
   bool constBytes(const clang::APValue &V, QualType T, uint64_t at, ir::Var &out);
   bool constInit(const VarDecl *V, ir::Var &v);     // whether its value is known before the program runs
   int guard(const VarDecl *V);
@@ -256,6 +262,8 @@ public:
   static std::string mark(char k, const std::string &payload, const std::vector<std::string> &args = {});
   /// An operation of the memory, such as `mem.u32(a)`. The linker writes it, because only it knows which operands change memory.
   static std::string memory(const std::string &op, const std::vector<std::string> &args) { return mark('M', op, args); }
+  /// `c ? x : throw e`: throws first if it has to. Gives back the other side, or null if none throws.
+  const Expr *throwSide(const clang::AbstractConditionalOperator *E);
   Val conditional(const clang::AbstractConditionalOperator *E);
   QualType typeOf(const Expr *E) { return E->getType(); }
   Val sizeOf(QualType T);
@@ -277,10 +285,16 @@ public:
   llvm::DenseMap<const VarDecl *, std::string> nrvoFlags;
   std::string local(const std::string &n);
   void declare(const VarDecl *V);
-  void share(const std::vector<std::vector<const Stmt *>> &parts);
+  /// A variable with a destructor that several parts of a scope use: whether it is there, and how it goes.
+  struct Flagged { int part; std::string on, destroy; };
+  std::vector<Flagged> share(const std::vector<std::vector<const Stmt *>> &parts);
+  /// For variables whose destructor is not a `defer` of its own: what to do when they are there.
+  llvm::DenseMap<const VarDecl *, std::string> flagOf;
+  void group(const clang::CompoundStmt *S);
+  int cleanups = 0;
 
   // ---- statements
-  struct Level { const Stmt *brk = nullptr, *cont = nullptr; const Stmt *labels = nullptr; std::function<void()> update; std::set<int> pending; std::map<const clang::LabelDecl *, int> targets; std::string pc; };
+  struct Level { const Stmt *brk = nullptr, *cont = nullptr; const Stmt *labels = nullptr; std::function<void()> update; std::set<int> pending; std::map<const clang::LabelDecl *, int> targets; std::string pc; std::vector<Flagged> flags; };
   struct Jump { const void *target; int kind; int code; };   // kind 0: break, 1: continue, 2: goto
   std::vector<Level> levels;
   std::vector<Jump> jumps;

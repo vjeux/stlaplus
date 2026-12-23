@@ -6,7 +6,7 @@
 using namespace clang;
 
 void Body::params() {
-  bool method = isa<CXXMethodDecl>(F) && !F->isStatic();
+  bool method = hasThis(F);
   QualType RT = F->getReturnType();
   if (!value) {
     if (!isa<CXXConstructorDecl>(F) && !isa<CXXDestructorDecl>(F) && !RT->isReferenceType() && u.isMem(RT)) f.params.push_back({"ret", "u64"});

@@ -108,6 +108,24 @@ Val Body::rv(const Expr *E) {
       return construct(cast<CXXConstructExpr>(E));
     case Stmt::MaterializeTemporaryExprClass: { LV l = lv(E); return load(l, T); }
     case Stmt::CXXNewExprClass: return newExpr(cast<CXXNewExpr>(E));
+    case Stmt::CXXParenListInitExprClass: {
+      if (u.isMem(T)) return atom(tmp(E), "u64");
+      auto I = cast<CXXParenListInitExpr>(E)->getInitExprs();
+      auto *R = T->getAsRecordDecl();
+      if (R && u.repr(R).kind == 1 && !I.empty() && u.repr(R).field->getType()->isReferenceType()) return addr(I.back());
+      if (!R || u.repr(R).kind == 1) return I.empty() ? atom(u.zero(T), u.bty(T)) : rv(I.back());
+      std::deque<Val> vs;
+      size_t base = pend.size();
+      auto FI = R->getDefinition()->field_begin();
+      for (auto *X : I) { vs.push_back(FI->getType()->isReferenceType() ? addr(X) : rv(X)); pend.push_back(&vs.back()); ++FI; }
+      Val v = atom("", u.bty(T));
+      std::string s = u.anyClass(R) + " { ";
+      unsigned i = 0;
+      for (auto *F : R->getDefinition()->fields()) { s += (i ? ", " : "") + u.ident(F->getNameAsString()) + ": " + (i < vs.size() ? vs[i].s : u.zero(F->getType())); if (i < vs.size()) v.fx |= vs[i].fx; i++; }
+      pend.resize(base);
+      v.s = s + " }";
+      return v;
+    }
     case Stmt::InitListExprClass: {
       auto *L = cast<InitListExpr>(E);
       if (auto *S = L->getSemanticForm()) L = S;
@@ -115,13 +133,14 @@ Val Body::rv(const Expr *E) {
       auto *R = T->getAsRecordDecl();
       if (!R) { if (L->getNumInits() == 0) return rv(new (C) ImplicitValueInitExpr(T)); return rv(L->getInit(0)); }
       const ClassRepr &r = u.repr(R);
-      if (r.kind == 1) { if (L->getNumInits() == 0) return atom(u.zero(T), u.bty(T)); return rv(L->getInit(L->getNumInits() - 1)); }
+      if (r.kind == 1) { if (L->getNumInits() == 0) return atom(u.zero(T), u.bty(T)); return r.field->getType()->isReferenceType() ? addr(L->getInit(L->getNumInits() - 1)) : rv(L->getInit(L->getNumInits() - 1)); }
       std::deque<Val> vs;
       size_t base = pend.size();
       std::string s = u.anyClass(R) + " { ";
       unsigned i = 0;
       if (auto *D = dyn_cast<CXXRecordDecl>(R)) i = D->getNumBases();
-      for (; i < L->getNumInits(); i++) { vs.push_back(rv(L->getInit(i))); pend.push_back(&vs.back()); }
+      auto FI = R->getDefinition()->field_begin();
+      for (; i < L->getNumInits(); i++, ++FI) { vs.push_back(FI->getType()->isReferenceType() ? addr(L->getInit(i)) : rv(L->getInit(i))); pend.push_back(&vs.back()); }
       Val v = atom("", u.bty(T));
       i = 0;
       for (auto *F : R->getDefinition()->fields()) { s += (i ? ", " : "") + u.ident(F->getNameAsString()) + ": " + (i < vs.size() ? vs[i].s : u.zero(F->getType())); if (i < vs.size()) v.fx |= vs[i].fx; i++; }
@@ -471,12 +490,38 @@ Val Body::rvBinary(const BinaryOperator *E) {
     if (op == BO_Add) return lp ? add(p, m) : bin("+", P_ADD, m, p, "u64");
     return bin("-", P_ADD, p, m, "u64");
   }
+  if (op == BO_Cmp) {
+    // Less is -1, greater 1. A number that is none is 2.
+    if (E->getType()->isRecordType() && u.repr(E->getType()->getAsRecordDecl()).kind != 1) u.fail(E->getExprLoc(), "comparison with a class as its result");
+    Pend pb(*this, b);
+    spill(a);
+    spill(b);
+    Val r = atom("if " + a.s + " < " + b.s + " { -1i8 } else if " + a.s + " == " + b.s + " { 0i8 } else " + (L->getType()->isFloatingType() ? "if " + a.s + " > " + b.s + " { 1i8 } else { 2i8 }" : "{ 1i8 }"), "i8");
+    r.p = P_BLOCK;
+    return r;
+  }
   if (E->getType()->isRecordType()) u.fail(E->getExprLoc(), "comparison with a class as its result");
   return arith(op, a, b, T, E->getExprLoc());
 }
 
+const Expr *Body::throwSide(const AbstractConditionalOperator *E) {
+  auto throws = [](const Expr *X) { return isa<CXXThrowExpr>(X->IgnoreParenCasts()); };
+  if (!isa<ConditionalOperator>(E)) return nullptr;
+  bool t = throws(E->getTrueExpr());
+  if (!t && !throws(E->getFalseExpr())) return nullptr;
+  Val c = rv(E->getCond());
+  Fx fx = c.fx;
+  fx.wr = true;
+  std::optional<Pend> pc(std::in_place, *this, c);
+  auto s = innerStmts([&] { effect(t ? E->getTrueExpr() : E->getFalseExpr()); }, fx);
+  pc.reset();
+  hoist(nest("if " + (t ? c.s : "!" + c.at(P_UNARY)) + " {", s, "}"), fx);
+  return t ? E->getFalseExpr() : E->getTrueExpr();
+}
+
 Val Body::conditional(const AbstractConditionalOperator *E) {
   QualType T = E->getType();
+  if (!T->isVoidType()) if (auto *X = throwSide(E)) return X->isGLValue() ? load(lv(X), T) : rv(X);
   if (u.isMem(T)) return atom(tmp(E), "u64");
   if (auto *B = dyn_cast<BinaryConditionalOperator>(E)) {
     Val v = rv(B->getCommon());

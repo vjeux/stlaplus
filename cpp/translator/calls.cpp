@@ -169,7 +169,7 @@ Val Body::call(const CallExpr *E, const std::string &dest) {
       Val r;
       r.fx.rd = r.fx.wr = true;
       r.ty = RT->isReferenceType() ? "u64" : u.isMem(RT) ? "" : u.bty(RT);
-      r.s = mark('P', std::to_string(u.ftype(QualType(FP, 0))), a);
+      r.s = mark('P', std::to_string(u.ftype(QualType(FP, 0), true)), a);
       return r;
     }
     auto *M = X->getMethodDecl();
@@ -378,6 +378,13 @@ void Body::constructAt(const CXXConstructExpr *E, const std::string &dest) {
       std::vector<std::pair<const Expr *, QualType>> args;
       auto *P = D->getType()->castAs<FunctionProtoType>();
       for (unsigned k = 0; k < E->getNumArgs(); k++) args.push_back({E->getArg(k), P->getParamType(k)});
+      if (!u.isMem(ET) && u.pure(D).pure) {
+        LV l;
+        l.a = atom(p, "u64");
+        store(l, valueCall(D, nullptr, false, llvm::ArrayRef<const Expr *>(E->getArgs(), E->getNumArgs())), ET);
+        region->pre.push_back(i + " += 1");
+        return;
+      }
       Val self = atom(p, "u64");
       Val v = invoke(GlobalDecl(D, Ctor_Complete), &self, args, "", C.VoidTy, false, false, E->getExprLoc(), 0);
       region->pre.push_back(v.s);
