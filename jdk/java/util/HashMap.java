@@ -22,7 +22,7 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
 
   Node<K, V>[] table;
   int size, modCount, threshold;
-  final float loadFactor;
+  float loadFactor;
 
   public HashMap() { loadFactor = 0.75f; }
   public HashMap(int cap) { this(cap, 0.75f); }
@@ -270,5 +270,24 @@ public class HashMap<K, V> extends AbstractMap<K, V> implements Map<K, V>, Clone
       public boolean contains(Object o) { if (!(o instanceof Entry)) return false; Node<K, V> e = find(((Entry<?, ?>) o).getKey()); return e != null && e.equals(o); }
       public boolean remove(Object o) { if (!(o instanceof Entry)) return false; Entry<?, ?> e = (Entry<?, ?>) o; return drop(hash(e.getKey()), e.getKey(), e.getValue(), true) != null; }
     };
+  }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException {
+    o.defaultWriteObject();
+    o.writeInt(table != null ? table.length : threshold > 0 ? threshold : 16);
+    o.writeInt(size);
+    for (Entry<K, V> e : entrySet()) { o.writeObject(e.getKey()); o.writeObject(e.getValue()); }
+  }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
+    java.io.ObjectInputStream.GetField f = i.readFields();
+    float l = f.get("loadFactor", 0.75f);
+    if (l <= 0 || Float.isNaN(l)) throw new java.io.InvalidObjectException("Illegal load factor: " + l);
+    loadFactor = Math.min(Math.max(0.25f, l), 4f);
+    i.readInt();
+    int n = i.readInt();
+    if (n < 0) throw new java.io.InvalidObjectException("Illegal mappings count: " + n);
+    if (n == 0) return;
+    float want = n / loadFactor + 1f;
+    threshold = want < 16 ? 16 : want >= 1 << 30 ? 1 << 30 : sizeFor((int) want);
+    for (; n > 0; n--) { K k = (K) i.readObject(); V v = (V) i.readObject(); store(hash(k), k, v, false); }
   }
 }

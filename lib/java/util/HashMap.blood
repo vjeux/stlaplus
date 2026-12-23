@@ -7,20 +7,20 @@ namespace stla
 // class java.util.HashMap extends java.util.AbstractMap implements java.util.Map, java.lang.Cloneable, java.io.Serializable
 @derive(Copy, Eq) pub struct HashMap { pub r: u32 }
 pub const HashMap.null: HashMap = HashMap { r: 0 }
-@inline(always) pub fn HashMap.nn(this: HashMap) -> HashMap fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap.keep(this: HashMap, at: u32, vm: VM) -> HashMap { vm.st(at, this.r); this }
-@inline(always) pub fn HashMap.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap && k <= 690 }
+@inline(always) pub fn HashMap.nn(this: HashMap) -> HashMap fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap.keep(this: HashMap, at: u32, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn HashMap.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_HashMap && k <= 804) || (k >= CLASS_COUNT && vm.isUser(k, C_HashMap)) }
 @inline(always) pub fn HashMap.cast(o: u32, vm: VM) -> HashMap fails { Ex } { if o != 0 && !HashMap.is(o, vm) { fail badCast(o, C_HashMap, vm) }; HashMap { r: o } }
-@inline(always) pub fn HashMap.table_(this: HashMap, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap.table_set(this: HashMap, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn HashMap.size_(this: HashMap, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn HashMap.size_set(this: HashMap, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
-@inline(always) pub fn HashMap.modCount_(this: HashMap, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn HashMap.modCount_set(this: HashMap, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn HashMap.threshold_(this: HashMap, vm: VM) -> i32 { vm.getI(this.r, 4) }
-@inline(always) pub fn HashMap.threshold_set(this: HashMap, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
-@inline(always) pub fn HashMap.loadFactor_(this: HashMap, vm: VM) -> f32 { vm.getF(this.r, 5) }
-@inline(always) pub fn HashMap.loadFactor_set(this: HashMap, v: f32, vm: VM) { vm.putF(this.r, 5, v) }
+@inline(always) pub fn HashMap.table_(this: HashMap, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap.table_set(this: HashMap, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn HashMap.size_(this: HashMap, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn HashMap.size_set(this: HashMap, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn HashMap.modCount_(this: HashMap, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn HashMap.modCount_set(this: HashMap, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn HashMap.threshold_(this: HashMap, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn HashMap.threshold_set(this: HashMap, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap.loadFactor_(this: HashMap, vm: VM) -> f32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); std.f32.from_bits(m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed)) }
+@inline(always) pub fn HashMap.loadFactor_set(this: HashMap, v: f32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(v.to_bits(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashMap.init(this: HashMap, vm: VM) {
     AbstractMap.init(AbstractMap { r: this.r })
@@ -573,21 +573,67 @@ pub fn HashMap.clone_(this: HashMap, vm: VM, mut th: Th) -> Object needs { Os } 
     return Set_java { r: HashMap_3.new(this, vm, mut th)?.r }
 }
 
+pub fn HashMap.writeObject(this: HashMap, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    ObjectOutputStream.writeInt_v(o, if this.table_(vm).r != 0 { this.table_(vm).len(vm)? } else { if this.threshold_(vm) > 0 { this.threshold_(vm) } else { 16 } }, vm, mut th)?
+    ObjectOutputStream.writeInt_v(o, this.size_(vm), vm, mut th)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: HashMap.entrySet_v(this, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let e: Map_Entry = Map_Entry.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            {
+                { let t1: ObjectOutputStream = o; let t2: Object = Map_Entry.getKey_v(e, vm, mut th)?.keep(sf + 2, vm); ObjectOutputStream.writeObject(t1.nn()?, t2, vm, mut th)? }
+                { let t3: ObjectOutputStream = o; let t4: Object = Map_Entry.getValue_v(e, vm, mut th)?.keep(sf + 2, vm); ObjectOutputStream.writeObject(t3.nn()?, t4, vm, mut th)? }
+            }
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn HashMap.readObject(this: HashMap, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let f: ObjectInputStream_GetField = ObjectInputStream.readFields_v(i, vm, mut th)?
+    let l: f32 = ObjectInputStream_GetField.get_Str_float_v(f.keep(sf, vm), S_loadFactor, 0.75f32, vm, mut th)?
+    if ((l <= 0.0f32) || ({ let _ = Float.on(vm, mut th)?; Float.isNaN(l) })) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(cat2(S_Illegal_load_factor, Str.valueOf_float(l, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    this.loadFactor_set(Math.min_float_float(Math.max_float_float(0.25f32, l, vm, mut th)?, 4.0f32, vm, mut th)?, vm)
+    let _ = ObjectInputStream.readInt_v(i, vm, mut th)?
+    let n: i32 = ObjectInputStream.readInt_v(i, vm, mut th)?
+    if n < 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(cat2(S_Illegal_mappings_count, Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
+    }
+    if n == 0 {
+        th.sp = sf; return ()
+    }
+    let want: f32 = (n.to_f32() / this.loadFactor_(vm)) + 1.0f32
+    this.threshold_set(if want < 16.0f32 { 16 } else { if want >= 1.0737418e9f32 { 1073741824 } else { HashMap.sizeFor(want.to_i32(), vm, mut th)? } }, vm)
+    while n > 0 {
+        let k: Object = ObjectInputStream.readObject(i.nn()?, vm, mut th)?.keep(sf, vm)
+        let v: Object = ObjectInputStream.readObject(i.nn()?, vm, mut th)?.keep(sf + 1, vm)
+        let _ = HashMap.store(this, HashMap.hash(k, vm, mut th)?, k, v, false, vm, mut th)?
+        n = n - 1
+    }
+    th.sp = sf; return ()
+}
+
 // class java.util.HashMap$Node extends java.util.AbstractMap$BaseEntry
 @derive(Copy, Eq) pub struct HashMap_Node { pub r: u32 }
 pub const HashMap_Node.null: HashMap_Node = HashMap_Node { r: 0 }
-@inline(always) pub fn HashMap_Node.nn(this: HashMap_Node) -> HashMap_Node fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_Node.keep(this: HashMap_Node, at: u32, vm: VM) -> HashMap_Node { vm.st(at, this.r); this }
-@inline(always) pub fn HashMap_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap_Node && k <= 705 }
+@inline(always) pub fn HashMap_Node.nn(this: HashMap_Node) -> HashMap_Node fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_Node.keep(this: HashMap_Node, at: u32, vm: VM) -> HashMap_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn HashMap_Node.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashMap_Node && k <= 817 }
 @inline(always) pub fn HashMap_Node.cast(o: u32, vm: VM) -> HashMap_Node fails { Ex } { if o != 0 && !HashMap_Node.is(o, vm) { fail badCast(o, C_HashMap_Node, vm) }; HashMap_Node { r: o } }
-@inline(always) pub fn HashMap_Node.hash_(this: HashMap_Node, vm: VM) -> i32 { vm.getI(this.r, 1) }
-@inline(always) pub fn HashMap_Node.hash_set(this: HashMap_Node, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
-@inline(always) pub fn HashMap_Node.key_(this: HashMap_Node, vm: VM) -> Object { Object { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn HashMap_Node.key_set(this: HashMap_Node, v: Object, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn HashMap_Node.value_(this: HashMap_Node, vm: VM) -> Object { Object { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn HashMap_Node.value_set(this: HashMap_Node, v: Object, vm: VM) { vm.putL(this.r, 3, v.r) }
-@inline(always) pub fn HashMap_Node.next_(this: HashMap_Node, vm: VM) -> HashMap_Node { HashMap_Node { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn HashMap_Node.next_set(this: HashMap_Node, v: HashMap_Node, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) @overflow(wrap) pub fn HashMap_Node.hash_(this: HashMap_Node, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn HashMap_Node.hash_set(this: HashMap_Node, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap_Node.key_(this: HashMap_Node, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Object { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Node.key_set(this: HashMap_Node, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap_Node.value_(this: HashMap_Node, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Object { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Node.value_set(this: HashMap_Node, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap_Node.next_(this: HashMap_Node, vm: VM) -> HashMap_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap_Node { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Node.next_set(this: HashMap_Node, v: HashMap_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn HashMap_Node.init(this: HashMap_Node, hash: i32, key: Object, value: Object, next: HashMap_Node, vm: VM) {
     AbstractMap_BaseEntry.init(AbstractMap_BaseEntry { r: this.r })
@@ -620,20 +666,20 @@ pub fn HashMap_Node.new(a0: i32, a1: Object, a2: Object, a3: HashMap_Node, vm: V
 // class java.util.HashMap$Walk implements java.util.Iterator
 @derive(Copy, Eq) pub struct HashMap_Walk { pub r: u32 }
 pub const HashMap_Walk.null: HashMap_Walk = HashMap_Walk { r: 0 }
-@inline(always) pub fn HashMap_Walk.nn(this: HashMap_Walk) -> HashMap_Walk fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_Walk.keep(this: HashMap_Walk, at: u32, vm: VM) -> HashMap_Walk { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Walk.nn(this: HashMap_Walk) -> HashMap_Walk fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_Walk.keep(this: HashMap_Walk, at: u32, vm: VM) -> HashMap_Walk { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn HashMap_Walk.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Walk }
 @inline(always) pub fn HashMap_Walk.cast(o: u32, vm: VM) -> HashMap_Walk fails { Ex } { if o != 0 && !HashMap_Walk.is(o, vm) { fail badCast(o, C_HashMap_Walk, vm) }; HashMap_Walk { r: o } }
-@inline(always) pub fn HashMap_Walk.m_(this: HashMap_Walk, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap_Walk.m_set(this: HashMap_Walk, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn HashMap_Walk.next__(this: HashMap_Walk, vm: VM) -> HashMap_Node { HashMap_Node { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn HashMap_Walk.next__set(this: HashMap_Walk, v: HashMap_Node, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn HashMap_Walk.last_(this: HashMap_Walk, vm: VM) -> HashMap_Node { HashMap_Node { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn HashMap_Walk.last_set(this: HashMap_Walk, v: HashMap_Node, vm: VM) { vm.putL(this.r, 3, v.r) }
-@inline(always) pub fn HashMap_Walk.expected_(this: HashMap_Walk, vm: VM) -> i32 { vm.getI(this.r, 4) }
-@inline(always) pub fn HashMap_Walk.expected_set(this: HashMap_Walk, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
-@inline(always) pub fn HashMap_Walk.at_(this: HashMap_Walk, vm: VM) -> i32 { vm.getI(this.r, 5) }
-@inline(always) pub fn HashMap_Walk.at_set(this: HashMap_Walk, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+@inline(always) pub fn HashMap_Walk.m_(this: HashMap_Walk, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Walk.m_set(this: HashMap_Walk, v: HashMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap_Walk.next__(this: HashMap_Walk, vm: VM) -> HashMap_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap_Node { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Walk.next__set(this: HashMap_Walk, v: HashMap_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashMap_Walk.last_(this: HashMap_Walk, vm: VM) -> HashMap_Node { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap_Node { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Walk.last_set(this: HashMap_Walk, v: HashMap_Node, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn HashMap_Walk.expected_(this: HashMap_Walk, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn HashMap_Walk.expected_set(this: HashMap_Walk, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn HashMap_Walk.at_(this: HashMap_Walk, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn HashMap_Walk.at_set(this: HashMap_Walk, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn HashMap_Walk.init(this: HashMap_Walk, m: HashMap, vm: VM) fails { Ex } {
     this.m_set(m, vm)
@@ -698,12 +744,12 @@ pub fn HashMap_Walk.remove(this: HashMap_Walk, vm: VM, mut th: Th) needs { Os } 
 // class java.util.HashMap$Keys implements java.util.Iterator
 @derive(Copy, Eq) pub struct HashMap_Keys { pub r: u32 }
 pub const HashMap_Keys.null: HashMap_Keys = HashMap_Keys { r: 0 }
-@inline(always) pub fn HashMap_Keys.nn(this: HashMap_Keys) -> HashMap_Keys fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_Keys.keep(this: HashMap_Keys, at: u32, vm: VM) -> HashMap_Keys { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Keys.nn(this: HashMap_Keys) -> HashMap_Keys fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_Keys.keep(this: HashMap_Keys, at: u32, vm: VM) -> HashMap_Keys { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn HashMap_Keys.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Keys }
 @inline(always) pub fn HashMap_Keys.cast(o: u32, vm: VM) -> HashMap_Keys fails { Ex } { if o != 0 && !HashMap_Keys.is(o, vm) { fail badCast(o, C_HashMap_Keys, vm) }; HashMap_Keys { r: o } }
-@inline(always) pub fn HashMap_Keys.i_(this: HashMap_Keys, vm: VM) -> Iterator { Iterator { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap_Keys.i_set(this: HashMap_Keys, v: Iterator, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap_Keys.i_(this: HashMap_Keys, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Keys.i_set(this: HashMap_Keys, v: Iterator, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashMap_Keys.init(this: HashMap_Keys, i: Iterator, vm: VM) {
     this.i_set(i, vm)
@@ -734,12 +780,12 @@ pub fn HashMap_Keys.remove(this: HashMap_Keys, vm: VM, mut th: Th) needs { Os } 
 // class java.util.HashMap$Vals implements java.util.Iterator
 @derive(Copy, Eq) pub struct HashMap_Vals { pub r: u32 }
 pub const HashMap_Vals.null: HashMap_Vals = HashMap_Vals { r: 0 }
-@inline(always) pub fn HashMap_Vals.nn(this: HashMap_Vals) -> HashMap_Vals fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_Vals.keep(this: HashMap_Vals, at: u32, vm: VM) -> HashMap_Vals { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_Vals.nn(this: HashMap_Vals) -> HashMap_Vals fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_Vals.keep(this: HashMap_Vals, at: u32, vm: VM) -> HashMap_Vals { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn HashMap_Vals.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_Vals }
 @inline(always) pub fn HashMap_Vals.cast(o: u32, vm: VM) -> HashMap_Vals fails { Ex } { if o != 0 && !HashMap_Vals.is(o, vm) { fail badCast(o, C_HashMap_Vals, vm) }; HashMap_Vals { r: o } }
-@inline(always) pub fn HashMap_Vals.i_(this: HashMap_Vals, vm: VM) -> Iterator { Iterator { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap_Vals.i_set(this: HashMap_Vals, v: Iterator, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap_Vals.i_(this: HashMap_Vals, vm: VM) -> Iterator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Iterator { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_Vals.i_set(this: HashMap_Vals, v: Iterator, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashMap_Vals.init(this: HashMap_Vals, i: Iterator, vm: VM) {
     this.i_set(i, vm)
@@ -770,12 +816,12 @@ pub fn HashMap_Vals.remove(this: HashMap_Vals, vm: VM, mut th: Th) needs { Os } 
 // class java.util.HashMap$1 extends java.util.AbstractSet
 @derive(Copy, Eq) pub struct HashMap_1 { pub r: u32 }
 pub const HashMap_1.null: HashMap_1 = HashMap_1 { r: 0 }
-@inline(always) pub fn HashMap_1.nn(this: HashMap_1) -> HashMap_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_1.keep(this: HashMap_1, at: u32, vm: VM) -> HashMap_1 { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_1.nn(this: HashMap_1) -> HashMap_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_1.keep(this: HashMap_1, at: u32, vm: VM) -> HashMap_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn HashMap_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_1 }
 @inline(always) pub fn HashMap_1.cast(o: u32, vm: VM) -> HashMap_1 fails { Ex } { if o != 0 && !HashMap_1.is(o, vm) { fail badCast(o, C_HashMap_1, vm) }; HashMap_1 { r: o } }
-@inline(always) pub fn HashMap_1.this_0_(this: HashMap_1, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap_1.this_0_set(this: HashMap_1, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap_1.this_0_(this: HashMap_1, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_1.this_0_set(this: HashMap_1, v: HashMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashMap_1.init(this: HashMap_1, this_0: HashMap, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -792,8 +838,8 @@ pub fn HashMap_1.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_1 needs { Os } 
     return this.this_0_(vm).size_(vm)
 }
 
-@inline(always) pub fn HashMap_1.clear(this: HashMap_1, vm: VM) fails { Ex } {
-    HashMap.clear_v(this.this_0_(vm), vm)?
+@inline(always) pub fn HashMap_1.clear(this: HashMap_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    HashMap.clear_v(this.this_0_(vm), vm, mut th)?
     return ()
 }
 
@@ -802,7 +848,7 @@ pub fn HashMap_1.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_1 needs { Os } 
 }
 
 @inline(always) pub fn HashMap_1.contains(this: HashMap_1, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return HashMap.containsKey(this.this_0_(vm), o, vm, mut th)?
+    return HashMap.containsKey_v(this.this_0_(vm), o, vm, mut th)?
 }
 
 @inline(always) pub fn HashMap_1.remove(this: HashMap_1, k: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -812,12 +858,12 @@ pub fn HashMap_1.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_1 needs { Os } 
 // class java.util.HashMap$2 extends java.util.AbstractCollection
 @derive(Copy, Eq) pub struct HashMap_2 { pub r: u32 }
 pub const HashMap_2.null: HashMap_2 = HashMap_2 { r: 0 }
-@inline(always) pub fn HashMap_2.nn(this: HashMap_2) -> HashMap_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_2.keep(this: HashMap_2, at: u32, vm: VM) -> HashMap_2 { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_2.nn(this: HashMap_2) -> HashMap_2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_2.keep(this: HashMap_2, at: u32, vm: VM) -> HashMap_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn HashMap_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_2 }
 @inline(always) pub fn HashMap_2.cast(o: u32, vm: VM) -> HashMap_2 fails { Ex } { if o != 0 && !HashMap_2.is(o, vm) { fail badCast(o, C_HashMap_2, vm) }; HashMap_2 { r: o } }
-@inline(always) pub fn HashMap_2.this_0_(this: HashMap_2, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap_2.this_0_set(this: HashMap_2, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap_2.this_0_(this: HashMap_2, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_2.this_0_set(this: HashMap_2, v: HashMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashMap_2.init(this: HashMap_2, this_0: HashMap, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -834,8 +880,8 @@ pub fn HashMap_2.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_2 needs { Os } 
     return this.this_0_(vm).size_(vm)
 }
 
-@inline(always) pub fn HashMap_2.clear(this: HashMap_2, vm: VM) fails { Ex } {
-    HashMap.clear_v(this.this_0_(vm), vm)?
+@inline(always) pub fn HashMap_2.clear(this: HashMap_2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    HashMap.clear_v(this.this_0_(vm), vm, mut th)?
     return ()
 }
 
@@ -850,12 +896,12 @@ pub fn HashMap_2.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_2 needs { Os } 
 // class java.util.HashMap$3 extends java.util.AbstractSet
 @derive(Copy, Eq) pub struct HashMap_3 { pub r: u32 }
 pub const HashMap_3.null: HashMap_3 = HashMap_3 { r: 0 }
-@inline(always) pub fn HashMap_3.nn(this: HashMap_3) -> HashMap_3 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashMap_3.keep(this: HashMap_3, at: u32, vm: VM) -> HashMap_3 { vm.st(at, this.r); this }
+@inline(always) pub fn HashMap_3.nn(this: HashMap_3) -> HashMap_3 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashMap_3.keep(this: HashMap_3, at: u32, vm: VM) -> HashMap_3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn HashMap_3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_HashMap_3 }
 @inline(always) pub fn HashMap_3.cast(o: u32, vm: VM) -> HashMap_3 fails { Ex } { if o != 0 && !HashMap_3.is(o, vm) { fail badCast(o, C_HashMap_3, vm) }; HashMap_3 { r: o } }
-@inline(always) pub fn HashMap_3.this_0_(this: HashMap_3, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashMap_3.this_0_set(this: HashMap_3, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashMap_3.this_0_(this: HashMap_3, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashMap_3.this_0_set(this: HashMap_3, v: HashMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashMap_3.init(this: HashMap_3, this_0: HashMap, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -872,8 +918,8 @@ pub fn HashMap_3.new(a0: HashMap, vm: VM, mut th: Th) -> HashMap_3 needs { Os } 
     return this.this_0_(vm).size_(vm)
 }
 
-@inline(always) pub fn HashMap_3.clear(this: HashMap_3, vm: VM) fails { Ex } {
-    HashMap.clear_v(this.this_0_(vm), vm)?
+@inline(always) pub fn HashMap_3.clear(this: HashMap_3, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    HashMap.clear_v(this.this_0_(vm), vm, mut th)?
     return ()
 }
 

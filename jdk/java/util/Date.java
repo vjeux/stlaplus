@@ -14,4 +14,6 @@ public class Date implements java.io.Serializable, Cloneable, Comparable<Date> {
   public Object clone() { return new Date(time); }
   public String toString() { return new DateText(time, TimeZone.getDefault()).format("EEE MMM dd HH:mm:ss zzz yyyy", TimeZone.getDefault()); }
   public java.time.Instant toInstant() { return java.time.Instant.ofEpochMilli(time); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeLong(time); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); time = i.readLong(); }
 }

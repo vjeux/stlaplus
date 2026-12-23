@@ -5,25 +5,16 @@ namespace stla
 // class java.util.concurrent.atomic.AtomicLongArray implements java.io.Serializable
 @derive(Copy, Eq) pub struct AtomicLongArray { pub r: u32 }
 pub const AtomicLongArray.null: AtomicLongArray = AtomicLongArray { r: 0 }
-@inline(always) pub fn AtomicLongArray.nn(this: AtomicLongArray) -> AtomicLongArray fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AtomicLongArray.keep(this: AtomicLongArray, at: u32, vm: VM) -> AtomicLongArray { vm.st(at, this.r); this }
-@inline(always) pub fn AtomicLongArray.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AtomicLongArray }
+@inline(always) pub fn AtomicLongArray.nn(this: AtomicLongArray) -> AtomicLongArray fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AtomicLongArray.keep(this: AtomicLongArray, at: u32, vm: VM) -> AtomicLongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicLongArray.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicLongArray || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicLongArray)) }
 @inline(always) pub fn AtomicLongArray.cast(o: u32, vm: VM) -> AtomicLongArray fails { Ex } { if o != 0 && !AtomicLongArray.is(o, vm) { fail badCast(o, C_AtomicLongArray, vm) }; AtomicLongArray { r: o } }
-@inline(always) pub fn AtomicLongArray.a_(this: AtomicLongArray, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn AtomicLongArray.a_set(this: AtomicLongArray, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn AtomicLongArray.array_(this: AtomicLongArray, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); LongArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AtomicLongArray.array_set(this: AtomicLongArray, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
-@overflow(wrap)
-pub fn AtomicLongArray.init_int(this: AtomicLongArray, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    this.a_set(Arr.new(n, C_AtomicLong, vm, mut th)?, vm)
-    {
-        let i: i32 = 0
-        while i < n {
-            this.a_(vm).keep(sf, vm).set(i, AtomicLong.new(vm, mut th)?.r, vm)?
-            i = i + 1
-        }
-    }
-    th.sp = sf; return ()
+@inline(always) pub fn AtomicLongArray.init_int(this: AtomicLongArray, n: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.array_set(LongArr.new(n, vm, mut th)?, vm)
+    return ()
 }
 pub fn AtomicLongArray.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicLongArray needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
@@ -32,17 +23,8 @@ pub fn AtomicLongArray.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicLongArray n
     return leave(this, sf, mut th)
 }
 
-@overflow(wrap)
-pub fn AtomicLongArray.init_longs(this: AtomicLongArray, v: LongArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    AtomicLongArray.init_int(this, v.len(vm)?, vm, mut th)?
-    {
-        let i: i32 = 0
-        while i < v.len(vm)? {
-            th.poll(vm)
-            { let t1: AtomicLong = AtomicLong { r: this.a_(vm).at(i, vm)? }; let t2: i64 = v.at(i, vm)?; AtomicLong.set(t1.nn()?, t2, vm) }
-            i = i + 1
-        }
-    }
+@inline(always) pub fn AtomicLongArray.init_longs(this: AtomicLongArray, a: LongArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.array_set(LongArr.cast(Object { r: a.clone_(vm, mut th)?.r }.r, vm)?, vm)
     return ()
 }
 pub fn AtomicLongArray.new_longs(a0: LongArr, vm: VM, mut th: Th) -> AtomicLongArray needs { Os } fails { Ex } {
@@ -52,51 +34,126 @@ pub fn AtomicLongArray.new_longs(a0: LongArr, vm: VM, mut th: Th) -> AtomicLongA
     return leave(this, sf, mut th)
 }
 
+/// The word of an element.
+@inline(always) @overflow(wrap) pub fn AtomicLongArray.at(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let _ = Objects.checkIndex(i, this.array_(vm).len(vm)?, vm, mut th)?
+    return 2 + (2 * i)
+}
+
 @inline(always) pub fn AtomicLongArray.length(this: AtomicLongArray, vm: VM) -> i32 fails { Ex } {
-    return this.a_(vm).len(vm)?
+    return this.array_(vm).len(vm)?
 }
 
-@inline(always) pub fn AtomicLongArray.get(this: AtomicLongArray, i: i32, vm: VM) -> i64 fails { Ex } {
-    return AtomicLong.get(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, vm)
+@inline(always) pub fn AtomicLongArray.get(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return Raw.getLongV(Object { r: this.array_(vm).r }, AtomicLongArray.at(this, i, vm, mut th)?, vm)
 }
 
-@inline(always) pub fn AtomicLongArray.set(this: AtomicLongArray, i: i32, v: i64, vm: VM) fails { Ex } {
-    AtomicLong.set(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, v, vm)
+@inline(always) pub fn AtomicLongArray.set(this: AtomicLongArray, i: i32, v: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Raw.putLongV(Object { r: this.array_(vm).r }, AtomicLongArray.at(this, i, vm, mut th)?, v, vm)
     return ()
 }
 
-@inline(always) pub fn AtomicLongArray.compareAndSet(this: AtomicLongArray, i: i32, x: i64, y: i64, vm: VM) -> bool fails { Ex } {
-    return AtomicLong.compareAndSet(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, x, y, vm)
+@inline(always) pub fn AtomicLongArray.lazySet(this: AtomicLongArray, i: i32, v: i64, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    AtomicLongArray.set(this, i, v, vm, mut th)?
+    return ()
 }
 
-@inline(always) pub fn AtomicLongArray.addAndGet(this: AtomicLongArray, i: i32, d: i64, vm: VM) -> i64 fails { Ex } {
-    return AtomicLong.addAndGet(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, d, vm)
+@inline(always) pub fn AtomicLongArray.compareAndSet(this: AtomicLongArray, i: i32, a: i64, b: i64, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Raw.casLong(Object { r: this.array_(vm).r }, AtomicLongArray.at(this, i, vm, mut th)?, a, b, vm)
 }
 
-@inline(always) pub fn AtomicLongArray.getAndAdd(this: AtomicLongArray, i: i32, d: i64, vm: VM) -> i64 fails { Ex } {
-    return AtomicLong.getAndAdd(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, d, vm)
+@overflow(wrap)
+pub fn AtomicLongArray.getAndAdd(this: AtomicLongArray, i: i32, d: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    loop {
+        let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
+        if AtomicLongArray.compareAndSet(this, i, o, o + d, vm, mut th)? {
+            return leave(o, sf, mut th)
+        }
+    }
+    return 0
 }
 
-@inline(always) pub fn AtomicLongArray.incrementAndGet(this: AtomicLongArray, i: i32, vm: VM) -> i64 fails { Ex } {
-    return AtomicLong.incrementAndGet(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, vm)
+@inline(always) @overflow(wrap) pub fn AtomicLongArray.addAndGet(this: AtomicLongArray, i: i32, d: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return AtomicLongArray.getAndAdd(this, i, d, vm, mut th)? + d
 }
 
-@inline(always) pub fn AtomicLongArray.getAndIncrement(this: AtomicLongArray, i: i32, vm: VM) -> i64 fails { Ex } {
-    return AtomicLong.getAndIncrement(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, vm)
+pub fn AtomicLongArray.getAndSet(this: AtomicLongArray, i: i32, v: i64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    loop {
+        let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
+        if AtomicLongArray.compareAndSet(this, i, o, v, vm, mut th)? {
+            return o
+        }
+    }
+    return 0
 }
 
-@inline(always) pub fn AtomicLongArray.decrementAndGet(this: AtomicLongArray, i: i32, vm: VM) -> i64 fails { Ex } {
-    return AtomicLong.decrementAndGet(AtomicLong { r: this.a_(vm).at(i, vm)? }.nn()?, vm)
+@inline(always) pub fn AtomicLongArray.getAndIncrement(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return AtomicLongArray.getAndAdd(this, i, 1i64, vm, mut th)?
+}
+
+@inline(always) pub fn AtomicLongArray.getAndDecrement(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return AtomicLongArray.getAndAdd(this, i, -1i64, vm, mut th)?
+}
+
+@inline(always) @overflow(wrap) pub fn AtomicLongArray.incrementAndGet(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return AtomicLongArray.getAndAdd(this, i, 1i64, vm, mut th)? + 1i64
+}
+
+@inline(always) @overflow(wrap) pub fn AtomicLongArray.decrementAndGet(this: AtomicLongArray, i: i32, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    return AtomicLongArray.getAndAdd(this, i, -1i64, vm, mut th)? - 1i64
+}
+
+pub fn AtomicLongArray.getAndUpdate(this: AtomicLongArray, i: i32, f: LongUnaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    loop {
+        let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
+        if AtomicLongArray.compareAndSet(this, i, o, LongUnaryOperator.applyAsLong_v(f, o, vm, mut th)?, vm, mut th)? {
+            return o
+        }
+    }
+    return 0
+}
+
+pub fn AtomicLongArray.updateAndGet(this: AtomicLongArray, i: i32, f: LongUnaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    loop {
+        let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
+        let n: i64 = LongUnaryOperator.applyAsLong_v(f, o, vm, mut th)?
+        if AtomicLongArray.compareAndSet(this, i, o, n, vm, mut th)? {
+            return n
+        }
+    }
+    return 0
+}
+
+pub fn AtomicLongArray.getAndAccumulate(this: AtomicLongArray, i: i32, x: i64, f: LongBinaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    loop {
+        let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
+        if AtomicLongArray.compareAndSet(this, i, o, LongBinaryOperator.applyAsLong_v(f, o, x, vm, mut th)?, vm, mut th)? {
+            return o
+        }
+    }
+    return 0
+}
+
+pub fn AtomicLongArray.accumulateAndGet(this: AtomicLongArray, i: i32, x: i64, f: LongBinaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    loop {
+        let o: i64 = AtomicLongArray.get(this, i, vm, mut th)?
+        let n: i64 = LongBinaryOperator.applyAsLong_v(f, o, x, vm, mut th)?
+        if AtomicLongArray.compareAndSet(this, i, o, n, vm, mut th)? {
+            return n
+        }
+    }
+    return 0
 }
 
 @overflow(wrap)
 pub fn AtomicLongArray.toString(this: AtomicLongArray, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(2, vm)?
     let b: StringBuilder = StringBuilder.new_Str(S__3db8, vm, mut th)?.keep(sf, vm)
     {
         let i: i32 = 0
-        while i < this.a_(vm).len(vm)? {
-            let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn()?, if i > 0 { S__c683 } else { S__00000 }, vm, mut th)?.keep(sf + 2, vm); let t2: Object = Object { r: AtomicLong { r: this.a_(vm).at(i, vm)? }.r }.keep(sf + 1, vm); StringBuilder.append_Object(t1.nn()?, t2, vm, mut th)? }
+        while i < this.array_(vm).len(vm)? {
+            let _ = { let t1: StringBuilder = StringBuilder.append_Str(b.nn()?, if i > 0 { S__c683 } else { S__00000 }, vm, mut th)?.keep(sf + 1, vm); let t2: i64 = AtomicLongArray.get(this, i, vm, mut th)?; StringBuilder.append_long(t1.nn()?, t2, vm, mut th)? }
             i = i + 1
         }
     }

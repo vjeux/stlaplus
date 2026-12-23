@@ -40,4 +40,6 @@ public final class StringBuffer extends AbstractStringBuilder implements java.io
   public synchronized void setCharAt(int i, char c) { super.setCharAt(i, c); }
   public synchronized String substring(int a) { return super.substring(a); }
   public synchronized String substring(int a, int b) { return super.substring(a, b); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("value", java.util.Arrays.copyOf(value, value.length)); f.put("count", count); f.put("shared", false); o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); value = (char[]) f.get("value", (Object) null); count = f.get("count", 0); }
 }

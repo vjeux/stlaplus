@@ -1,7 +1,7 @@
 package java.text;
 
 public class ParseException extends Exception {
-  private final int at;
-  public ParseException(String m, int at) { super(m); this.at = at; }
-  public int getErrorOffset() { return at; }
+  private final int errorOffset;
+  public ParseException(String m, int errorOffset) { super(m); this.errorOffset = errorOffset; }
+  public int getErrorOffset() { return errorOffset; }
 }

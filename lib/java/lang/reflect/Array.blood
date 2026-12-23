@@ -5,8 +5,8 @@ namespace stla
 // class java.lang.reflect.Array
 @derive(Copy, Eq) pub struct Array { pub r: u32 }
 pub const Array.null: Array = Array { r: 0 }
-@inline(always) pub fn Array.nn(this: Array) -> Array fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Array.keep(this: Array, at: u32, vm: VM) -> Array { vm.st(at, this.r); this }
+@inline(always) pub fn Array.nn(this: Array) -> Array fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Array.keep(this: Array, at: u32, vm: VM) -> Array { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Array.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Array }
 @inline(always) pub fn Array.cast(o: u32, vm: VM) -> Array fails { Ex } { if o != 0 && !Array.is(o, vm) { fail badCast(o, C_Array, vm) }; Array { r: o } }
 
@@ -21,7 +21,7 @@ pub fn Array.new(vm: VM, mut th: Th) -> Array needs { Os } fails { Ex } {
 
 // native create(Ljava.lang.Class;I)Ljava.lang.Object;
 
-pub fn Array.newInstance(c: Class, n: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+pub fn Array.newInstance_Class_int(c: Class, n: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     if n < 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NegativeArraySizeException.new_Str(Str.valueOf_int(n, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).r)
@@ -53,5 +53,77 @@ pub fn Array.get(a: Object, i: i32, vm: VM, mut th: Th) -> Object needs { Os } f
     if DoubleArr.is(a.r, vm) {
         return Object { r: Double.valueOf_double(DoubleArr.cast(a.r, vm)?.at(i, vm)?, Double.on(vm, mut th)?, mut th)?.r }
     }
+    if FloatArr.is(a.r, vm) {
+        return Object { r: Float.valueOf_float(FloatArr.cast(a.r, vm)?.at(i, vm)?, Float.on(vm, mut th)?, mut th)?.r }
+    }
+    if ShortArr.is(a.r, vm) {
+        return Object { r: Short.valueOf(ShortArr.cast(a.r, vm)?.at(i, vm)?, Short.on(vm, mut th)?, mut th)?.r }
+    }
     fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Argument_is_not_an_array, vm, mut th)? }).r)
+}
+
+pub fn Array.set(a: Object, i: i32, v: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let v: Object = v.keep(sf, vm)
+    if Arr.is(a.r, C_Object, vm) {
+        if (v.r != 0) && !Class.isInstance(Class.getComponentType(Object.getClass(a.nn()?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 2, vm).nn()?, v, vm, mut th)? {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_array_element_type_mismatch, vm, mut th)? }).r)
+        }
+        Arr.cast(a.r, C_Object, vm)?.set(i, v.r, vm)?
+        th.sp = sf; return ()
+    }
+    if BoolArr.is(a.r, vm) {
+        BoolArr.cast(a.r, vm)?.set(i, Boolean.booleanValue(Boolean.cast(v.r, vm)?.nn()?, vm), vm)?
+        th.sp = sf; return ()
+    }
+    if CharArr.is(a.r, vm) {
+        CharArr.cast(a.r, vm)?.set(i, Character.charValue(Character.cast(v.r, vm)?.nn()?, vm), vm)?
+        th.sp = sf; return ()
+    }
+    if Character.is(v.r, vm) {
+        v = Object { r: Integer.valueOf_int(Character.charValue(Character.cast(v.r, vm)?.nn()?, vm).to_i32(), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+    }
+    if IntArr.is(a.r, vm) {
+        IntArr.cast(a.r, vm)?.set(i, Number.intValue_v(Number.cast(v.r, vm)?, vm, mut th)?, vm)?
+    } else if LongArr.is(a.r, vm) {
+        LongArr.cast(a.r, vm)?.set(i, Number.longValue_v(Number.cast(v.r, vm)?, vm, mut th)?, vm)?
+    } else if ByteArr.is(a.r, vm) {
+        ByteArr.cast(a.r, vm)?.set(i, Number.byteValue_v(Number.cast(v.r, vm)?, vm, mut th)?, vm)?
+    } else if DoubleArr.is(a.r, vm) {
+        DoubleArr.cast(a.r, vm)?.set(i, Number.doubleValue_v(Number.cast(v.r, vm)?, vm, mut th)?, vm)?
+    } else if FloatArr.is(a.r, vm) {
+        FloatArr.cast(a.r, vm)?.set(i, Number.floatValue_v(Number.cast(v.r, vm)?, vm, mut th)?, vm)?
+    } else if ShortArr.is(a.r, vm) {
+        ShortArr.cast(a.r, vm)?.set(i, Number.shortValue_v(Number.cast(v.r, vm)?, vm, mut th)?, vm)?
+    } else {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Argument_is_not_an_array, vm, mut th)? }).r)
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn Array.newInstance_Class_ints(c: Class, d: IntArr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if d.len(vm)? == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(S_Empty_dimensions_array, vm, mut th)? }).r)
+    }
+    let e: Class = c.keep(sf, vm)
+    {
+        let i: i32 = 1
+        while i < d.len(vm)? {
+            e = Object.getClass(Array.newInstance_Class_int(e, 0, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf, vm)
+            i = i + 1
+        }
+    }
+    let a: Object = Array.newInstance_Class_int(e, d.at(0, vm)?, vm, mut th)?.keep(sf + 1, vm)
+    if d.len(vm)? > 1 {
+        {
+            let i: i32 = 0
+            while i < d.at(0, vm)? {
+                Arr.cast(a.r, C_Object, vm)?.set(i, Array.newInstance_Class_ints(c, Arrays.copyOfRange_ints_int_int(d, 1, d.len(vm)?, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r, vm)?
+                i = i + 1
+            }
+        }
+    }
+    return leave(a, sf, mut th)
 }

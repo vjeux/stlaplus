@@ -9,16 +9,16 @@ namespace stla
 // class tlc2.tool.liveness.BEGraph
 @derive(Copy, Eq) pub struct BEGraph { pub r: u32 }
 pub const BEGraph.null: BEGraph = BEGraph { r: 0 }
-@inline(always) pub fn BEGraph.nn(this: BEGraph) -> BEGraph fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn BEGraph.keep(this: BEGraph, at: u32, vm: VM) -> BEGraph { vm.st(at, this.r); this }
-@inline(always) pub fn BEGraph.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BEGraph }
+@inline(always) pub fn BEGraph.nn(this: BEGraph) -> BEGraph fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn BEGraph.keep(this: BEGraph, at: u32, vm: VM) -> BEGraph { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn BEGraph.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_BEGraph || (k >= CLASS_COUNT && vm.isUser(k, C_BEGraph)) }
 @inline(always) pub fn BEGraph.cast(o: u32, vm: VM) -> BEGraph fails { Ex } { if o != 0 && !BEGraph.is(o, vm) { fail badCast(o, C_BEGraph, vm) }; BEGraph { r: o } }
-@inline(always) pub fn BEGraph.initNodes_(this: BEGraph, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn BEGraph.initNodes_set(this: BEGraph, v: Vect, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn BEGraph.metadir_(this: BEGraph, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn BEGraph.metadir_set(this: BEGraph, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn BEGraph.allNodes_(this: BEGraph, vm: VM) -> NodeTable { NodeTable { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn BEGraph.allNodes_set(this: BEGraph, v: NodeTable, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn BEGraph.initNodes_(this: BEGraph, vm: VM) -> Vect { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vect { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn BEGraph.initNodes_set(this: BEGraph, v: Vect, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn BEGraph.metadir_(this: BEGraph, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn BEGraph.metadir_set(this: BEGraph, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn BEGraph.allNodes_(this: BEGraph, vm: VM) -> NodeTable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); NodeTable { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn BEGraph.allNodes_set(this: BEGraph, v: NodeTable, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 // BEGraph represents the behaviour graph.
 @inline(always) pub fn BEGraph.init(this: BEGraph, metadir: Str, isBT: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -39,7 +39,7 @@ pub fn BEGraph.new(a0: Str, a1: bool, vm: VM, mut th: Th) -> BEGraph needs { Os 
 @overflow(wrap)
 pub fn BEGraph.resetNumberField(this: BEGraph, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
-    let stack: MemObjectStack = MemObjectStack.new(this.metadir_(vm), S_resetstack, vm, mut th)?.keep(sf, vm)
+    let stack: MemObjectStack = MemObjectStack.new(this.metadir_(vm).keep(sf, vm), S_resetstack, vm, mut th)?.keep(sf, vm)
     {
         let i: i32 = 0
         while i < Vect.size(this.initNodes_(vm).nn()?, vm) {
@@ -71,9 +71,10 @@ pub fn BEGraph.resetNumberField(this: BEGraph, vm: VM, mut th: Th) needs { Os } 
     return BEGraphNode.cast(Vect.elementAt(this.initNodes_(vm).nn()?, i, vm)?.r, vm)?
 }
 
-@inline(always) pub fn BEGraph.addInitNode(this: BEGraph, node: BEGraphNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Vect.addElement(this.initNodes_(vm).nn()?, Object { r: node.r }, vm, mut th)?
-    return ()
+pub fn BEGraph.addInitNode(this: BEGraph, node: BEGraphNode, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    Vect.addElement(this.initNodes_(vm).keep(sf, vm).nn()?, Object { r: node.r }, vm, mut th)?
+    th.sp = sf; return ()
 }
 
 // Returns the number of initial nodes.
@@ -163,14 +164,14 @@ pub fn BEGraph.toString(this: BEGraph, vm: VM, mut th: Th) -> Str needs { Os } f
 // class tlc2.tool.liveness.BEGraph$NodeAndParent
 @derive(Copy, Eq) pub struct BEGraph_NodeAndParent { pub r: u32 }
 pub const BEGraph_NodeAndParent.null: BEGraph_NodeAndParent = BEGraph_NodeAndParent { r: 0 }
-@inline(always) pub fn BEGraph_NodeAndParent.nn(this: BEGraph_NodeAndParent) -> BEGraph_NodeAndParent fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn BEGraph_NodeAndParent.keep(this: BEGraph_NodeAndParent, at: u32, vm: VM) -> BEGraph_NodeAndParent { vm.st(at, this.r); this }
+@inline(always) pub fn BEGraph_NodeAndParent.nn(this: BEGraph_NodeAndParent) -> BEGraph_NodeAndParent fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn BEGraph_NodeAndParent.keep(this: BEGraph_NodeAndParent, at: u32, vm: VM) -> BEGraph_NodeAndParent { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn BEGraph_NodeAndParent.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_BEGraph_NodeAndParent }
 @inline(always) pub fn BEGraph_NodeAndParent.cast(o: u32, vm: VM) -> BEGraph_NodeAndParent fails { Ex } { if o != 0 && !BEGraph_NodeAndParent.is(o, vm) { fail badCast(o, C_BEGraph_NodeAndParent, vm) }; BEGraph_NodeAndParent { r: o } }
-@inline(always) pub fn BEGraph_NodeAndParent.node_(this: BEGraph_NodeAndParent, vm: VM) -> BEGraphNode { BEGraphNode { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn BEGraph_NodeAndParent.node_set(this: BEGraph_NodeAndParent, v: BEGraphNode, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn BEGraph_NodeAndParent.parent_(this: BEGraph_NodeAndParent, vm: VM) -> BEGraphNode { BEGraphNode { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn BEGraph_NodeAndParent.parent_set(this: BEGraph_NodeAndParent, v: BEGraphNode, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn BEGraph_NodeAndParent.node_(this: BEGraph_NodeAndParent, vm: VM) -> BEGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); BEGraphNode { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn BEGraph_NodeAndParent.node_set(this: BEGraph_NodeAndParent, v: BEGraphNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn BEGraph_NodeAndParent.parent_(this: BEGraph_NodeAndParent, vm: VM) -> BEGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); BEGraphNode { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn BEGraph_NodeAndParent.parent_set(this: BEGraph_NodeAndParent, v: BEGraphNode, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn BEGraph_NodeAndParent.init(this: BEGraph_NodeAndParent, node: BEGraphNode, parent: BEGraphNode, vm: VM) {
     this.node_set(node, vm)

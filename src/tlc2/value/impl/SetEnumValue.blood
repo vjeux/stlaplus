@@ -10,20 +10,20 @@ namespace stla
 // class tlc2.value.impl.SetEnumValue extends tlc2.value.impl.EnumerableValue implements tlc2.value.impl.Enumerable, tlc2.value.impl.Reducible
 @derive(Copy, Eq) pub struct SetEnumValue { pub r: u32 }
 pub const SetEnumValue.null: SetEnumValue = SetEnumValue { r: 0 }
-@inline(always) pub fn SetEnumValue.nn(this: SetEnumValue) -> SetEnumValue fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn SetEnumValue.keep(this: SetEnumValue, at: u32, vm: VM) -> SetEnumValue { vm.st(at, this.r); this }
-@inline(always) pub fn SetEnumValue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SetEnumValue }
+@inline(always) pub fn SetEnumValue.nn(this: SetEnumValue) -> SetEnumValue fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn SetEnumValue.keep(this: SetEnumValue, at: u32, vm: VM) -> SetEnumValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SetEnumValue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_SetEnumValue || (k >= CLASS_COUNT && vm.isUser(k, C_SetEnumValue)) }
 @inline(always) pub fn SetEnumValue.cast(o: u32, vm: VM) -> SetEnumValue fails { Ex } { if o != 0 && !SetEnumValue.is(o, vm) { fail badCast(o, C_SetEnumValue, vm) }; SetEnumValue { r: o } }
-@inline(always) pub fn SetEnumValue.elems_(this: SetEnumValue, vm: VM) -> ValueVec { ValueVec { r: vm.getLv(this.r, 3) } }
+@inline(always) pub fn SetEnumValue.elems_(this: SetEnumValue, vm: VM) -> ValueVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ValueVec { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.SeqCst) } }
 /// For an object that no other thread can see yet.
-@inline(always) pub fn SetEnumValue.elems_init(this: SetEnumValue, v: ValueVec, vm: VM) { vm.putLr(this.r, 3, v.r) }
-@inline(always) pub fn SetEnumValue.elems_set(this: SetEnumValue, v: ValueVec, vm: VM) { vm.putLv(this.r, 3, v.r) }
-@inline(always) pub fn SetEnumValue.isNorm_(this: SetEnumValue, vm: VM) -> bool { vm.getZv(this.r, 4) }
+@inline(always) pub fn SetEnumValue.elems_init(this: SetEnumValue, v: ValueVec, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Release) }
+@inline(always) pub fn SetEnumValue.elems_set(this: SetEnumValue, v: ValueVec, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn SetEnumValue.isNorm_(this: SetEnumValue, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.SeqCst) != 0 }
 /// For an object that no other thread can see yet.
-@inline(always) pub fn SetEnumValue.isNorm_init(this: SetEnumValue, v: bool, vm: VM) { vm.putZr(this.r, 4, v) }
-@inline(always) pub fn SetEnumValue.isNorm_set(this: SetEnumValue, v: bool, vm: VM) { vm.putZv(this.r, 4, v) }
-@inline(always) pub fn SetEnumValue.EmptySet_(vm: VM) -> SetEnumValue { SetEnumValue { r: vm.getL(2022, 0) } }
-@inline(always) pub fn SetEnumValue.EmptySet_set(v: SetEnumValue, vm: VM) { vm.putL(2022, 0, v.r) }
+@inline(always) pub fn SetEnumValue.isNorm_init(this: SetEnumValue, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.Release) }
+@inline(always) pub fn SetEnumValue.isNorm_set(this: SetEnumValue, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(if v { 1 } else { 0 }, std.sync.Ordering.SeqCst) }
+@inline(always) pub fn SetEnumValue.EmptySet_(vm: VM) -> SetEnumValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); SetEnumValue { r: m[2081].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn SetEnumValue.EmptySet_set(v: SetEnumValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[2081].store(v.r, std.sync.Ordering.Relaxed) }
 
 // Workers may share this set. normalize() therefore never sorts elems in
 // place, but replaces it with a sorted copy before it sets isNorm. A method
@@ -147,7 +147,7 @@ pub fn SetEnumValue.isSetOfAtoms(this: SetEnumValue, vm: VM, mut th: Th) -> bool
                 if !SetEnumValue.isSetOfAtoms(sev.keep(sf + 2, vm).nn()?, vm, mut th)? {
                     return leave(false, sf, mut th)
                 }
-            } else if (!IValue.isAtom(IValue { r: v.r }.nn()?, vm)) {
+            } else if (!IValue.isAtom_v(IValue { r: v.r }, vm, mut th)?) {
                 return leave(false, sf, mut th)
             }
             i = i + 1
@@ -169,7 +169,7 @@ pub fn SetEnumValue.compareTo(this: SetEnumValue, obj: Object, vm: VM, mut th: T
             if ModelValue.is(obj.r, vm) {
                 return leave(ModelValue.modelValueCompareTo(ModelValue.cast(obj.r, vm)?.nn()?, Object { r: this.r }, vm, mut th)?, sf, mut th)
             }
-            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_compare_the_set, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_with_the_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 6, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 5, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_compare_the_set, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_with_the_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 6, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
         }
         let _ = SetEnumValue.normalize(this, vm, mut th)?
         let _ = SetEnumValue.normalize(set.nn()?, vm, mut th)?
@@ -196,7 +196,7 @@ pub fn SetEnumValue.compareTo(this: SetEnumValue, obj: Object, vm: VM, mut th: T
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -215,7 +215,7 @@ pub fn SetEnumValue.equals(this: SetEnumValue, obj: Object, vm: VM, mut th: Th) 
             if ModelValue.is(obj.r, vm) {
                 return leave(ModelValue.modelValueEquals(ModelValue.cast(obj.r, vm)?.nn()?, Object { r: this.r }, vm, mut th)?, sf, mut th)
             }
-            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_equality_of_the_set, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_with_the_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 6, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 5, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_equality_of_the_set, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S_with_the_value, Values.ppr_Str(Object.toString_v(obj, vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 6, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 5, vm), vm, mut th)?
         }
         let _ = SetEnumValue.normalize(this, vm, mut th)?
         let _ = SetEnumValue.normalize(set.nn()?, vm, mut th)?
@@ -240,7 +240,7 @@ pub fn SetEnumValue.equals(this: SetEnumValue, obj: Object, vm: VM, mut th: Th) 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -260,7 +260,7 @@ pub fn SetEnumValue.member(this: SetEnumValue, elem: Value, vm: VM, mut th: Th) 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -298,7 +298,7 @@ pub fn SetEnumValue.diff(this: SetEnumValue, val: Value, vm: VM, mut th: Th) -> 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -332,7 +332,7 @@ pub fn SetEnumValue.cap(this: SetEnumValue, val: Value, vm: VM, mut th: Th) -> V
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -376,7 +376,7 @@ pub fn SetEnumValue.cup(this: SetEnumValue, set: Value, vm: VM, mut th: Th) -> V
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -390,7 +390,7 @@ pub fn SetEnumValue.takeExcept_ValueExcept(this: SetEnumValue, ex: ValueExcept, 
     let sf = th.enter(4, vm)?
     try {
         if ex.nn()?.idx_(vm) < ex.nn()?.path_(vm).len(vm)? {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
         }
         return leave(ex.nn()?.value_(vm), sf, mut th)
     } catch { ee1 => {
@@ -398,7 +398,7 @@ pub fn SetEnumValue.takeExcept_ValueExcept(this: SetEnumValue, ex: ValueExcept, 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -412,7 +412,7 @@ pub fn SetEnumValue.takeExcept_ValueExcepts(this: SetEnumValue, exs: Arr, vm: VM
     let sf = th.enter(4, vm)?
     try {
         if exs.len(vm)? != 0 {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_to_the_set__4ec0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
         }
         return leave(Value { r: this.r }, sf, mut th)
     } catch { ee1 => {
@@ -420,7 +420,7 @@ pub fn SetEnumValue.takeExcept_ValueExcepts(this: SetEnumValue, exs: Arr, vm: VM
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -440,7 +440,7 @@ pub fn SetEnumValue.size(this: SetEnumValue, vm: VM, mut th: Th) -> i32 needs { 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -472,7 +472,7 @@ pub fn SetEnumValue.normalize(this: SetEnumValue, vm: VM, mut th: Th) -> Value n
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -500,7 +500,7 @@ pub fn SetEnumValue.deepNormalize(this: SetEnumValue, vm: VM, mut th: Th) needs 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -521,7 +521,7 @@ pub fn SetEnumValue.toTupleValue(this: SetEnumValue, vm: VM, mut th: Th) -> Valu
     // Remove duplicates.
     let _ = SetEnumValue.normalize(this, vm, mut th)?
     // Order of elements left undefined (implementation detail).
-    return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(ValueVec.toArray(this.elems_(vm).keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
+    return leave(Value { r: ({ let _ = TupleValue.on(vm, mut th)?; TupleValue.new_Values(ValueVec.toArray_v(this.elems_(vm).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r }, sf, mut th)
 }
 
 @overflow(wrap)
@@ -544,7 +544,7 @@ pub fn SetEnumValue.isDefined(this: SetEnumValue, vm: VM, mut th: Th) -> bool ne
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -607,7 +607,7 @@ pub fn SetEnumValue.fingerPrint(this: SetEnumValue, fp: i64, vm: VM, mut th: Th)
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -642,7 +642,7 @@ pub fn SetEnumValue.permute(this: SetEnumValue, perm: IMVPerm, vm: VM, mut th: T
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -696,7 +696,7 @@ pub fn SetEnumValue.toString(this: SetEnumValue, sb: StringBuffer, offset: i32, 
         let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 2, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -724,7 +724,7 @@ pub fn SetEnumValue.elements(this: SetEnumValue, vm: VM, mut th: Th) -> ValueEnu
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -737,7 +737,7 @@ pub fn SetEnumValue.elements(this: SetEnumValue, vm: VM, mut th: Th) -> ValueEnu
 pub fn SetEnumValue.getRandomSubset(this: SetEnumValue, kOutOfN: i32, vm: VM, mut th: Th) -> EnumerableValue needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
     let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(kOutOfN, vm, mut th)? }).keep(sf, vm)
-    let ve: ValueEnumeration = SetEnumValue.elements_int(this, kOutOfN, vm, mut th)?.keep(sf + 1, vm)
+    let ve: ValueEnumeration = SetEnumValue.elements_int_v(this, kOutOfN, vm, mut th)?.keep(sf + 1, vm)
     let v: Value = Value.null.keep(sf + 2, vm)
     while (({ v = ValueEnumeration.nextElement_v(ve, vm, mut th)?.keep(sf + 2, vm); v }).r != 0) {
         ValueVec.addElement(vec.nn()?, v, vm, mut th)?
@@ -748,7 +748,7 @@ pub fn SetEnumValue.getRandomSubset(this: SetEnumValue, kOutOfN: i32, vm: VM, mu
 pub fn SetEnumValue.elements_Enumerable_Ordering(this: SetEnumValue, ordering: Enumerable_Ordering, vm: VM, mut th: Th) -> ValueEnumeration needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     if ordering.r == Enumerable_Ordering.RANDOMIZED_(Enumerable_Ordering.on(vm, mut th)?).r {
-        return leave(SetEnumValue.elements_int(this, SetEnumValue.size(this, vm, mut th)?, vm, mut th)?, sf, mut th)
+        return leave(SetEnumValue.elements_int_v(this, SetEnumValue.size(this, vm, mut th)?, vm, mut th)?, sf, mut th)
     }
     return leave(EnumerableValue.elements_Enumerable_Ordering(EnumerableValue { r: this.r }, ordering, vm, mut th)?, sf, mut th)
 }
@@ -762,7 +762,7 @@ pub fn SetEnumValue.elements_int(this: SetEnumValue, k: i32, vm: VM, mut th: Th)
 
 @overflow(wrap)
 pub fn SetEnumValue.createFrom(vos: IValueInputStream, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(2, vm)?
     let index: i32 = IValueInputStream.getIndex_v(vos, vm, mut th)?
     let isNorm: bool = true
     let len: i32 = IValueInputStream.readInt_v(vos, vm, mut th)?
@@ -778,8 +778,8 @@ pub fn SetEnumValue.createFrom(vos: IValueInputStream, vm: VM, mut th: Th) -> IV
             i = i + 1
         }
     }
-    let res: Value = Value { r: SetEnumValue.new_Values_boolean(elems, isNorm, vm, mut th)?.r }
-    IValueInputStream.assign_v(vos, Object { r: res.r }, index, vm)?
+    let res: Value = Value { r: SetEnumValue.new_Values_boolean(elems, isNorm, vm, mut th)?.r }.keep(sf + 1, vm)
+    IValueInputStream.assign_v(vos, Object { r: res.r }, index, vm, mut th)?
     return leave(IValue { r: res.r }, sf, mut th)
 }
 
@@ -812,9 +812,9 @@ pub fn SetEnumValue.getTLCVariables(this: SetEnumValue, prototype: TLCVariable, 
     let elements: ValueEnumeration = SetEnumValue.elements(this, vm, mut th)?.keep(sf + 1, vm)
     let value: Value = Value.null
     while (({ value = ValueEnumeration.nextElement_v(elements, vm, mut th)?.keep(sf + 2, vm); value }).r != 0) {
-        let nested: TLCVariable = ({ let t1: DebugTLCVariable = DebugTLCVariable { r: prototype.r }; let t2: Str = Value.toString(value.nn()?, vm, mut th)?.keep(sf + 3, vm); let t3: Value = value; let t4: Random = rnd; DebugTLCVariable.newInstance_Str_Value_Random(t1.nn()?, t2, t3, t4, vm, mut th)? }).keep(sf + 3, vm)
-        { let t5: Variable = Variable { r: nested.r }; let t6: Str = Value.toString(value.nn()?, vm, mut th)?.keep(sf + 4, vm); Variable.setName(t5.nn()?, t6, vm, mut th)? }
-        { let t7: Variable = Variable { r: nested.r }; let t8: Str = Value.toString(value.nn()?, vm, mut th)?.keep(sf + 4, vm); Variable.setValue(t7.nn()?, t8, vm, mut th)? }
+        let nested: TLCVariable = TLCVariable.newInstance_Str_Value_Random_v(prototype, Value.toString(value.nn()?, vm, mut th)?.keep(sf + 3, vm), value, rnd, vm, mut th)?.keep(sf + 3, vm)
+        TLCVariable.setName_v(nested, Value.toString(value.nn()?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+        TLCVariable.setValue_v(nested, Value.toString(value.nn()?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
         let _ = List_java.add_Object_v(nestedVars, Object { r: nested.r }, vm, mut th)?
     }
     return leave(nestedVars, sf, mut th)
@@ -826,29 +826,29 @@ pub fn SetEnumValue.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     SetEnumValue.EmptySet_set(SetEnumValue.new_ValueVec_boolean(({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(0, vm, mut th)? }).keep(sf, vm), true, vm, mut th)?, vm)
     th.sp = sf; return ()
 }
-@inline(always) pub fn SetEnumValue.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2021) { return vm }; SetEnumValue.start(vm, mut th)?; vm }
+@inline(always) pub fn SetEnumValue.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2080) { return vm }; SetEnumValue.start(vm, mut th)?; vm }
 @cold pub fn SetEnumValue.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(2021, C_SetEnumValue, vm, mut th)? { return () }
+    if !initBegin(2080, C_SetEnumValue, vm, mut th)? { return () }
     try {
         let _ = EnumerableValue.on(vm, mut th)?
         SetEnumValue.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(2021, C_SetEnumValue, e, vm, mut th) } }
-    initEnd(2021, vm)
+    } catch { e => { fail initFailed(2080, C_SetEnumValue, e, vm, mut th) } }
+    initEnd(2080, vm)
 }
 
 // class tlc2.value.impl.SetEnumValue$Enumerator implements tlc2.value.impl.ValueEnumeration
 @derive(Copy, Eq) pub struct SetEnumValue_Enumerator { pub r: u32 }
 pub const SetEnumValue_Enumerator.null: SetEnumValue_Enumerator = SetEnumValue_Enumerator { r: 0 }
-@inline(always) pub fn SetEnumValue_Enumerator.nn(this: SetEnumValue_Enumerator) -> SetEnumValue_Enumerator fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn SetEnumValue_Enumerator.keep(this: SetEnumValue_Enumerator, at: u32, vm: VM) -> SetEnumValue_Enumerator { vm.st(at, this.r); this }
+@inline(always) pub fn SetEnumValue_Enumerator.nn(this: SetEnumValue_Enumerator) -> SetEnumValue_Enumerator fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn SetEnumValue_Enumerator.keep(this: SetEnumValue_Enumerator, at: u32, vm: VM) -> SetEnumValue_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SetEnumValue_Enumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SetEnumValue_Enumerator }
 @inline(always) pub fn SetEnumValue_Enumerator.cast(o: u32, vm: VM) -> SetEnumValue_Enumerator fails { Ex } { if o != 0 && !SetEnumValue_Enumerator.is(o, vm) { fail badCast(o, C_SetEnumValue_Enumerator, vm) }; SetEnumValue_Enumerator { r: o } }
-@inline(always) pub fn SetEnumValue_Enumerator.this_0_(this: SetEnumValue_Enumerator, vm: VM) -> SetEnumValue { SetEnumValue { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn SetEnumValue_Enumerator.this_0_set(this: SetEnumValue_Enumerator, v: SetEnumValue, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn SetEnumValue_Enumerator.index_(this: SetEnumValue_Enumerator, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn SetEnumValue_Enumerator.index_set(this: SetEnumValue_Enumerator, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
-@inline(always) pub fn SetEnumValue_Enumerator.elems_(this: SetEnumValue_Enumerator, vm: VM) -> ValueVec { ValueVec { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn SetEnumValue_Enumerator.elems_set(this: SetEnumValue_Enumerator, v: ValueVec, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn SetEnumValue_Enumerator.this_0_(this: SetEnumValue_Enumerator, vm: VM) -> SetEnumValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); SetEnumValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn SetEnumValue_Enumerator.this_0_set(this: SetEnumValue_Enumerator, v: SetEnumValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn SetEnumValue_Enumerator.index_(this: SetEnumValue_Enumerator, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn SetEnumValue_Enumerator.index_set(this: SetEnumValue_Enumerator, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn SetEnumValue_Enumerator.elems_(this: SetEnumValue_Enumerator, vm: VM) -> ValueVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ValueVec { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn SetEnumValue_Enumerator.elems_set(this: SetEnumValue_Enumerator, v: ValueVec, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn SetEnumValue_Enumerator.init(this: SetEnumValue_Enumerator, this_0: SetEnumValue, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
@@ -885,12 +885,12 @@ pub fn SetEnumValue_Enumerator.nextElement(this: SetEnumValue_Enumerator, vm: VM
 // class tlc2.value.impl.SetEnumValue$1 extends tlc2.value.impl.EnumerableValue$SubsetEnumerator
 @derive(Copy, Eq) pub struct SetEnumValue_1 { pub r: u32 }
 pub const SetEnumValue_1.null: SetEnumValue_1 = SetEnumValue_1 { r: 0 }
-@inline(always) pub fn SetEnumValue_1.nn(this: SetEnumValue_1) -> SetEnumValue_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn SetEnumValue_1.keep(this: SetEnumValue_1, at: u32, vm: VM) -> SetEnumValue_1 { vm.st(at, this.r); this }
+@inline(always) pub fn SetEnumValue_1.nn(this: SetEnumValue_1) -> SetEnumValue_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn SetEnumValue_1.keep(this: SetEnumValue_1, at: u32, vm: VM) -> SetEnumValue_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn SetEnumValue_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_SetEnumValue_1 }
 @inline(always) pub fn SetEnumValue_1.cast(o: u32, vm: VM) -> SetEnumValue_1 fails { Ex } { if o != 0 && !SetEnumValue_1.is(o, vm) { fail badCast(o, C_SetEnumValue_1, vm) }; SetEnumValue_1 { r: o } }
-@inline(always) pub fn SetEnumValue_1.val_elems_(this: SetEnumValue_1, vm: VM) -> ValueVec { ValueVec { r: vm.getL(this.r, 11) } }
-@inline(always) pub fn SetEnumValue_1.val_elems_set(this: SetEnumValue_1, v: ValueVec, vm: VM) { vm.putL(this.r, 11, v.r) }
+@inline(always) pub fn SetEnumValue_1.val_elems_(this: SetEnumValue_1, vm: VM) -> ValueVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ValueVec { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn SetEnumValue_1.val_elems_set(this: SetEnumValue_1, v: ValueVec, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn SetEnumValue_1.init(this: SetEnumValue_1, this_0: SetEnumValue, k: i32, val_elems: ValueVec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.val_elems_set(val_elems, vm)

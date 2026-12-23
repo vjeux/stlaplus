@@ -5,14 +5,14 @@ namespace stla
 // class java.io.DataOutputStream extends java.io.FilterOutputStream implements java.io.DataOutput
 @derive(Copy, Eq) pub struct DataOutputStream { pub r: u32 }
 pub const DataOutputStream.null: DataOutputStream = DataOutputStream { r: 0 }
-@inline(always) pub fn DataOutputStream.nn(this: DataOutputStream) -> DataOutputStream fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn DataOutputStream.keep(this: DataOutputStream, at: u32, vm: VM) -> DataOutputStream { vm.st(at, this.r); this }
-@inline(always) pub fn DataOutputStream.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_DataOutputStream }
+@inline(always) pub fn DataOutputStream.nn(this: DataOutputStream) -> DataOutputStream fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn DataOutputStream.keep(this: DataOutputStream, at: u32, vm: VM) -> DataOutputStream { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn DataOutputStream.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_DataOutputStream || (k >= CLASS_COUNT && vm.isUser(k, C_DataOutputStream)) }
 @inline(always) pub fn DataOutputStream.cast(o: u32, vm: VM) -> DataOutputStream fails { Ex } { if o != 0 && !DataOutputStream.is(o, vm) { fail badCast(o, C_DataOutputStream, vm) }; DataOutputStream { r: o } }
-@inline(always) pub fn DataOutputStream.written_(this: DataOutputStream, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn DataOutputStream.written_set(this: DataOutputStream, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn DataOutputStream.tmp_(this: DataOutputStream, vm: VM) -> ByteArr { ByteArr { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn DataOutputStream.tmp_set(this: DataOutputStream, v: ByteArr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) @overflow(wrap) pub fn DataOutputStream.written_(this: DataOutputStream, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn DataOutputStream.written_set(this: DataOutputStream, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn DataOutputStream.tmp_(this: DataOutputStream, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ByteArr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn DataOutputStream.tmp_set(this: DataOutputStream, v: ByteArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn DataOutputStream.init(this: DataOutputStream, out: OutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     FilterOutputStream.init(FilterOutputStream { r: this.r }, out, vm)
@@ -69,19 +69,19 @@ pub fn DataOutputStream.flush(this: DataOutputStream, vm: VM, mut th: Th) needs 
 }
 
 @inline(always) pub fn DataOutputStream.writeBoolean(this: DataOutputStream, v: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    DataOutputStream.write_int(this, if v { 1i32 } else { 0 }, vm, mut th)?
+    DataOutputStream.write_int_v(this, if v { 1i32 } else { 0 }, vm, mut th)?
     return ()
 }
 
 @inline(always) pub fn DataOutputStream.writeByte(this: DataOutputStream, v: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    DataOutputStream.write_int(this, v, vm, mut th)?
+    DataOutputStream.write_int_v(this, v, vm, mut th)?
     return ()
 }
 
 @inline(always) @overflow(wrap) pub fn DataOutputStream.writeShort(this: DataOutputStream, v: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.tmp_(vm).set(0, (v >> 8).to_i8(), vm)?
     this.tmp_(vm).set(1, v.to_i8(), vm)?
-    DataOutputStream.write_bytes_int_int(this, this.tmp_(vm), 0, 2, vm, mut th)?
+    DataOutputStream.write_bytes_int_int_v(this, this.tmp_(vm), 0, 2, vm, mut th)?
     return ()
 }
 
@@ -100,7 +100,7 @@ pub fn DataOutputStream.writeInt(this: DataOutputStream, v: i32, vm: VM, mut th:
             i = i + 1
         }
     }
-    DataOutputStream.write_bytes_int_int(this, this.tmp_(vm), 0, 4, vm, mut th)?
+    DataOutputStream.write_bytes_int_int_v(this, this.tmp_(vm), 0, 4, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -114,7 +114,7 @@ pub fn DataOutputStream.writeLong(this: DataOutputStream, v: i64, vm: VM, mut th
             i = i + 1
         }
     }
-    DataOutputStream.write_bytes_int_int(this, this.tmp_(vm), 0, 8, vm, mut th)?
+    DataOutputStream.write_bytes_int_int_v(this, this.tmp_(vm), 0, 8, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -133,7 +133,7 @@ pub fn DataOutputStream.writeBytes(this: DataOutputStream, s: Str, vm: VM, mut t
     {
         let i: i32 = 0
         while i < Str.length(s.nn()?, vm)? {
-            DataOutputStream.write_int(this, Str.charAt(s.nn()?, i, vm, mut th)?.to_i8().to_i32(), vm, mut th)?
+            DataOutputStream.write_int_v(this, Str.charAt(s.nn()?, i, vm, mut th)?.to_i8().to_i32(), vm, mut th)?
             i = i + 1
         }
     }
@@ -159,7 +159,7 @@ pub fn DataOutputStream.writeUTF(this: DataOutputStream, s: Str, vm: VM, mut th:
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; UTFDataFormatException.new_Str(DataOutputStream.tooLong(s, b.len(vm)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
     }
     DataOutputStream.writeShort(this, b.len(vm)?, vm, mut th)?
-    DataOutputStream.write_bytes_int_int(this, b, 0, b.len(vm)?, vm, mut th)?
+    DataOutputStream.write_bytes_int_int_v(this, b, 0, b.len(vm)?, vm, mut th)?
     th.sp = sf; return ()
 }
 

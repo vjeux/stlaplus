@@ -101,8 +101,72 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
     left = 0;
     if ((currentClass.flags & SC_WRITE_METHOD) == 0) dataEnd = true;
   }
+  /** The fields of the current object by name. */
+  public abstract static class GetField {
+    public abstract ObjectStreamClass getObjectStreamClass();
+    /** Whether the stream has no such field. */
+    public abstract boolean defaulted(String name) throws IOException;
+    public abstract boolean get(String name, boolean other) throws IOException;
+    public abstract byte get(String name, byte other) throws IOException;
+    public abstract char get(String name, char other) throws IOException;
+    public abstract short get(String name, short other) throws IOException;
+    public abstract int get(String name, int other) throws IOException;
+    public abstract long get(String name, long other) throws IOException;
+    public abstract float get(String name, float other) throws IOException;
+    public abstract double get(String name, double other) throws IOException;
+    public abstract Object get(String name, Object other) throws IOException, ClassNotFoundException;
+  }
+  private final class Get extends GetField {
+    final ObjectStreamClass d;
+    final Map<String, Object> v = new HashMap<>();
+    Get(Desc k) throws IOException, ClassNotFoundException {
+      d = k.local;
+      for (ObjectStreamClass.Fld f : k.fields) {
+        Object x;
+        switch (f.type) {
+          case 'B': x = readByte(); break;
+          case 'Z': x = readBoolean(); break;
+          case 'C': x = readChar(); break;
+          case 'S': x = readShort(); break;
+          case 'I': x = readInt(); break;
+          case 'J': x = readLong(); break;
+          case 'F': x = readFloat(); break;
+          case 'D': x = readDouble(); break;
+          default: x = object(false);
+        }
+        v.put(f.name, x);
+      }
+    }
+    public ObjectStreamClass getObjectStreamClass() { return d; }
+    public boolean defaulted(String n) { return !v.containsKey(n); }
+    public boolean get(String n, boolean o) { return v.containsKey(n) ? (Boolean) v.get(n) : o; }
+    public byte get(String n, byte o) { return v.containsKey(n) ? (Byte) v.get(n) : o; }
+    public char get(String n, char o) { return v.containsKey(n) ? (Character) v.get(n) : o; }
+    public short get(String n, short o) { return v.containsKey(n) ? (Short) v.get(n) : o; }
+    public int get(String n, int o) { return v.containsKey(n) ? (Integer) v.get(n) : o; }
+    public long get(String n, long o) { return v.containsKey(n) ? (Long) v.get(n) : o; }
+    public float get(String n, float o) { return v.containsKey(n) ? (Float) v.get(n) : o; }
+    public double get(String n, double o) { return v.containsKey(n) ? (Double) v.get(n) : o; }
+    public Object get(String n, Object o) { return v.containsKey(n) ? v.get(n) : o; }
+  }
+  public GetField readFields() throws IOException, ClassNotFoundException {
+    if (current == null) throw new NotActiveException("not in call to readObject");
+    blocks = false;
+    Get g = new Get(currentClass);
+    blocks = true;
+    left = 0;
+    if ((currentClass.flags & SC_WRITE_METHOD) == 0) dataEnd = true;
+    return g;
+  }
   /** Makes an object of a class. Subclasses may look elsewhere. */
-  protected Class<?> resolveClass(String name) throws IOException, ClassNotFoundException { return Class.forName(name); }
+  protected Class<?> resolveClass(String name) throws IOException, ClassNotFoundException { return Class.forName(name, false, Thread.currentThread().getContextClassLoader()); }
+  protected Class<?> resolveProxyClass(String[] ifs) throws IOException, ClassNotFoundException {
+    Class<?>[] l = new Class<?>[ifs.length];
+    for (int i = 0; i < l.length; i++) l[i] = resolveClass(ifs[i]);
+    return java.lang.reflect.Proxy.getProxyClass(Thread.currentThread().getContextClassLoader(), l);
+  }
+  /** For subclasses: reads what annotateClass wrote. */
+  protected void readAnnotation() throws IOException, ClassNotFoundException {}
 
   private Object object(boolean inData) throws IOException, ClassNotFoundException {
     int t = need();
@@ -112,11 +176,12 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
       case TC_REFERENCE: return handle();
       case TC_CLASS: { Desc d = describe(); handles.add(d.type); if (d.type == null) throw new ClassNotFoundException(d.name); return d.type; }
       case TC_CLASSDESC: { Desc d = newClass(); return d.local; }
+      case TC_PROXYCLASSDESC: { Desc d = proxyClass(); return d.local; }
       case TC_STRING: case TC_LONGSTRING: return string(t);
       case TC_ARRAY: return array();
       case TC_ENUM: return constant();
       case TC_OBJECT: return ordinary();
-      case TC_EXCEPTION: { handles.clear(); IOException e = (IOException) object(false); handles.clear(); throw new IOException("writing aborted; " + e, e); }
+      case TC_EXCEPTION: { handles.clear(); IOException e = (IOException) object(false); handles.clear(); throw new WriteAbortedException("writing aborted", e); }
       case TC_BLOCKDATA: case TC_BLOCKDATALONG:
         if (!inData) throw new StreamCorruptedException("unexpected block data");
         left = raw(t == TC_BLOCKDATA ? 1 : 4);
@@ -142,6 +207,7 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
       case TC_NULL: return null;
       case TC_REFERENCE: { int h = raw(4) - baseWireHandle; if (h < 0 || h >= handles.size() || !(handles.get(h) instanceof Desc)) throw new StreamCorruptedException(String.format("invalid handle value: %08X", h + baseWireHandle)); return (Desc) handles.get(h); }
       case TC_CLASSDESC: return newClass();
+      case TC_PROXYCLASSDESC: return proxyClass();
       default: throw new StreamCorruptedException(String.format("invalid type code: %02X", t));
     }
   }
@@ -159,7 +225,7 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
       d.fields[i] = new ObjectStreamClass.Fld(k, n, s, -1);
     }
     try { d.type = resolveClass(d.name); } catch (ClassNotFoundException e) { }
-    skipData();
+    annotation();
     d.sup = describe();
     if (d.type == null) return d;
     ObjectStreamClass l = d.local = ObjectStreamClass.of(d.type);
@@ -169,6 +235,27 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
       if (f.type != d.fields[i].type) throw new InvalidClassException(d.name, "incompatible types for field " + f.name);
       d.fields[i] = f;
     }
+    return d;
+  }
+  private void annotation() throws IOException, ClassNotFoundException {
+    dataEnd = false;
+    blocks = true;
+    left = 0;
+    readAnnotation();
+    skipData();
+  }
+  private Desc proxyClass() throws IOException, ClassNotFoundException {
+    Desc d = new Desc();
+    handles.add(d);
+    String[] ifs = new String[readInt()];
+    for (int i = 0; i < ifs.length; i++) ifs[i] = readUTF();
+    d.flags = SC_SERIALIZABLE;
+    d.fields = new ObjectStreamClass.Fld[0];
+    d.type = resolveProxyClass(ifs);
+    d.name = d.type.getName();
+    d.local = ObjectStreamClass.of(d.type);
+    annotation();
+    d.sup = describe();
     return d;
   }
   /** Skips what a writeObject wrote and nobody read, up to the end mark. */
@@ -188,13 +275,14 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
     if (d.type == null) throw new ClassNotFoundException(d.name);
     if (d.type == String.class || d.type == Class.class || d.type.isArray() || d.type.isEnum()) throw new InvalidClassException(d.name, "invalid class descriptor");
     if (!Serializable.class.isAssignableFrom(d.type)) throw new InvalidClassException(d.name, "class invalid for deserialization");
-    Object o = Raw.allocate(d.type);
+    Object o = Reflection.fresh(d.type, d.local.start);
+    if (o == null) throw new InvalidClassException(d.name, "no valid constructor");
     int h = handles.size();
     handles.add(o);
     LinkedList<Desc> slots = new LinkedList<>();
     for (Desc k = d; k != null; k = k.sup) slots.addFirst(k);
     for (Desc k : slots) {
-      if (k.local != null && k.local.read >= 0) {
+      if (k.local != null && k.local.read != -1) {
         Object c = current;
         Desc cc = currentClass;
         current = o;
@@ -204,10 +292,10 @@ public class ObjectInputStream extends InputStream implements ObjectInput, Objec
         dataEnd = false;
         try { call(k.local.read, o, this); } finally { current = c; currentClass = cc; }
         dataEnd = false;
-      } else { blocks = false; fields(o, k); }
+      } else { blocks = false; dataEnd = false; fields(o, k); }
       if ((k.flags & SC_WRITE_METHOD) != 0) skipData(); else blocks = false;
     }
-    if (d.local.resolve >= 0) { o = call(d.local.resolve, o, null); handles.set(h, o); }
+    if (d.local.resolve != -1) { o = call(d.local.resolve, o, null); handles.set(h, o); }
     return o;
   }
   private static Object call(int method, Object self, Object arg) throws IOException, ClassNotFoundException {

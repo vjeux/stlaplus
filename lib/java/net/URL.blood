@@ -6,20 +6,20 @@ namespace stla
 // class java.net.URL implements java.io.Serializable
 @derive(Copy, Eq) pub struct URL { pub r: u32 }
 pub const URL.null: URL = URL { r: 0 }
-@inline(always) pub fn URL.nn(this: URL) -> URL fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn URL.keep(this: URL, at: u32, vm: VM) -> URL { vm.st(at, this.r); this }
+@inline(always) pub fn URL.nn(this: URL) -> URL fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn URL.keep(this: URL, at: u32, vm: VM) -> URL { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn URL.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_URL }
 @inline(always) pub fn URL.cast(o: u32, vm: VM) -> URL fails { Ex } { if o != 0 && !URL.is(o, vm) { fail badCast(o, C_URL, vm) }; URL { r: o } }
-@inline(always) pub fn URL.protocol_(this: URL, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn URL.protocol_set(this: URL, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn URL.host_(this: URL, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn URL.host_set(this: URL, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn URL.file_(this: URL, vm: VM) -> Str { Str { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn URL.file_set(this: URL, v: Str, vm: VM) { vm.putL(this.r, 3, v.r) }
-@inline(always) pub fn URL.ref_(this: URL, vm: VM) -> Str { Str { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn URL.ref_set(this: URL, v: Str, vm: VM) { vm.putL(this.r, 4, v.r) }
-@inline(always) pub fn URL.port_(this: URL, vm: VM) -> i32 { vm.getI(this.r, 5) }
-@inline(always) pub fn URL.port_set(this: URL, v: i32, vm: VM) { vm.putI(this.r, 5, v) }
+@inline(always) pub fn URL.protocol_(this: URL, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn URL.protocol_set(this: URL, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn URL.host_(this: URL, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn URL.host_set(this: URL, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn URL.file_(this: URL, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn URL.file_set(this: URL, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn URL.ref_(this: URL, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn URL.ref_set(this: URL, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn URL.port_(this: URL, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn URL.port_set(this: URL, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @overflow(wrap)
 pub fn URL.init_Str(this: URL, s: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -117,14 +117,17 @@ pub fn URL.plain(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     return this.file_(vm)
 }
 
-@inline(always) pub fn URL.getPath(this: URL, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let i: i32 = Str.indexOf_int(this.file_(vm).nn()?, 63, vm, mut th)?
-    return if i < 0 { this.file_(vm) } else { Str.substring_int_int(this.file_(vm).nn()?, 0, i, vm, mut th)? }
+pub fn URL.getPath(this: URL, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = Str.indexOf_int(this.file_(vm).keep(sf, vm).nn()?, 63, vm, mut th)?
+    return leave(if i < 0 { this.file_(vm) } else { Str.substring_int_int(this.file_(vm).keep(sf, vm).nn()?, 0, i, vm, mut th)? }, sf, mut th)
 }
 
-@inline(always) @overflow(wrap) pub fn URL.getQuery(this: URL, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let i: i32 = Str.indexOf_int(this.file_(vm).nn()?, 63, vm, mut th)?
-    return if i < 0 { Str.null } else { Str.substring_int(this.file_(vm).nn()?, i + 1, vm, mut th)? }
+@overflow(wrap)
+pub fn URL.getQuery(this: URL, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = Str.indexOf_int(this.file_(vm).keep(sf, vm).nn()?, 63, vm, mut th)?
+    return leave(if i < 0 { Str.null } else { Str.substring_int(this.file_(vm).keep(sf, vm).nn()?, i + 1, vm, mut th)? }, sf, mut th)
 }
 
 @inline(always) pub fn URL.getRef(this: URL, vm: VM) -> Str {
@@ -141,8 +144,8 @@ pub fn URL.toURI(this: URL, vm: VM, mut th: Th) -> URI needs { Os } fails { Ex }
 }
 
 pub fn URL.toString(this: URL, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
-    return leave(cat5(this.protocol_(vm), S__d891, (if Str.isEmpty(this.host_(vm).nn()?, vm)? { S__00000 } else { cat3(S__85ea, this.host_(vm), (if this.port_(vm) < 0 { S__00000 } else { cat2(S__d891, Str.valueOf_int(this.port_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf + 1, vm), vm, mut th)? }).keep(sf + 3, vm), this.file_(vm), (if this.ref_(vm).r == 0 { S__00000 } else { cat2(S__a195, this.ref_(vm), vm, mut th)? }).keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+    let sf = th.enter(8, vm)?
+    return leave(cat5(this.protocol_(vm).keep(sf + 7, vm), S__d891, (if Str.isEmpty(this.host_(vm).nn()?, vm)? { S__00000 } else { cat3(S__85ea, this.host_(vm).keep(sf + 2, vm), (if this.port_(vm) < 0 { S__00000 } else { cat2(S__d891, Str.valueOf_int(this.port_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? }).keep(sf + 1, vm), vm, mut th)? }).keep(sf + 6, vm), this.file_(vm).keep(sf + 5, vm), (if this.ref_(vm).r == 0 { S__00000 } else { cat2(S__a195, this.ref_(vm).keep(sf + 3, vm), vm, mut th)? }).keep(sf + 4, vm), vm, mut th)?, sf, mut th)
 }
 
 pub fn URL.equals(this: URL, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -156,14 +159,14 @@ pub fn URL.hashCode(this: URL, vm: VM, mut th: Th) -> i32 needs { Os } fails { E
 }
 
 pub fn URL.openStream(this: URL, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    if (Str.equals(this.protocol_(vm).nn()?, Object { r: S_file.r }, vm, mut th)?) {
-        return leave(InputStream { r: FileInputStream.new_Str(URI.plain(this.file_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(3, vm)?
+    if (Str.equals(this.protocol_(vm).keep(sf, vm).nn()?, Object { r: S_file.r }, vm, mut th)?) {
+        return leave(InputStream { r: FileInputStream.new_Str(URI.plain(this.file_(vm).keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }, sf, mut th)
     }
-    if (Str.equals(this.protocol_(vm).nn()?, Object { r: S_jar.r }, vm, mut th)?) {
-        return leave(Resources.openInJar(this.file_(vm), Resources.on(vm, mut th)?, mut th)?, sf, mut th)
+    if (Str.equals(this.protocol_(vm).keep(sf, vm).nn()?, Object { r: S_jar.r }, vm, mut th)?) {
+        return leave(Resources.openInJar(this.file_(vm).keep(sf + 1, vm), Resources.on(vm, mut th)?, mut th)?, sf, mut th)
     }
-    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownServiceException.new_Str(cat2(S_protocol_doesn_t_support_input, this.protocol_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)? }).r)
+    fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnknownServiceException.new_Str(cat2(S_protocol_doesn_t_support_input, this.protocol_(vm).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
 }
 
 @inline(always) pub fn URL.openConnection(this: URL, vm: VM, mut th: Th) -> URLConnection needs { Os } fails { Ex } {
@@ -186,11 +189,36 @@ pub fn URL.quote_(s: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
                 if ((c > 32) && (c < 127)) && (Str.indexOf_int(S__4e83, c, vm, mut th)? < 0) {
                     let _ = StringBuilder.append_char(b.nn()?, c.to_u16(), vm, mut th)?
                 } else {
-                    let _ = { let t5: StringBuilder = ({ let t2: StringBuilder = StringBuilder.append_char(b.nn()?, '%', vm, mut th)?.keep(sf + 2, vm); let t3: u16 = { let t1: u16 = { let _ = Character.on(vm, mut th)?; Character.forDigit(c >> 4, 16) }; let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(t1) }; StringBuilder.append_char(t2.nn()?, t3, vm, mut th)? }).keep(sf + 3, vm); let t6: u16 = { let t4: u16 = { let _ = Character.on(vm, mut th)?; Character.forDigit(c & 15, 16) }; let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(t4) }; StringBuilder.append_char(t5.nn()?, t6, vm, mut th)? }
+                    let _ = { let t3: StringBuilder = ({ let t1: StringBuilder = StringBuilder.append_char(b.nn()?, '%', vm, mut th)?.keep(sf + 2, vm); let t2: u16 = Character.toUpperCase_char({ let _ = Character.on(vm, mut th)?; Character.forDigit(c >> 4, 16) }, Character.on(vm, mut th)?, mut th)?; StringBuilder.append_char(t1.nn()?, t2, vm, mut th)? }).keep(sf + 3, vm); let t4: u16 = Character.toUpperCase_char({ let _ = Character.on(vm, mut th)?; Character.forDigit(c & 15, 16) }, Character.on(vm, mut th)?, mut th)?; StringBuilder.append_char(t3.nn()?, t4, vm, mut th)? }
                 }
             }
             i_ = i_ + 1
         }
     }
     return leave(StringBuilder.toString(b.nn()?, vm, mut th)?, sf, mut th)
+}
+
+pub fn URL.writeObject(this: URL, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let f: ObjectOutputStream_PutField = ObjectOutputStream.putFields_v(o, vm, mut th)?.keep(sf, vm)
+    ObjectOutputStream_PutField.put_Str_int_v(f, S_hashCode, -1, vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_int_v(f, S_port, this.port_(vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f, S_authority, Object { r: (if Str.isEmpty(this.host_(vm).nn()?, vm)? { Str.null } else { cat2(this.host_(vm).keep(sf + 3, vm), (if this.port_(vm) < 0 { S__00000 } else { cat2(S__d891, Str.valueOf_int(this.port_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)? }).keep(sf + 2, vm), vm, mut th)? }).r }.keep(sf + 4, vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f, S_file, Object { r: this.file_(vm).r }.keep(sf + 1, vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f, S_host, Object { r: this.host_(vm).r }.keep(sf + 1, vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f, S_protocol, Object { r: this.protocol_(vm).r }.keep(sf + 1, vm), vm, mut th)?
+    ObjectOutputStream_PutField.put_Str_Object_v(f, S_ref, Object { r: this.ref_(vm).r }.keep(sf + 1, vm), vm, mut th)?
+    ObjectOutputStream.writeFields_v(o, vm, mut th)?
+    th.sp = sf; return ()
+}
+
+pub fn URL.readObject(this: URL, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let f: ObjectInputStream_GetField = ObjectInputStream.readFields_v(i, vm, mut th)?.keep(sf, vm)
+    this.protocol_set(Str.cast(ObjectInputStream_GetField.get_Str_Object_v(f, S_protocol, Object.null, vm, mut th)?.r, vm)?, vm)
+    this.host_set(Str.cast(ObjectInputStream_GetField.get_Str_Object_v(f, S_host, Object { r: S__00000.r }, vm, mut th)?.r, vm)?, vm)
+    this.file_set(Str.cast(ObjectInputStream_GetField.get_Str_Object_v(f, S_file, Object { r: S__00000.r }, vm, mut th)?.r, vm)?, vm)
+    this.ref_set(Str.cast(ObjectInputStream_GetField.get_Str_Object_v(f, S_ref, Object.null, vm, mut th)?.r, vm)?, vm)
+    this.port_set(ObjectInputStream_GetField.get_Str_int_v(f, S_port, -1, vm, mut th)?, vm)
+    th.sp = sf; return ()
 }

@@ -122,4 +122,6 @@ public class ArrayList<E> extends AbstractList<E> implements List<E>, RandomAcce
       expected = modCount;
     }
   }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.putFields().put("size", n); o.writeFields(); o.writeInt(n); for (int k = 0; k < n; k++) o.writeObject(a[k]); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { n = i.readFields().get("size", 0); i.readInt(); a = new Object[n]; for (int k = 0; k < n; k++) a[k] = i.readObject(); }
 }

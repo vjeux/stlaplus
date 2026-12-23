@@ -5,18 +5,18 @@ namespace stla
 // class tlc2.model.MCVariable
 @derive(Copy, Eq) pub struct MCVariable { pub r: u32 }
 pub const MCVariable.null: MCVariable = MCVariable { r: 0 }
-@inline(always) pub fn MCVariable.nn(this: MCVariable) -> MCVariable fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn MCVariable.keep(this: MCVariable, at: u32, vm: VM) -> MCVariable { vm.st(at, this.r); this }
-@inline(always) pub fn MCVariable.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MCVariable }
+@inline(always) pub fn MCVariable.nn(this: MCVariable) -> MCVariable fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn MCVariable.keep(this: MCVariable, at: u32, vm: VM) -> MCVariable { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MCVariable.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MCVariable || (k >= CLASS_COUNT && vm.isUser(k, C_MCVariable)) }
 @inline(always) pub fn MCVariable.cast(o: u32, vm: VM) -> MCVariable fails { Ex } { if o != 0 && !MCVariable.is(o, vm) { fail badCast(o, C_MCVariable, vm) }; MCVariable { r: o } }
-@inline(always) pub fn MCVariable.name_(this: MCVariable, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn MCVariable.name_set(this: MCVariable, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn MCVariable.valueAsString_(this: MCVariable, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn MCVariable.valueAsString_set(this: MCVariable, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn MCVariable.tlcValue_(this: MCVariable, vm: VM) -> IValue { IValue { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn MCVariable.tlcValue_set(this: MCVariable, v: IValue, vm: VM) { vm.putL(this.r, 3, v.r) }
-@inline(always) pub fn MCVariable.traceExpression_(this: MCVariable, vm: VM) -> Str { Str { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn MCVariable.traceExpression_set(this: MCVariable, v: Str, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn MCVariable.name_(this: MCVariable, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCVariable.name_set(this: MCVariable, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MCVariable.valueAsString_(this: MCVariable, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCVariable.valueAsString_set(this: MCVariable, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MCVariable.tlcValue_(this: MCVariable, vm: VM) -> IValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); IValue { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCVariable.tlcValue_set(this: MCVariable, v: IValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MCVariable.traceExpression_(this: MCVariable, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCVariable.traceExpression_set(this: MCVariable, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 
 /// @param varName   name of the variable
 /// @param value     TLC string representation of the variable value
@@ -42,7 +42,7 @@ pub fn MCVariable.init_Str_IValue(this: MCVariable, varName: Str, tlcValue: IVal
     let sf = th.enter(1, vm)?
     Assert_util.check_boolean_int(varName.r != 0, EC.GENERAL, vm, mut th)?
     this.name_set(varName, vm)
-    this.valueAsString_set(if tlcValue.r != 0 { Value.toString(Value { r: tlcValue.r }.nn()?, vm, mut th)? } else { S__00000 }, vm)
+    this.valueAsString_set(if tlcValue.r != 0 { IValue.toString_v(tlcValue, vm, mut th)? } else { S__00000 }, vm)
     this.traceExpression_set(Str.null, vm)
     this.tlcValue_set(tlcValue, vm)
     th.sp = sf; return ()
@@ -68,7 +68,7 @@ pub fn MCVariable.new_Str_IValue(a0: Str, a1: IValue, vm: VM, mut th: Th) -> MCV
 ///         represents a trace explorer expression.
 pub fn MCVariable.getSingleLineDisplayName(this: MCVariable, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
-    let s: Str = if MCVariable.isTraceExplorerExpression(this, vm) { this.traceExpression_(vm) } else { this.name_(vm) }
+    let s: Str = if MCVariable.isTraceExplorerExpression_v(this, vm, mut th)? { this.traceExpression_(vm) } else { this.name_(vm) }
     return leave(Str.replaceAll(Str.replaceAll(s.keep(sf, vm).nn()?, S_n__9dde, S__00000, vm, mut th)?.keep(sf + 1, vm).nn()?, S_r__16bb, S__00000, vm, mut th)?, sf, mut th)
 }
 

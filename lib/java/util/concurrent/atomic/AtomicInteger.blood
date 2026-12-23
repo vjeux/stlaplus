@@ -5,14 +5,14 @@ namespace stla
 // class java.util.concurrent.atomic.AtomicInteger extends java.lang.Number
 @derive(Copy, Eq) pub struct AtomicInteger { pub r: u32 }
 pub const AtomicInteger.null: AtomicInteger = AtomicInteger { r: 0 }
-@inline(always) pub fn AtomicInteger.nn(this: AtomicInteger) -> AtomicInteger fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AtomicInteger.keep(this: AtomicInteger, at: u32, vm: VM) -> AtomicInteger { vm.st(at, this.r); this }
-@inline(always) pub fn AtomicInteger.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AtomicInteger }
+@inline(always) pub fn AtomicInteger.nn(this: AtomicInteger) -> AtomicInteger fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AtomicInteger.keep(this: AtomicInteger, at: u32, vm: VM) -> AtomicInteger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicInteger.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicInteger || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicInteger)) }
 @inline(always) pub fn AtomicInteger.cast(o: u32, vm: VM) -> AtomicInteger fails { Ex } { if o != 0 && !AtomicInteger.is(o, vm) { fail badCast(o, C_AtomicInteger, vm) }; AtomicInteger { r: o } }
-@inline(always) pub fn AtomicInteger.value_(this: AtomicInteger, vm: VM) -> i32 { vm.getIv(this.r, 1) }
+@inline(always) @overflow(wrap) pub fn AtomicInteger.value_(this: AtomicInteger, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst).to_i32() }
 /// For an object that no other thread can see yet.
-@inline(always) pub fn AtomicInteger.value_init(this: AtomicInteger, v: i32, vm: VM) { vm.putIr(this.r, 1, v) }
-@inline(always) pub fn AtomicInteger.value_set(this: AtomicInteger, v: i32, vm: VM) { vm.putIv(this.r, 1, v) }
+@inline(always) @overflow(wrap) pub fn AtomicInteger.value_init(this: AtomicInteger, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Release) }
+@inline(always) @overflow(wrap) pub fn AtomicInteger.value_set(this: AtomicInteger, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.SeqCst) }
 
 // the runtime expects it to be the first field
 @inline(always) pub fn AtomicInteger.init(this: AtomicInteger) {
@@ -82,9 +82,8 @@ pub fn AtomicInteger.new_int(a0: i32, vm: VM, mut th: Th) -> AtomicInteger needs
 
 pub fn AtomicInteger.updateAndGet(this: AtomicInteger, f: IntUnaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i32 = this.value_(vm)
-        let b: i32 = IntStream_L19.applyAsInt(IntStream_L19 { r: f.r }.nn()?, a, vm, mut th)?
+        let b: i32 = IntUnaryOperator.applyAsInt_v(f, a, vm, mut th)?
         if AtomicInteger.compareAndSet(this, a, b, vm) {
             return b
         }
@@ -94,9 +93,8 @@ pub fn AtomicInteger.updateAndGet(this: AtomicInteger, f: IntUnaryOperator, vm: 
 
 pub fn AtomicInteger.getAndUpdate(this: AtomicInteger, f: IntUnaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i32 = this.value_(vm)
-        if (AtomicInteger.compareAndSet(this, a, IntStream_L19.applyAsInt(IntStream_L19 { r: f.r }.nn()?, a, vm, mut th)?, vm)) {
+        if AtomicInteger.compareAndSet(this, a, IntUnaryOperator.applyAsInt_v(f, a, vm, mut th)?, vm) {
             return a
         }
     }
@@ -105,9 +103,8 @@ pub fn AtomicInteger.getAndUpdate(this: AtomicInteger, f: IntUnaryOperator, vm: 
 
 pub fn AtomicInteger.accumulateAndGet(this: AtomicInteger, x: i32, f: IntBinaryOperator, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i32 = this.value_(vm)
-        let b: i32 = IntBinaryOperator.applyAsInt_v(f, a, x, vm)?
+        let b: i32 = IntBinaryOperator.applyAsInt_v(f, a, x, vm, mut th)?
         if AtomicInteger.compareAndSet(this, a, b, vm) {
             return b
         }

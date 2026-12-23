@@ -14,7 +14,7 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
   }
   private Node<K, V>[] table;
   private int count, threshold, modCount;
-  private final float loadFactor;
+  private float loadFactor;
 
   public Hashtable() { this(11, 0.75f); }
   public Hashtable(int cap) { this(cap, 0.75f); }
@@ -155,5 +155,29 @@ public class Hashtable<K, V> extends Dictionary<K, V> implements Map<K, V>, Clon
     String sep = "";
     for (Entry<K, V> e : entrySet()) { b.append(sep).append(e.getKey() == this ? "(this Map)" : e.getKey()).append('=').append(e.getValue() == this ? "(this Map)" : e.getValue()); sep = ", "; }
     return b.append('}').toString();
+  }
+  // Properties keeps its entries elsewhere, but writes them as if they were here.
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException {
+    if (this instanceof Properties) { ((Properties) this).write(o); return; }
+    o.defaultWriteObject();
+    o.writeInt(table.length);
+    o.writeInt(count);
+    // The last entries come first.
+    Deque<Node<K, V>> l = new ArrayDeque<>();
+    for (Node<K, V> x : table) for (Node<K, V> e = x; e != null; e = e.next) l.push(e);
+    for (Node<K, V> e : l) { o.writeObject(e.key); o.writeObject(e.value); }
+  }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
+    java.io.ObjectInputStream.GetField f = i.readFields();
+    loadFactor = Math.min(Math.max(0.25f, f.get("loadFactor", 0.75f)), 4f);
+    int old = i.readInt(), n = i.readInt();
+    if (this instanceof Properties) { table = array(1); ((Properties) this).read(i, n); return; }
+    old = Math.max(old, (int) (n / loadFactor) + 1);
+    int cap = (int) ((n + n / 20) / loadFactor) + 3;
+    if (cap > n && (cap & 1) == 0) cap--;
+    cap = Math.min(cap, old);
+    table = array(cap);
+    threshold = limit(cap);
+    for (; n > 0; n--) { K k = (K) i.readObject(); put(k, (V) i.readObject()); }
   }
 }

@@ -1,0 +1,87 @@
+namespace stla
+
+// Translated from java/util/CollSer.java
+
+// What a stream has in place of the collections of `List.of`, `Set.of` and `Map.of`.
+// class java.util.CollSer implements java.io.Serializable
+@derive(Copy, Eq) pub struct CollSer { pub r: u32 }
+pub const CollSer.null: CollSer = CollSer { r: 0 }
+@inline(always) pub fn CollSer.nn(this: CollSer) -> CollSer fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn CollSer.keep(this: CollSer, at: u32, vm: VM) -> CollSer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CollSer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CollSer }
+@inline(always) pub fn CollSer.cast(o: u32, vm: VM) -> CollSer fails { Ex } { if o != 0 && !CollSer.is(o, vm) { fail badCast(o, C_CollSer, vm) }; CollSer { r: o } }
+pub const CollSer.LIST: i32 = 1
+pub const CollSer.SET: i32 = 2
+pub const CollSer.MAP: i32 = 3
+pub const CollSer.LIST_NULLS: i32 = 4
+@inline(always) @overflow(wrap) pub fn CollSer.tag_(this: CollSer, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CollSer.tag_set(this: CollSer, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CollSer.array_(this: CollSer, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CollSer.array_set(this: CollSer, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn CollSer.init(this: CollSer, tag: i32, a: Arr, vm: VM) {
+    this.tag_set(tag, vm)
+    this.array_set(a, vm)
+    return ()
+}
+pub fn CollSer.new(a0: i32, a1: Arr, vm: VM, mut th: Th) -> CollSer needs { Os } fails { Ex } {
+    let this = CollSer { r: alloc(C_CollSer, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+@overflow(wrap)
+pub fn CollSer.writeObject(this: CollSer, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    ObjectOutputStream.writeInt_v(o, this.array_(vm).len(vm)?, vm, mut th)?
+    {
+        let arr_: Arr = this.array_(vm).keep(sf, vm)
+        let len_: i32 = arr_.len(vm)?
+        let i_: i32 = 0
+        while i_ < len_ {
+            let x: Object = Object { r: arr_.at(i_, vm)? }
+            ObjectOutputStream.writeObject(o.nn()?, x.keep(sf + 1, vm), vm, mut th)?
+            i_ = i_ + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn CollSer.readObject(this: CollSer, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ObjectInputStream.defaultReadObject_v(i, vm, mut th)?
+    this.array_set(Arr.new(ObjectInputStream.readInt_v(i, vm, mut th)?, C_Object, vm, mut th)?, vm)
+    {
+        let k: i32 = 0
+        while k < this.array_(vm).len(vm)? {
+            this.array_(vm).keep(sf, vm).set(k, ObjectInputStream.readObject(i.nn()?, vm, mut th)?.r, vm)?
+            k = k + 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn CollSer.readResolve(this: CollSer, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    match this.tag_(vm) & 255 {
+        CollSer.LIST => {
+            return leave(Object { r: List_java.of_Objects(this.array_(vm).keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+        }
+        CollSer.LIST_NULLS => {
+            return leave(Object { r: Collections.unmodifiableList(Arrays.asList(this.array_(vm).keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        CollSer.SET => {
+            return leave(Object { r: Collections.fixedSet(this.array_(vm).keep(sf, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        CollSer.MAP => {
+            return leave(Object { r: Collections.fixed(this.array_(vm).keep(sf, vm), Collections.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        _ => {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; InvalidObjectException.new(Str.format_Str_Objects(S_invalid_flags_0x_x, Arr.from([Object { r: Integer.valueOf_int(this.tag_(vm), Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm).r], C_Object, vm, mut th)?.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        }
+    }
+    return Object.null
+}

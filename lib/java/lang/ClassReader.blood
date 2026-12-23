@@ -1,0 +1,706 @@
+namespace stla
+
+// Translated from java/lang/ClassReader.java
+
+// Reads a .class file into a {@link UserClass}, and knows its constant pool.
+// class java.lang.ClassReader
+@derive(Copy, Eq) pub struct ClassReader { pub r: u32 }
+pub const ClassReader.null: ClassReader = ClassReader { r: 0 }
+@inline(always) pub fn ClassReader.nn(this: ClassReader) -> ClassReader fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ClassReader.keep(this: ClassReader, at: u32, vm: VM) -> ClassReader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ClassReader.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ClassReader }
+@inline(always) pub fn ClassReader.cast(o: u32, vm: VM) -> ClassReader fails { Ex } { if o != 0 && !ClassReader.is(o, vm) { fail badCast(o, C_ClassReader, vm) }; ClassReader { r: o } }
+@inline(always) pub fn ClassReader.file_(this: ClassReader, vm: VM) -> ByteArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ByteArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader.file_set(this: ClassReader, v: ByteArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader.at_(this: ClassReader, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); IntArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader.at_set(this: ClassReader, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader.pool_(this: ClassReader, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader.pool_set(this: ClassReader, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader.cls_(this: ClassReader, vm: VM) -> UserClass { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); UserClass { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader.cls_set(this: ClassReader, v: UserClass, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader.bootstraps_(this: ClassReader, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader.bootstraps_set(this: ClassReader, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ClassReader.pos_(this: ClassReader, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ClassReader.pos_set(this: ClassReader, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 6].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader.NOTES_(vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); List_java { r: m[43].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader.NOTES_set(v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[43].store(v.r, std.sync.Ordering.Relaxed) }
+
+// What each constant stands for so far: values, classes, fields and methods.
+@inline(always) @overflow(wrap) pub fn ClassReader.u2(this: ClassReader, vm: VM) -> i32 fails { Ex } {
+    this.pos_set(this.pos_(vm) + 2, vm)
+    return ClassReader.u2_int(this, this.pos_(vm) - 2, vm)?
+}
+
+@inline(always) @overflow(wrap) pub fn ClassReader.u4(this: ClassReader, vm: VM) -> i32 fails { Ex } {
+    this.pos_set(this.pos_(vm) + 4, vm)
+    return ClassReader.i4(this, this.pos_(vm) - 4, vm)?
+}
+
+@inline(always) @overflow(wrap) pub fn ClassReader.u2_int(this: ClassReader, p: i32, vm: VM) -> i32 fails { Ex } {
+    return ((this.file_(vm).at(p, vm)?.to_i32() & 255) << 8) | (this.file_(vm).at(p + 1, vm)?.to_i32() & 255)
+}
+
+@inline(always) @overflow(wrap) pub fn ClassReader.i4(this: ClassReader, p: i32, vm: VM) -> i32 fails { Ex } {
+    return (ClassReader.u2_int(this, p, vm)? << 16) | ClassReader.u2_int(this, p + 2, vm)?
+}
+
+pub fn ClassReader.define(loader: ClassLoader, expected: Str, b: ByteArr, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ClassReader.new(loader, (if expected.r == 0 { Str.null } else { Str.replace_char_char(expected.nn()?, '.', '/', vm, mut th)? }).keep(sf, vm), b, vm, mut th)?.cls_(vm).nn()?.self__(vm), sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ClassReader.init(this: ClassReader, loader: ClassLoader, expected: Str, b: ByteArr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    this.bootstraps_set(Arr.new(0, C_ClassReader_Bootstrap, vm, mut th)?, vm)
+    this.file_set(b, vm)
+    let shown: Str = (if expected.r == 0 { S_Unknown } else { expected }).keep(sf, vm)
+    if b.len(vm)? < 10 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassFormatError.new_Str(S_Truncated_class_file, vm, mut th)? }).r)
+    }
+    if ClassReader.i4(this, 0, vm)? != (-889275714) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassFormatError.new_Str(cat4(S_Incompatible_magic_value, Integer.toUnsignedString(ClassReader.i4(this, 0, vm)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_in_class_file, shown, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    let minor: i32 = ClassReader.u2_int(this, 4, vm)?
+    let major: i32 = ClassReader.u2_int(this, 6, vm)?
+    let n: i32 = ClassReader.u2_int(this, 8, vm)?
+    if major > 65 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; UnsupportedClassVersionError.new_Str(cat6(shown, S_has_been_compiled_by_a_more_recent_ver, Str.valueOf_int(major, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__6df7, Str.valueOf_int(minor, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_this_version_of_the_Java_Runtime_only_r, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
+    }
+    this.at_set(IntArr.new(n, vm, mut th)?, vm)
+    this.pool_set(Arr.new(n, C_Object, vm, mut th)?, vm)
+    let p: i32 = 10
+    try {
+        {
+            let i: i32 = 1
+            while i < n {
+                this.at_(vm).set(i, p, vm)?
+                match b.at(p, vm)? {
+                    1 => {
+                        p = p + (3 + ClassReader.u2_int(this, p + 1, vm)?)
+                    }
+                    3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => {
+                        p = p + 5
+                    }
+                    5 | 6 => {
+                        p = p + 9
+                        i = i + 1
+                    }
+                    7 | 8 | 16 | 19 | 20 => {
+                        p = p + 3
+                    }
+                    15 => {
+                        p = p + 4
+                    }
+                    _ => {
+                        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassFormatError.new_Str(cat4(S_Unknown_constant_tag, Str.valueOf_int(b.at(p, vm)?.to_i32(), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_in_class_file, shown, vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+                    }
+                }
+                i = i + 1
+            }
+        }
+        this.pos_set(p + 2, vm)
+        let name: Str = ClassReader.className(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf + 1, vm)
+        if ((expected.r != 0) && !({ let t1: Str = name; let t2: Object = Object { r: Str.replace_char_char(expected.nn()?, '/', '.', vm, mut th)?.r }.keep(sf + 2, vm); Str.equals(t1.nn()?, t2, vm, mut th)? })) {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoClassDefFoundError.new_Str(cat4(expected, S_wrong_name, Str.replace_char_char(name.nn()?, '.', '/', vm, mut th)?.keep(sf + 3, vm), S__56e2, vm, mut th)?.keep(sf + 4, vm), vm, mut th)? }).r)
+        }
+        this.cls_set({ let _ = UserClass.on(vm, mut th)?; UserClass.new(loader, name, vm, mut th)? }, vm)
+        this.cls_(vm).nn()?.file_set(this, vm)
+        let t3: UserClass = this.cls_(vm); let t4: i32 = ClassReader.u2_int(this, p, vm)?; t3.nn()?.access_set(t4, vm)
+        ClassReader.read(this, vm, mut th)?
+    } catch { ee1 => {
+        th.sp = sf + 5
+        let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
+        if ArrayIndexOutOfBoundsException.is(xx2.r, vm) {
+            let e: ArrayIndexOutOfBoundsException = ArrayIndexOutOfBoundsException { r: xx2.r }
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassFormatError.new_Str(S_Truncated_class_file, vm, mut th)? }).r)
+        } else { fail ee1 }
+    } }
+    UserClass.link(this.cls_(vm).keep(sf + 1, vm).nn()?, vm, mut th)?
+    th.sp = sf; return ()
+}
+pub fn ClassReader.new(a0: ClassLoader, a1: Str, a2: ByteArr, vm: VM, mut th: Th) -> ClassReader needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let this = ClassReader { r: alloc(C_ClassReader, 7, vm, mut th)? }.keep(sf, vm)
+    this.init(a0, a1, a2, vm, mut th)?
+    return leave(this, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ClassReader.utf(this: ClassReader, i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let p: i32 = this.at_(vm).at(i, vm)?
+    let n: i32 = ClassReader.u2_int(this, p + 1, vm)?
+    let end: i32 = (p + 3) + n
+    let k: i32 = 0
+    p = p + 3
+    let r: CharArr = CharArr.new(n, vm, mut th)?.keep(sf, vm)
+    while p < end {
+        let c: i32 = this.file_(vm).at({ let t1: i32 = p; p = t1 + 1; t1 }, vm)?.to_i32() & 255
+        if c >= 224 {
+            c = (((c & 15) << 12) | ((this.file_(vm).at(p, vm)?.to_i32() & 63) << 6)) | (this.file_(vm).at(p + 1, vm)?.to_i32() & 63)
+            p = p + 2
+        } else if c >= 192 {
+            c = ((c & 31) << 6) | (this.file_(vm).at({ let t2: i32 = p; p = t2 + 1; t2 }, vm)?.to_i32() & 63)
+        }
+        r.set({ let t3: i32 = k; k = t3 + 1; t3 }, c.to_u16(), vm)?
+    }
+    return leave({ let _ = Str.on(vm, mut th)?; Str.new_chars_int_int(r, 0, k, vm, mut th)? }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ClassReader.className(this: ClassReader, i: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_int(this, this.at_(vm).at(i, vm)? + 1, vm)?, vm, mut th)?.keep(sf, vm).nn()?, '/', '.', vm, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ClassReader.read(this: ClassReader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let up: i32 = ClassReader.u2(this, vm)?
+    let t2: UserClass = this.cls_(vm); let t3: Class = if up == 0 { Class.null } else { { let t1: Str = ClassReader.className(this, up, vm, mut th)?.keep(sf, vm); UserClass.load(this.cls_(vm).nn()?, t1, vm, mut th)? } }; t2.nn()?.sup_set(t3, vm)
+    let t4: UserClass = this.cls_(vm); let t5: Arr = Arr.new(ClassReader.u2(this, vm)?, C_Class, vm, mut th)?; t4.nn()?.ifs_set(t5, vm)
+    {
+        let i: i32 = 0
+        while i < this.cls_(vm).nn()?.ifs_(vm).len(vm)? {
+            this.cls_(vm).nn()?.ifs_(vm).keep(sf + 1, vm).set(i, ({ let t6: Str = ClassReader.className(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf, vm); UserClass.load(this.cls_(vm).nn()?, t6, vm, mut th)? }).r, vm)?
+            i = i + 1
+        }
+    }
+    {
+        let n: i32 = ClassReader.u2(this, vm)?
+        while n > 0 {
+            let v: UserClass_Fld = UserClass_Fld.new(vm, mut th)?.keep(sf, vm)
+            let t7: UserClass_Fld = v; let t8: i32 = ClassReader.u2(this, vm)?; t7.nn()?.flags_set(t8, vm)
+            let t9: UserClass_Fld = v; let t10: Str = ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?; t9.nn()?.name_set(t10, vm)
+            let t11: UserClass_Fld = v; let t12: Str = Str.replace_char_char(ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf + 1, vm).nn()?, '/', '.', vm, mut th)?; t11.nn()?.type__set(t12, vm)
+            {
+                let k: i32 = ClassReader.u2(this, vm)?
+                while k > 0 {
+                    let a: Str = ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf + 1, vm)
+                    let next: i32 = ClassReader.u4(this, vm)? + this.pos_(vm)
+                    if (Str.equals(a.nn()?, Object { r: S_ConstantValue.r }, vm, mut th)?) {
+                        let t13: UserClass_Fld = v; let t14: Object = ClassReader.constant(this, ClassReader.u2(this, vm)?, vm, mut th)?; t13.nn()?.constant_set(t14, vm)
+                    } else if (Str.equals(a.nn()?, Object { r: S_RuntimeVisibleAnnotations.r }, vm, mut th)?) {
+                        let t15: UserClass_Fld = v; let t16: ByteArr = Arrays.copyOfRange_bytes_int_int(this.file_(vm), this.pos_(vm), next, vm, mut th)?; t15.nn()?.notes_set(t16, vm)
+                    }
+                    this.pos_set(next, vm)
+                    k = k - 1
+                }
+            }
+            let _ = List_java.add_Object_v(this.cls_(vm).nn()?.fields_(vm), Object { r: v.r }, vm, mut th)?
+            n = n - 1
+        }
+    }
+    {
+        let n: i32 = ClassReader.u2(this, vm)?
+        while n > 0 {
+            let m: UserClass_Meth = UserClass_Meth.new(vm, mut th)?.keep(sf, vm)
+            let t17: UserClass_Meth = m; let t18: i32 = ClassReader.u2(this, vm)?; t17.nn()?.flags_set(t18, vm)
+            let t19: UserClass_Meth = m; let t20: Str = ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?; t19.nn()?.name_set(t20, vm)
+            let t21: UserClass_Meth = m; let t22: Str = Str.replace_char_char(ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf + 1, vm).nn()?, '/', '.', vm, mut th)?; t21.nn()?.desc_set(t22, vm)
+            {
+                let k: i32 = ClassReader.u2(this, vm)?
+                while k > 0 {
+                    let a: Str = ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf + 1, vm)
+                    let next: i32 = ClassReader.u4(this, vm)? + this.pos_(vm)
+                    if (Str.equals(a.nn()?, Object { r: S_Code.r }, vm, mut th)?) {
+                        let t23: UserClass_Meth = m; let t24: i32 = ClassReader.u2(this, vm)?; t23.nn()?.stack_set(t24, vm)
+                        let t25: UserClass_Meth = m; let t26: i32 = ClassReader.u2(this, vm)?; t25.nn()?.locals_set(t26, vm)
+                        let len: i32 = ClassReader.u4(this, vm)?
+                        let t27: UserClass_Meth = m; let t28: ByteArr = Arrays.copyOfRange_bytes_int_int(this.file_(vm), this.pos_(vm), this.pos_(vm) + len, vm, mut th)?; t27.nn()?.code_set(t28, vm)
+                        this.pos_set(this.pos_(vm) + len, vm)
+                        let t29: UserClass_Meth = m; let t30: IntArr = IntArr.new(ClassReader.u2(this, vm)? * 4, vm, mut th)?; t29.nn()?.handlers_set(t30, vm)
+                        {
+                            let i: i32 = 0
+                            while i < m.nn()?.handlers_(vm).len(vm)? {
+                                m.nn()?.handlers_(vm).set(i, ClassReader.u2(this, vm)?, vm)?
+                                i = i + 1
+                            }
+                        }
+                    } else if (Str.equals(a.nn()?, Object { r: S_RuntimeVisibleAnnotations.r }, vm, mut th)?) {
+                        let t31: UserClass_Meth = m; let t32: ByteArr = Arrays.copyOfRange_bytes_int_int(this.file_(vm), this.pos_(vm), next, vm, mut th)?; t31.nn()?.notes_set(t32, vm)
+                    } else if (Str.equals(a.nn()?, Object { r: S_Exceptions.r }, vm, mut th)?) {
+                        let j: StringJoiner = StringJoiner.new_CharSequence(CharSequence { r: S__3188.r }, vm, mut th)?.keep(sf + 2, vm)
+                        {
+                            let i: i32 = ClassReader.u2(this, vm)?
+                            while i > 0 {
+                                let _ = { let t33: StringJoiner = j; let t34: CharSequence = CharSequence { r: ClassReader.className(this, ClassReader.u2(this, vm)?, vm, mut th)?.r }.keep(sf + 3, vm); StringJoiner.add(t33.nn()?, t34, vm, mut th)? }
+                                i = i - 1
+                            }
+                        }
+                        let t35: UserClass_Meth = m; let t36: Str = StringJoiner.toString(j.nn()?, vm, mut th)?; t35.nn()?.thrown_set(t36, vm)
+                    }
+                    this.pos_set(next, vm)
+                    k = k - 1
+                }
+            }
+            UserClass.add(this.cls_(vm).nn()?, m, vm, mut th)?
+            n = n - 1
+        }
+    }
+    {
+        let k: i32 = ClassReader.u2(this, vm)?
+        while k > 0 {
+            let a: Str = ClassReader.utf(this, ClassReader.u2(this, vm)?, vm, mut th)?.keep(sf, vm)
+            let next: i32 = ClassReader.u4(this, vm)? + this.pos_(vm)
+            if (Str.equals(a.nn()?, Object { r: S_RuntimeVisibleAnnotations.r }, vm, mut th)?) {
+                let t37: UserClass = this.cls_(vm); let t38: ByteArr = Arrays.copyOfRange_bytes_int_int(this.file_(vm), this.pos_(vm), next, vm, mut th)?; t37.nn()?.notes_set(t38, vm)
+            } else if (Str.equals(a.nn()?, Object { r: S_InnerClasses.r }, vm, mut th)?) {
+                {
+                    let i: i32 = ClassReader.u2(this, vm)?
+                    while i > 0 {
+                        let c: i32 = ClassReader.u2(this, vm)?
+                        let _ = ClassReader.u2(this, vm)?
+                        let _ = ClassReader.u2(this, vm)?
+                        let f: i32 = ClassReader.u2(this, vm)?
+                        if ({ let t39: Str = ClassReader.className(this, c, vm, mut th)?.keep(sf + 1, vm); let t40: Object = Object { r: this.cls_(vm).nn()?.name_(vm).r }; Str.equals(t39.nn()?, t40, vm, mut th)? }) {
+                            this.cls_(vm).nn()?.modifiers_set(f, vm)
+                        }
+                        i = i - 1
+                    }
+                }
+            } else if (Str.equals(a.nn()?, Object { r: S_BootstrapMethods.r }, vm, mut th)?) {
+                this.bootstraps_set(Arr.new(ClassReader.u2(this, vm)?, C_ClassReader_Bootstrap, vm, mut th)?, vm)
+                {
+                    let i: i32 = 0
+                    while i < this.bootstraps_(vm).len(vm)? {
+                        let x: ClassReader_Bootstrap = ({ let t41: ClassReader_Bootstrap = ClassReader_Bootstrap.new(vm, mut th)?; this.bootstraps_(vm).keep(sf + 1, vm).set(i, t41.r, vm)?; t41 }).keep(sf + 1, vm)
+                        let t42: ClassReader_Bootstrap = x; let t43: i32 = ClassReader.u2(this, vm)?; t42.nn()?.handle_set(t43, vm)
+                        let t44: ClassReader_Bootstrap = x; let t45: IntArr = IntArr.new(ClassReader.u2(this, vm)?, vm, mut th)?; t44.nn()?.args_set(t45, vm)
+                        {
+                            let j: i32 = 0
+                            while j < x.nn()?.args_(vm).len(vm)? {
+                                x.nn()?.args_(vm).set(j, ClassReader.u2(this, vm)?, vm)?
+                                j = j + 1
+                            }
+                        }
+                        i = i + 1
+                    }
+                }
+            }
+            this.pos_set(next, vm)
+            k = k - 1
+        }
+    }
+    th.sp = sf; return ()
+}
+
+/// The value of a constant; classes, fields and methods are looked up.
+@overflow(wrap)
+pub fn ClassReader.constant(this: ClassReader, i: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(5, vm)?
+    let o: Object = Object { r: this.pool_(vm).at(i, vm)? }.keep(sf, vm)
+    if o.r != 0 {
+        return leave(o, sf, mut th)
+    }
+    let p: i32 = this.at_(vm).at(i, vm)?
+    match this.file_(vm).at(p, vm)? {
+        3 => {
+            o = Object { r: Integer.valueOf_int(ClassReader.i4(this, p + 1, vm)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+        }
+        4 => {
+            o = Object { r: Float.valueOf_float({ let t1: i32 = ClassReader.i4(this, p + 1, vm)?; let _ = Float.on(vm, mut th)?; Float.intBitsToFloat(t1) }, Float.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+        }
+        5 => {
+            o = Object { r: Long.valueOf_long((ClassReader.i4(this, p + 1, vm)?.to_i64() << 32i64) | (ClassReader.i4(this, p + 5, vm)?.to_i64() & 4294967295i64), Long.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+        }
+        6 => {
+            o = Object { r: Double.valueOf_double({ let t2: i64 = (ClassReader.i4(this, p + 1, vm)?.to_i64() << 32i64) | (ClassReader.i4(this, p + 5, vm)?.to_i64() & 4294967295i64); let _ = Double.on(vm, mut th)?; Double.longBitsToDouble(t2) }, Double.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+        }
+        7 => {
+            o = Object { r: ({ let t3: Str = ClassReader.className(this, i, vm, mut th)?.keep(sf + 1, vm); UserClass.load(this.cls_(vm).nn()?, t3, vm, mut th)? }).r }.keep(sf, vm)
+        }
+        8 => {
+            o = Object { r: Str.intern(ClassReader.utf(this, ClassReader.u2_int(this, p + 1, vm)?, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?.r }.keep(sf, vm)
+        }
+        9 => {
+            {
+                let nt: i32 = this.at_(vm).at(ClassReader.u2_int(this, p + 3, vm)?, vm)?
+                o = Object { r: UserClass.field(Class.cast(ClassReader.constant(this, ClassReader.u2_int(this, p + 1, vm)?, vm, mut th)?.r, vm)?.keep(sf + 4, vm), ClassReader.utf(this, ClassReader.u2_int(this, nt + 1, vm)?, vm, mut th)?.keep(sf + 3, vm), Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_int(this, nt + 3, vm)?, vm, mut th)?.keep(sf + 1, vm).nn()?, '/', '.', vm, mut th)?.keep(sf + 2, vm), UserClass.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+            }
+        }
+        10 | 11 => {
+            {
+                let nt: i32 = this.at_(vm).at(ClassReader.u2_int(this, p + 3, vm)?, vm)?
+                o = Object { r: UserClass.method(Class.cast(ClassReader.constant(this, ClassReader.u2_int(this, p + 1, vm)?, vm, mut th)?.r, vm)?.keep(sf + 4, vm), ClassReader.utf(this, ClassReader.u2_int(this, nt + 1, vm)?, vm, mut th)?.keep(sf + 3, vm), Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_int(this, nt + 3, vm)?, vm, mut th)?.keep(sf + 1, vm).nn()?, '/', '.', vm, mut th)?.keep(sf + 2, vm), UserClass.on(vm, mut th)?, mut th)?.r }.keep(sf, vm)
+            }
+        }
+        15 => {
+            o = Object { r: ClassReader_Handle.new(this.file_(vm).at(p + 1, vm)?.to_i32(), ClassReader.constant(this, ClassReader.u2_int(this, p + 2, vm)?, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf, vm)
+        }
+        16 => {
+            o = Object { r: ClassReader_Type.new(Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_int(this, p + 1, vm)?, vm, mut th)?.keep(sf + 1, vm).nn()?, '/', '.', vm, mut th)?.keep(sf + 2, vm), vm, mut th)?.r }.keep(sf, vm)
+        }
+        _ => {
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassFormatError.new_Str(cat4(S_constant__bfa3, Str.valueOf_int(this.file_(vm).at(p, vm)?.to_i32(), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_in__355a, this.cls_(vm).nn()?.name_(vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+        }
+    }
+    return leave({ let t4: Object = o; this.pool_(vm).set(i, t4.r, vm)?; t4 }, sf, mut th)
+}
+
+// ---------------------------------------------------------------- annotations
+// They are proxies, with numbers below 0 for java.lang.Reflection.
+@overflow(wrap)
+pub fn ClassReader.note(n: i32, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: ClassReader.NOTES_(vm).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            let rr3: Annotation = Annotation.cast(List_java.get_v(ClassReader.NOTES_(vm), (-n) - 1, vm, mut th)?.r, vm)?.keep(sf, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Annotation.null
+}
+
+@overflow(wrap)
+pub fn ClassReader.notes(this: ClassReader, b: ByteArr, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    let sf = th.enter(4, vm)?
+    let s: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: ClassReader.annotations(this, b, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let a: Annotation = Annotation.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+            let mm1: Object = Object { r: ClassReader.NOTES_(vm).r }
+            mm1.enter(vm, mut th)?
+            try {
+                {
+                    let _ = List_java.add_Object_v(ClassReader.NOTES_(vm), Object { r: a.r }, vm, mut th)?
+                    let _ = { let t3: StringBuilder = ({ let t1: StringBuilder = s; let t2: Str = if (AbstractStringBuilder.length_v(AbstractStringBuilder { r: s.r }, vm, mut th)? > 0) { S__3188 } else { S__00000 }; StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }).keep(sf + 3, vm); let t4: i32 = -Collection.size_v(Collection { r: ClassReader.NOTES_(vm).r }, vm, mut th)?; StringBuilder.append_int(t3.nn()?, t4, vm, mut th)? }
+                }
+            } catch { ee3 => {
+                th.sp = sf + 4
+                vm.st(sf + 3, ee3.ref())
+                mm1.exit(vm, mut th)
+                fail ee3
+            } }
+            mm1.exit(vm, mut th)
+        }
+    }
+    return leave(if (AbstractStringBuilder.length_v(AbstractStringBuilder { r: s.r }, vm, mut th)? == 0) { S__cfc0 } else { StringBuilder.toString(s.nn()?, vm, mut th)? }, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ClassReader.annotations(this: ClassReader, b: ByteArr, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
+    if b.r == 0 {
+        return leave(l, sf, mut th)
+    }
+    let p: IntArr = IntArr.from([2], vm, mut th)?.keep(sf + 1, vm)
+    {
+        let n: i32 = ((b.at(0, vm)?.to_i32() & 255) << 8) | (b.at(1, vm)?.to_i32() & 255)
+        while n > 0 {
+            let a: Annotation = ClassReader.annotation(this, b, p, vm, mut th)?
+            if a.r != 0 {
+                let _ = List_java.add_Object_v(l, Object { r: a.r }.keep(sf + 2, vm), vm, mut th)?
+            }
+            n = n - 1
+        }
+    }
+    return leave(l, sf, mut th)
+}
+
+@inline(always) @overflow(wrap) pub fn ClassReader.u2_bytes_ints(b: ByteArr, p: IntArr, vm: VM) -> i32 fails { Ex } {
+    let v: i32 = ((b.at(p.at(0, vm)?, vm)?.to_i32() & 255) << 8) | (b.at(p.at(0, vm)? + 1, vm)?.to_i32() & 255)
+    p.set(0, p.at(0, vm)? + 2, vm)?
+    return v
+}
+
+@overflow(wrap)
+pub fn ClassReader.annotation(this: ClassReader, b: ByteArr, p: IntArr, vm: VM, mut th: Th) -> Annotation needs { Os } fails { Ex } {
+    let sf = th.enter(11, vm)?
+    let t: Str = Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.keep(sf, vm).nn()?, '/', '.', vm, mut th)?.keep(sf, vm)
+    let v: Map = Map { r: LinkedHashMap.new(vm, mut th)?.r }.keep(sf + 1, vm)
+    let c: Class = Class.null.keep(sf + 2, vm)
+    try {
+        c = UserClass.type_(this.cls_(vm).nn()?, t, vm, mut th)?.keep(sf + 2, vm)
+    } catch { ee1 => {
+        th.sp = sf + 11
+        let xx2: Throwable = caught(ee1, sf + 3, vm, mut th)
+        if NoClassDefFoundError.is(xx2.r, vm) {
+            let e: NoClassDefFoundError = NoClassDefFoundError { r: xx2.r }
+        } else { fail ee1 }
+    } }
+    {
+        let n: i32 = ClassReader.u2_bytes_ints(b, p, vm)?
+        while n > 0 {
+            let k: Str = ClassReader.utf(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?
+            let _ = Map.put_v(v, Object { r: k.r }.keep(sf + 5, vm), ClassReader.element(this, b, p, c, k.keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+            n = n - 1
+        }
+    }
+    if c.r == 0 {
+        return leave(Annotation.null, sf, mut th)
+    }
+    if c.nn()?.user_(vm).r == 0 {
+        {
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S_E, vm, mut th)?.r }.keep(sf + 3, vm), vm, mut th)?.keep(sf + 3, vm)
+            while Iterator.hasNext_v(i_, vm, mut th)? {
+                let x: Arr = Arr.cast(Iterator.next_v(i_, vm, mut th)?.r, C_Str, vm)?.keep(sf + 4, vm)
+                if (!Map.containsKey_v(v, Object { r: Str { r: x.at(1, vm)? }.r }.keep(sf + 5, vm), vm, mut th)? && !Str.equals(Str { r: x.at(3, vm)? }.keep(sf + 6, vm).nn()?, Object { r: S__cfc0.r }, vm, mut th)?) {
+                    let _ = Map.put_v(v, Object { r: Str { r: x.at(1, vm)? }.r }.keep(sf + 10, vm), ClassReader.standard(Str { r: x.at(2, vm)? }.keep(sf + 8, vm), Str { r: x.at(3, vm)? }.keep(sf + 7, vm), vm, mut th)?.keep(sf + 9, vm), vm, mut th)?
+                }
+            }
+        }
+    }
+    return leave(Annotation.cast(Proxy.newProxyInstance(this.cls_(vm).nn()?.loader_(vm), Arr.from([c.r], C_Class, vm, mut th)?.keep(sf + 4, vm), InvocationHandler { r: ClassReader_Values.new(c, v, vm, mut th)?.r }.keep(sf + 3, vm), Proxy.on(vm, mut th)?, mut th)?.r, vm)?, sf, mut th)
+}
+
+/// The value of an element that the annotation does not mention, as the translator writes it.
+@overflow(wrap)
+pub fn ClassReader.standard(type_: Str, s: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if Str.charAt(s.nn()?, 0, vm, mut th)? == 's' {
+        let b: StringBuilder = StringBuilder.new(vm, mut th)?.keep(sf, vm)
+        {
+            let i: i32 = 1
+            while i < Str.length(s.nn()?, vm)? {
+                let _ = { let t1: StringBuilder = b; let t2: u16 = Integer.parseInt_Str_int(Str.substring_int_int(s.nn()?, i, i + 4, vm, mut th)?.keep(sf + 1, vm), 16, Integer.on(vm, mut th)?, mut th)?.to_u16(); StringBuilder.append_char(t1.nn()?, t2, vm, mut th)? }
+                i = i + 4
+            }
+        }
+        return leave(Object { r: StringBuilder.toString(b.nn()?, vm, mut th)?.r }, sf, mut th)
+    }
+    let v: Str = Str.substring_int(s.nn()?, 1, vm, mut th)?.keep(sf, vm)
+    if Str.charAt(s.nn()?, 0, vm, mut th)? == 'c' {
+        return leave(Object { r: Reflection.type_(cat3(S_L, v, S__76c9, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
+    }
+    match Str.charAt(type_.nn()?, 0, vm, mut th)? {
+        'I' => {
+            return leave(Object { r: Integer.valueOf_Str(v, Integer.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        'J' => {
+            return leave(Object { r: Long.valueOf_Str(v, Long.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        'Z' => {
+            return leave(Object { r: Boolean.valueOf_boolean(Str.equals(v.nn()?, Object { r: S_1.r }, vm, mut th)? || Str.equals(v.nn()?, Object { r: S_true.r }, vm, mut th)?, Boolean.on(vm, mut th)?).r }, sf, mut th)
+        }
+        'D' => {
+            return leave(Object { r: Double.valueOf_Str(v, Double.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        _ => {
+            return leave(Object { r: v.r }, sf, mut th)
+        }
+    }
+    return Object.null
+}
+
+@overflow(wrap)
+pub fn ClassReader.element(this: ClassReader, b: ByteArr, p: IntArr, c: Class, key: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    let tag: i32 = b.at({ let t1: i32 = p.at(0, vm)?; p.set(0, t1 + 1, vm)?; t1 }, vm)?.to_i32()
+    match tag {
+        115 => {
+            return leave(Object { r: ClassReader.utf(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.r }, sf, mut th)
+        }
+        90 => {
+            return leave(Object { r: Boolean.valueOf_boolean(!Object.equals_v(ClassReader.constant(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.keep(sf + 1, vm), Object { r: Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?, Boolean.on(vm, mut th)?).r }, sf, mut th)
+        }
+        66 => {
+            return leave(Object { r: Byte.valueOf(Integer.byteValue(Integer.cast(ClassReader.constant(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.r, vm)?.nn()?, vm), Byte.on(vm, mut th)?)?.r }, sf, mut th)
+        }
+        67 => {
+            return leave(Object { r: Character.valueOf(Integer.intValue(Integer.cast(ClassReader.constant(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.r, vm)?.nn()?, vm).to_u16(), Character.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        83 => {
+            return leave(Object { r: Short.valueOf(Integer.shortValue(Integer.cast(ClassReader.constant(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.r, vm)?.nn()?, vm), Short.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+        }
+        73 | 74 | 70 | 68 => {
+            return leave(ClassReader.constant(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?, sf, mut th)
+        }
+        99 => {
+            return leave(Object { r: ({ let t2: Str = Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.keep(sf, vm).nn()?, '/', '.', vm, mut th)?.keep(sf + 1, vm); UserClass.type_(this.cls_(vm).nn()?, t2, vm, mut th)? }).r }, sf, mut th)
+        }
+        101 => {
+            {
+                let t: Class = ({ let t3: Str = Str.replace_char_char(ClassReader.utf(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.keep(sf, vm).nn()?, '/', '.', vm, mut th)?.keep(sf + 1, vm); UserClass.type_(this.cls_(vm).nn()?, t3, vm, mut th)? }).keep(sf, vm)
+                let n: Str = ClassReader.utf(this, ClassReader.u2_bytes_ints(b, p, vm)?, vm, mut th)?.keep(sf + 1, vm)
+                {
+                    let arr_: Arr = Class.getEnumConstants(t.nn()?, vm, mut th)?.keep(sf + 2, vm)
+                    let len_: i32 = arr_.len(vm)?
+                    let i_: i32 = 0
+                    while i_ < len_ {
+                        let o: Object = Object { r: arr_.at(i_, vm)? }.keep(sf + 3, vm)
+                        if (Str.equals(Enum.name(Enum.cast(o.r, vm)?.nn()?, vm).keep(sf + 4, vm).nn()?, Object { r: n.r }, vm, mut th)?) {
+                            return leave(o, sf, mut th)
+                        }
+                        i_ = i_ + 1
+                    }
+                }
+                return leave(Object.null, sf, mut th)
+            }
+        }
+        64 => {
+            return leave(Object { r: ClassReader.annotation(this, b, p, vm, mut th)?.r }, sf, mut th)
+        }
+        _ => {
+            {
+                let l: Arr = Arr.new(ClassReader.u2_bytes_ints(b, p, vm)?, C_Object, vm, mut th)?.keep(sf, vm)
+                {
+                    let i: i32 = 0
+                    while i < l.len(vm)? {
+                        l.set(i, ClassReader.element(this, b, p, c, key, vm, mut th)?.r, vm)?
+                        i = i + 1
+                    }
+                }
+                let t: Class = classOf(C_Object).keep(sf + 1, vm)
+                if c.r != 0 {
+                    {
+                        let arr_: Arr = Class.getDeclaredMethods(c.nn()?, vm, mut th)?.keep(sf + 2, vm)
+                        let len_: i32 = arr_.len(vm)?
+                        let i_: i32 = 0
+                        while i_ < len_ {
+                            let m: Method = Method { r: arr_.at(i_, vm)? }.keep(sf + 3, vm)
+                            if (Str.equals(Method.getName(m.nn()?, vm).keep(sf + 4, vm).nn()?, Object { r: key.r }, vm, mut th)?) {
+                                t = Class.getComponentType(Method.getReturnType(m.nn()?, vm).keep(sf + 5, vm).nn()?, vm, mut th)?.keep(sf + 1, vm)
+                            }
+                            i_ = i_ + 1
+                        }
+                    }
+                }
+                let r: Object = Array.newInstance_Class_int(t, l.len(vm)?, vm, mut th)?.keep(sf + 2, vm)
+                {
+                    let i: i32 = 0
+                    while i < l.len(vm)? {
+                        Array.set(r, i, Object { r: l.at(i, vm)? }.keep(sf + 3, vm), vm, mut th)?
+                        i = i + 1
+                    }
+                }
+                return leave(r, sf, mut th)
+            }
+        }
+    }
+    return Object.null
+}
+
+// Static initializers
+pub fn ClassReader.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ClassReader.NOTES_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
+    return ()
+}
+@inline(always) pub fn ClassReader.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(42) { return vm }; ClassReader.start(vm, mut th)?; vm }
+@cold pub fn ClassReader.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if !initBegin(42, C_ClassReader, vm, mut th)? { return () }
+    try {
+        ClassReader.clinit(vm, mut th)?
+    } catch { e => { fail initFailed(42, C_ClassReader, e, vm, mut th) } }
+    initEnd(42, vm)
+}
+
+// class java.lang.ClassReader$Handle
+@derive(Copy, Eq) pub struct ClassReader_Handle { pub r: u32 }
+pub const ClassReader_Handle.null: ClassReader_Handle = ClassReader_Handle { r: 0 }
+@inline(always) pub fn ClassReader_Handle.nn(this: ClassReader_Handle) -> ClassReader_Handle fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ClassReader_Handle.keep(this: ClassReader_Handle, at: u32, vm: VM) -> ClassReader_Handle { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ClassReader_Handle.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ClassReader_Handle }
+@inline(always) pub fn ClassReader_Handle.cast(o: u32, vm: VM) -> ClassReader_Handle fails { Ex } { if o != 0 && !ClassReader_Handle.is(o, vm) { fail badCast(o, C_ClassReader_Handle, vm) }; ClassReader_Handle { r: o } }
+@inline(always) @overflow(wrap) pub fn ClassReader_Handle.kind_(this: ClassReader_Handle, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ClassReader_Handle.kind_set(this: ClassReader_Handle, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader_Handle.target_(this: ClassReader_Handle, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Object { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader_Handle.target_set(this: ClassReader_Handle, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn ClassReader_Handle.init(this: ClassReader_Handle, kind: i32, target: Object, vm: VM) {
+    this.kind_set(kind, vm)
+    this.target_set(target, vm)
+    return ()
+}
+pub fn ClassReader_Handle.new(a0: i32, a1: Object, vm: VM, mut th: Th) -> ClassReader_Handle needs { Os } fails { Ex } {
+    let this = ClassReader_Handle { r: alloc(C_ClassReader_Handle, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+// class java.lang.ClassReader$Type
+@derive(Copy, Eq) pub struct ClassReader_Type { pub r: u32 }
+pub const ClassReader_Type.null: ClassReader_Type = ClassReader_Type { r: 0 }
+@inline(always) pub fn ClassReader_Type.nn(this: ClassReader_Type) -> ClassReader_Type fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ClassReader_Type.keep(this: ClassReader_Type, at: u32, vm: VM) -> ClassReader_Type { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ClassReader_Type.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ClassReader_Type }
+@inline(always) pub fn ClassReader_Type.cast(o: u32, vm: VM) -> ClassReader_Type fails { Ex } { if o != 0 && !ClassReader_Type.is(o, vm) { fail badCast(o, C_ClassReader_Type, vm) }; ClassReader_Type { r: o } }
+@inline(always) pub fn ClassReader_Type.desc_(this: ClassReader_Type, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader_Type.desc_set(this: ClassReader_Type, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn ClassReader_Type.init(this: ClassReader_Type, desc: Str, vm: VM) {
+    this.desc_set(desc, vm)
+    return ()
+}
+pub fn ClassReader_Type.new(a0: Str, vm: VM, mut th: Th) -> ClassReader_Type needs { Os } fails { Ex } {
+    let this = ClassReader_Type { r: alloc(C_ClassReader_Type, 2, vm, mut th)? }
+    this.init(a0, vm)
+    return this
+}
+
+// class java.lang.ClassReader$Bootstrap
+@derive(Copy, Eq) pub struct ClassReader_Bootstrap { pub r: u32 }
+pub const ClassReader_Bootstrap.null: ClassReader_Bootstrap = ClassReader_Bootstrap { r: 0 }
+@inline(always) pub fn ClassReader_Bootstrap.nn(this: ClassReader_Bootstrap) -> ClassReader_Bootstrap fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ClassReader_Bootstrap.keep(this: ClassReader_Bootstrap, at: u32, vm: VM) -> ClassReader_Bootstrap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ClassReader_Bootstrap.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ClassReader_Bootstrap }
+@inline(always) pub fn ClassReader_Bootstrap.cast(o: u32, vm: VM) -> ClassReader_Bootstrap fails { Ex } { if o != 0 && !ClassReader_Bootstrap.is(o, vm) { fail badCast(o, C_ClassReader_Bootstrap, vm) }; ClassReader_Bootstrap { r: o } }
+@inline(always) @overflow(wrap) pub fn ClassReader_Bootstrap.handle_(this: ClassReader_Bootstrap, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ClassReader_Bootstrap.handle_set(this: ClassReader_Bootstrap, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader_Bootstrap.args_(this: ClassReader_Bootstrap, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); IntArr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader_Bootstrap.args_set(this: ClassReader_Bootstrap, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn ClassReader_Bootstrap.init(this: ClassReader_Bootstrap) {
+    return ()
+}
+pub fn ClassReader_Bootstrap.new(vm: VM, mut th: Th) -> ClassReader_Bootstrap needs { Os } fails { Ex } {
+    let this = ClassReader_Bootstrap { r: alloc(C_ClassReader_Bootstrap, 3, vm, mut th)? }
+    this.init()
+    return this
+}
+
+// Answers the calls of an annotation.
+// class java.lang.ClassReader$Values implements java.lang.reflect.InvocationHandler
+@derive(Copy, Eq) pub struct ClassReader_Values { pub r: u32 }
+pub const ClassReader_Values.null: ClassReader_Values = ClassReader_Values { r: 0 }
+@inline(always) pub fn ClassReader_Values.nn(this: ClassReader_Values) -> ClassReader_Values fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ClassReader_Values.keep(this: ClassReader_Values, at: u32, vm: VM) -> ClassReader_Values { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ClassReader_Values.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ClassReader_Values }
+@inline(always) pub fn ClassReader_Values.cast(o: u32, vm: VM) -> ClassReader_Values fails { Ex } { if o != 0 && !ClassReader_Values.is(o, vm) { fail badCast(o, C_ClassReader_Values, vm) }; ClassReader_Values { r: o } }
+@inline(always) pub fn ClassReader_Values.type__(this: ClassReader_Values, vm: VM) -> Class { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Class { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader_Values.type__set(this: ClassReader_Values, v: Class, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassReader_Values.values_(this: ClassReader_Values, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Map { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassReader_Values.values_set(this: ClassReader_Values, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+
+@inline(always) pub fn ClassReader_Values.init(this: ClassReader_Values, type_: Class, values: Map, vm: VM) {
+    this.type__set(type_, vm)
+    this.values_set(values, vm)
+    return ()
+}
+pub fn ClassReader_Values.new(a0: Class, a1: Map, vm: VM, mut th: Th) -> ClassReader_Values needs { Os } fails { Ex } {
+    let this = ClassReader_Values { r: alloc(C_ClassReader_Values, 3, vm, mut th)? }
+    this.init(a0, a1, vm)
+    return this
+}
+
+pub fn ClassReader_Values.invoke(this: ClassReader_Values, proxy: Object, m: Method, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let n: Str = Method.getName(m.nn()?, vm).keep(sf, vm)
+    if (Str.equals(n.nn()?, Object { r: S_annotationType.r }, vm, mut th)?) {
+        return leave(Object { r: this.type__(vm).r }, sf, mut th)
+    }
+    if (Str.equals(n.nn()?, Object { r: S_toString.r }, vm, mut th)? && (Method.getParameterCount(m.nn()?, vm)? == 0)) {
+        return leave(Object { r: cat5(S__8dde, Class.getCanonicalName(this.type__(vm).nn()?, vm, mut th)?.keep(sf + 2, vm), S__b8ab, Str.valueOf_Object(Object { r: this.values_(vm).r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__56e2, vm, mut th)?.r }, sf, mut th)
+    }
+    if (Str.equals(n.nn()?, Object { r: S_hashCode.r }, vm, mut th)? && (Method.getParameterCount(m.nn()?, vm)? == 0)) {
+        return leave(Object { r: Integer.valueOf_int(Map.hashCode_v(this.values_(vm), vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }, sf, mut th)
+    }
+    if (Str.equals(n.nn()?, Object { r: S_equals.r }, vm, mut th)? && (Method.getParameterCount(m.nn()?, vm)? == 1)) {
+        return leave(Object { r: Boolean.valueOf_boolean(Object { r: args.at(0, vm)? }.r == proxy.r, Boolean.on(vm, mut th)?).r }, sf, mut th)
+    }
+    return leave(Map.get_v(this.values_(vm), Object { r: n.r }, vm, mut th)?, sf, mut th)
+}

@@ -50,7 +50,7 @@ public final class Resources {
     }
   }
   /** Classes are inside of the program, but have an address too. */
-  private static boolean own(String name) { return has(name) || name.endsWith(".class") && name.indexOf('.') == name.length() - 6 && Class.exists(name.substring(0, name.length() - 6).replace('/', '.')); }
+  private static boolean own(String name) { return has(name) || name.endsWith(".class") && name.indexOf('.') == name.length() - 6 && Class.program(name.substring(0, name.length() - 6).replace('/', '.')) != null; }
 
   private static URL find(File entry, String name) {
     if (entry == program) return own(name) ? url(entry, name) : null;
@@ -61,6 +61,14 @@ public final class Resources {
     }
     ZipFile z = jar(entry);
     return z != null && z.getEntry(name) != null ? url(entry, name) : null;
+  }
+  /** Looks at the class path except for the program itself. */
+  static URL outside(String name) { for (File e : path()) if (e != program) { URL u = find(e, name); if (u != null) return u; } return null; }
+  /** A file in a directory or a jar. */
+  public static URL find(URL u, String name) {
+    if (!u.getProtocol().equals("file")) return null;
+    String f = URI.create(u.toString().substring(5)).getPath();
+    return f == null ? null : find(new File(f), name);
   }
   public static URL url(String name) { for (File e : path()) { URL u = find(e, name); if (u != null) return u; } return null; }
   public static List<URL> urls(String name) { List<URL> l = new ArrayList<>(); for (File e : path()) { URL u = find(e, name); if (u != null) l.add(u); } return l; }

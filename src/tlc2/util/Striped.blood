@@ -6,12 +6,12 @@ namespace stla
 // class tlc2.util.Striped
 @derive(Copy, Eq) pub struct Striped { pub r: u32 }
 pub const Striped.null: Striped = Striped { r: 0 }
-@inline(always) pub fn Striped.nn(this: Striped) -> Striped fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Striped.keep(this: Striped, at: u32, vm: VM) -> Striped { vm.st(at, this.r); this }
+@inline(always) pub fn Striped.nn(this: Striped) -> Striped fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Striped.keep(this: Striped, at: u32, vm: VM) -> Striped { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Striped.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Striped }
 @inline(always) pub fn Striped.cast(o: u32, vm: VM) -> Striped fails { Ex } { if o != 0 && !Striped.is(o, vm) { fail badCast(o, C_Striped, vm) }; Striped { r: o } }
-@inline(always) pub fn Striped.locks_(this: Striped, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Striped.locks_set(this: Striped, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn Striped.locks_(this: Striped, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Striped.locks_set(this: Striped, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Striped.readWriteLock(lockCnt: i32, vm: VM, mut th: Th) -> Striped needs { Os } fails { Ex } {
     return Striped.new(lockCnt, vm, mut th)?
@@ -47,11 +47,11 @@ pub fn Striped.new(a0: i32, vm: VM, mut th: Th) -> Striped needs { Os } fails { 
 
 @overflow(wrap)
 pub fn Striped.releaseAllLocks(this: Striped, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(2, vm)?
     {
         let i: i32 = Striped.size(this, vm)? - 1
         while i >= 0 {
-            Lock.unlock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: ReadWriteLock { r: this.locks_(vm).at(i, vm)? }.r }.nn()?, vm).keep(sf, vm), vm, mut th)?
+            Lock.unlock_v(ReadWriteLock.writeLock_v(ReadWriteLock { r: this.locks_(vm).at(i, vm)? }.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
             i = i - 1
         }
     }
@@ -60,12 +60,12 @@ pub fn Striped.releaseAllLocks(this: Striped, vm: VM, mut th: Th) needs { Os } f
 
 @overflow(wrap)
 pub fn Striped.acquireAllLocks(this: Striped, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(2, vm)?
     // TODO find way to do this more efficiently
     {
         let i: i32 = 0
         while i < Striped.size(this, vm)? {
-            Lock.lock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: ReadWriteLock { r: this.locks_(vm).at(i, vm)? }.r }.nn()?, vm).keep(sf, vm), vm, mut th)?
+            Lock.lock_v(ReadWriteLock.writeLock_v(ReadWriteLock { r: this.locks_(vm).at(i, vm)? }.keep(sf, vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
             i = i + 1
         }
     }

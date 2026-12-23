@@ -5,14 +5,14 @@ namespace stla
 // class java.util.HashSet extends java.util.AbstractSet implements java.util.Set, java.lang.Cloneable, java.io.Serializable
 @derive(Copy, Eq) pub struct HashSet { pub r: u32 }
 pub const HashSet.null: HashSet = HashSet { r: 0 }
-@inline(always) pub fn HashSet.nn(this: HashSet) -> HashSet fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn HashSet.keep(this: HashSet, at: u32, vm: VM) -> HashSet { vm.st(at, this.r); this }
-@inline(always) pub fn HashSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_HashSet && k <= 670 }
+@inline(always) pub fn HashSet.nn(this: HashSet) -> HashSet fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn HashSet.keep(this: HashSet, at: u32, vm: VM) -> HashSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn HashSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_HashSet && k <= 782) || (k >= CLASS_COUNT && vm.isUser(k, C_HashSet)) }
 @inline(always) pub fn HashSet.cast(o: u32, vm: VM) -> HashSet fails { Ex } { if o != 0 && !HashSet.is(o, vm) { fail badCast(o, C_HashSet, vm) }; HashSet { r: o } }
-@inline(always) pub fn HashSet.PRESENT_(vm: VM) -> Object { Object { r: vm.getL(171, 0) } }
-@inline(always) pub fn HashSet.PRESENT_set(v: Object, vm: VM) { vm.putL(171, 0, v.r) }
-@inline(always) pub fn HashSet.map_(this: HashSet, vm: VM) -> HashMap { HashMap { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn HashSet.map_set(this: HashSet, v: HashMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn HashSet.PRESENT_(vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Object { r: m[229].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashSet.PRESENT_set(v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[229].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn HashSet.map_(this: HashSet, vm: VM) -> HashMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); HashMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn HashSet.map_set(this: HashSet, v: HashMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn HashSet.init(this: HashSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     AbstractSet.init(AbstractSet { r: this.r })
@@ -90,7 +90,7 @@ pub fn HashSet.iterator(this: HashSet, vm: VM, mut th: Th) -> Iterator needs { O
 
 pub fn HashSet.contains(this: HashSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(HashMap.containsKey(this.map_(vm).keep(sf, vm).nn()?, o, vm, mut th)?, sf, mut th)
+    return leave(HashMap.containsKey_v(this.map_(vm).keep(sf, vm), o, vm, mut th)?, sf, mut th)
 }
 
 pub fn HashSet.add(this: HashSet, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
@@ -100,12 +100,13 @@ pub fn HashSet.add(this: HashSet, e: Object, vm: VM, mut th: Th) -> bool needs {
 
 pub fn HashSet.remove(this: HashSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(HashMap.remove_Object(this.map_(vm).keep(sf, vm).nn()?, o, vm, mut th)?.r == HashSet.PRESENT_(vm).r, sf, mut th)
+    return leave(HashMap.remove_Object_v(this.map_(vm).keep(sf, vm), o, vm, mut th)?.r == HashSet.PRESENT_(vm).r, sf, mut th)
 }
 
-@inline(always) pub fn HashSet.clear(this: HashSet, vm: VM) fails { Ex } {
-    HashMap.clear_v(this.map_(vm), vm)?
-    return ()
+pub fn HashSet.clear(this: HashSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    HashMap.clear_v(this.map_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
 }
 
 pub fn HashSet.clone_(this: HashSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -113,16 +114,48 @@ pub fn HashSet.clone_(this: HashSet, vm: VM, mut th: Th) -> Object needs { Os } 
     return leave(Object { r: HashSet.new_HashMap(HashMap.cast(HashMap.clone__v(this.map_(vm).keep(sf, vm), vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
+pub fn HashSet.writeObject(this: HashSet, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    ObjectOutputStream.writeInt_v(o, if this.map_(vm).nn()?.table_(vm).r != 0 { this.map_(vm).nn()?.table_(vm).len(vm)? } else { if this.map_(vm).nn()?.threshold_(vm) > 0 { this.map_(vm).nn()?.threshold_(vm) } else { 16 } }, vm, mut th)?
+    ObjectOutputStream.writeFloat_v(o, this.map_(vm).nn()?.loadFactor_(vm), vm, mut th)?
+    ObjectOutputStream.writeInt_v(o, HashMap.size_v(this.map_(vm).keep(sf, vm), vm, mut th)?, vm, mut th)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: HashMap.keySet_v(this.map_(vm).keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let e: Object = Iterator.next_v(i_, vm, mut th)?
+            ObjectOutputStream.writeObject(o.nn()?, e.keep(sf + 1, vm), vm, mut th)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn HashSet.readObject(this: HashSet, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ObjectInputStream.defaultReadObject_v(i, vm, mut th)?
+    let cap: i32 = ObjectInputStream.readInt_v(i, vm, mut th)?
+    let l: f32 = ObjectInputStream.readFloat_v(i, vm, mut th)?
+    let n: i32 = ObjectInputStream.readInt_v(i, vm, mut th)?
+    cap = Math.min_float_float(n.to_f32() * Math.min_float_float(1.0f32 / l, 4.0f32, vm, mut th)?, 1.0737418e9f32, vm, mut th)?.to_i32()
+    this.map_set(if LinkedHashSet.is(this.r, vm) { HashMap { r: LinkedHashMap.new_int_float(cap, l, vm, mut th)?.r } } else { HashMap.new_int_float(cap, l, vm, mut th)? }, vm)
+    while n > 0 {
+        let _ = HashMap.put_v(this.map_(vm).keep(sf + 1, vm), ObjectInputStream.readObject(i.nn()?, vm, mut th)?.keep(sf, vm), HashSet.PRESENT_(vm), vm, mut th)?
+        n = n - 1
+    }
+    th.sp = sf; return ()
+}
+
 // Static initializers
 pub fn HashSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     HashSet.PRESENT_set(Object.new(vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn HashSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(170) { return vm }; HashSet.start(vm, mut th)?; vm }
+@inline(always) pub fn HashSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(228) { return vm }; HashSet.start(vm, mut th)?; vm }
 @cold pub fn HashSet.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(170, C_HashSet, vm, mut th)? { return () }
+    if !initBegin(228, C_HashSet, vm, mut th)? { return () }
     try {
         HashSet.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(170, C_HashSet, e, vm, mut th) } }
-    initEnd(170, vm)
+    } catch { e => { fail initFailed(228, C_HashSet, e, vm, mut th) } }
+    initEnd(228, vm)
 }

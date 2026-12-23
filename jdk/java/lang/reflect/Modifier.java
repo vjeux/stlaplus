@@ -16,4 +16,8 @@ public class Modifier {
     for (int i = 0; i < k.length; i++) if ((m & k[i]) != 0) b.append(b.length() > 0 ? " " : "").append(n[i]);
     return b.toString();
   }
+  public static boolean isTransient(int m) { return (m & TRANSIENT) != 0; }
+  public static boolean isVolatile(int m) { return (m & VOLATILE) != 0; }
+  public static boolean isSynchronized(int m) { return (m & SYNCHRONIZED) != 0; }
+  public static boolean isNative(int m) { return (m & NATIVE) != 0; }
 }

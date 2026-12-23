@@ -7,8 +7,8 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
   private static final long M = 0xffffffffL;
   public static final BigInteger ZERO = new BigInteger(0, new int[0]), ONE = valueOf(1), TWO = valueOf(2), TEN = valueOf(10);
 
-  private final int sign;  // -1, 0, 1
-  private final int[] a;   // digits of 32 bits, lowest first, no zeros at the end
+  private int sign;  // -1, 0, 1
+  private int[] a;   // digits of 32 bits, lowest first, no zeros at the end
 
   private BigInteger(int s, int[] v) {
     int n = v.length;
@@ -246,4 +246,19 @@ public class BigInteger extends Number implements Comparable<BigInteger> {
   public long longValueExact() { if (bitLength() > 63) throw new ArithmeticException("BigInteger out of long range"); return longValue(); }
   public double doubleValue() { return bitLength() <= 53 ? longValue() : Double.parseDouble(toString()); }
   public float floatValue() { return (float) doubleValue(); }
+  /** Without leading zeros, highest byte first. */
+  private byte[] magnitude() { byte[] b = abs().toByteArray(); int k = 0; while (k < b.length && b[k] == 0) k++; return Arrays.copyOfRange(b, k, b.length); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("signum", sign); f.put("magnitude", magnitude()); f.put("bitCount", -1); f.put("bitLength", -1); f.put("lowestSetBit", -2); f.put("firstNonzeroByteNum", -2); o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
+    java.io.ObjectInputStream.GetField f = i.readFields();
+    int s = f.get("signum", -2);
+    byte[] m = (byte[]) f.get("magnitude", (Object) null);
+    if (s < -1 || s > 1) throw new java.io.StreamCorruptedException("BigInteger: Invalid signum value");
+    byte[] b = new byte[m.length + 1];
+    System.arraycopy(m, 0, b, 1, m.length);
+    BigInteger t = new BigInteger(b);
+    if (t.sign == 0 != (s == 0)) throw new java.io.StreamCorruptedException("BigInteger: signum-magnitude mismatch");
+    a = t.a;
+    sign = s;
+  }
 }

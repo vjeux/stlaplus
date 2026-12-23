@@ -10,14 +10,14 @@ namespace stla
 // class tlc2.value.impl.IntervalValue extends tlc2.value.impl.EnumerableValue implements tlc2.value.impl.Enumerable, tlc2.value.impl.Reducible, tlc2.value.impl.ParenthesizedSubset
 @derive(Copy, Eq) pub struct IntervalValue { pub r: u32 }
 pub const IntervalValue.null: IntervalValue = IntervalValue { r: 0 }
-@inline(always) pub fn IntervalValue.nn(this: IntervalValue) -> IntervalValue fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn IntervalValue.keep(this: IntervalValue, at: u32, vm: VM) -> IntervalValue { vm.st(at, this.r); this }
-@inline(always) pub fn IntervalValue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_IntervalValue }
+@inline(always) pub fn IntervalValue.nn(this: IntervalValue) -> IntervalValue fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn IntervalValue.keep(this: IntervalValue, at: u32, vm: VM) -> IntervalValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn IntervalValue.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_IntervalValue || (k >= CLASS_COUNT && vm.isUser(k, C_IntervalValue)) }
 @inline(always) pub fn IntervalValue.cast(o: u32, vm: VM) -> IntervalValue fails { Ex } { if o != 0 && !IntervalValue.is(o, vm) { fail badCast(o, C_IntervalValue, vm) }; IntervalValue { r: o } }
-@inline(always) pub fn IntervalValue.low_(this: IntervalValue, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn IntervalValue.low_set(this: IntervalValue, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn IntervalValue.high_(this: IntervalValue, vm: VM) -> i32 { vm.getI(this.r, 4) }
-@inline(always) pub fn IntervalValue.high_set(this: IntervalValue, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) @overflow(wrap) pub fn IntervalValue.low_(this: IntervalValue, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn IntervalValue.low_set(this: IntervalValue, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn IntervalValue.high_(this: IntervalValue, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn IntervalValue.high_set(this: IntervalValue, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 // the integer interval [low, high]
 // Constructor
@@ -55,13 +55,13 @@ pub fn IntervalValue.compareTo(this: IntervalValue, obj: Object, vm: VM, mut th:
             return leave({ let t1: i32 = intv.nn()?.low_(vm); let _ = Integer.on(vm, mut th)?; Integer.compare(this.low_(vm), t1) }, sf, mut th)
         }
         // Well, we have to convert them to sets and compare.
-        return leave(IValue.compareTo_v(IValue { r: IntervalValue.toSetEnum(this, vm, mut th)?.r }.keep(sf, vm), obj, vm, mut th)?, sf, mut th)
+        return leave(IValue.compareTo_v(IValue { r: IntervalValue.toSetEnum_v(this, vm, mut th)?.r }.keep(sf, vm), obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 2
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -82,13 +82,13 @@ pub fn IntervalValue.equals(this: IntervalValue, obj: Object, vm: VM, mut th: Th
             return leave((this.low_(vm) == intv.nn()?.low_(vm)) && (this.high_(vm) == intv.nn()?.high_(vm)), sf, mut th)
         }
         // Well, we have to convert them to sets and compare.
-        return leave(Object.equals_v(Object { r: IntervalValue.toSetEnum(this, vm, mut th)?.r }.keep(sf, vm), obj, vm, mut th)?, sf, mut th)
+        return leave(Object.equals_v(Object { r: IntervalValue.toSetEnum_v(this, vm, mut th)?.r }.keep(sf, vm), obj, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 2
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -106,7 +106,7 @@ pub fn IntervalValue.member(this: IntervalValue, elem: Value, vm: VM, mut th: Th
             return leave((x >= this.low_(vm)) && (x <= this.high_(vm)), sf, mut th)
         }
         if (this.low_(vm) <= this.high_(vm)) && (!ModelValue.is(elem.r, vm) || (ModelValue.cast(elem.r, vm)?.nn()?.type__(vm) != 0u16)) {
-            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if_the_value__ea54, Values.ppr_Str(Value.toString(elem.nn()?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_is_in_the_integer_interval, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat4(S_Attempted_to_check_if_the_value__ea54, Values.ppr_Str(Value.toString(elem.nn()?, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S_is_in_the_integer_interval, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf + 1, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf + 5, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
         }
         return leave(false, sf, mut th)
     } catch { ee1 => {
@@ -114,7 +114,7 @@ pub fn IntervalValue.member(this: IntervalValue, elem: Value, vm: VM, mut th: Th
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -139,7 +139,7 @@ pub fn IntervalValue.isSubsetEq(this: IntervalValue, other: Value, vm: VM, mut t
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -166,7 +166,7 @@ pub fn IntervalValue.size(this: IntervalValue, vm: VM, mut th: Th) -> i32 needs 
         }
         let sz: i64 = (this.high_(vm).to_i64() - this.low_(vm).to_i64()) + 1i64
         if sz > Integer.MAX_VALUE.to_i64() {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Size_of_interval_value_exceeds_the_max, Values.ppr_Str(cat3(Str.valueOf_int(this.low_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__befb, Str.valueOf_int(this.high_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__6df7, vm, mut th)?.keep(sf + 5, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 4, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat3(S_Size_of_interval_value_exceeds_the_max, Values.ppr_Str(cat3(Str.valueOf_int(this.low_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__befb, Str.valueOf_int(this.high_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__6df7, vm, mut th)?.keep(sf + 5, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
             return leave(0, sf, mut th)
             // unreachable, but it satisfies the compiler
         }
@@ -176,7 +176,7 @@ pub fn IntervalValue.size(this: IntervalValue, vm: VM, mut th: Th) -> i32 needs 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -226,7 +226,7 @@ pub fn IntervalValue.diff(this: IntervalValue, val: Value, vm: VM, mut th: Th) -
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -259,7 +259,7 @@ pub fn IntervalValue.cap(this: IntervalValue, val: Value, vm: VM, mut th: Th) ->
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -302,7 +302,7 @@ pub fn IntervalValue.cup(this: IntervalValue, set: Value, vm: VM, mut th: Th) ->
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -316,7 +316,7 @@ pub fn IntervalValue.takeExcept_ValueExcept(this: IntervalValue, ex: ValueExcept
     let sf = th.enter(4, vm)?
     try {
         if ex.nn()?.idx_(vm) < ex.nn()?.path_(vm).len(vm)? {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_construct_to__53d0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_construct_to__53d0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
         }
         return leave(ex.nn()?.value_(vm), sf, mut th)
     } catch { ee1 => {
@@ -324,7 +324,7 @@ pub fn IntervalValue.takeExcept_ValueExcept(this: IntervalValue, ex: ValueExcept
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -338,7 +338,7 @@ pub fn IntervalValue.takeExcept_ValueExcepts(this: IntervalValue, exs: Arr, vm: 
     let sf = th.enter(4, vm)?
     try {
         if exs.len(vm)? != 0 {
-            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_construct_to__53d0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+            Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_apply_EXCEPT_construct_to__53d0, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
         }
         return leave(Value { r: this.r }, sf, mut th)
     } catch { ee1 => {
@@ -346,7 +346,7 @@ pub fn IntervalValue.takeExcept_ValueExcepts(this: IntervalValue, exs: Arr, vm: 
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -405,7 +405,7 @@ pub fn IntervalValue.fingerPrint(this: IntervalValue, fp: i64, vm: VM, mut th: T
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -453,7 +453,7 @@ pub fn IntervalValue.toString(this: IntervalValue, sb: StringBuffer, offset: i32
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -466,7 +466,7 @@ pub fn IntervalValue.toString(this: IntervalValue, sb: StringBuffer, offset: i32
 pub fn IntervalValue.getRandomSubset(this: IntervalValue, kOutOfN: i32, vm: VM, mut th: Th) -> EnumerableValue needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
     let vec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new_int(kOutOfN, vm, mut th)? }).keep(sf, vm)
-    let ve: ValueEnumeration = IntervalValue.elements_int(this, kOutOfN, vm, mut th)?.keep(sf + 1, vm)
+    let ve: ValueEnumeration = IntervalValue.elements_int_v(this, kOutOfN, vm, mut th)?.keep(sf + 1, vm)
     let v: Value = Value.null.keep(sf + 2, vm)
     while (({ v = ValueEnumeration.nextElement_v(ve, vm, mut th)?.keep(sf + 2, vm); v }).r != 0) {
         ValueVec.addElement(vec.nn()?, v, vm, mut th)?
@@ -480,7 +480,7 @@ pub fn IntervalValue.elementAt(this: IntervalValue, idx: i32, vm: VM, mut th: Th
     if (0 <= idx) && (idx < IntervalValue.size(this, vm, mut th)?) {
         return leave(Value { r: IntValue.gen(this.low_(vm) + idx, IntValue.on(vm, mut th)?, mut th)?.r }, sf, mut th)
     }
-    Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_retrieve_out_of_bounds_el, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource(Value { r: this.r }, vm).keep(sf + 2, vm), vm, mut th)?
+    Assert_util.fail__Str_SemanticNode(cat3(S_Attempted_to_retrieve_out_of_bounds_el, Values.ppr_Str(Value.toString(Value { r: this.r }, vm, mut th)?.keep(sf, vm), Values.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6df7, vm, mut th)?.keep(sf + 3, vm), Value.getSource_v(Value { r: this.r }, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
     return leave(Value.null, sf, mut th)
     // make compiler happy
 }
@@ -494,7 +494,7 @@ pub fn IntervalValue.elements(this: IntervalValue, vm: VM, mut th: Th) -> ValueE
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if RuntimeException.is(xx2.r, vm) || OutOfMemoryError.is(xx2.r, vm) {
             let e: Throwable = xx2.keep(sf + 1, vm)
-            if (Value.hasSource(Value { r: this.r }, vm)) {
+            if (Value.hasSource_v(Value { r: this.r }, vm, mut th)?) {
                 fail thrown(FingerprintException.getNewHead(IValue { r: this.r }, e, Throwable.on(vm, mut th)?, mut th)?.nn()?.r)
             } else {
                 fail thrown(e.nn()?.r)
@@ -513,29 +513,29 @@ pub fn IntervalValue.randomElement(this: IntervalValue, vm: VM, mut th: Th) -> V
     let sf = th.enter(1, vm)?
     let sz: i32 = IntervalValue.size(this, vm, mut th)?
     let index: i32 = Math.floor(Random.nextDouble_v(RandomEnumerableValues.get(RandomEnumerableValues.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)? * sz.to_f64()).to_i32()
-    return leave(IntervalValue.elementAt(this, index, vm, mut th)?, sf, mut th)
+    return leave(IntervalValue.elementAt_v(this, index, vm, mut th)?, sf, mut th)
 }
 
 pub fn IntervalValue.toTLCVariable(this: IntervalValue, variable: TLCVariable, rnd: Random, vm: VM, mut th: Th) -> TLCVariable needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     // TODO: This call is expensive for a large interval (it gets enumerated) but I don't
     // expect this to be a problem initially.
-    return leave(Value.toTLCVariable_v(IntervalValue.toSetEnum(this, vm, mut th)?.keep(sf, vm), variable, rnd, vm, mut th)?, sf, mut th)
+    return leave(Value.toTLCVariable_v(IntervalValue.toSetEnum_v(this, vm, mut th)?.keep(sf, vm), variable, rnd, vm, mut th)?, sf, mut th)
 }
 
 // class tlc2.value.impl.IntervalValue$Enumerator implements tlc2.value.impl.ValueEnumeration
 @derive(Copy, Eq) pub struct IntervalValue_Enumerator { pub r: u32 }
 pub const IntervalValue_Enumerator.null: IntervalValue_Enumerator = IntervalValue_Enumerator { r: 0 }
-@inline(always) pub fn IntervalValue_Enumerator.nn(this: IntervalValue_Enumerator) -> IntervalValue_Enumerator fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn IntervalValue_Enumerator.keep(this: IntervalValue_Enumerator, at: u32, vm: VM) -> IntervalValue_Enumerator { vm.st(at, this.r); this }
+@inline(always) pub fn IntervalValue_Enumerator.nn(this: IntervalValue_Enumerator) -> IntervalValue_Enumerator fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn IntervalValue_Enumerator.keep(this: IntervalValue_Enumerator, at: u32, vm: VM) -> IntervalValue_Enumerator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn IntervalValue_Enumerator.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_IntervalValue_Enumerator }
 @inline(always) pub fn IntervalValue_Enumerator.cast(o: u32, vm: VM) -> IntervalValue_Enumerator fails { Ex } { if o != 0 && !IntervalValue_Enumerator.is(o, vm) { fail badCast(o, C_IntervalValue_Enumerator, vm) }; IntervalValue_Enumerator { r: o } }
-@inline(always) pub fn IntervalValue_Enumerator.this_0_(this: IntervalValue_Enumerator, vm: VM) -> IntervalValue { IntervalValue { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn IntervalValue_Enumerator.this_0_set(this: IntervalValue_Enumerator, v: IntervalValue, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn IntervalValue_Enumerator.index_(this: IntervalValue_Enumerator, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn IntervalValue_Enumerator.index_set(this: IntervalValue_Enumerator, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
-@inline(always) pub fn IntervalValue_Enumerator.done_(this: IntervalValue_Enumerator, vm: VM) -> bool { vm.getZ(this.r, 3) }
-@inline(always) pub fn IntervalValue_Enumerator.done_set(this: IntervalValue_Enumerator, v: bool, vm: VM) { vm.putZ(this.r, 3, v) }
+@inline(always) pub fn IntervalValue_Enumerator.this_0_(this: IntervalValue_Enumerator, vm: VM) -> IntervalValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); IntervalValue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn IntervalValue_Enumerator.this_0_set(this: IntervalValue_Enumerator, v: IntervalValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn IntervalValue_Enumerator.index_(this: IntervalValue_Enumerator, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn IntervalValue_Enumerator.index_set(this: IntervalValue_Enumerator, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn IntervalValue_Enumerator.done_(this: IntervalValue_Enumerator, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn IntervalValue_Enumerator.done_set(this: IntervalValue_Enumerator, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn IntervalValue_Enumerator.init(this: IntervalValue_Enumerator, this_0: IntervalValue, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -576,12 +576,12 @@ pub fn IntervalValue_Enumerator.nextElement(this: IntervalValue_Enumerator, vm: 
 // class tlc2.value.impl.IntervalValue$1 extends tlc2.value.impl.EnumerableValue$SubsetEnumerator
 @derive(Copy, Eq) pub struct IntervalValue_1 { pub r: u32 }
 pub const IntervalValue_1.null: IntervalValue_1 = IntervalValue_1 { r: 0 }
-@inline(always) pub fn IntervalValue_1.nn(this: IntervalValue_1) -> IntervalValue_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn IntervalValue_1.keep(this: IntervalValue_1, at: u32, vm: VM) -> IntervalValue_1 { vm.st(at, this.r); this }
+@inline(always) pub fn IntervalValue_1.nn(this: IntervalValue_1) -> IntervalValue_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn IntervalValue_1.keep(this: IntervalValue_1, at: u32, vm: VM) -> IntervalValue_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn IntervalValue_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_IntervalValue_1 }
 @inline(always) pub fn IntervalValue_1.cast(o: u32, vm: VM) -> IntervalValue_1 fails { Ex } { if o != 0 && !IntervalValue_1.is(o, vm) { fail badCast(o, C_IntervalValue_1, vm) }; IntervalValue_1 { r: o } }
-@inline(always) pub fn IntervalValue_1.this_0_(this: IntervalValue_1, vm: VM) -> IntervalValue { IntervalValue { r: vm.getL(this.r, 11) } }
-@inline(always) pub fn IntervalValue_1.this_0_set(this: IntervalValue_1, v: IntervalValue, vm: VM) { vm.putL(this.r, 11, v.r) }
+@inline(always) pub fn IntervalValue_1.this_0_(this: IntervalValue_1, vm: VM) -> IntervalValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); IntervalValue { r: m[this.r.to_u64() + 11].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn IntervalValue_1.this_0_set(this: IntervalValue_1, v: IntervalValue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 11].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn IntervalValue_1.init(this: IntervalValue_1, this_0: IntervalValue, k: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.this_0_set(this_0, vm)

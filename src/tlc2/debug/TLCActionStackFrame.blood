@@ -28,9 +28,9 @@ namespace stla
 // class tlc2.debug.TLCActionStackFrame extends tlc2.debug.TLCStateStackFrame
 @derive(Copy, Eq) pub struct TLCActionStackFrame { pub r: u32 }
 pub const TLCActionStackFrame.null: TLCActionStackFrame = TLCActionStackFrame { r: 0 }
-@inline(always) pub fn TLCActionStackFrame.nn(this: TLCActionStackFrame) -> TLCActionStackFrame fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TLCActionStackFrame.keep(this: TLCActionStackFrame, at: u32, vm: VM) -> TLCActionStackFrame { vm.st(at, this.r); this }
-@inline(always) pub fn TLCActionStackFrame.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCActionStackFrame }
+@inline(always) pub fn TLCActionStackFrame.nn(this: TLCActionStackFrame) -> TLCActionStackFrame fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TLCActionStackFrame.keep(this: TLCActionStackFrame, at: u32, vm: VM) -> TLCActionStackFrame { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCActionStackFrame.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLCActionStackFrame || (k >= CLASS_COUNT && vm.isUser(k, C_TLCActionStackFrame)) }
 @inline(always) pub fn TLCActionStackFrame.cast(o: u32, vm: VM) -> TLCActionStackFrame fails { Ex } { if o != 0 && !TLCActionStackFrame.is(o, vm) { fail badCast(o, C_TLCActionStackFrame, vm) }; TLCActionStackFrame { r: o } }
 pub const TLCActionStackFrame.SCOPE: Str = S_Action
 
@@ -65,7 +65,7 @@ pub fn TLCActionStackFrame.init_TLCStackFrame_SemanticNode_Context_util_Tool_TLC
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
     }
     // either ps is a stuttering state or has a predecessor.
-    if !vm.noAssert && !(((TLCState.getLevel(predecessor.nn()?, vm) == TLCState.getLevel(ps.nn()?, vm)) || (TLCState.getPredecessor_v(ps, vm)?.r != 0)) || TLCState.isInitial(ps.nn()?, vm)) && vm.asserts(C_TLCActionStackFrame) {
+    if !vm.noAssert && !(((TLCState.getLevel(predecessor.nn()?, vm) == TLCState.getLevel(ps.nn()?, vm)) || (TLCState.getPredecessor_v(ps, vm, mut th)?.r != 0)) || TLCState.isInitial(ps.nn()?, vm)) && vm.asserts(C_TLCActionStackFrame) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
     }
     // We *cannot* assert allAssigned here cause the check if ps is a good state (Tool#isGoodState) happens later.
@@ -80,8 +80,8 @@ pub fn TLCActionStackFrame.new_TLCStackFrame_SemanticNode_Context_util_Tool_TLCS
     return leave(this, sf, mut th)
 }
 
-@inline(always) pub fn TLCActionStackFrame.getS(this: TLCActionStackFrame, vm: VM) -> TLCState fails { Ex } {
-    return TLCState.getPredecessor_v(TLCStateStackFrame { r: this.r }.state_(vm), vm)?
+@inline(always) pub fn TLCActionStackFrame.getS(this: TLCActionStackFrame, vm: VM, mut th: Th) -> TLCState needs { Os } fails { Ex } {
+    return TLCState.getPredecessor_v(TLCStateStackFrame { r: this.r }.state_(vm), vm, mut th)?
 }
 
 @inline(always) pub fn TLCActionStackFrame.getT(this: TLCActionStackFrame, vm: VM) -> TLCState {
@@ -90,7 +90,7 @@ pub fn TLCActionStackFrame.new_TLCStackFrame_SemanticNode_Context_util_Tool_TLCS
 
 pub fn TLCActionStackFrame.toRecordValue(this: TLCActionStackFrame, vm: VM, mut th: Th) -> RecordValue needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
-    return leave({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState_TLCState_Value(TLCActionStackFrame.getS(this, vm)?.keep(sf + 1, vm), TLCActionStackFrame.getT(this, vm).keep(sf, vm), Value { r: TLCStateStackFrame.NOT_EVAL_(vm).r }, vm, mut th)? }, sf, mut th)
+    return leave({ let _ = RecordValue.on(vm, mut th)?; RecordValue.new_TLCState_TLCState_Value(TLCActionStackFrame.getS_v(this, vm, mut th)?.keep(sf + 1, vm), TLCActionStackFrame.getT_v(this, vm, mut th)?.keep(sf, vm), Value { r: TLCStateStackFrame.NOT_EVAL_(vm).r }, vm, mut th)? }, sf, mut th)
 }
 
 pub fn TLCActionStackFrame.getVariable(this: TLCActionStackFrame, path: LinkedList, vm: VM, mut th: Th) -> Variable needs { Os } fails { Ex } {
@@ -98,18 +98,18 @@ pub fn TLCActionStackFrame.getVariable(this: TLCActionStackFrame, path: LinkedLi
     if (!vm.noAssert && !!AbstractCollection.isEmpty_v(AbstractCollection { r: path.r }, vm, mut th)?) && vm.asserts(C_TLCActionStackFrame) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
     }
-    if (TLCStateStackFrame.isPrimeScope(TLCStateStackFrame { r: this.r }, path, vm, mut th)?) {
+    if (TLCStateStackFrame.isPrimeScope_v(TLCStateStackFrame { r: this.r }, path, vm, mut th)?) {
         // No need to call getPrimedVar because sn.getFirst is the child of the
         // OpApplNode that represents the prime.
-        let var: SymbolNode = ({ let t1: SemanticNode = SemanticNode.cast(LinkedList.getFirst(path.nn()?, vm, mut th)?.r, vm)?.keep(sf, vm); Spec.getPrimedVar(Spec { r: TLCStackFrame { r: this.r }.tool_(vm).r }.nn()?, t1, TLCStackFrame { r: this.r }.ctxt_(vm), false, vm, mut th)? }).keep(sf, vm)
+        let var: SymbolNode = ({ let t1: SemanticNode = SemanticNode.cast(LinkedList.getFirst_v(path, vm, mut th)?.r, vm)?.keep(sf, vm); Spec.getPrimedVar(Spec { r: TLCStackFrame { r: this.r }.tool_(vm).r }.nn()?, t1, TLCStackFrame { r: this.r }.ctxt_(vm), false, vm, mut th)? }).keep(sf, vm)
         if var.r != 0 {
-            let value: IValue = TLCState.lookup_UniqueString_v(TLCActionStackFrame.getT(this, vm).keep(sf + 2, vm), SymbolNode.getName(var.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
+            let value: IValue = TLCState.lookup_UniqueString_v(TLCActionStackFrame.getT_v(this, vm, mut th)?.keep(sf + 2, vm), SymbolNode.getName(var.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
             if value.r != 0 {
-                return leave(TLCStackFrame.getVariable_IValue_Str(TLCStackFrame { r: this.r }, value.keep(sf + 4, vm), cat2(Str.valueOf_Object(Object { r: SymbolNode.getName(var.nn()?, vm).r }.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__1a73, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?, sf, mut th)
+                return leave(TLCStackFrame.getVariable_IValue_Str_v(TLCStackFrame { r: this.r }, value.keep(sf + 4, vm), cat2(Str.valueOf_Object(Object { r: SymbolNode.getName(var.nn()?, vm).r }.keep(sf + 1, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S__1a73, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?, sf, mut th)
             } else {
                 let v: Variable = Variable.new(vm, mut th)?.keep(sf + 1, vm)
-                { let t2: Variable = v; let t3: Str = cat2(Str.valueOf_Object(Object { r: SymbolNode.getName(var.nn()?, vm).r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__1a73, vm, mut th)?.keep(sf + 4, vm); Variable.setName(t2.nn()?, t3, vm, mut th)? }
-                Variable.setValue(v.nn()?, TLCStateStackFrame_DebuggerValue.NOT_EVALUATED, vm, mut th)?
+                Variable.setName_v(v, cat2(Str.valueOf_Object(Object { r: SymbolNode.getName(var.nn()?, vm).r }.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), S__1a73, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                Variable.setValue_v(v, TLCStateStackFrame_DebuggerValue.NOT_EVALUATED, vm, mut th)?
                 return leave(v, sf, mut th)
             }
         }
@@ -118,7 +118,7 @@ pub fn TLCActionStackFrame.getVariable(this: TLCActionStackFrame, path: LinkedLi
 }
 
 @inline(always) pub fn TLCActionStackFrame.unlazy_LazyValue(this: TLCActionStackFrame, lv: LazyValue, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TLCActionStackFrame.unlazy_LazyValue_Object(this, lv, Object.null, vm, mut th)?
+    return TLCActionStackFrame.unlazy_LazyValue_Object_v(this, lv, Object.null, vm, mut th)?
 }
 
 pub fn TLCActionStackFrame.unlazy_LazyValue_Object(this: TLCActionStackFrame, lv: LazyValue, fallback: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -133,13 +133,13 @@ pub fn TLCActionStackFrame.evaluate(this: TLCActionStackFrame, expr: SemanticNod
 
 pub fn TLCActionStackFrame.lambda_evaluate_1(this: TLCActionStackFrame, expr: SemanticNode, ctxt: Context_util, vm: VM, mut th: Th) -> IValue needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
-    return leave({ let t1: Tool = Tool { r: ITool.noDebug_v(ITool { r: TLCStackFrame { r: this.r }.tool_(vm).r }, vm)?.r }.keep(sf + 2, vm); let t2: SemanticNode = expr; let t3: Context_util = ctxt; let t4: TLCState = TLCActionStackFrame.getS(this, vm)?.keep(sf + 1, vm); let t5: TLCState = TLCActionStackFrame.getT(this, vm).keep(sf, vm); Tool.eval_SemanticNode_Context_util_TLCState_TLCState_int(t1.nn()?, t2, t3, t4, t5, EvalControl.Clear, vm, mut th)? }, sf, mut th)
+    return leave(ITool.eval_SemanticNode_Context_util_TLCState_TLCState_int_v(ITool.noDebug_v(ITool { r: TLCStackFrame { r: this.r }.tool_(vm).r }, vm, mut th)?.keep(sf + 2, vm), expr, ctxt, TLCActionStackFrame.getS_v(this, vm, mut th)?.keep(sf + 1, vm), TLCActionStackFrame.getT_v(this, vm, mut th)?.keep(sf, vm), EvalControl.Clear, vm, mut th)?, sf, mut th)
 }
 
 pub fn TLCActionStackFrame.lambda_unlazy_0(this: TLCActionStackFrame, lv: LazyValue, fallback: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     try {
-        return leave(Object { r: ({ let t1: LazyValue = lv; let t2: TLCState = TLCActionStackFrame.getS(this, vm)?.keep(sf + 1, vm); let t3: TLCState = TLCActionStackFrame.getT(this, vm).keep(sf, vm); LazyValue.eval_Tool_TLCState_TLCState(t1.nn()?, TLCStackFrame { r: this.r }.tool_(vm), t2, t3, vm, mut th)? }).r }, sf, mut th)
+        return leave(Object { r: LazyValue.eval_Tool_TLCState_TLCState_v(lv, TLCStackFrame { r: this.r }.tool_(vm), TLCActionStackFrame.getS_v(this, vm, mut th)?.keep(sf + 1, vm), TLCActionStackFrame.getT_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 2
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
@@ -154,13 +154,13 @@ pub fn TLCActionStackFrame.lambda_unlazy_0(this: TLCActionStackFrame, lv: LazyVa
 // java.util.function.Supplier for tlc2.debug.TLCActionStackFrame.lambda$unlazy$0(Ltlc2.value.impl.LazyValue;Ljava.lang.Object;)Ljava.lang.Object;
 @derive(Copy, Eq) pub struct TLCActionStackFrame_L1 { pub r: u32 }
 pub const TLCActionStackFrame_L1.null: TLCActionStackFrame_L1 = TLCActionStackFrame_L1 { r: 0 }
-@inline(always) pub fn TLCActionStackFrame_L1.nn(this: TLCActionStackFrame_L1) -> TLCActionStackFrame_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TLCActionStackFrame_L1.keep(this: TLCActionStackFrame_L1, at: u32, vm: VM) -> TLCActionStackFrame_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCActionStackFrame_L1.nn(this: TLCActionStackFrame_L1) -> TLCActionStackFrame_L1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TLCActionStackFrame_L1.keep(this: TLCActionStackFrame_L1, at: u32, vm: VM) -> TLCActionStackFrame_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCActionStackFrame_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCActionStackFrame_L1 }
 @inline(always) pub fn TLCActionStackFrame_L1.cast(o: u32, vm: VM) -> TLCActionStackFrame_L1 fails { Ex } { if o != 0 && !TLCActionStackFrame_L1.is(o, vm) { fail badCast(o, C_TLCActionStackFrame_L1, vm) }; TLCActionStackFrame_L1 { r: o } }
-@inline(always) pub fn TLCActionStackFrame_L1.c0_(this: TLCActionStackFrame_L1, vm: VM) -> TLCActionStackFrame { TLCActionStackFrame { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn TLCActionStackFrame_L1.c1_(this: TLCActionStackFrame_L1, vm: VM) -> LazyValue { LazyValue { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn TLCActionStackFrame_L1.c2_(this: TLCActionStackFrame_L1, vm: VM) -> Object { Object { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn TLCActionStackFrame_L1.c0_(this: TLCActionStackFrame_L1, vm: VM) -> TLCActionStackFrame { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TLCActionStackFrame { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCActionStackFrame_L1.c1_(this: TLCActionStackFrame_L1, vm: VM) -> LazyValue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); LazyValue { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCActionStackFrame_L1.c2_(this: TLCActionStackFrame_L1, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Object { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
 pub fn TLCActionStackFrame_L1.new(c0: TLCActionStackFrame, c1: LazyValue, c2: Object, vm: VM, mut th: Th) -> TLCActionStackFrame_L1 needs { Os } fails { Ex } {
     let this = TLCActionStackFrame_L1 { r: alloc(C_TLCActionStackFrame_L1, 4, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)
@@ -176,13 +176,13 @@ pub fn TLCActionStackFrame_L1.get(this: TLCActionStackFrame_L1, vm: VM, mut th: 
 // java.util.function.Supplier for tlc2.debug.TLCActionStackFrame.lambda$evaluate$1(Ltla2sany.semantic.SemanticNode;Ltlc2.util.Context;)Ltlc2.value.IValue;
 @derive(Copy, Eq) pub struct TLCActionStackFrame_L2 { pub r: u32 }
 pub const TLCActionStackFrame_L2.null: TLCActionStackFrame_L2 = TLCActionStackFrame_L2 { r: 0 }
-@inline(always) pub fn TLCActionStackFrame_L2.nn(this: TLCActionStackFrame_L2) -> TLCActionStackFrame_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TLCActionStackFrame_L2.keep(this: TLCActionStackFrame_L2, at: u32, vm: VM) -> TLCActionStackFrame_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn TLCActionStackFrame_L2.nn(this: TLCActionStackFrame_L2) -> TLCActionStackFrame_L2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TLCActionStackFrame_L2.keep(this: TLCActionStackFrame_L2, at: u32, vm: VM) -> TLCActionStackFrame_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCActionStackFrame_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCActionStackFrame_L2 }
 @inline(always) pub fn TLCActionStackFrame_L2.cast(o: u32, vm: VM) -> TLCActionStackFrame_L2 fails { Ex } { if o != 0 && !TLCActionStackFrame_L2.is(o, vm) { fail badCast(o, C_TLCActionStackFrame_L2, vm) }; TLCActionStackFrame_L2 { r: o } }
-@inline(always) pub fn TLCActionStackFrame_L2.c0_(this: TLCActionStackFrame_L2, vm: VM) -> TLCActionStackFrame { TLCActionStackFrame { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn TLCActionStackFrame_L2.c1_(this: TLCActionStackFrame_L2, vm: VM) -> SemanticNode { SemanticNode { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn TLCActionStackFrame_L2.c2_(this: TLCActionStackFrame_L2, vm: VM) -> Context_util { Context_util { r: vm.getL(this.r, 3) } }
+@inline(always) pub fn TLCActionStackFrame_L2.c0_(this: TLCActionStackFrame_L2, vm: VM) -> TLCActionStackFrame { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TLCActionStackFrame { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCActionStackFrame_L2.c1_(this: TLCActionStackFrame_L2, vm: VM) -> SemanticNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); SemanticNode { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCActionStackFrame_L2.c2_(this: TLCActionStackFrame_L2, vm: VM) -> Context_util { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Context_util { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
 pub fn TLCActionStackFrame_L2.new(c0: TLCActionStackFrame, c1: SemanticNode, c2: Context_util, vm: VM, mut th: Th) -> TLCActionStackFrame_L2 needs { Os } fails { Ex } {
     let this = TLCActionStackFrame_L2 { r: alloc(C_TLCActionStackFrame_L2, 4, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)

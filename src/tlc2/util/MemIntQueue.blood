@@ -9,17 +9,17 @@ namespace stla
 // class tlc2.util.MemIntQueue extends tlc2.util.MemBasedSet
 @derive(Copy, Eq) pub struct MemIntQueue { pub r: u32 }
 pub const MemIntQueue.null: MemIntQueue = MemIntQueue { r: 0 }
-@inline(always) pub fn MemIntQueue.nn(this: MemIntQueue) -> MemIntQueue fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn MemIntQueue.keep(this: MemIntQueue, at: u32, vm: VM) -> MemIntQueue { vm.st(at, this.r); this }
+@inline(always) pub fn MemIntQueue.nn(this: MemIntQueue) -> MemIntQueue fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn MemIntQueue.keep(this: MemIntQueue, at: u32, vm: VM) -> MemIntQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MemIntQueue.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemIntQueue }
 @inline(always) pub fn MemIntQueue.cast(o: u32, vm: VM) -> MemIntQueue fails { Ex } { if o != 0 && !MemIntQueue.is(o, vm) { fail badCast(o, C_MemIntQueue, vm) }; MemIntQueue { r: o } }
 pub const MemIntQueue.InitialSize: i32 = 4096
-@inline(always) pub fn MemIntQueue.start_(this: MemIntQueue, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn MemIntQueue.start_set(this: MemIntQueue, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn MemIntQueue.diskdir_(this: MemIntQueue, vm: VM) -> Str { Str { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn MemIntQueue.diskdir_set(this: MemIntQueue, v: Str, vm: VM) { vm.putL(this.r, 4, v.r) }
-@inline(always) pub fn MemIntQueue.filename_(this: MemIntQueue, vm: VM) -> Str { Str { r: vm.getL(this.r, 5) } }
-@inline(always) pub fn MemIntQueue.filename_set(this: MemIntQueue, v: Str, vm: VM) { vm.putL(this.r, 5, v.r) }
+@inline(always) @overflow(wrap) pub fn MemIntQueue.start_(this: MemIntQueue, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn MemIntQueue.start_set(this: MemIntQueue, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MemIntQueue.diskdir_(this: MemIntQueue, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MemIntQueue.diskdir_set(this: MemIntQueue, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MemIntQueue.filename_(this: MemIntQueue, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MemIntQueue.filename_set(this: MemIntQueue, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn MemIntQueue.init_Str_Str(this: MemIntQueue, metadir: Str, filename: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     MemIntQueue.init_Str_Str_int(this, metadir, filename, MemIntQueue.InitialSize, vm, mut th)?
@@ -51,7 +51,7 @@ pub fn MemIntQueue.enqueueInt(this: MemIntQueue, elem: i32, vm: VM, mut th: Th) 
     let sf = th.enter(2, vm)?
     if (MemBasedSet { r: this.r }.size_(vm) == MemBasedSet { r: this.r }.elems_(vm).len(vm)?) {
         // grow the array
-        let newElems: IntArr = MemBasedSet.ensureCapacity(MemBasedSet { r: this.r }, MemIntQueue.InitialSize, vm, mut th)?.keep(sf, vm)
+        let newElems: IntArr = MemBasedSet.ensureCapacity_v(MemBasedSet { r: this.r }, MemIntQueue.InitialSize, vm, mut th)?.keep(sf, vm)
         // copy old content to new array
         let copyLen: i32 = MemBasedSet { r: this.r }.elems_(vm).len(vm)? - this.start_(vm)
         System.arraycopy(Object { r: MemBasedSet { r: this.r }.elems_(vm).r }.keep(sf + 1, vm), this.start_(vm), Object { r: newElems.r }, 0, copyLen, System.on(vm, mut th)?, mut th)?
@@ -133,7 +133,7 @@ pub fn MemIntQueue.commitChkpt(this: MemIntQueue, vm: VM, mut th: Th) needs { Os
     let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf + 1, vm)
     let newName: Str = cat4(this.diskdir_(vm), FileUtil.separator_(FileUtil.on(vm, mut th)?), this.filename_(vm), S_tmp__a2e8, vm, mut th)?.keep(sf + 2, vm)
     let newChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }).keep(sf + 3, vm)
-    if (File.exists(oldChkpt.nn()?, vm, mut th)? && !File.delete(oldChkpt.nn()?, vm, mut th)?) || !File.renameTo(newChkpt.nn()?, oldChkpt, vm, mut th)? {
+    if (File.exists_v(oldChkpt, vm, mut th)? && !File.delete_v(oldChkpt, vm, mut th)?) || !File.renameTo_v(newChkpt, oldChkpt, vm, mut th)? {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemStateQueue_commitChkpt_cannot_delet, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
     }
     th.sp = sf; return ()
@@ -162,9 +162,9 @@ pub fn MemIntQueue.recover(this: MemIntQueue, vm: VM, mut th: Th) needs { Os } f
 // class tlc2.util.MemIntQueue$DetailedFormatter
 @derive(Copy, Eq) pub struct MemIntQueue_DetailedFormatter { pub r: u32 }
 pub const MemIntQueue_DetailedFormatter.null: MemIntQueue_DetailedFormatter = MemIntQueue_DetailedFormatter { r: 0 }
-@inline(always) pub fn MemIntQueue_DetailedFormatter.nn(this: MemIntQueue_DetailedFormatter) -> MemIntQueue_DetailedFormatter fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn MemIntQueue_DetailedFormatter.keep(this: MemIntQueue_DetailedFormatter, at: u32, vm: VM) -> MemIntQueue_DetailedFormatter { vm.st(at, this.r); this }
-@inline(always) pub fn MemIntQueue_DetailedFormatter.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemIntQueue_DetailedFormatter }
+@inline(always) pub fn MemIntQueue_DetailedFormatter.nn(this: MemIntQueue_DetailedFormatter) -> MemIntQueue_DetailedFormatter fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn MemIntQueue_DetailedFormatter.keep(this: MemIntQueue_DetailedFormatter, at: u32, vm: VM) -> MemIntQueue_DetailedFormatter { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MemIntQueue_DetailedFormatter.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MemIntQueue_DetailedFormatter || (k >= CLASS_COUNT && vm.isUser(k, C_MemIntQueue_DetailedFormatter)) }
 @inline(always) pub fn MemIntQueue_DetailedFormatter.cast(o: u32, vm: VM) -> MemIntQueue_DetailedFormatter fails { Ex } { if o != 0 && !MemIntQueue_DetailedFormatter.is(o, vm) { fail badCast(o, C_MemIntQueue_DetailedFormatter, vm) }; MemIntQueue_DetailedFormatter { r: o } }
 
 @inline(always) pub fn MemIntQueue_DetailedFormatter.init(this: MemIntQueue_DetailedFormatter) {

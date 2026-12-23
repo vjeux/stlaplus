@@ -1,8 +1,9 @@
 package java.net;
 
 public final class URI implements Comparable<URI>, java.io.Serializable {
-  private final String text, scheme, rest;
-  public URI(String s) throws URISyntaxException {
+  private String text, scheme, rest;
+  public URI(String s) throws URISyntaxException { set(s); }
+  private void set(String s) throws URISyntaxException {
     if (s.indexOf(' ') >= 0) throw new URISyntaxException(s, "Illegal character in path at index " + s.indexOf(' '));
     text = s;
     int i = s.indexOf(':'), k = s.indexOf('/');
@@ -44,4 +45,6 @@ public final class URI implements Comparable<URI>, java.io.Serializable {
   public int compareTo(URI o) { return text.compareTo(o.text); }
   public String getFragment() { int i = rest.indexOf('#'); return i < 0 ? null : plain(rest.substring(i + 1)); }
   public String getQuery() { int i = rest.indexOf('?'), j = rest.indexOf('#'); return i < 0 || j >= 0 && j < i ? null : plain(rest.substring(i + 1, j < 0 ? rest.length() : j)); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("string", (Object) text); o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { String s = (String) i.readFields().get("string", (Object) null); try { set(s); } catch (URISyntaxException e) { throw new java.io.InvalidObjectException("Invalid URI"); } }
 }

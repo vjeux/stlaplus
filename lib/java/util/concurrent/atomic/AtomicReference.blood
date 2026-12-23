@@ -5,14 +5,14 @@ namespace stla
 // class java.util.concurrent.atomic.AtomicReference implements java.io.Serializable
 @derive(Copy, Eq) pub struct AtomicReference { pub r: u32 }
 pub const AtomicReference.null: AtomicReference = AtomicReference { r: 0 }
-@inline(always) pub fn AtomicReference.nn(this: AtomicReference) -> AtomicReference fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AtomicReference.keep(this: AtomicReference, at: u32, vm: VM) -> AtomicReference { vm.st(at, this.r); this }
-@inline(always) pub fn AtomicReference.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AtomicReference }
+@inline(always) pub fn AtomicReference.nn(this: AtomicReference) -> AtomicReference fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AtomicReference.keep(this: AtomicReference, at: u32, vm: VM) -> AtomicReference { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicReference.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicReference || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicReference)) }
 @inline(always) pub fn AtomicReference.cast(o: u32, vm: VM) -> AtomicReference fails { Ex } { if o != 0 && !AtomicReference.is(o, vm) { fail badCast(o, C_AtomicReference, vm) }; AtomicReference { r: o } }
-@inline(always) pub fn AtomicReference.value_(this: AtomicReference, vm: VM) -> Object { Object { r: vm.getLv(this.r, 1) } }
+@inline(always) pub fn AtomicReference.value_(this: AtomicReference, vm: VM) -> Object { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Object { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst) } }
 /// For an object that no other thread can see yet.
-@inline(always) pub fn AtomicReference.value_init(this: AtomicReference, v: Object, vm: VM) { vm.putLr(this.r, 1, v.r) }
-@inline(always) pub fn AtomicReference.value_set(this: AtomicReference, v: Object, vm: VM) { vm.putLv(this.r, 1, v.r) }
+@inline(always) pub fn AtomicReference.value_init(this: AtomicReference, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Release) }
+@inline(always) pub fn AtomicReference.value_set(this: AtomicReference, v: Object, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.SeqCst) }
 
 // the runtime expects it to be the first field
 @inline(always) pub fn AtomicReference.init(this: AtomicReference) {
@@ -66,23 +66,23 @@ pub fn AtomicReference.getAndSet(this: AtomicReference, v: Object, vm: VM, mut t
 }
 
 pub fn AtomicReference.updateAndGet(this: AtomicReference, f: UnaryOperator, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
     loop {
-        th.poll(vm)
-        let a: Object = this.value_(vm)
-        let b: Object = UnaryOperator_L1.apply(UnaryOperator_L1 { r: f.r }.nn()?, a, vm)
+        let a: Object = this.value_(vm).keep(sf, vm)
+        let b: Object = UnaryOperator.apply_v(f, a, vm, mut th)?
         if AtomicReference.cas(this, a, b, vm) {
-            return b
+            return leave(b, sf, mut th)
         }
     }
     return Object.null
 }
 
 pub fn AtomicReference.getAndUpdate(this: AtomicReference, f: UnaryOperator, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
     loop {
-        th.poll(vm)
-        let a: Object = this.value_(vm)
-        if (AtomicReference.cas(this, a, UnaryOperator_L1.apply(UnaryOperator_L1 { r: f.r }.nn()?, a, vm), vm)) {
-            return a
+        let a: Object = this.value_(vm).keep(sf, vm)
+        if AtomicReference.cas(this, a, UnaryOperator.apply_v(f, a, vm, mut th)?, vm) {
+            return leave(a, sf, mut th)
         }
     }
     return Object.null
@@ -91,7 +91,6 @@ pub fn AtomicReference.getAndUpdate(this: AtomicReference, f: UnaryOperator, vm:
 pub fn AtomicReference.accumulateAndGet(this: AtomicReference, x: Object, f: BinaryOperator, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     loop {
-        th.poll(vm)
         let a: Object = this.value_(vm).keep(sf, vm)
         let b: Object = BinaryOperator.apply_v(f, a, x, vm, mut th)?
         if AtomicReference.cas(this, a, b, vm) {

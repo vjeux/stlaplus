@@ -20,4 +20,6 @@ public final class OptionalDouble {
   public boolean equals(Object o) { return o instanceof OptionalDouble && present == ((OptionalDouble) o).present && Double.compare(value, ((OptionalDouble) o).value) == 0; }
   public int hashCode() { return present ? Double.hashCode(value) : 0; }
   public String toString() { return present ? "OptionalDouble[" + value + "]" : "OptionalDouble.empty"; }
+  public void ifPresentOrElse(java.util.function.DoubleConsumer f, Runnable r) { if (isPresent()) f.accept(getAsDouble()); else r.run(); }
+  public java.util.stream.DoubleStream stream() { return isPresent() ? java.util.stream.DoubleStream.of(getAsDouble()) : java.util.stream.DoubleStream.empty(); }
 }

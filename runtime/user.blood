@@ -1,0 +1,51 @@
+namespace stla
+
+// Classes that the user brings as .class files. Their numbers start at CLASS_COUNT, their objects lie in the same heap as
+// all others, and their Class objects say what the collector and the class tests need to know. java.lang.Interpreter runs them.
+
+@inline(always) pub fn userClass(c: u32, vm: VM) -> Class {
+    let v: [std.sync.Atomic<u32>] = vm.user.view_of()
+    Class { r: v[c - CLASS_COUNT].load(std.sync.Ordering.Relaxed) }
+}
+/// Makes a class known. False if there are too many.
+pub fn Class.register(c: Class, vm: VM) -> bool {
+    let i = c.id_(vm).to_u32() - CLASS_COUNT
+    let v: [std.sync.Atomic<u32>] = vm.user.view_of()
+    if i.to_u64() >= v.len() { return false }
+    v[i].store(c.r, std.sync.Ordering.SeqCst)
+    true
+}
+/// The number of the first such class.
+pub fn Class.first() -> i32 { CLASS_COUNT.to_i32() }
+
+/// Whether the class `a`, one that the user brought, is `b` or below it.
+pub fn VM.isUser(vm: VM, a: u32, b: u32) -> bool {
+    if a == b || b == C_Object { return true }
+    let s = userClass(a, vm).supers_(vm).r
+    let n = vm.ld(s + 1)
+    let i: u32 = 0
+    while i < n { if vm.ld(s + 2 + i) == b { return true }; i += 1 }
+    false
+}
+
+/// Calls a method of an object whose class the user brought. `args` starts with the object; long and double take two places.
+/// Bit i of `refs` is set if argument i is a reference, bit 31 if the result is one.
+@cold @overflow(wrap) pub fn user(sel: u32, args: [u64], refs: u32, vm: VM, mut th: Th) -> u64 needs { Os } fails { Ex } {
+    // Allocating can collect, and until the arguments are in the array only the caller's frame knows them.
+    let n = args.len().to_u32()
+    let sf = th.enter(n + 2, vm)?
+    let i: u32 = 0
+    while i < n { if ((refs >> i) & 1) != 0 { vm.st(sf + 2 + i, args[i].to_u32()) }; i += 1 }
+    let r = Arr.new(n.to_i32() + 1, C_Object, vm, mut th)?.keep(sf, vm)
+    let p = LongArr.new(n.to_i32() + 1, vm, mut th)?.keep(sf + 1, vm)
+    i = 0
+    while i < n {
+        if ((refs >> i) & 1) != 0 { vm.st(r.r + 3 + i, args[i].to_u32()) } else { vm.st64(p.r + 2 + 2 * i, args[i]) }
+        i += 1
+    }
+    // The result comes back in place 0.
+    Interpreter.fromProgram(sel.to_i32(), r, p, vm, mut th)?
+    let x: u64 = if (refs >> 31) != 0 { vm.ld(r.r + 3).to_u64() } else { vm.ld64(p.r + 2) }
+    th.sp = sf
+    x
+}

@@ -1,6 +1,7 @@
 package java.rmi;
 
 public class UnmarshalException extends RemoteException {
-  public UnmarshalException(String m) { super(m); }
-  public UnmarshalException(String m, Throwable t) { super(m, t); }
+  private static final long serialVersionUID = 594380845140740218L;
+  public UnmarshalException(String s) { super(s); }
+  public UnmarshalException(String s, Exception e) { super(s, e); }
 }

@@ -88,4 +88,14 @@ public class Vector<E> extends AbstractList<E> implements List<E>, RandomAccess,
   public synchronized boolean equals(Object o) { return super.equals(o); }
   public synchronized int hashCode() { return super.hashCode(); }
   public synchronized String toString() { return super.toString(); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); synchronized (this) { f.put("capacityIncrement", capacityIncrement); f.put("elementCount", elementCount); f.put("elementData", elementData.clone()); } o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException {
+    // As in Java, the increment is lost.
+    java.io.ObjectInputStream.GetField f = i.readFields();
+    int n = f.get("elementCount", 0);
+    Object[] a = (Object[]) f.get("elementData", (Object) null);
+    if (n < 0 || a == null || n > a.length) throw new java.io.StreamCorruptedException("Inconsistent vector internals");
+    elementCount = n;
+    elementData = a.clone();
+  }
 }

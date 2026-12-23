@@ -20,4 +20,6 @@ public final class OptionalLong {
   public boolean equals(Object o) { return o instanceof OptionalLong && present == ((OptionalLong) o).present && Long.compare(value, ((OptionalLong) o).value) == 0; }
   public int hashCode() { return present ? Long.hashCode(value) : 0; }
   public String toString() { return present ? "OptionalLong[" + value + "]" : "OptionalLong.empty"; }
+  public void ifPresentOrElse(java.util.function.LongConsumer f, Runnable r) { if (isPresent()) f.accept(getAsLong()); else r.run(); }
+  public java.util.stream.LongStream stream() { return isPresent() ? java.util.stream.LongStream.of(getAsLong()) : java.util.stream.LongStream.empty(); }
 }

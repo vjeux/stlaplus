@@ -5,14 +5,14 @@ namespace stla
 // class java.net.Socket implements java.io.Closeable
 @derive(Copy, Eq) pub struct Socket { pub r: u32 }
 pub const Socket.null: Socket = Socket { r: 0 }
-@inline(always) pub fn Socket.nn(this: Socket) -> Socket fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Socket.keep(this: Socket, at: u32, vm: VM) -> Socket { vm.st(at, this.r); this }
-@inline(always) pub fn Socket.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Socket }
+@inline(always) pub fn Socket.nn(this: Socket) -> Socket fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Socket.keep(this: Socket, at: u32, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Socket.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Socket || (k >= CLASS_COUNT && vm.isUser(k, C_Socket)) }
 @inline(always) pub fn Socket.cast(o: u32, vm: VM) -> Socket fails { Ex } { if o != 0 && !Socket.is(o, vm) { fail badCast(o, C_Socket, vm) }; Socket { r: o } }
-@inline(always) pub fn Socket.fd_(this: Socket, vm: VM) -> i32 { vm.getI(this.r, 1) }
-@inline(always) pub fn Socket.fd_set(this: Socket, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
-@inline(always) pub fn Socket.peer_(this: Socket, vm: VM) -> InetSocketAddress { InetSocketAddress { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn Socket.peer_set(this: Socket, v: InetSocketAddress, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) @overflow(wrap) pub fn Socket.fd_(this: Socket, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Socket.fd_set(this: Socket, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Socket.peer_(this: Socket, vm: VM) -> InetSocketAddress { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); InetSocketAddress { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Socket.peer_set(this: Socket, v: InetSocketAddress, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Socket.init(this: Socket, vm: VM) {
     this.fd_set(-1, vm)
@@ -51,7 +51,7 @@ pub fn Socket.new_Str_int(a0: Str, a1: i32, vm: VM, mut th: Th) -> Socket needs 
 pub fn Socket.init_InetAddress_int(this: Socket, a: InetAddress, port: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     this.fd_set(-1, vm)
-    Socket.connect_SocketAddress_int(this, SocketAddress { r: InetSocketAddress.new_InetAddress_int(a, port, vm, mut th)?.r }.keep(sf, vm), 0, vm, mut th)?
+    Socket.connect_SocketAddress_int_v(this, SocketAddress { r: InetSocketAddress.new_InetAddress_int(a, port, vm, mut th)?.r }.keep(sf, vm), 0, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn Socket.new_InetAddress_int(a0: InetAddress, a1: i32, vm: VM, mut th: Th) -> Socket needs { Os } fails { Ex } {
@@ -62,7 +62,7 @@ pub fn Socket.new_InetAddress_int(a0: InetAddress, a1: i32, vm: VM, mut th: Th) 
 }
 
 @inline(always) pub fn Socket.connect_SocketAddress(this: Socket, a: SocketAddress, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Socket.connect_SocketAddress_int(this, a, 0, vm, mut th)?
+    Socket.connect_SocketAddress_int_v(this, a, 0, vm, mut th)?
     return ()
 }
 
@@ -76,7 +76,7 @@ pub fn Socket.connect_SocketAddress_int(this: Socket, a: SocketAddress, ms: i32,
     }
     let e: i32 = Sys.connect(this.fd_(vm), to, InetSocketAddress.getPort(this.peer_(vm).nn()?, vm), vm, mut th)?
     if e < 0 {
-        Socket.close(this, vm, mut th)?
+        Socket.close_v(this, vm, mut th)?
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; ConnectException_java.new_Str(Sys.error(e, vm, mut th)?.keep(sf + 1, vm), vm, mut th)? }).r)
     }
     let _ = Sys.setsockopt(this.fd_(vm), 6, 1, 1, vm)
@@ -161,18 +161,18 @@ pub fn Socket.close(this: Socket, vm: VM, mut th: Th) needs { Os } fails { Ex } 
 
 pub fn Socket.toString(this: Socket, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
-    return leave(cat5(S_Socket_addr, Str.valueOf_Object(Object { r: Socket.getInetAddress(this, vm)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_port__2000, Str.valueOf_int(Socket.getPort(this, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__7a27, vm, mut th)?, sf, mut th)
+    return leave(cat5(S_Socket_addr, Str.valueOf_Object(Object { r: Socket.getInetAddress_v(this, vm, mut th)?.r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_port__2000, Str.valueOf_int(Socket.getPort_v(this, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__7a27, vm, mut th)?, sf, mut th)
 }
 
 // class java.net.Socket$1 extends java.io.InputStream
 @derive(Copy, Eq) pub struct Socket_1 { pub r: u32 }
 pub const Socket_1.null: Socket_1 = Socket_1 { r: 0 }
-@inline(always) pub fn Socket_1.nn(this: Socket_1) -> Socket_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Socket_1.keep(this: Socket_1, at: u32, vm: VM) -> Socket_1 { vm.st(at, this.r); this }
+@inline(always) pub fn Socket_1.nn(this: Socket_1) -> Socket_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Socket_1.keep(this: Socket_1, at: u32, vm: VM) -> Socket_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Socket_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Socket_1 }
 @inline(always) pub fn Socket_1.cast(o: u32, vm: VM) -> Socket_1 fails { Ex } { if o != 0 && !Socket_1.is(o, vm) { fail badCast(o, C_Socket_1, vm) }; Socket_1 { r: o } }
-@inline(always) pub fn Socket_1.this_0_(this: Socket_1, vm: VM) -> Socket { Socket { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Socket_1.this_0_set(this: Socket_1, v: Socket, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn Socket_1.this_0_(this: Socket_1, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Socket { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Socket_1.this_0_set(this: Socket_1, v: Socket, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Socket_1.init(this: Socket_1, this_0: Socket, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -209,19 +209,19 @@ pub fn Socket_1.read_bytes_int_int(this: Socket_1, b: ByteArr, off: i32, n: i32,
 }
 
 @inline(always) pub fn Socket_1.close(this: Socket_1, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Socket.close(this.this_0_(vm), vm, mut th)?
+    Socket.close_v(this.this_0_(vm), vm, mut th)?
     return ()
 }
 
 // class java.net.Socket$2 extends java.io.OutputStream
 @derive(Copy, Eq) pub struct Socket_2 { pub r: u32 }
 pub const Socket_2.null: Socket_2 = Socket_2 { r: 0 }
-@inline(always) pub fn Socket_2.nn(this: Socket_2) -> Socket_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Socket_2.keep(this: Socket_2, at: u32, vm: VM) -> Socket_2 { vm.st(at, this.r); this }
+@inline(always) pub fn Socket_2.nn(this: Socket_2) -> Socket_2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Socket_2.keep(this: Socket_2, at: u32, vm: VM) -> Socket_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Socket_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Socket_2 }
 @inline(always) pub fn Socket_2.cast(o: u32, vm: VM) -> Socket_2 fails { Ex } { if o != 0 && !Socket_2.is(o, vm) { fail badCast(o, C_Socket_2, vm) }; Socket_2 { r: o } }
-@inline(always) pub fn Socket_2.this_0_(this: Socket_2, vm: VM) -> Socket { Socket { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Socket_2.this_0_set(this: Socket_2, v: Socket, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn Socket_2.this_0_(this: Socket_2, vm: VM) -> Socket { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Socket { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Socket_2.this_0_set(this: Socket_2, v: Socket, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Socket_2.init(this: Socket_2, this_0: Socket, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -257,6 +257,6 @@ pub fn Socket_2.write_bytes_int_int(this: Socket_2, b: ByteArr, off: i32, n: i32
 }
 
 @inline(always) pub fn Socket_2.close(this: Socket_2, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Socket.close(this.this_0_(vm), vm, mut th)?
+    Socket.close_v(this.this_0_(vm), vm, mut th)?
     return ()
 }

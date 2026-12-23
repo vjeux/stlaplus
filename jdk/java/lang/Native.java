@@ -12,20 +12,22 @@ final class Native {
       case 1: return new NullPointerException();
       case 2: return new ArrayIndexOutOfBoundsException("Index " + a + " out of bounds for length " + b);
       case 3: return new ArithmeticException("/ by zero");
-      case 4: return new ClassCastException("class " + className(a) + " cannot be cast to class " + className(b) + where(className(a), className(b)));
+      case 4: return new ClassCastException("class " + named(a) + " cannot be cast to class " + named(b) + where(named(a), named(b)));
       case 5: return new NegativeArraySizeException(String.valueOf(a));
-      case 6: return new ArrayStoreException(className(a));
+      case 6: return new ArrayStoreException(named(a));
       case 7: return new OutOfMemoryError("Java heap space");
       case 8: return new StackOverflowError();
       default: return new AbstractMethodError(className(a));
     }
   }
-  private static String where(String a, String b) {
+  /** Negative numbers stand for arrays with such elements. */
+  private static String named(int id) { return id < 0 ? arrayClass(id & 0x7fffffff).getName() : className(id); }
+  static String where(String a, String b) {
     boolean x = library(a), y = library(b);
     String lib = "in module java.base of loader 'bootstrap'", app = "in unnamed module of loader 'app'";
     return x == y ? " (" + a + " and " + b + " are " + (x ? lib : app) + ")" : " (" + a + " is " + (x ? lib : app) + "; " + b + " is " + (y ? lib : app) + ")";
   }
-  private static boolean library(String s) { return s.startsWith("java.") || s.startsWith("["); }
+  private static boolean library(String s) { s = s.substring(s.lastIndexOf('[') + 1); return s.length() == 1 || s.startsWith("java.") || s.startsWith("Ljava."); }
   static Throwable spare() { return SPARE; }
   static Throwable notOwner() { return new IllegalMonitorStateException("current thread is not owner"); }
   static Throwable interruption() { return new InterruptedException(); }
@@ -50,7 +52,7 @@ final class Native {
     try {
       Class<?> c;
       try { c = Class.forName(tool(cls)); } catch (ClassNotFoundException e) { System.err.println("Error: Could not find or load main class " + cls); System.exit(1); return; }
-      Reflection.main(c.id(), args);
+      if (c.user != null) Calls.call(UserClass.method(c, "main", "([Ljava.lang.String;)V"), true, new Object[] {args}); else Reflection.main(c.id(), args);
     } catch (Throwable e) { t.uncaught(e); Thread.awaitUsers(); System.exit(1); }
     Thread.awaitUsers();
     System.exit(0);

@@ -9,7 +9,7 @@ pub fn Object.getClass(this: Object, vm: VM, mut th: Th) -> Class needs { Os } f
     let c = vm.cls(this.r)
     if c <= A_REF { return Object { r: cloneArray(this.r, vm, mut th)? } }
     if !vm.isSub(c, C_Cloneable) { fail thrown(Native.notCloneable(this, vm, mut th)?.r) }
-    let n = vm.classes[c.to_u64()].words
+    let n = if c >= CLASS_COUNT { userClass(c, vm).words_(vm).to_u32() } else { vm.classes[c.to_u64()].words }
     let r = alloc(c, n, vm, mut th)?
     let i: u32 = 1
     while i < n { vm.st(r + i, vm.ld(this.r + i)); i += 1 }
@@ -19,11 +19,16 @@ pub fn Object.getClass(this: Object, vm: VM, mut th: Th) -> Class needs { Os } f
 // ---------------------------------------------------------------- classes
 
 pub fn Class.primitive(i: i32) -> Class { classOf(i.to_u32() + 16) }
-pub fn Class.of(id: i32) -> Class { classOf(id.to_u32()) }
-pub fn Class.superId(id: i32, vm: VM) -> i32 { vm.classes[id.to_u64()].sup.to_i32() }
-pub fn Class.flags(id: i32, vm: VM) -> i32 { vm.classes[id.to_u64()].flags.to_i32() }
+pub fn Class.of(id: i32, vm: VM) -> Class { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm) } else { classOf(id.to_u32()) } }
+pub fn Class.superId(id: i32, vm: VM) -> i32 { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm).sup_(vm) } else { vm.classes[id.to_u64()].sup.to_i32() } }
+pub fn Class.flags(id: i32, vm: VM) -> i32 { if id.to_u32() >= CLASS_COUNT { userClass(id.to_u32(), vm).kind_(vm) } else { vm.classes[id.to_u64()].flags.to_i32() } }
+/// All interfaces of a class that is part of the program, the words of its objects, and which of them are references.
+pub fn Class.interfacesOf(id: i32, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } { let l: Vec<i32> = [x.to_i32() for x in vm.classes[id.to_u64()].ifs]; IntArr.from(l, vm, mut th)? }
+pub fn Class.wordsOf(id: i32, vm: VM) -> i32 { vm.classes[id.to_u64()].words.to_i32() }
+pub fn Class.placesOf(id: i32, vm: VM, mut th: Th) -> IntArr needs { Os } fails { Ex } { let l: Vec<i32> = [x.to_i32() for x in vm.classes[id.to_u64()].refs]; IntArr.from(l, vm, mut th)? }
 pub fn Class.below(a: i32, b: i32, vm: VM) -> bool { vm.isSub(a.to_u32(), b.to_u32()) }
-pub fn Class.elemBelow(a: i32, b: i32, vm: VM) -> bool { vm.isElem(a.to_u32(), b.to_u32()) }
+/// The numbers from 16 to 31 stand for primitive elements: such arrays are below no other array.
+pub fn Class.elemBelow(a: i32, b: i32, vm: VM) -> bool { if a >= 16 && a < 32 { a == b } else { vm.isElem(a.to_u32(), b.to_u32()) } }
 pub fn Class.find(name: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     let s = text(name, vm)
     let i: u64 = 0
@@ -32,6 +37,7 @@ pub fn Class.find(name: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex 
 }
 pub fn Native.className(id: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     if id < 32 { return newString("[array", vm, mut th)? }
+    if id.to_u32() >= CLASS_COUNT { return userClass(id.to_u32(), vm).name_(vm) }
     newString(vm.classes[id.to_u64()].name, vm, mut th)?
 }
 pub fn Array.create(c: Class, n: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
@@ -336,10 +342,29 @@ pub fn lossy(b: [u8]) -> str { std.bytes.to_str(b) ?? "?" }
 
 // ---------------------------------------------------------------- serialization
 
-pub fn Raw.allocate(c: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { let k = c.id_(vm).to_u32(); Object { r: alloc(k, vm.gc.words[k], vm, mut th)? } }
+pub fn Raw.allocate(c: Class, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } { let k = c.id_(vm).to_u32(); Object { r: alloc(k, if k >= CLASS_COUNT { c.words_(vm).to_u32() } else { vm.gc.words[k] }, vm, mut th)? } }
 pub fn Raw.getInt(o: Object, at: i32, vm: VM) -> i32 { vm.getI(o.r, at.to_u32()) }
 pub fn Raw.getLong(o: Object, at: i32, vm: VM) -> i64 { vm.getJ(o.r, at.to_u32()) }
 pub fn Raw.getObject(o: Object, at: i32, vm: VM) -> Object { Object { r: vm.getL(o.r, at.to_u32()) } }
+// Volatile ones, and monitors for the interpreter.
+pub fn Raw.getLongV(o: Object, at: i32, vm: VM) -> i64 { vm.getJv(o.r, at.to_u32()) }
+pub fn Raw.getIntV(o: Object, at: i32, vm: VM) -> i32 { vm.getIv(o.r, at.to_u32()) }
+pub fn Raw.cas(o: Object, at: i32, a: i32, b: i32, vm: VM) -> bool { vm.cas(o.r + at.to_u32(), a.to_u32(), b.to_u32()) }
+pub fn Raw.casObject(o: Object, at: i32, a: Object, b: Object, vm: VM) -> bool { vm.cas(o.r + at.to_u32(), a.r, b.r) }
+pub fn Raw.getObjectV(o: Object, at: i32, vm: VM) -> Object { Object { r: vm.getLv(o.r, at.to_u32()) } }
+pub fn Raw.casLong(o: Object, at: i32, a: i64, b: i64, vm: VM) -> bool {
+    let p = o.r + at.to_u32()
+    vm.lockLong(p)
+    let ok = vm.ld64(p) == a.to_u64()
+    if ok { vm.st64(p, b.to_u64()) }
+    vm.unlockLong(p)
+    ok
+}
+pub fn Raw.putIntV(o: Object, at: i32, v: i32, vm: VM) { vm.putIv(o.r, at.to_u32(), v) }
+pub fn Raw.putLongV(o: Object, at: i32, v: i64, vm: VM) { vm.putJv(o.r, at.to_u32(), v) }
+pub fn Raw.putObjectV(o: Object, at: i32, v: Object, vm: VM) { vm.putLv(o.r, at.to_u32(), v.r) }
+pub fn Raw.enter_(o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } { o.enter(vm, mut th)? }
+pub fn Raw.exit_(o: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } { if o.r == 0 { fail npe() }; if !vm.owns(o.r, th) { fail notOwner(vm, mut th) }; o.exit(vm, mut th) }
 pub fn Raw.putInt(o: Object, at: i32, v: i32, vm: VM) { vm.putI(o.r, at.to_u32(), v) }
 pub fn Raw.putLong(o: Object, at: i32, v: i64, vm: VM) { vm.putJ(o.r, at.to_u32(), v) }
 pub fn Raw.putObject(o: Object, at: i32, v: Object, vm: VM) { vm.putL(o.r, at.to_u32(), v.r) }

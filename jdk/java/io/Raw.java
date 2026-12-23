@@ -1,13 +1,25 @@
 package java.io;
 
-/** Access to the words of objects, for serialization. */
-final class Raw {
+/** Access to the words of objects, for serialization and the interpreter. Static fields are words of the object null. */
+public final class Raw {
   /** An object whose constructor does not run. */
-  @Fx("gc") static native Object allocate(Class<?> c);
-  @Fx("vm") static native int getInt(Object o, int at);
-  @Fx("vm") static native long getLong(Object o, int at);
-  @Fx("vm") static native Object getObject(Object o, int at);
-  @Fx("vm") static native void putInt(Object o, int at, int v);
-  @Fx("vm") static native void putLong(Object o, int at, long v);
-  @Fx("vm") static native void putObject(Object o, int at, Object v);
+  @Fx("gc") public static native Object allocate(Class<?> c);
+  @Fx("vm") public static native int getInt(Object o, int at);
+  @Fx("vm") public static native long getLong(Object o, int at);
+  @Fx("vm") public static native Object getObject(Object o, int at);
+  @Fx("vm") public static native void putInt(Object o, int at, int v);
+  @Fx("vm") public static native void putLong(Object o, int at, long v);
+  @Fx("vm") public static native void putObject(Object o, int at, Object v);
+  @Fx("vm") public static native int getIntV(Object o, int at);
+  /** Compares and sets. */
+  @Fx("vm spin") public static native boolean cas(Object o, int at, int a, int b);
+  @Fx("vm spin") public static native boolean casObject(Object o, int at, Object a, Object b);
+  @Fx("vm") public static native Object getObjectV(Object o, int at);
+  @Fx("vm spin") public static native boolean casLong(Object o, int at, long a, long b);
+  @Fx("vm") public static native long getLongV(Object o, int at);
+  @Fx("vm") public static native void putIntV(Object o, int at, int v);
+  @Fx("vm") public static native void putLongV(Object o, int at, long v);
+  @Fx("vm") public static native void putObjectV(Object o, int at, Object v);
+  @Fx("gc") public static native void enter(Object o);
+  @Fx("gc") public static native void exit(Object o);
 }

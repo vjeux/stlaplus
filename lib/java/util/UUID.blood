@@ -5,18 +5,18 @@ namespace stla
 // class java.util.UUID implements java.io.Serializable, java.lang.Comparable
 @derive(Copy, Eq) pub struct UUID { pub r: u32 }
 pub const UUID.null: UUID = UUID { r: 0 }
-@inline(always) pub fn UUID.nn(this: UUID) -> UUID fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn UUID.keep(this: UUID, at: u32, vm: VM) -> UUID { vm.st(at, this.r); this }
+@inline(always) pub fn UUID.nn(this: UUID) -> UUID fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn UUID.keep(this: UUID, at: u32, vm: VM) -> UUID { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn UUID.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_UUID }
 @inline(always) pub fn UUID.cast(o: u32, vm: VM) -> UUID fails { Ex } { if o != 0 && !UUID.is(o, vm) { fail badCast(o, C_UUID, vm) }; UUID { r: o } }
-@inline(always) pub fn UUID.a_(this: UUID, vm: VM) -> i64 { vm.getJ(this.r, 1) }
-@inline(always) pub fn UUID.a_set(this: UUID, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
-@inline(always) pub fn UUID.b_(this: UUID, vm: VM) -> i64 { vm.getJ(this.r, 3) }
-@inline(always) pub fn UUID.b_set(this: UUID, v: i64, vm: VM) { vm.putJ(this.r, 3, v) }
+@inline(always) @overflow(wrap) pub fn UUID.mostSigBits_(this: UUID, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn UUID.mostSigBits_set(this: UUID, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn UUID.leastSigBits_(this: UUID, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn UUID.leastSigBits_set(this: UUID, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 3].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 4].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn UUID.init(this: UUID, a: i64, b: i64, vm: VM) {
-    this.a_set(a, vm)
-    this.b_set(b, vm)
+@inline(always) pub fn UUID.init(this: UUID, mostSigBits: i64, leastSigBits: i64, vm: VM) {
+    this.mostSigBits_set(mostSigBits, vm)
+    this.leastSigBits_set(leastSigBits, vm)
     return ()
 }
 pub fn UUID.new(a0: i64, a1: i64, vm: VM, mut th: Th) -> UUID needs { Os } fails { Ex } {
@@ -29,25 +29,25 @@ pub fn UUID.new(a0: i64, a1: i64, vm: VM, mut th: Th) -> UUID needs { Os } fails
 pub fn UUID.randomUUID(vm: VM, mut th: Th) -> UUID needs { Os } fails { Ex } {
     let r: ByteArr = ByteArr.new(16, vm, mut th)?
     let _ = Sys.random(r, vm)
-    let a: i64 = 0i64
-    let b: i64 = 0i64
+    let mostSigBits: i64 = 0i64
+    let leastSigBits: i64 = 0i64
     {
         let i: i32 = 0
         while i < 8 {
-            a = (a << 8i64) | (r.at(i, vm)?.to_i32() & 255).to_i64()
-            b = (b << 8i64) | (r.at(i + 8, vm)?.to_i32() & 255).to_i64()
+            mostSigBits = (mostSigBits << 8i64) | (r.at(i, vm)?.to_i32() & 255).to_i64()
+            leastSigBits = (leastSigBits << 8i64) | (r.at(i + 8, vm)?.to_i32() & 255).to_i64()
             i = i + 1
         }
     }
-    return UUID.new((a & (-61441i64)) | 16384i64, (b & 4611686018427387903i64) | I64_MIN, vm, mut th)?
+    return UUID.new((mostSigBits & (-61441i64)) | 16384i64, (leastSigBits & 4611686018427387903i64) | I64_MIN, vm, mut th)?
 }
 
 @inline(always) pub fn UUID.getMostSignificantBits(this: UUID, vm: VM) -> i64 {
-    return this.a_(vm)
+    return this.mostSigBits_(vm)
 }
 
 @inline(always) pub fn UUID.getLeastSignificantBits(this: UUID, vm: VM) -> i64 {
-    return this.b_(vm)
+    return this.leastSigBits_(vm)
 }
 
 @overflow(wrap)
@@ -67,21 +67,21 @@ pub fn UUID.hex(v: i64, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { 
 @overflow(wrap)
 pub fn UUID.toString(this: UUID, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(6, vm)?
-    return leave(cat2(cat8(UUID.hex(this.a_(vm) >> 32i64, 8, vm, mut th)?.keep(sf + 3, vm), S__cfc0, UUID.hex(this.a_(vm) >> 16i64, 4, vm, mut th)?.keep(sf + 2, vm), S__cfc0, UUID.hex(this.a_(vm), 4, vm, mut th)?.keep(sf + 1, vm), S__cfc0, UUID.hex(this.b_(vm) >> 48i64, 4, vm, mut th)?.keep(sf, vm), S__cfc0, vm, mut th)?.keep(sf + 5, vm), UUID.hex(this.b_(vm), 12, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?, sf, mut th)
+    return leave(cat2(cat8(UUID.hex(this.mostSigBits_(vm) >> 32i64, 8, vm, mut th)?.keep(sf + 3, vm), S__cfc0, UUID.hex(this.mostSigBits_(vm) >> 16i64, 4, vm, mut th)?.keep(sf + 2, vm), S__cfc0, UUID.hex(this.mostSigBits_(vm), 4, vm, mut th)?.keep(sf + 1, vm), S__cfc0, UUID.hex(this.leastSigBits_(vm) >> 48i64, 4, vm, mut th)?.keep(sf, vm), S__cfc0, vm, mut th)?.keep(sf + 5, vm), UUID.hex(this.leastSigBits_(vm), 12, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?, sf, mut th)
 }
 
 @inline(always) @overflow(wrap) pub fn UUID.hashCode(this: UUID, vm: VM) -> i32 {
-    let h: i64 = this.a_(vm) ^ this.b_(vm)
+    let h: i64 = this.mostSigBits_(vm) ^ this.leastSigBits_(vm)
     return (h >> 32i64).to_i32() ^ h.to_i32()
 }
 
 @inline(always) pub fn UUID.equals(this: UUID, o: Object, vm: VM) -> bool fails { Ex } {
-    return (UUID.is(o.r, vm) && (this.a_(vm) == UUID.cast(o.r, vm)?.nn()?.a_(vm))) && (this.b_(vm) == UUID.cast(o.r, vm)?.nn()?.b_(vm))
+    return (UUID.is(o.r, vm) && (this.mostSigBits_(vm) == UUID.cast(o.r, vm)?.nn()?.mostSigBits_(vm))) && (this.leastSigBits_(vm) == UUID.cast(o.r, vm)?.nn()?.leastSigBits_(vm))
 }
 
-@inline(always) pub fn UUID.compareTo_UUID(this: UUID, o: UUID, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let c: i32 = { let t1: i64 = o.nn()?.a_(vm); let _ = Long.on(vm, mut th)?; Long.compare(this.a_(vm), t1) }
-    return if c != 0 { c } else { { let t2: i64 = o.nn()?.b_(vm); let _ = Long.on(vm, mut th)?; Long.compare(this.b_(vm), t2) } }
+pub fn UUID.compareTo_UUID(this: UUID, o: UUID, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let c: i32 = { let t1: i64 = o.nn()?.mostSigBits_(vm); let _ = Long.on(vm, mut th)?; Long.compare(this.mostSigBits_(vm), t1) }
+    return if c != 0 { c } else { { let t2: i64 = o.nn()?.leastSigBits_(vm); let _ = Long.on(vm, mut th)?; Long.compare(this.leastSigBits_(vm), t2) } }
 }
 
 @inline(always) pub fn UUID.compareTo_Object(this: UUID, o: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {

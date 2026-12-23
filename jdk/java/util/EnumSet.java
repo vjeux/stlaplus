@@ -41,4 +41,16 @@ public final class EnumSet<E extends Enum<E>> extends AbstractSet<E> implements 
     };
   }
   @Override public EnumSet<E> clone() { EnumSet<E> s = new EnumSet<>(type); for (E e : this) s.add(e); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E a) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E a, E b) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E a, E b, E c) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); s.add(c); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E a, E b, E c, E d) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); s.add(c); s.add(d); return s; }
+  public static <E extends Enum<E>> EnumSet<E> of(E a, E b, E c, E d, E e) { EnumSet<E> s = new EnumSet<>(a.getDeclaringClass()); s.add(a); s.add(b); s.add(c); s.add(d); s.add(e); return s; }
+  private Object writeReplace() { return new SerializationProxy<>(this); }
+  private static final class SerializationProxy<E extends Enum<E>> implements java.io.Serializable {
+    private final Class<E> elementType;
+    private final Enum<?>[] elements;
+    SerializationProxy(EnumSet<E> s) { elementType = s.type; elements = s.toArray(new Enum<?>[0]); }
+    @SuppressWarnings("unchecked") private Object readResolve() { EnumSet<E> r = EnumSet.noneOf(elementType); for (Enum<?> x : elements) r.add((E) x); return r; }
+  }
 }

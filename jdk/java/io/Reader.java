@@ -14,4 +14,5 @@ public abstract class Reader implements Readable, Closeable {
   public void reset() throws IOException { throw new IOException("reset() not supported"); }
   public abstract void close() throws IOException;
   public long transferTo(Writer w) throws IOException { char[] c = new char[8192]; long t = 0; for (int n; (n = read(c, 0, c.length)) >= 0; t += n) w.write(c, 0, n); return t; }
+  public int read(java.nio.CharBuffer b) throws IOException { char[] c = new char[b.remaining()]; int n = read(c, 0, c.length); if (n > 0) b.put(c, 0, n); return n; }
 }

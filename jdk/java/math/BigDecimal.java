@@ -4,8 +4,8 @@ package java.math;
 public class BigDecimal extends Number implements Comparable<BigDecimal> {
   public static final BigDecimal ZERO = new BigDecimal(BigInteger.ZERO, 0), ONE = new BigDecimal(BigInteger.ONE, 0), TWO = new BigDecimal(BigInteger.TWO, 0), TEN = new BigDecimal(BigInteger.TEN, 0);
   public static final int ROUND_UP = 0, ROUND_DOWN = 1, ROUND_CEILING = 2, ROUND_FLOOR = 3, ROUND_HALF_UP = 4, ROUND_HALF_DOWN = 5, ROUND_HALF_EVEN = 6, ROUND_UNNECESSARY = 7;
-  private final BigInteger v;
-  private final int scale;
+  private BigInteger v;
+  private int scale;
 
   public BigDecimal(BigInteger v) { this(v, 0); }
   public BigDecimal(BigInteger v, int scale) { this.v = v; this.scale = scale; }
@@ -132,4 +132,6 @@ public class BigDecimal extends Number implements Comparable<BigDecimal> {
     int k = s.length() - scale;
     return neg + (k > 0 ? s.substring(0, k) + "." + s.substring(k) : "0." + "0".repeat(-k) + s);
   }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("scale", scale); f.put("intVal", (Object) v); o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); scale = f.get("scale", 0); v = (BigInteger) f.get("intVal", (Object) null); if (v == null) throw new java.io.StreamCorruptedException("BigDecimal: null intVal in stream"); }
 }

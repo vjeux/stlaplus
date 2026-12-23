@@ -21,18 +21,18 @@ namespace stla
 // class tlc2.model.TypedSet
 @derive(Copy, Eq) pub struct TypedSet { pub r: u32 }
 pub const TypedSet.null: TypedSet = TypedSet { r: 0 }
-@inline(always) pub fn TypedSet.nn(this: TypedSet) -> TypedSet fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TypedSet.keep(this: TypedSet, at: u32, vm: VM) -> TypedSet { vm.st(at, this.r); this }
-@inline(always) pub fn TypedSet.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TypedSet }
+@inline(always) pub fn TypedSet.nn(this: TypedSet) -> TypedSet fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TypedSet.keep(this: TypedSet, at: u32, vm: VM) -> TypedSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TypedSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TypedSet || (k >= CLASS_COUNT && vm.isUser(k, C_TypedSet)) }
 @inline(always) pub fn TypedSet.cast(o: u32, vm: VM) -> TypedSet fails { Ex } { if o != 0 && !TypedSet.is(o, vm) { fail badCast(o, C_TypedSet, vm) }; TypedSet { r: o } }
-@inline(always) pub fn TypedSet.EMPTY_SET_(vm: VM) -> TypedSet { TypedSet { r: vm.getL(1512, 0) } }
-@inline(always) pub fn TypedSet.EMPTY_SET_set(v: TypedSet, vm: VM) { vm.putL(1512, 0, v.r) }
+@inline(always) pub fn TypedSet.EMPTY_SET_(vm: VM) -> TypedSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TypedSet { r: m[1571].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TypedSet.EMPTY_SET_set(v: TypedSet, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[1571].store(v.r, std.sync.Ordering.Relaxed) }
 pub const TypedSet.SEPARATOR: Str = S__b696
 pub const TypedSet.PATTERN: Str = S_s_s__2067
-@inline(always) pub fn TypedSet.values_(this: TypedSet, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn TypedSet.values_set(this: TypedSet, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn TypedSet.type__(this: TypedSet, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn TypedSet.type__set(this: TypedSet, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn TypedSet.values_(this: TypedSet, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TypedSet.values_set(this: TypedSet, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TypedSet.type__(this: TypedSet, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TypedSet.type__set(this: TypedSet, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn TypedSet.init(this: TypedSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.values_set(Arr.new(0, C_Str, vm, mut th)?, vm)
@@ -80,11 +80,11 @@ pub fn TypedSet.parseSet(set: Str, vm: VM, mut th: Th) -> TypedSet needs { Os } 
         let typeSeparatorPosition: i32 = Str.indexOf_Str(Str { r: parsedSet.at(0, vm)? }.nn()?, S__b696, vm)?
         if (typeSeparatorPosition == (-1)) || (typeSeparatorPosition == 0) {
             // no type, provided
-            TypedSet.setValues(result.nn()?, parsedSet, vm, mut th)?
+            TypedSet.setValues_v(result, parsedSet, vm, mut th)?
             return leave(result, sf, mut th)
         } else {
             // type is provided
-            { let t5: TypedSet = result; let t6: Str = Str.substring_int_int(Str { r: parsedSet.at(0, vm)? }.keep(sf + 3, vm).nn()?, 0, typeSeparatorPosition, vm, mut th)?; TypedSet.setType(t5.nn()?, t6, vm) }
+            TypedSet.setType_v(result, Str.substring_int_int(Str { r: parsedSet.at(0, vm)? }.keep(sf + 3, vm).nn()?, 0, typeSeparatorPosition, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
             parsedSet.set(0, Str.substring_int(Str { r: parsedSet.at(0, vm)? }.keep(sf + 3, vm).nn()?, typeSeparatorPosition + 1, vm, mut th)?.r, vm)?
             // assume that all strings have same structure
             // and set type violated to false
@@ -97,7 +97,7 @@ pub fn TypedSet.parseSet(set: Str, vm: VM, mut th: Th) -> TypedSet needs { Os } 
             {
                 let i: i32 = 1
                 while i < parsedSet.len(vm)? {
-                    if ({ let t7: Str = Str { r: parsedSet.at(i, vm)? }.keep(sf + 4, vm); let t8: Str = cat2(TypedSet.getType(result.nn()?, vm).keep(sf + 3, vm), S__b696, vm, mut th)?; Str.startsWith_Str(t7.nn()?, t8, vm)? }) {
+                    if ({ let t5: Str = Str { r: parsedSet.at(i, vm)? }.keep(sf + 4, vm); let t6: Str = cat2(TypedSet.getType_v(result, vm, mut th)?.keep(sf + 3, vm), S__b696, vm, mut th)?; Str.startsWith_Str(t5.nn()?, t6, vm)? }) {
                         parsedSet.set(i, Str.substring_int(Str { r: parsedSet.at(i, vm)? }.keep(sf + 5, vm).nn()?, typeSeparatorPosition + 1, vm, mut th)?.r, vm)?
                         if (Str.length(Str { r: parsedSet.at(i, vm)? }.nn()?, vm)? == 0) {
                             typePatternViolated = true
@@ -114,11 +114,11 @@ pub fn TypedSet.parseSet(set: Str, vm: VM, mut th: Th) -> TypedSet needs { Os } 
             }
             if typePatternViolated {
                 // violated type, restore the split
-                { let t9: TypedSet = result; let t10: Arr = Str.split_Str(set.nn()?, TypedSet.PATTERN, vm, mut th)?.keep(sf + 3, vm); TypedSet.setValues(t9.nn()?, t10, vm, mut th)? }
-                TypedSet.setType(result.nn()?, Str.null, vm)
+                TypedSet.setValues_v(result, Str.split_Str(set.nn()?, TypedSet.PATTERN, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
+                TypedSet.setType_v(result, Str.null, vm, mut th)?
             } else {
                 // type recognized
-                TypedSet.setValues(result.nn()?, parsedSet, vm, mut th)?
+                TypedSet.setValues_v(result, parsedSet, vm, mut th)?
             }
         }
     } else {
@@ -152,8 +152,8 @@ pub fn TypedSet.getTypeOfId(id: Str, vm: VM, mut th: Th) -> Str needs { Os } fai
     return ()
 }
 
-@inline(always) pub fn TypedSet.unsetType(this: TypedSet, vm: VM) {
-    TypedSet.setType(this, Str.null, vm)
+@inline(always) pub fn TypedSet.unsetType(this: TypedSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    TypedSet.setType_v(this, Str.null, vm, mut th)?
     return ()
 }
 
@@ -193,7 +193,7 @@ pub fn TypedSet.contains(this: TypedSet, value: Str, vm: VM, mut th: Th) -> bool
 @overflow(wrap)
 pub fn TypedSet.getValuesAsList(this: TypedSet, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
-    if !TypedSet.hasType(this, vm) {
+    if !TypedSet.hasType_v(this, vm, mut th)? {
         return leave(Arrays.asList(this.values_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
     } else {
         let typedList: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new_int(this.values_(vm).len(vm)?, vm, mut th)? }).r }.keep(sf, vm)
@@ -225,10 +225,10 @@ pub fn TypedSet.getValueCount(this: TypedSet, vm: VM) -> i32 fails { Ex } {
 /// @return value (with type, if any) or null if index out of range
 pub fn TypedSet.getValue(this: TypedSet, index: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
-    if index >= TypedSet.getValueCount(this, vm)? {
+    if index >= TypedSet.getValueCount_v(this, vm, mut th)? {
         return leave(Str.null, sf, mut th)
     } else {
-        return leave(cat2((if TypedSet.hasType(this, vm) { cat2(TypedSet.getType(this, vm).keep(sf, vm), TypedSet.SEPARATOR, vm, mut th)? } else { S__00000 }).keep(sf + 2, vm), Str { r: this.values_(vm).at(index, vm)? }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        return leave(cat2((if TypedSet.hasType_v(this, vm, mut th)? { cat2(TypedSet.getType_v(this, vm, mut th)?.keep(sf, vm), TypedSet.SEPARATOR, vm, mut th)? } else { S__00000 }).keep(sf + 2, vm), Str { r: this.values_(vm).at(index, vm)? }.keep(sf + 1, vm), vm, mut th)?, sf, mut th)
     }
 }
 
@@ -327,7 +327,7 @@ pub fn TypedSet.toString(this: TypedSet, vm: VM, mut th: Th) -> Str needs { Os }
 @overflow(wrap)
 pub fn TypedSet.toStringWithoutBraces(this: TypedSet, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let set: Str = TypedSet.toString(this, vm, mut th)?
+    let set: Str = TypedSet.toString_v(this, vm, mut th)?
     return leave({ let t1: Str = set.keep(sf, vm); let t2: i32 = Str.length(set.nn()?, vm)? - 1; Str.substring_int_int(t1.nn()?, 1, t2, vm, mut th)? }, sf, mut th)
 }
 
@@ -338,8 +338,8 @@ pub fn TypedSet.toStringWithoutBraces(this: TypedSet, vm: VM, mut th: Th) -> Str
 @overflow(wrap)
 pub fn TypedSet.hasANumberOnlyValue(this: TypedSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    if TypedSet.hasType(this, vm) {
-        return leave(!TypedSet.hasValidType(this, vm, mut th)?, sf, mut th)
+    if TypedSet.hasType_v(this, vm, mut th)? {
+        return leave(!TypedSet.hasValidType_v(this, vm, mut th)?, sf, mut th)
     } else {
         {
             let i: i32 = 0
@@ -371,11 +371,11 @@ pub fn TypedSet.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     TypedSet.EMPTY_SET_set(TypedSet.new(vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn TypedSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1511) { return vm }; TypedSet.start(vm, mut th)?; vm }
+@inline(always) pub fn TypedSet.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1570) { return vm }; TypedSet.start(vm, mut th)?; vm }
 @cold pub fn TypedSet.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(1511, C_TypedSet, vm, mut th)? { return () }
+    if !initBegin(1570, C_TypedSet, vm, mut th)? { return () }
     try {
         TypedSet.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(1511, C_TypedSet, e, vm, mut th) } }
-    initEnd(1511, vm)
+    } catch { e => { fail initFailed(1570, C_TypedSet, e, vm, mut th) } }
+    initEnd(1570, vm)
 }

@@ -38,7 +38,7 @@ final class Out {
     file("gen/absent.blood", absent());
     file("gen/classes.blood", classes());
     file("gen/dispatch.blood", dispatch());
-    file("gen/reflect.blood", reflection);
+    file("gen/reflect.blood", reflection + selectors());
     file("gen/strings.blood", strings());
     file("gen/resources.blood", resources());
     natives();
@@ -146,8 +146,8 @@ final class Out {
     String n = c.name;
     s.append("@derive(Copy, Eq) pub struct ").append(n).append(" { pub r: u32 }\n");
     s.append("pub const ").append(n).append(".null: ").append(n).append(" = ").append(n).append(" { r: 0 }\n");
-    s.append("@inline(always) pub fn ").append(n).append(".nn(this: ").append(n).append(") -> ").append(n).append(" fails { Ex } { if this.r == 0 { fail npe() }; this }\n");
-    s.append("@inline(always) pub fn ").append(n).append(".keep(this: ").append(n).append(", at: u32, vm: VM) -> ").append(n).append(" { vm.st(at, this.r); this }\n");
+    s.append("@inline(always) pub fn ").append(n).append(".nn(this: ").append(n).append(") -> ").append(n).append(" fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }\n");
+    s.append("@inline(always) pub fn ").append(n).append(".keep(this: ").append(n).append(", at: u32, vm: VM) -> ").append(n).append(" { ").append(MEM).append("m[at].store(this.r, std.sync.Ordering.Relaxed); this }\n");
     s.append("@inline(always) pub fn ").append(n).append(".is(o: u32, vm: VM) -> bool { ").append(test(c)).append(" }\n");
     if (!n.equals("Object")) s.append("@inline(always) pub fn ").append(n).append(".cast(o: u32, vm: VM) -> ").append(n).append(" fails { Ex } { if o != 0 && !").append(n).append(".is(o, vm) { fail badCast(o, C_").append(n).append(", vm) }; ").append(n).append(" { r: o } }\n");
     for (Fld v : c.fields) {
@@ -158,26 +158,58 @@ final class Out {
         continue;
       }
       String self = v.isStatic ? "" : "this: " + n + ", ", base = v.isStatic ? String.valueOf(v.off) : "this.r", off = v.isStatic ? "0" : String.valueOf(v.off);
-      String k = acc(v.ty) + (v.vol ? "v" : "");
-      boolean ref = Model.isRef(v.ty);
-      s.append("@inline(always) pub fn ").append(n).append('.').append(v.name).append('(').append(self).append("vm: VM) -> ").append(t).append(" { ");
-      s.append(ref ? t + " { r: vm.get" + k + "(" + base + ", " + off + ") }" : "vm.get" + k + "(" + base + ", " + off + ")").append(" }\n");
-      if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always) pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { vm.put").append(acc(v.ty)).append(Model.wide(v.ty) ? "" : "r").append("(this.r, ").append(off).append(", ").append(ref ? "v.r" : "v").append(") }\n");
-      if (called.contains(v.name + "set")) s.append("@inline(always) pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { vm.put").append(k).append('(').append(base).append(", ").append(off).append(", ").append(ref ? "v.r" : "v").append(") }\n");
+      s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append('(').append(self).append("vm: VM) -> ").append(t).append(" { ");
+      s.append(getter(v, t, base, off)).append(" }\n");
+      if (v.vol && called.contains(v.name + "init")) s.append("/// For an object that no other thread can see yet.\n@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("init(this: ").append(n).append(", v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, Model.wide(v.ty) ? "Relaxed" : "Release")).append(" }\n");
+      if (called.contains(v.name + "set")) s.append("@inline(always)").append(wrap(v)).append(" pub fn ").append(n).append('.').append(v.name).append("set(").append(self).append("v: ").append(t).append(", vm: VM) { ").append(setter(v, base, off, v.vol ? "SeqCst" : "Relaxed")).append(" }\n");
+    }
+  }
+
+  // Accessors of fields read and write memory themselves: Blood copies calls inside of calls into other files only up to a
+  // limit, which a program of this size reaches.
+  private static String wrap(Fld v) { return Model.isRef(v.ty) || v.ty.equals("Z") || v.ty.equals("F") ? "" : " @overflow(wrap)"; }
+  private static final String MEM = "let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ";
+  private static String place(Fld v, String base, String off, int more) { int k = Integer.parseInt(off) + more; return "m[" + (v.isStatic ? base + (more == 0 ? "" : " + " + more) : base + ".to_u64()" + (k == 0 ? "" : " + " + k)) + "]"; }
+  private static final String CLASS = "vm.cls(o)";
+  String getter(Fld v, String t, String base, String off) {
+    if (Model.wide(v.ty) && v.vol) return "vm.get" + v.ty + "v(" + base + ", " + off + ")";
+    String l = ".load(std.sync.Ordering." + (v.vol ? "SeqCst" : "Relaxed") + ")", x = place(v, base, off, 0) + l;
+    if (Model.isRef(v.ty)) return MEM + t + " { r: " + x + " }";
+    switch (v.ty) {
+      case "I": return MEM + x + ".to_i32()";
+      case "Z": return MEM + x + " != 0";
+      case "B": return MEM + x + ".to_i8()";
+      case "S": return MEM + x + ".to_i16()";
+      case "C": return MEM + x + ".to_u16()";
+      case "F": return MEM + "std.f32.from_bits(" + x + ")";
+      default: { String w = x + ".to_u64() | (" + place(v, base, off, 1) + l + ".to_u64() << 32)"; return MEM + (v.ty.equals("D") ? "std.f64.from_bits(" + w + ")" : "(" + w + ").to_i64()"); }
+    }
+  }
+  String setter(Fld v, String base, String off, String order) {
+    if (Model.wide(v.ty) && v.vol && order.equals("SeqCst")) return "vm.put" + v.ty + "v(" + base + ", " + off + ", v)";
+    String a = place(v, base, off, 0) + ".store(", o = ", std.sync.Ordering." + order + ")";
+    if (Model.isRef(v.ty)) return MEM + a + "v.r" + o;
+    switch (v.ty) {
+      case "I": case "C": return MEM + a + "v.to_u32()" + o;
+      case "Z": return MEM + a + "if v { 1 } else { 0 }" + o;
+      case "B": case "S": return MEM + a + "v.to_i32().to_u32()" + o;
+      case "F": return MEM + a + "v.to_bits()" + o;
+      default: return MEM + "let w = v.to_" + (v.ty.equals("D") ? "bits" : "u64") + "(); " + a + "w.to_u32()" + o + "; " + place(v, base, off, 1) + ".store((w >> 32).to_u32()" + o;
     }
   }
 
   String test(Cls c) {
     if (c.flat.equals("java.lang.Object")) return "o != 0";
-    if (!c.iface) return c.id == c.last ? "vm.cls(o) == C_" + c.name : "let k = vm.cls(o); k >= C_" + c.name + " && k <= " + c.last;
+    String user = Build.open(c) ? "(k >= CLASS_COUNT && vm.isUser(k, C_" + c.name + "))" : null;
+    if (!c.iface) return c.id == c.last ? user == null ? CLASS + " == C_" + c.name : "let k = " + CLASS + "; k == C_" + c.name + " || " + user : "let k = " + CLASS + "; " + (user == null ? "" : "(") + "k >= C_" + c.name + " && k <= " + c.last + (user == null ? "" : ") || " + user);
     Set<Cls> subs = new LinkedHashSet<>();
     w.allSubs(c, subs);
     TreeSet<Integer> ids = new TreeSet<>();
     for (Cls s : subs) if (!s.iface && !s.abs) ids.add(s.id);
     if (c.flat.equals("java.lang.Cloneable") || c.flat.equals("java.io.Serializable")) for (int i = 1; i <= 9; i++) ids.add(i);
-    if (ids.isEmpty()) return "false";
+    if (ids.isEmpty()) return user == null ? "false" : "let k = " + CLASS + "; " + user;
     // Numbers in ranges.
-    StringBuilder s = new StringBuilder("let k = vm.cls(o); ");
+    StringBuilder s = new StringBuilder("let k = " + CLASS + "; ");
     String sep = "";
     for (Integer i = ids.first(); i != null; ) {
       int j = i;
@@ -186,6 +218,7 @@ final class Out {
       sep = " || ";
       i = ids.higher(j);
     }
+    if (user != null) s.append(sep).append(user);
     return s.toString();
   }
 
@@ -307,18 +340,18 @@ final class Out {
     s.append("\npub const CLASS_COUNT: u32 = ").append(b.classCount).append('\n');
     s.append("pub const STATICS_END: u32 = ").append(b.staticEnd).append('\n');
     s.append("pub const CLASS_WORDS: u32 = ").append(words).append('\n');
-    s.append("\n// For each class: number, superclass, last class below it, words, words with references, all interfaces, flags, name.\n");
+    s.append("\n// For each class: number, superclass, last class below it, words, words with references, all interfaces, flags, name.\n// Flags: 1 interface, 2 abstract, 4 enum, 8 lambda, then how many of the interfaces it names itself, and from bit 16 on Java's.\n");
     s.append("pub const CLASS_TABLE: str = \"");
     for (Cls c : l) {
       List<Integer> refs = new ArrayList<>();
       for (Cls k = c; k != null; k = k.sup) for (Fld v : k.fields) if (!v.isStatic && Model.isRef(v.ty)) refs.add(v.off);
       Collections.sort(refs);
-      Set<Cls> up = new LinkedHashSet<>();
-      interfaces(c, up);
+      Set<Cls> up = new LinkedHashSet<>(c.ifs);
+      for (Cls k = c; k != null; k = k.sup) for (Cls i : k.ifs) { up.add(i); interfaces(i, up); }
       s.append(c.id).append(' ').append(c.sup == null ? 0 : c.sup.id).append(' ').append(c.last).append(' ').append(c.words).append(' ')
           .append(refs.isEmpty() ? "-" : refs.stream().map(String::valueOf).collect(Collectors.joining(","))).append(' ')
           .append(up.isEmpty() ? "-" : up.stream().map(i -> String.valueOf(i.id)).collect(Collectors.joining(","))).append(' ')
-          .append((c.iface ? 1 : 0) | (c.abs ? 2 : 0) | (c.isEnum ? 4 : 0) | (c.lambda != null ? 8 : 0)).append(' ')
+          .append((c.iface ? 1 : 0) | (c.abs ? 2 : 0) | (c.isEnum ? 4 : 0) | (c.lambda != null ? 8 : 0) | c.ifs.size() << 4 | (int) (c.flags & 0x761f) << 16).append(' ')
           .append(c.flat.replace("$", "$$")).append("\\n");
     }
     s.append("\"\n\n// Static fields with references.\npub const STATIC_REFS: str = \"");
@@ -344,6 +377,8 @@ final class Out {
       Dispatch d = m.dispatch;
       if (d == null || !called.contains(d.name)) continue;
       int fx = d.fx | Model.VM | Model.THR;
+      String user = null;
+      if (d.open) { user = c.name + "." + m.name + "_u(this"; for (int i = 0; i < m.params.size(); i++) user += ", a" + i; user += ", vm, mut th)?"; user(s, c, m); }
       s.append(d.targets.size() < 4 ? "\n@inline(always) pub fn " : "\npub fn ").append(c.name).append('.').append(d.name).append("(this: ").append(c.name);
       for (int i = 0; i < m.params.size(); i++) s.append(", a").append(i).append(": ").append(bty(c, m.params.get(i)));
       s.append(", vm: VM").append((fx & Model.TH) != 0 ? ", mut th: Th" : "").append(')').append(m.ret.equals("V") ? "" : " -> " + bty(c, m.ret)).append(Body.effects(fx)).append(" {\n");
@@ -351,18 +386,75 @@ final class Out {
       if (c.flat.equals("java.lang.Object") && d.targets.containsKey(m)) dflt = m;
       else for (Map.Entry<Meth, List<Cls>> e : d.targets.entrySet()) if (dflt == null || e.getValue().size() > d.targets.get(dflt).size()) dflt = e.getKey();
       if (d.targets.size() < 2) {
+        if (user != null) s.append("    if vm.cls(this.r) >= CLASS_COUNT { return ").append(user).append(" }\n");
         if (dflt == null) s.append("    fail noMethod(this.r, vm)\n}\n");
         else s.append("    if this.r == 0 { fail npe() }\n    ").append(arm(dflt, m, d.targets.get(dflt))).append("\n}\n");
         continue;
       }
-      s.append("    match vm.cls(this.r) {\n        0 => fail npe(),\n");
+      s.append(user == null ? "    match vm.cls(this.r) {\n        0 => fail npe(),\n" : "    let k = vm.cls(this.r)\n    match k {\n        0 => fail npe(),\n");
       for (Map.Entry<Meth, List<Cls>> e : d.targets.entrySet()) {
         if (e.getKey() == dflt) continue;
         s.append("        ").append(e.getValue().stream().map(x -> "C_" + x.name).collect(Collectors.joining(" | "))).append(" => ").append(arm(e.getKey(), m, e.getValue())).append(",\n");
       }
-      s.append("        _ => ").append(arm(dflt, m, d.targets.get(dflt))).append(",\n    }\n}\n");
+      String last = arm(dflt, m, d.targets.get(dflt));
+      s.append("        _ => ").append(user == null ? last : "if k >= CLASS_COUNT { " + user + " } else { " + last + " }").append(",\n    }\n}\n");
     }
     return s.toString();
+  }
+
+  final Map<String, Integer> selectors = new LinkedHashMap<>();
+  /** Name and types of the methods that classes of the user can override, by number. */
+  String selectors() {
+    StringBuilder s = new StringBuilder("\n// Methods that classes of the user can override, by number.\npub const SELECTORS: str = \"");
+    for (String k : selectors.keySet()) s.append(k.replace("$", "$$")).append("\\n");
+    return s.append("\"\npub fn Interpreter.selectors(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } { newString(SELECTORS, vm, mut th)? }\n").toString();
+  }
+  int selector(Meth m) { return selectors.computeIfAbsent(m.jname + m.desc, x -> selectors.size()); }
+
+  /** The way of a virtual call to a method of a class that the user brings: see `user` in the runtime. */
+  void user(StringBuilder s, Cls c, Meth m) {
+    StringBuilder as = new StringBuilder();
+    int refs = 1, at = 1;
+    for (int i = 0; i < m.params.size(); i++) {
+      String t = m.params.get(i);
+      if (Model.isRef(t)) refs |= 1 << at;
+      as.append(", ").append(raw("a" + i, t));
+      at++;
+      if (Model.wide(t)) { as.append(", 0"); at++; }
+    }
+    if (Model.isRef(m.ret)) refs |= 1 << 31;
+    if (at > 30) throw new IllegalStateException("too many parameters: " + m);
+    s.append("\n@cold @overflow(wrap) fn ").append(c.name).append('.').append(m.name).append("_u(this: ").append(c.name);
+    for (int i = 0; i < m.params.size(); i++) s.append(", a").append(i).append(": ").append(bty(c, m.params.get(i)));
+    s.append(", vm: VM, mut th: Th)").append(m.ret.equals("V") ? "" : " -> " + bty(c, m.ret)).append(" needs { Os } fails { Ex } { ");
+    String call = "user(" + selector(m) + ", [this.r.to_u64()" + as + "], " + Integer.toUnsignedString(refs) + ", vm, mut th)?";
+    s.append(m.ret.equals("V") ? "let _ = " + call : unraw(call, m.ret, bty(c, m.ret))).append(" }\n");
+  }
+  /** A value as 64 bits, the way the interpreter keeps it. */
+  static String raw(String x, String t) {
+    switch (t.charAt(0)) {
+      case 'I': return x + ".to_u32().to_u64()";
+      case 'J': return x + ".to_u64()";
+      case 'Z': return "(if " + x + " { 1u64 } else { 0u64 })";
+      case 'B': case 'S': return x + ".to_i32().to_u32().to_u64()";
+      case 'C': return x + ".to_u64()";
+      case 'F': return x + ".to_bits().to_u64()";
+      case 'D': return x + ".to_bits()";
+      default: return x + ".r.to_u64()";
+    }
+  }
+  static String unraw(String x, String t, String bty) {
+    switch (t.charAt(0)) {
+      case 'I': return x + ".to_u32().to_i32()";
+      case 'J': return x + ".to_i64()";
+      case 'Z': return x + ".to_u32() != 0";
+      case 'B': return x + ".to_u32().to_i8()";
+      case 'S': return x + ".to_u32().to_i16()";
+      case 'C': return x + ".to_u32().to_u16()";
+      case 'F': return "std.f32.from_bits(" + x + ".to_u32())";
+      case 'D': return "std.f64.from_bits(" + x + ")";
+      default: return bty + " { r: " + x + ".to_u32() }";
+    }
   }
 
   String arm(Meth t, Meth decl, List<Cls> from) {

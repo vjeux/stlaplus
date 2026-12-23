@@ -1,7 +1,7 @@
 package java.util;
 
 public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Cloneable, java.io.Serializable {
-  private final TreeMap<E, Object> m;
+  private TreeMap<E, Object> m;
 
   private TreeSet(TreeMap<E, Object> m) { this.m = m; }
   public TreeSet() { m = new TreeMap<>(); }
@@ -30,4 +30,6 @@ public class TreeSet<E> extends AbstractSet<E> implements NavigableSet<E>, Clone
   public SortedSet<E> headSet(E b) { return new TreeSet<>((TreeMap<E, Object>) m.headMap(b, false)); }
   public SortedSet<E> tailSet(E a) { return new TreeSet<>((TreeMap<E, Object>) m.tailMap(a, true)); }
   public Object clone() { return new TreeSet<>(this); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeObject(m.comparator()); o.writeInt(m.size()); for (E e : m.keySet()) o.writeObject(e); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); m = new TreeMap<>((Comparator<? super E>) i.readObject()); for (int n = i.readInt(); n > 0; n--) add((E) i.readObject()); }
 }

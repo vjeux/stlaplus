@@ -1,21 +1,53 @@
 package java.lang;
 
-import java.io.IOException;
-import java.io.InputStream;
+import java.io.*;
 import java.net.URL;
 import java.util.*;
 
-/** All classes are part of the program, so there is one loader. */
+/** The system's loader knows the classes of the program and those on the class path; others ask their parent first. */
 public class ClassLoader {
-  private static final ClassLoader ONE = new ClassLoader();
-  protected ClassLoader() {}
-  protected ClassLoader(ClassLoader up) {}
+  private static final ClassLoader ONE = new ClassLoader(null);
+  private final ClassLoader up;
+  private final Map<String, Class<?>> loaded = new HashMap<>();
+  protected ClassLoader() { this(ONE); }
+  protected ClassLoader(ClassLoader up) { this.up = up; }
   public static ClassLoader getSystemClassLoader() { return ONE; }
   /** Whether `assert` statements in a class do something. */
-  public void setClassAssertionStatus(String name, boolean on) { try { Reflection.quiet(Class.forName(name).id(), !on); } catch (ClassNotFoundException e) { } }
-  public ClassLoader getParent() { return null; }
-  public Class<?> loadClass(String name) throws ClassNotFoundException { return Class.forName(name); }
-  public URL getResource(String name) { return Resources.url(name); }
-  public InputStream getResourceAsStream(String name) { return Resources.open(name); }
-  public Enumeration<URL> getResources(String name) throws IOException { return Collections.enumeration(Resources.urls(name)); }
+  public void setClassAssertionStatus(String name, boolean on) { Class<?> c = Class.program(name); if (c != null) Reflection.quiet(c.id(), !on); }
+  public final ClassLoader getParent() { return up; }
+
+  public Class<?> loadClass(String name) throws ClassNotFoundException {
+    Class<?> c = Class.program(name);
+    if (c != null) return c;
+    synchronized (loaded) {
+      c = loaded.get(name);
+      if (c != null) return c;
+      if (up != null) try { return up.loadClass(name); } catch (ClassNotFoundException e) { }
+      c = findClass(name);
+      loaded.put(name, c);
+      return c;
+    }
+  }
+  protected Class<?> findClass(String name) throws ClassNotFoundException {
+    if (this != ONE) throw new ClassNotFoundException(name);
+    return define(name, Resources.outside(name.replace('.', '/') + ".class"));
+  }
+  /** Reads a class from a file that was found, or null. */
+  protected final Class<?> define(String name, URL u) throws ClassNotFoundException {
+    if (u == null) throw new ClassNotFoundException(name);
+    byte[] b;
+    try (InputStream in = u.openStream()) { b = in.readAllBytes(); } catch (IOException e) { throw new ClassNotFoundException(name, e); }
+    return ClassReader.define(this, name, b);
+  }
+  protected final Class<?> defineClass(String name, byte[] b, int at, int n) { return ClassReader.define(this, name, Arrays.copyOfRange(b, at, at + n)); }
+  protected final Class<?> findLoadedClass(String name) { synchronized (loaded) { return loaded.get(name); } }
+
+  public URL getResource(String name) { URL u = up == null ? null : up.getResource(name); return u != null ? u : findResource(name); }
+  protected URL findResource(String name) { return this == ONE ? Resources.url(name) : null; }
+  public InputStream getResourceAsStream(String name) { URL u = getResource(name); try { return u == null ? null : u.openStream(); } catch (IOException e) { return null; } }
+  public Enumeration<URL> getResources(String name) throws IOException { List<URL> l = up == null ? new ArrayList<>() : Collections.list(up.getResources(name)); l.addAll(Collections.list(findResources(name))); return Collections.enumeration(l); }
+  protected Enumeration<URL> findResources(String name) throws IOException { return Collections.enumeration(this == ONE ? Resources.urls(name) : new ArrayList<>()); }
+  public static Enumeration<URL> getSystemResources(String name) throws IOException { return ONE.getResources(name); }
+  public static URL getSystemResource(String name) { return ONE.getResource(name); }
+  public static InputStream getSystemResourceAsStream(String name) { return ONE.getResourceAsStream(name); }
 }

@@ -18,7 +18,9 @@ public class Runtime {
   private void check() { if (down) throw new IllegalStateException("Shutdown in progress"); }
   public void addShutdownHook(Thread t) { synchronized (hooks) { check(); if (hooks.contains(t)) throw new IllegalArgumentException("Hook previously registered"); hooks.add(t); } }
   public boolean removeShutdownHook(Thread t) { synchronized (hooks) { check(); return hooks.remove(t); } }
+  private static void allowed(int code) { SecurityManager s = System.getSecurityManager(); if (s != null) s.checkExit(code); }
   public void exit(int code) {
+    allowed(code);
     synchronized (hooks) {
       if (!down) {
         down = true;
@@ -27,9 +29,9 @@ public class Runtime {
         File.deleteAtExit();
       }
     }
-    halt(code);
+    Sys.exit(code);
   }
-  public void halt(int code) { Sys.exit(code); }
+  public void halt(int code) { allowed(code); Sys.exit(code); }
   public Process exec(String cmd) throws IOException { return exec(cmd, null, null); }
   public Process exec(String cmd, String[] env, File dir) throws IOException {
     if (cmd.isEmpty()) throw new IllegalArgumentException("Empty command");

@@ -28,7 +28,7 @@ public final class Main {
         case "--out": out = Paths.get(a[i + 1]); break;
         case "--resources": Out.resources = Paths.get(a[i + 1]); break;
         case "--skip": Front.skip = a[i + 1]; break;
-        case "--suids": for (String l : Files.readAllLines(Paths.get(a[i + 1]))) Reflect.SUIDS.put(l.split(" ")[0], l.split(" ")[1]); break;
+        case "--suids": for (String l : Files.readAllLines(Paths.get(a[i + 1]))) { String[] x = l.split(" ", 3); Reflect.SUIDS.put(x[0], x[1]); if (x.length > 2) Reflect.FORMS.put(x[0], x[2]); } break;
         case "--reflect":
           for (String r : a[i + 1].split(",")) if (r.startsWith("@")) reflect.addAll(Files.readAllLines(Paths.get(r.substring(1)))); else reflect.add(r);
           break;

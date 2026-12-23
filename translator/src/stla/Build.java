@@ -24,6 +24,9 @@ final class Build {
     for (Front f : fronts) for (Front.Unit u : f.units) for (JCClassDecl d : u.classes) hierarchy(u, w.classes.get(d.sym.flatname.toString()));
     for (Cls c : List.copyOf(w.classes.values())) if (c.decl != null) members(c);
     for (Cls c : List.copyOf(w.classes.values())) if (c.decl != null) scan(c);
+    // Classes that the user brings can write these.
+    int seen = Flags.PUBLIC | Flags.PROTECTED;
+    for (Cls c : w.classes.values()) for (Fld v : c.fields) if (v.decl != null && !v.fin && (v.decl.sym.flags() & seen) != 0 && (c.flags & seen) != 0) v.neverReassigned = false;
     for (Cls c : List.copyOf(w.classes.values())) for (Cls s : supers(c)) s.subs.add(c);
     starters();
     names();
@@ -430,6 +433,15 @@ final class Build {
 
   // ---------------------------------------------------------------- virtual calls
 
+  /** Whether a class from outside of the program can have a class as its superclass. */
+  static boolean open(Cls c) {
+    if (c.missing || c.lambda != null || c.decl == null || (c.flags & (Flags.PUBLIC | Flags.PROTECTED)) == 0 || (c.flags & (Flags.FINAL | Flags.ENUM)) != 0) return false;
+    if (c.iface) return true;
+    for (Meth m : c.meths.values()) if (m.ctor && (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0) return true;
+    return false;
+  }
+  static boolean open(Meth m) { return !m.isStatic && !m.ctor && (m.flags & (Flags.PUBLIC | Flags.PROTECTED)) != 0 && (m.flags & Flags.FINAL) == 0 && open(m.cls); }
+
   /** The bodies a call of this method can reach, or null if it can only be this one. */
   Dispatch dispatch(Meth k) {
     if (k.dispatchDone) return k.dispatch;
@@ -449,7 +461,9 @@ final class Build {
           Meth t = w.resolve(s, key);
           if (t != null) d.targets.computeIfAbsent(t, x -> new ArrayList<>()).add(s);
         }
-        if (d.targets.size() != 1 || !d.targets.containsKey(k)) k.dispatch = d;
+        d.open = open(k);
+        if (d.open) d.fx = Model.VM | Model.TH | Model.IO | Model.THR | Model.GC;
+        if (d.open || d.targets.size() != 1 || !d.targets.containsKey(k)) k.dispatch = d;
       }
       k.dispatchDone = true;
       return k.dispatch;

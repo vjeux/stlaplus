@@ -7,8 +7,8 @@ namespace stla
 // class java.lang.Reflection
 @derive(Copy, Eq) pub struct Reflection { pub r: u32 }
 pub const Reflection.null: Reflection = Reflection { r: 0 }
-@inline(always) pub fn Reflection.nn(this: Reflection) -> Reflection fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Reflection.keep(this: Reflection, at: u32, vm: VM) -> Reflection { vm.st(at, this.r); this }
+@inline(always) pub fn Reflection.nn(this: Reflection) -> Reflection fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Reflection.keep(this: Reflection, at: u32, vm: VM) -> Reflection { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Reflection.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Reflection }
 @inline(always) pub fn Reflection.cast(o: u32, vm: VM) -> Reflection fails { Ex } { if o != 0 && !Reflection.is(o, vm) { fail badCast(o, C_Reflection, vm) }; Reflection { r: o } }
 
@@ -34,6 +34,15 @@ pub fn Reflection.new(vm: VM, mut th: Th) -> Reflection needs { Os } fails { Ex 
 
 // native annotation(I)Ljava.lang.annotation.Annotation;
 
+@inline(always) pub fn Reflection.any(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return if member < (-1) { Calls.reflect(member, self_, args, Calls.on(vm, mut th)?, mut th)? } else { Reflection.call(member, self_, args, vm, mut th)? }
+}
+
+/// A class whose objects send all calls to an InvocationHandler.
+@inline(always) pub fn Reflection.proxy(l: ClassLoader, ifs: Arr, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    return Calls.proxy(l, ifs, Calls.on(vm, mut th)?, mut th)?
+}
+
 /// Turns a number into one of a wider type: 1 short, 3 int, 4 long, 5 float, 6 double.
 pub fn Reflection.widen(o: Object, to: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     if !(Number.is(o.r, vm) || Character.is(o.r, vm)) || Double.is(o.r, vm) {
@@ -45,7 +54,7 @@ pub fn Reflection.widen(o: Object, to: i32, vm: VM, mut th: Th) -> Object needs 
     }
     let v: i64 = if Character.is(o.r, vm) { Character.charValue(Character.cast(o.r, vm)?.nn()?, vm).to_i64() } else { if from_ < 5 { Number.longValue_v(Number.cast(o.r, vm)?, vm, mut th)? } else { 0i64 } }
     let d: f64 = (if from_ == 5 { Float.floatValue(Float.cast(o.r, vm)?.nn()?, vm) } else { v.to_f32() }).to_f64()
-    return if to == 1 { Object { r: Short.valueOf(v.to_i16(), Short.on(vm, mut th)?, mut th)?.r } } else { if to == 3 { Object { r: Integer.valueOf_int(v.to_i32(), Integer.on(vm, mut th)?, mut th)?.r } } else { if to == 4 { Object { r: Long.valueOf_long(v, Long.on(vm, mut th)?, mut th)?.r } } else { if to == 5 { Object { r: Float.valueOf(if from_ == 5 { Float.floatValue(Float.cast(o.r, vm)?.nn()?, vm) } else { v.to_f32() }, Float.on(vm, mut th)?, mut th)?.r } } else { Object { r: Double.valueOf_double(d, Double.on(vm, mut th)?, mut th)?.r } } } } }
+    return if to == 1 { Object { r: Short.valueOf(v.to_i16(), Short.on(vm, mut th)?, mut th)?.r } } else { if to == 3 { Object { r: Integer.valueOf_int(v.to_i32(), Integer.on(vm, mut th)?, mut th)?.r } } else { if to == 4 { Object { r: Long.valueOf_long(v, Long.on(vm, mut th)?, mut th)?.r } } else { if to == 5 { Object { r: Float.valueOf_float(if from_ == 5 { Float.floatValue(Float.cast(o.r, vm)?.nn()?, vm) } else { v.to_f32() }, Float.on(vm, mut th)?, mut th)?.r } } else { Object { r: Double.valueOf_double(d, Double.on(vm, mut th)?, mut th)?.r } } } } }
 }
 
 // Switches the assertions of one class off or on.
@@ -71,7 +80,7 @@ pub fn Reflection.type_(d: Str, vm: VM, mut th: Th) -> Class needs { Os } fails 
         return leave(Reflection.array(d, vm, mut th)?, sf, mut th)
     }
     try {
-        return leave(Class.forName(({ let t1: Str = d; let t2: i32 = Str.length(d.nn()?, vm)? - 1; Str.substring_int_int(t1.nn()?, 1, t2, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
+        return leave(Class.forName_Str(({ let t1: Str = d; let t2: i32 = Str.length(d.nn()?, vm)? - 1; Str.substring_int_int(t1.nn()?, 1, t2, vm, mut th)? }).keep(sf, vm), vm, mut th)?, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 1
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
@@ -86,7 +95,7 @@ pub fn Reflection.type_(d: Str, vm: VM, mut th: Th) -> Class needs { Os } fails 
 pub fn Reflection.array(d: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     let c: Class = Reflection.type_(Str.substring_int(d.nn()?, 1, vm, mut th)?.keep(sf, vm), vm, mut th)?
-    return leave(Object.getClass(Array.newInstance(c.keep(sf, vm), 0, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?, sf, mut th)
+    return leave(Object.getClass(Array.newInstance_Class_int(c.keep(sf, vm), 0, vm, mut th)?.keep(sf + 1, vm).nn()?, vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -111,7 +120,7 @@ pub fn Reflection.types(s: Str, vm: VM, mut th: Th) -> Arr needs { Os } fails { 
 pub fn Reflection.members(c: Class, kind: Str, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
-    if Class.isArray(c.nn()?, vm) || Class.isPrimitive(c.nn()?, vm) {
+    if (Class.isArray(c.nn()?, vm) || Class.isPrimitive(c.nn()?, vm)) || (c.nn()?.user_(vm).r != 0) {
         return leave(l, sf, mut th)
     }
     {
@@ -130,13 +139,16 @@ pub fn Reflection.members(c: Class, kind: Str, vm: VM, mut th: Th) -> List_java 
 }
 
 pub fn Reflection.methods(c: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(12, vm)?
+    let sf = th.enter(13, vm)?
+    if c.nn()?.user_(vm).r != 0 {
+        return leave(Calls.methods(c.nn()?.user_(vm), Calls.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S_M, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
         while Iterator.hasNext_v(i_, vm, mut th)? {
             let m: Arr = Arr.cast(Iterator.next_v(i_, vm, mut th)?.r, C_Str, vm)?.keep(sf + 2, vm)
-            let _ = List_java.add_Object_v(l, Object { r: Method.new(c, Integer.parseInt_Str(Str { r: m.at(1, vm)? }.keep(sf + 3, vm), Integer.on(vm, mut th)?, mut th)?, Str { r: m.at(2, vm)? }.keep(sf + 10, vm), Integer.parseInt_Str(Str { r: m.at(3, vm)? }.keep(sf + 4, vm), Integer.on(vm, mut th)?, mut th)?, Reflection.types(Str { r: m.at(4, vm)? }.keep(sf + 5, vm), vm, mut th)?.keep(sf + 9, vm), Class { r: Reflection.types(Str { r: m.at(5, vm)? }.keep(sf + 6, vm), vm, mut th)?.at(0, vm)? }.keep(sf + 8, vm), Str { r: m.at(6, vm)? }.keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 11, vm), vm, mut th)?
+            let _ = List_java.add_Object_v(l, Object { r: Method.new(c, Integer.parseInt_Str(Str { r: m.at(1, vm)? }.keep(sf + 3, vm), Integer.on(vm, mut th)?, mut th)?, Str { r: m.at(2, vm)? }.keep(sf + 11, vm), Integer.parseInt_Str(Str { r: m.at(3, vm)? }.keep(sf + 4, vm), Integer.on(vm, mut th)?, mut th)?, Reflection.types(Str { r: m.at(4, vm)? }.keep(sf + 5, vm), vm, mut th)?.keep(sf + 10, vm), Class { r: Reflection.types(Str { r: m.at(5, vm)? }.keep(sf + 6, vm), vm, mut th)?.at(0, vm)? }.keep(sf + 9, vm), Str { r: m.at(6, vm)? }.keep(sf + 8, vm), Str { r: m.at(8, vm)? }.keep(sf + 7, vm), vm, mut th)?.r }.keep(sf + 12, vm), vm, mut th)?
         }
     }
     return leave(Arr.cast(Collection.toArray_Objects_v(Collection { r: l.r }, Arr.new(0, C_Method, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r, C_Method, vm)?, sf, mut th)
@@ -185,6 +197,17 @@ pub fn Reflection.list(types: Arr, vm: VM, mut th: Th) -> Str needs { Os } fails
 
 pub fn Reflection.constructor(c: Class, types: Arr, vm: VM, mut th: Th) -> Constructor needs { Os } fails { Ex } {
     let sf = th.enter(6, vm)?
+    if c.nn()?.user_(vm).r != 0 {
+        {
+            let i_: Iterator = Iterable.iterator_v(Iterable { r: Calls.constructors(c.nn()?.user_(vm), Calls.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+            while Iterator.hasNext_v(i_, vm, mut th)? {
+                let k: Constructor = Constructor.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+                if Arrays.equals_Objects_Objects(Constructor.getParameterTypes(k.nn()?, vm, mut th)?.keep(sf + 2, vm), types, vm, mut th)? {
+                    return leave(k, sf, mut th)
+                }
+            }
+        }
+    }
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S_C, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
         while Iterator.hasNext_v(i_, vm, mut th)? {
@@ -199,6 +222,9 @@ pub fn Reflection.constructor(c: Class, types: Arr, vm: VM, mut th: Th) -> Const
 
 pub fn Reflection.constructors(c: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(8, vm)?
+    if c.nn()?.user_(vm).r != 0 {
+        return leave(Arr.cast(Collection.toArray_Objects_v(Collection { r: Calls.constructors(c.nn()?.user_(vm), Calls.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm), Arr.new(0, C_Constructor, vm, mut th)?.keep(sf, vm), vm, mut th)?.r, C_Constructor, vm)?, sf, mut th)
+    }
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S_C, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
@@ -212,6 +238,9 @@ pub fn Reflection.constructors(c: Class, vm: VM, mut th: Th) -> Arr needs { Os }
 
 pub fn Reflection.fields(c: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(10, vm)?
+    if c.nn()?.user_(vm).r != 0 {
+        return leave(Calls.fields(c.nn()?.user_(vm), Calls.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S_F, vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
@@ -227,11 +256,14 @@ pub fn Reflection.fields(c: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails
 
 /// What serialization needs to know about a class, see java.io.ObjectStreamClass.
 @inline(always) pub fn Reflection.serial_Class(c: Class, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    return Reflection.serial_int(Class.id(c.nn()?, vm), vm, mut th)?
+    return if c.nn()?.user_(vm).r != 0 { Calls.serial(c.nn()?.user_(vm), Calls.on(vm, mut th)?, mut th)? } else { Reflection.serial_int(Class.id(c.nn()?, vm), vm, mut th)? }
 }
 
 pub fn Reflection.annotationsOf(c: Class, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
+    if c.nn()?.user_(vm).r != 0 {
+        return leave(if c.nn()?.user_(vm).nn()?.file_(vm).r == 0 { List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r } } else { { let t1: ClassReader = c.nn()?.user_(vm).nn()?.file_(vm).keep(sf + 1, vm); let t2: ByteArr = c.nn()?.user_(vm).nn()?.notes_(vm).keep(sf, vm); ClassReader.annotations(t1.nn()?, t2, vm, mut th)? } }, sf, mut th)
+    }
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: Reflection.members(c, S_A, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
         while Iterator.hasNext_v(i_, vm, mut th)? {
@@ -245,7 +277,7 @@ pub fn Reflection.annotationsOf(c: Class, vm: VM, mut th: Th) -> List_java needs
 pub fn Reflection.invoke(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     try {
-        return leave(Reflection.call(member, self_, args, vm, mut th)?, sf, mut th)
+        return leave(Reflection.any(member, self_, args, vm, mut th)?, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 2
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
@@ -257,14 +289,27 @@ pub fn Reflection.invoke(member: i32, self_: Object, args: Arr, vm: VM, mut th: 
     return Object.null
 }
 
+/// An object for serialization: only the constructor of the first class above that is not serializable runs. Null if there is none that may.
+pub fn Reflection.fresh(c: Class, start: i32, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    if c.nn()?.user_(vm).r != 0 {
+        return leave(Calls.fresh(c, Calls.on(vm, mut th)?, mut th)?, sf, mut th)
+    }
+    let o: Object = Raw.allocate(c, vm, mut th)?.keep(sf, vm)
+    if start >= 0 {
+        let _ = Reflection.invokeDirect(start, o, Arr.new(0, C_Object, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+    }
+    return leave(o, sf, mut th)
+}
+
 /// Without the wrapping of exceptions.
 @inline(always) pub fn Reflection.invokeDirect(member: i32, self_: Object, args: Arr, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return Reflection.call(member, self_, args, vm, mut th)?
+    return Reflection.any(member, self_, args, vm, mut th)?
 }
 
 @overflow(wrap)
 pub fn Reflection.annotations(numbers: Str, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    let sf = th.enter(4, vm)?
+    let sf = th.enter(3, vm)?
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
     if (!Str.equals(numbers.nn()?, Object { r: S__cfc0.r }, vm, mut th)?) {
         {
@@ -273,7 +318,10 @@ pub fn Reflection.annotations(numbers: Str, vm: VM, mut th: Th) -> List_java nee
             let i_: i32 = 0
             while i_ < len_ {
                 let s: Str = Str { r: arr_.at(i_, vm)? }
-                let _ = List_java.add_Object_v(l, Object { r: Reflection.annotation(Integer.parseInt_Str(s.keep(sf + 2, vm), Integer.on(vm, mut th)?, mut th)?, vm, mut th)?.r }.keep(sf + 3, vm), vm, mut th)?
+                {
+                    let n: i32 = Integer.parseInt_Str(s.keep(sf + 2, vm), Integer.on(vm, mut th)?, mut th)?
+                    let _ = List_java.add_Object_v(l, Object { r: (if n < 0 { ClassReader.note(n, ClassReader.on(vm, mut th)?, mut th)? } else { Reflection.annotation(n, vm, mut th)? }).r }.keep(sf + 2, vm), vm, mut th)?
+                }
                 i_ = i_ + 1
             }
         }

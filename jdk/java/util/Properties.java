@@ -6,7 +6,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Keys come out in the order of a ConcurrentHashMap, as in OpenJDK. */
 public class Properties extends Hashtable<Object, Object> {
   protected Properties defaults;
-  private final ConcurrentHashMap<Object, Object> map = new ConcurrentHashMap<>(8);
+  private ConcurrentHashMap<Object, Object> map = new ConcurrentHashMap<>(8);
   public Properties() { this(null); }
   public Properties(Properties d) { super(1); defaults = d; }
   public synchronized Object setProperty(String k, String v) { return put(k, v); }
@@ -62,4 +62,18 @@ public class Properties extends Hashtable<Object, Object> {
     }
     return b.toString();
   }
+  void write(java.io.ObjectOutputStream o) throws java.io.IOException {
+    int n = map.size(), cap = (int) ((n + n / 20) / 0.75f) + 3;
+    if (cap > n && (cap & 1) == 0) cap--;
+    java.io.ObjectOutputStream.PutField f = o.putFields();
+    f.put("loadFactor", 0.75f);
+    f.put("threshold", (int) (cap * 0.75f));
+    o.writeFields();
+    o.writeInt(cap);
+    o.writeInt(n);
+    Deque<Object> l = new ArrayDeque<>();
+    for (Map.Entry<Object, Object> e : map.entrySet()) { l.push(e.getValue()); l.push(e.getKey()); }
+    for (Object x : l) o.writeObject(x);
+  }
+  void read(java.io.ObjectInputStream i, int n) throws java.io.IOException, ClassNotFoundException { map = new ConcurrentHashMap<>(Math.max(n, 8)); for (; n > 0; n--) { Object k = i.readObject(); map.put(k, i.readObject()); } }
 }

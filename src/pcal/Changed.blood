@@ -7,14 +7,14 @@ namespace stla
 // class pcal.Changed
 @derive(Copy, Eq) pub struct Changed { pub r: u32 }
 pub const Changed.null: Changed = Changed { r: 0 }
-@inline(always) pub fn Changed.nn(this: Changed) -> Changed fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Changed.keep(this: Changed, at: u32, vm: VM) -> Changed { vm.st(at, this.r); this }
-@inline(always) pub fn Changed.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Changed }
+@inline(always) pub fn Changed.nn(this: Changed) -> Changed fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Changed.keep(this: Changed, at: u32, vm: VM) -> Changed { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Changed.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Changed || (k >= CLASS_COUNT && vm.isUser(k, C_Changed)) }
 @inline(always) pub fn Changed.cast(o: u32, vm: VM) -> Changed fails { Ex } { if o != 0 && !Changed.is(o, vm) { fail badCast(o, C_Changed, vm) }; Changed { r: o } }
-@inline(always) pub fn Changed.count_(this: Changed, vm: VM) -> IntArr { IntArr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Changed.count_set(this: Changed, v: IntArr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn Changed.vars_(this: Changed, vm: VM) -> Vector_java { Vector_java { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn Changed.vars_set(this: Changed, v: Vector_java, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) pub fn Changed.count_(this: Changed, vm: VM) -> IntArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); IntArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Changed.count_set(this: Changed, v: IntArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Changed.vars_(this: Changed, vm: VM) -> Vector_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vector_java { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Changed.vars_set(this: Changed, v: Vector_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 // A Changed object is used when generating the actions to keep track
 // of how many times a variable has been set in the conjuncts produced
@@ -31,7 +31,7 @@ pub const Changed.null: Changed = Changed { r: 0 }
 // list of variables
 @overflow(wrap)
 pub fn Changed.init_Vector_java(this: Changed, vars: Vector_java, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    this.count_set(IntArr.new(Vector_java.size(vars.nn()?, vm, mut th)?, vm, mut th)?, vm)
+    this.count_set(IntArr.new(Vector_java.size_v(vars, vm, mut th)?, vm, mut th)?, vm)
     this.vars_set(vars, vm)
     {
         let i: i32 = 0
@@ -53,7 +53,7 @@ pub fn Changed.new_Vector_java(a0: Vector_java, vm: VM, mut th: Th) -> Changed n
 pub fn Changed.init_Changed(this: Changed, c: Changed, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     this.vars_set(c.nn()?.vars_(vm), vm)
-    this.count_set(IntArr.new(Vector_java.size(this.vars_(vm).keep(sf, vm).nn()?, vm, mut th)?, vm, mut th)?, vm)
+    this.count_set(IntArr.new(Vector_java.size_v(this.vars_(vm).keep(sf, vm), vm, mut th)?, vm, mut th)?, vm)
     {
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
@@ -72,12 +72,12 @@ pub fn Changed.new_Changed(a0: Changed, vm: VM, mut th: Th) -> Changed needs { O
 
 @overflow(wrap)
 pub fn Changed.toString(this: Changed, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(3, vm)?
+    let sf = th.enter(4, vm)?
     let s: Str = S__3db8.keep(sf, vm)
     {
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
-            s = cat5(s, if i == 0 { S__00000 } else { S__c683 }, Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), S__c6ef, Str.valueOf_int(this.count_(vm).at(i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+            s = cat5(s, if i == 0 { S__00000 } else { S__c683 }, Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf + 1, vm), i, vm, mut th)?.r, vm)?.keep(sf + 3, vm), S__c6ef, Str.valueOf_int(this.count_(vm).at(i, vm)?, Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
             i = i + 1
         }
     }
@@ -91,11 +91,11 @@ pub fn Changed.toString(this: Changed, vm: VM, mut th: Th) -> Str needs { Os } f
 
 @overflow(wrap)
 pub fn Changed.IsChanged(this: Changed, s: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(2, vm)?
     {
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
-            if ({ let t1: Str = s; let t2: Object = Object { r: Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.r }.keep(sf, vm); Str.equals(t1.nn()?, t2, vm, mut th)? }) {
+            if ({ let t1: Str = s; let t2: Object = Object { r: Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf, vm), i, vm, mut th)?.r, vm)?.r }.keep(sf + 1, vm); Str.equals(t1.nn()?, t2, vm, mut th)? }) {
                 return leave(this.count_(vm).at(i, vm)? > 0, sf, mut th)
             }
             i = i + 1
@@ -120,11 +120,11 @@ pub fn Changed.Merge(this: Changed, c: Changed, vm: VM, mut th: Th) needs { Os }
 
 @overflow(wrap)
 pub fn Changed.Set(this: Changed, v: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let sf = th.enter(2, vm)?
     {
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
-            if ({ let t1: Str = v; let t2: Object = Object { r: Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.r }.keep(sf, vm); Str.equals(t1.nn()?, t2, vm, mut th)? }) {
+            if ({ let t1: Str = v; let t2: Object = Object { r: Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf, vm), i, vm, mut th)?.r, vm)?.r }.keep(sf + 1, vm); Str.equals(t1.nn()?, t2, vm, mut th)? }) {
                 return leave({ let t3: IntArr = this.count_(vm); let t4: i32 = t3.at(i, vm)? + 1; t3.set(i, t4, vm)?; t4 }, sf, mut th)
             }
             i = i + 1
@@ -136,13 +136,13 @@ pub fn Changed.Set(this: Changed, v: Str, vm: VM, mut th: Th) -> i32 needs { Os 
 // String of vars whose change count is 0
 @overflow(wrap)
 pub fn Changed.Unchanged(this: Changed, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(3, vm)?
     let s: Str = S__00000.keep(sf, vm)
     {
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
             if this.count_(vm).at(i, vm)? == 0 {
-                s = cat3(s, if Str.length(s.nn()?, vm)? == 0 { S__00000 } else { S__c683 }, Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+                s = cat3(s, if Str.length(s.nn()?, vm)? == 0 { S__00000 } else { S__c683 }, Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf + 1, vm), i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
             }
             i = i + 1
         }
@@ -153,13 +153,13 @@ pub fn Changed.Unchanged(this: Changed, vm: VM, mut th: Th) -> Str needs { Os } 
 // String of vars that were changed in c but not in this
 @overflow(wrap)
 pub fn Changed.Unchanged_Changed(this: Changed, c: Changed, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(3, vm)?
     let s: Str = S__00000.keep(sf, vm)
     {
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
             if (this.count_(vm).at(i, vm)? == 0) && (c.nn()?.count_(vm).at(i, vm)? > 0) {
-                s = cat3(s, if Str.length(s.nn()?, vm)? == 0 { S__00000 } else { S__c683 }, Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+                s = cat3(s, if Str.length(s.nn()?, vm)? == 0 { S__00000 } else { S__c683 }, Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf + 1, vm), i, vm, mut th)?.r, vm)?.keep(sf + 2, vm), vm, mut th)?.keep(sf, vm)
             }
             i = i + 1
         }
@@ -182,7 +182,7 @@ pub fn Changed.Unchanged_int(this: Changed, ch: i32, vm: VM, mut th: Th) -> Vect
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
             if this.count_(vm).at(i, vm)? == 0 {
-                let one: Str = Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+                let one: Str = Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf + 2, vm), i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
                 if haveOne {
                     s = cat2(s, S__c683, vm, mut th)?.keep(sf + 1, vm)
                 } else {
@@ -190,7 +190,7 @@ pub fn Changed.Unchanged_int(this: Changed, ch: i32, vm: VM, mut th: Th) -> Vect
                 }
                 if (Str.length(s.nn()?, vm)? + Str.length(one.nn()?, vm)?) > ch {
                     if Str.length(s.nn()?, vm)? > 0 {
-                        Vector_java.addElement(sv.nn()?, Object { r: s.r }, vm, mut th)?
+                        Vector_java.addElement_v(sv, Object { r: s.r }, vm, mut th)?
                     }
                     s = one.keep(sf + 1, vm)
                 } else {
@@ -201,7 +201,7 @@ pub fn Changed.Unchanged_int(this: Changed, ch: i32, vm: VM, mut th: Th) -> Vect
         }
     }
     if Str.length(s.nn()?, vm)? > 0 {
-        Vector_java.addElement(sv.nn()?, Object { r: s.r }, vm, mut th)?
+        Vector_java.addElement_v(sv, Object { r: s.r }, vm, mut th)?
     }
     return leave(sv, sf, mut th)
 }
@@ -219,7 +219,7 @@ pub fn Changed.Unchanged_Changed_int(this: Changed, c: Changed, ch: i32, vm: VM,
         let i: i32 = 0
         while i < this.count_(vm).len(vm)? {
             if (this.count_(vm).at(i, vm)? == 0) && (c.nn()?.count_(vm).at(i, vm)? > 0) {
-                let one: Str = Str.cast(Vector_java.elementAt(this.vars_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
+                let one: Str = Str.cast(Vector_java.elementAt_v(this.vars_(vm).keep(sf + 2, vm), i, vm, mut th)?.r, vm)?.keep(sf + 2, vm)
                 if haveOne {
                     s = cat2(s, S__c683, vm, mut th)?.keep(sf + 1, vm)
                 } else {
@@ -227,7 +227,7 @@ pub fn Changed.Unchanged_Changed_int(this: Changed, c: Changed, ch: i32, vm: VM,
                 }
                 if (Str.length(s.nn()?, vm)? + Str.length(one.nn()?, vm)?) > ch {
                     if Str.length(s.nn()?, vm)? > 0 {
-                        Vector_java.addElement(sv.nn()?, Object { r: s.r }, vm, mut th)?
+                        Vector_java.addElement_v(sv, Object { r: s.r }, vm, mut th)?
                     }
                     s = one.keep(sf + 1, vm)
                 } else {
@@ -238,7 +238,7 @@ pub fn Changed.Unchanged_Changed_int(this: Changed, c: Changed, ch: i32, vm: VM,
         }
     }
     if Str.length(s.nn()?, vm)? > 0 {
-        Vector_java.addElement(sv.nn()?, Object { r: s.r }, vm, mut th)?
+        Vector_java.addElement_v(sv, Object { r: s.r }, vm, mut th)?
     }
     return leave(sv, sf, mut th)
 }

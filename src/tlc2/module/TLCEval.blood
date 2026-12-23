@@ -28,13 +28,13 @@ namespace stla
 // class tlc2.module.TLCEval implements tlc2.value.ValueConstants
 @derive(Copy, Eq) pub struct TLCEval { pub r: u32 }
 pub const TLCEval.null: TLCEval = TLCEval { r: 0 }
-@inline(always) pub fn TLCEval.nn(this: TLCEval) -> TLCEval fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TLCEval.keep(this: TLCEval, at: u32, vm: VM) -> TLCEval { vm.st(at, this.r); this }
-@inline(always) pub fn TLCEval.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCEval }
+@inline(always) pub fn TLCEval.nn(this: TLCEval) -> TLCEval fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TLCEval.keep(this: TLCEval, at: u32, vm: VM) -> TLCEval { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCEval.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLCEval || (k >= CLASS_COUNT && vm.isUser(k, C_TLCEval)) }
 @inline(always) pub fn TLCEval.cast(o: u32, vm: VM) -> TLCEval fails { Ex } { if o != 0 && !TLCEval.is(o, vm) { fail badCast(o, C_TLCEval, vm) }; TLCEval { r: o } }
 pub const TLCEval.serialVersionUID: i64 = 20220105i64
-@inline(always) pub fn TLCEval.lock_(vm: VM) -> ReadWriteLock { ReadWriteLock { r: vm.getL(1528, 0) } }
-@inline(always) pub fn TLCEval.lock_set(v: ReadWriteLock, vm: VM) { vm.putL(1528, 0, v.r) }
+@inline(always) pub fn TLCEval.lock_(vm: VM) -> ReadWriteLock { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ReadWriteLock { r: m[1587].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCEval.lock_set(v: ReadWriteLock, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[1587].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn TLCEval.init(this: TLCEval) {
     return ()
@@ -88,7 +88,7 @@ pub fn TLCEval.tlcEvalConst(tool: Tool, arg: ExprOrOpArgNode, cm: CostModel, vm:
     if (!vm.noAssert && !(LevelNode.getLevel_v(LevelNode { r: arg.r }, vm, mut th)? == LevelConstants.ConstantLevel)) && vm.asserts(C_TLCEval) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new(vm, mut th)? }).r)
     }
-    Lock.lock_v(ReentrantReadWriteLock.readLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf, vm), vm, mut th)?
+    Lock.lock_v(ReadWriteLock.readLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf, vm), vm, mut th)?
     // Read with ReadLock
     let obj: Object = ({ let t1: SemanticNode = SemanticNode { r: arg.r }; let t2: i32 = Tool.getId(tool.nn()?, vm); SemanticNode.getToolObject(t1.nn()?, t2, vm)? }).keep(sf, vm)
     if obj.r != 0 {
@@ -99,7 +99,7 @@ pub fn TLCEval.tlcEvalConst(tool: Tool, arg: ExprOrOpArgNode, cm: CostModel, vm:
                 let rr2: Value = Value.cast(obj.r, vm)?
                 ff1 = true
                 {
-                    Lock.unlock_v(ReentrantReadWriteLock.readLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
+                    Lock.unlock_v(ReadWriteLock.readLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
                 }
                 return leave(rr2, sf, mut th)
             }
@@ -108,15 +108,15 @@ pub fn TLCEval.tlcEvalConst(tool: Tool, arg: ExprOrOpArgNode, cm: CostModel, vm:
             th.sp = sf + 3
             vm.st(sf + 1, ee3.ref())
             {
-                Lock.unlock_v(ReentrantReadWriteLock.readLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 2, vm), vm, mut th)?
+                Lock.unlock_v(ReadWriteLock.readLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
             }
             fail ee3
         } }
     }
     // Slow-path below. Note that ReentrantRWLock deadlocks when
     // upgrading a read to a write-lock, but we don't need this here.
-    Lock.unlock_v(ReentrantReadWriteLock.readLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
-    Lock.lock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
+    Lock.unlock_v(ReadWriteLock.readLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
+    Lock.lock_v(ReadWriteLock.writeLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
     let ff4: bool = false
     try {
         {
@@ -130,7 +130,7 @@ pub fn TLCEval.tlcEvalConst(tool: Tool, arg: ExprOrOpArgNode, cm: CostModel, vm:
                     // Create/Write the value!
                     // All workers share eval, which convert may have replaced with a value that
                     // is not normalized.
-                    Lock.unlock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
+                    Lock.unlock_v(ReadWriteLock.writeLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
                 }
                 return leave(rr5, sf, mut th)
             }
@@ -140,7 +140,7 @@ pub fn TLCEval.tlcEvalConst(tool: Tool, arg: ExprOrOpArgNode, cm: CostModel, vm:
             let rr6: Value = eval
             ff4 = true
             {
-                Lock.unlock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 2, vm), vm, mut th)?
+                Lock.unlock_v(ReadWriteLock.writeLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
             }
             return leave(rr6, sf, mut th)
         }
@@ -149,7 +149,7 @@ pub fn TLCEval.tlcEvalConst(tool: Tool, arg: ExprOrOpArgNode, cm: CostModel, vm:
         th.sp = sf + 3
         vm.st(sf + 1, ee7.ref())
         {
-            Lock.unlock_v(ReentrantReadWriteLock.writeLock_(ReentrantReadWriteLock { r: TLCEval.lock_(vm).r }.nn()?, vm).keep(sf + 2, vm), vm, mut th)?
+            Lock.unlock_v(ReadWriteLock.writeLock_v(TLCEval.lock_(vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
         }
         fail ee7
     } }
@@ -161,11 +161,11 @@ pub fn TLCEval.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     TLCEval.lock_set(ReadWriteLock { r: ReentrantReadWriteLock.new(vm, mut th)?.r }, vm)
     return ()
 }
-@inline(always) pub fn TLCEval.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1527) { return vm }; TLCEval.start(vm, mut th)?; vm }
+@inline(always) pub fn TLCEval.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(1586) { return vm }; TLCEval.start(vm, mut th)?; vm }
 @cold pub fn TLCEval.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(1527, C_TLCEval, vm, mut th)? { return () }
+    if !initBegin(1586, C_TLCEval, vm, mut th)? { return () }
     try {
         TLCEval.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(1527, C_TLCEval, e, vm, mut th) } }
-    initEnd(1527, vm)
+    } catch { e => { fail initFailed(1586, C_TLCEval, e, vm, mut th) } }
+    initEnd(1586, vm)
 }

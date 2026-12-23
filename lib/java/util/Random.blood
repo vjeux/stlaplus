@@ -6,18 +6,18 @@ namespace stla
 // class java.util.Random implements java.io.Serializable
 @derive(Copy, Eq) pub struct Random { pub r: u32 }
 pub const Random.null: Random = Random { r: 0 }
-@inline(always) pub fn Random.nn(this: Random) -> Random fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Random.keep(this: Random, at: u32, vm: VM) -> Random { vm.st(at, this.r); this }
-@inline(always) pub fn Random.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_Random && k <= 773 }
+@inline(always) pub fn Random.nn(this: Random) -> Random fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Random.keep(this: Random, at: u32, vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Random.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_Random && k <= 905) || (k >= CLASS_COUNT && vm.isUser(k, C_Random)) }
 @inline(always) pub fn Random.cast(o: u32, vm: VM) -> Random fails { Ex } { if o != 0 && !Random.is(o, vm) { fail badCast(o, C_Random, vm) }; Random { r: o } }
-@inline(always) pub fn Random.uniquifier_(vm: VM) -> i64 { vm.getJ(192, 0) }
-@inline(always) pub fn Random.uniquifier_set(v: i64, vm: VM) { vm.putJ(192, 0, v) }
-@inline(always) pub fn Random.seed_(this: Random, vm: VM) -> i64 { vm.getJ(this.r, 1) }
-@inline(always) pub fn Random.seed_set(this: Random, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
-@inline(always) pub fn Random.nextGaussian_(this: Random, vm: VM) -> f64 { vm.getD(this.r, 3) }
-@inline(always) pub fn Random.nextGaussian_set(this: Random, v: f64, vm: VM) { vm.putD(this.r, 3, v) }
-@inline(always) pub fn Random.haveGaussian_(this: Random, vm: VM) -> bool { vm.getZ(this.r, 5) }
-@inline(always) pub fn Random.haveGaussian_set(this: Random, v: bool, vm: VM) { vm.putZ(this.r, 5, v) }
+@inline(always) @overflow(wrap) pub fn Random.uniquifier_(vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[250].load(std.sync.Ordering.Relaxed).to_u64() | (m[250 + 1].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Random.uniquifier_set(v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[250].store(w.to_u32(), std.sync.Ordering.Relaxed); m[250 + 1].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Random.seed_(this: Random, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Random.seed_set(this: Random, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Random.nextNextGaussian_(this: Random, vm: VM) -> f64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); std.f64.from_bits(m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() << 32)) }
+@inline(always) @overflow(wrap) pub fn Random.nextNextGaussian_set(this: Random, v: f64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_bits(); m[this.r.to_u64() + 3].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 4].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Random.haveNextNextGaussian_(this: Random, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Random.haveNextNextGaussian_set(this: Random, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 5].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 @overflow(wrap)
 pub fn Random.unique(vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
@@ -69,7 +69,7 @@ pub fn Random.setSeed(this: Random, s: i64, vm: VM, mut th: Th) needs { Os } fai
     mm1.enter(vm, mut th)?
     {
         this.seed_set(Random.scramble(s), vm)
-        this.haveGaussian_set(false, vm)
+        this.haveNextNextGaussian_set(false, vm)
     }
     mm1.exit(vm, mut th)
     return ()
@@ -182,9 +182,9 @@ pub fn Random.nextGaussian(this: Random, vm: VM, mut th: Th) -> f64 needs { Os }
     mm1.enter(vm, mut th)?
     let ff2: bool = false
     try {
-        if this.haveGaussian_(vm) {
-            this.haveGaussian_set(false, vm)
-            let rr3: f64 = this.nextGaussian_(vm)
+        if this.haveNextNextGaussian_(vm) {
+            this.haveNextNextGaussian_set(false, vm)
+            let rr3: f64 = this.nextNextGaussian_(vm)
             ff2 = true
             mm1.exit(vm, mut th)
             return leave(rr3, sf, mut th)
@@ -198,9 +198,9 @@ pub fn Random.nextGaussian(this: Random, vm: VM, mut th: Th) -> f64 needs { Os }
             s = (a * a) + (b * b)
             if !((s >= 1.0f64) || (s == 0.0f64)) { break }
         }
-        let m: f64 = Math.sqrt(((-2.0f64) * Math.log(s)) / s)
-        this.nextGaussian_set(b * m, vm)
-        this.haveGaussian_set(true, vm)
+        let m: f64 = Math.sqrt(((-2.0f64) * StrictMath.log(s, vm, mut th)?) / s)
+        this.nextNextGaussian_set(b * m, vm)
+        this.haveNextNextGaussian_set(true, vm)
         let rr4: f64 = a * m
         ff2 = true
         mm1.exit(vm, mut th)
@@ -275,28 +275,33 @@ pub fn Random.nextLong_long_long(this: Random, from_: i64, bound: i64, vm: VM, m
     return r
 }
 
+@inline(always) pub fn Random.writeObject(this: Random, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    return ()
+}
+
 @inline(always) pub fn Random.lambda_longs_2(this: Random, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     return Random.nextLong_v(this, vm, mut th)?
 }
 
 @inline(always) pub fn Random.lambda_ints_1(this: Random, a: i32, b: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return Random.nextInt_int_int(this, a, b, vm, mut th)?
+    return Random.nextInt_int_int_v(this, a, b, vm, mut th)?
 }
 
 @inline(always) pub fn Random.lambda_ints_0(this: Random, a: i32, b: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return Random.nextInt_int_int(this, a, b, vm, mut th)?
+    return Random.nextInt_int_int_v(this, a, b, vm, mut th)?
 }
 
 // java.util.function.IntSupplier for java.util.Random.lambda$ints$0(II)I
 @derive(Copy, Eq) pub struct Random_L1 { pub r: u32 }
 pub const Random_L1.null: Random_L1 = Random_L1 { r: 0 }
-@inline(always) pub fn Random_L1.nn(this: Random_L1) -> Random_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Random_L1.keep(this: Random_L1, at: u32, vm: VM) -> Random_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn Random_L1.nn(this: Random_L1) -> Random_L1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Random_L1.keep(this: Random_L1, at: u32, vm: VM) -> Random_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Random_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Random_L1 }
 @inline(always) pub fn Random_L1.cast(o: u32, vm: VM) -> Random_L1 fails { Ex } { if o != 0 && !Random_L1.is(o, vm) { fail badCast(o, C_Random_L1, vm) }; Random_L1 { r: o } }
-@inline(always) pub fn Random_L1.c0_(this: Random_L1, vm: VM) -> Random { Random { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Random_L1.c1_(this: Random_L1, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn Random_L1.c2_(this: Random_L1, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn Random_L1.c0_(this: Random_L1, vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Random { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) @overflow(wrap) pub fn Random_L1.c1_(this: Random_L1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Random_L1.c2_(this: Random_L1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
 pub fn Random_L1.new(c0: Random, c1: i32, c2: i32, vm: VM, mut th: Th) -> Random_L1 needs { Os } fails { Ex } {
     let this = Random_L1 { r: alloc(C_Random_L1, 4, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)
@@ -312,13 +317,13 @@ pub fn Random_L1.getAsInt(this: Random_L1, vm: VM, mut th: Th) -> i32 needs { Os
 // java.util.function.IntSupplier for java.util.Random.lambda$ints$1(II)I
 @derive(Copy, Eq) pub struct Random_L2 { pub r: u32 }
 pub const Random_L2.null: Random_L2 = Random_L2 { r: 0 }
-@inline(always) pub fn Random_L2.nn(this: Random_L2) -> Random_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Random_L2.keep(this: Random_L2, at: u32, vm: VM) -> Random_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn Random_L2.nn(this: Random_L2) -> Random_L2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Random_L2.keep(this: Random_L2, at: u32, vm: VM) -> Random_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Random_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Random_L2 }
 @inline(always) pub fn Random_L2.cast(o: u32, vm: VM) -> Random_L2 fails { Ex } { if o != 0 && !Random_L2.is(o, vm) { fail badCast(o, C_Random_L2, vm) }; Random_L2 { r: o } }
-@inline(always) pub fn Random_L2.c0_(this: Random_L2, vm: VM) -> Random { Random { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Random_L2.c1_(this: Random_L2, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn Random_L2.c2_(this: Random_L2, vm: VM) -> i32 { vm.getI(this.r, 3) }
+@inline(always) pub fn Random_L2.c0_(this: Random_L2, vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Random { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) @overflow(wrap) pub fn Random_L2.c1_(this: Random_L2, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Random_L2.c2_(this: Random_L2, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
 pub fn Random_L2.new(c0: Random, c1: i32, c2: i32, vm: VM, mut th: Th) -> Random_L2 needs { Os } fails { Ex } {
     let this = Random_L2 { r: alloc(C_Random_L2, 4, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)
@@ -334,11 +339,11 @@ pub fn Random_L2.getAsInt(this: Random_L2, vm: VM, mut th: Th) -> i32 needs { Os
 // java.util.function.LongSupplier for java.util.Random.lambda$longs$2()J
 @derive(Copy, Eq) pub struct Random_L3 { pub r: u32 }
 pub const Random_L3.null: Random_L3 = Random_L3 { r: 0 }
-@inline(always) pub fn Random_L3.nn(this: Random_L3) -> Random_L3 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Random_L3.keep(this: Random_L3, at: u32, vm: VM) -> Random_L3 { vm.st(at, this.r); this }
+@inline(always) pub fn Random_L3.nn(this: Random_L3) -> Random_L3 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Random_L3.keep(this: Random_L3, at: u32, vm: VM) -> Random_L3 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Random_L3.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Random_L3 }
 @inline(always) pub fn Random_L3.cast(o: u32, vm: VM) -> Random_L3 fails { Ex } { if o != 0 && !Random_L3.is(o, vm) { fail badCast(o, C_Random_L3, vm) }; Random_L3 { r: o } }
-@inline(always) pub fn Random_L3.c0_(this: Random_L3, vm: VM) -> Random { Random { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Random_L3.c0_(this: Random_L3, vm: VM) -> Random { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Random { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 pub fn Random_L3.new(c0: Random, vm: VM, mut th: Th) -> Random_L3 needs { Os } fails { Ex } {
     let this = Random_L3 { r: alloc(C_Random_L3, 2, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)

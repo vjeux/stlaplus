@@ -76,6 +76,7 @@ final class Model {
     String name;
     final Map<Meth, List<Cls>> targets = new LinkedHashMap<>();
     int fx;
+    boolean open; // classes that the user brings can override the method
   }
 
   static final class Fld {

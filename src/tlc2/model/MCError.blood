@@ -6,16 +6,16 @@ namespace stla
 // class tlc2.model.MCError
 @derive(Copy, Eq) pub struct MCError { pub r: u32 }
 pub const MCError.null: MCError = MCError { r: 0 }
-@inline(always) pub fn MCError.nn(this: MCError) -> MCError fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn MCError.keep(this: MCError, at: u32, vm: VM) -> MCError { vm.st(at, this.r); this }
-@inline(always) pub fn MCError.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MCError }
+@inline(always) pub fn MCError.nn(this: MCError) -> MCError fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn MCError.keep(this: MCError, at: u32, vm: VM) -> MCError { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn MCError.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_MCError || (k >= CLASS_COUNT && vm.isUser(k, C_MCError)) }
 @inline(always) pub fn MCError.cast(o: u32, vm: VM) -> MCError fails { Ex } { if o != 0 && !MCError.is(o, vm) { fail badCast(o, C_MCError, vm) }; MCError { r: o } }
-@inline(always) pub fn MCError.message_(this: MCError, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn MCError.message_set(this: MCError, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn MCError.cause_(this: MCError, vm: VM) -> MCError { MCError { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn MCError.cause_set(this: MCError, v: MCError, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn MCError.states_(this: MCError, vm: VM) -> ArrayList { ArrayList { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn MCError.states_set(this: MCError, v: ArrayList, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn MCError.message_(this: MCError, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCError.message_set(this: MCError, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MCError.cause_(this: MCError, vm: VM) -> MCError { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); MCError { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCError.cause_set(this: MCError, v: MCError, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MCError.states_(this: MCError, vm: VM) -> ArrayList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ArrayList { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MCError.states_set(this: MCError, v: ArrayList, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 // Human-readable message describing cause of error trace.
 // Nested error. It is uncertain whether or how nested errors ever occur.
@@ -64,7 +64,7 @@ pub fn MCError.new_MCError_Str(a0: MCError, a1: Str, vm: VM, mut th: Th) -> MCEr
 /// Adds a state to the error trace.
 /// @param state The state to add to the trace.
 @inline(always) pub fn MCError.addState(this: MCError, state: MCState, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let _ = ArrayList.add_Object(this.states_(vm).nn()?, Object { r: state.r }, vm, mut th)?
+    let _ = ArrayList.add_Object_v(this.states_(vm), Object { r: state.r }, vm, mut th)?
     return ()
 }
 
@@ -90,20 +90,20 @@ pub fn MCError.new_MCError_Str(a0: MCError, a1: Str, vm: VM, mut th: Th) -> MCEr
 pub fn MCError.updateStatesForTraceExpression(this: MCError, variableExpressionMap: Map, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(4, vm)?
     {
-        let i_: Iterator = ArrayList.iterator(this.states_(vm).nn()?, vm, mut th)?.keep(sf, vm)
+        let i_: Iterator = ArrayList.iterator_v(this.states_(vm), vm, mut th)?.keep(sf, vm)
         while Iterator.hasNext_v(i_, vm, mut th)? {
             let state: MCState = MCState.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
             {
                 {
-                    let arr_: Arr = MCState.getVariables(state.nn()?, vm).keep(sf + 1, vm)
+                    let arr_: Arr = MCState.getVariables_v(state.keep(sf + 1, vm), vm, mut th)?.keep(sf + 1, vm)
                     let len_: i32 = arr_.len(vm)?
                     let i_: i32 = 0
                     while i_ < len_ {
                         let variable: MCVariable = MCVariable { r: arr_.at(i_, vm)? }.keep(sf + 2, vm)
                         {
-                            let expression: Str = Str.cast(Map.get_v(variableExpressionMap, Object { r: MCVariable.getName(variable.nn()?, vm).r }.keep(sf + 3, vm), vm, mut th)?.r, vm)?
+                            let expression: Str = Str.cast(Map.get_v(variableExpressionMap, Object { r: MCVariable.getName_v(variable, vm, mut th)?.r }.keep(sf + 3, vm), vm, mut th)?.r, vm)?
                             if expression.r != 0 {
-                                MCVariable.setTraceExpression(variable.nn()?, expression, vm)
+                                MCVariable.setTraceExpression_v(variable, expression.keep(sf + 3, vm), vm, mut th)?
                             }
                         }
                         i_ = i_ + 1
@@ -123,14 +123,14 @@ pub fn MCError.toSequenceOfRecords(this: MCError, includeHeaders: bool, vm: VM, 
     let _ = StringBuilder.append_Str(buf_.nn()?, TLAConstants.CR, vm, mut th)?
     {
         let i: i32 = 0
-        while i < ArrayList.size(this.states_(vm).nn()?, vm) {
-            let tlcState: MCState = MCState.cast(ArrayList.get(this.states_(vm).nn()?, i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-            if MCState.isBackToState(tlcState.nn()?, vm) || MCState.isStuttering(tlcState.nn()?, vm) {
+        while i < ArrayList.size_v(this.states_(vm), vm, mut th)? {
+            let tlcState: MCState = MCState.cast(ArrayList.get_v(this.states_(vm), i, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
+            if MCState.isBackToState_v(tlcState, vm, mut th)? || MCState.isStuttering_v(tlcState, vm, mut th)? {
                 // TODO How to represent these two types of states?
                 i = i + 1
                 continue
             }
-            if (MCState.getVariables(tlcState.nn()?, vm).len(vm)? == 0) && !includeHeaders {
+            if (MCState.getVariables_v(tlcState, vm, mut th)?.len(vm)? == 0) && !includeHeaders {
                 // When an user has used filtering to hide all variables, the error trace here
                 // has no variables. In this case just return empty sequence <<>> by breaking
                 // from the loop.
@@ -140,7 +140,7 @@ pub fn MCError.toSequenceOfRecords(this: MCError, includeHeaders: bool, vm: VM, 
                 // Append a comma if a record is going to be added below.
                 let _ = StringBuilder.append_Str(StringBuilder.append_Str(buf_.nn()?, TLAConstants.COMMA, vm, mut th)?.keep(sf + 2, vm).nn()?, TLAConstants.CR, vm, mut th)?
             }
-            let _ = { let t1: StringBuilder = buf_; let t2: Str = MCState.asRecord(tlcState.nn()?, includeHeaders, vm, mut th)?.keep(sf + 2, vm); StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }
+            let _ = { let t1: StringBuilder = buf_; let t2: Str = MCState.asRecord_v(tlcState, includeHeaders, vm, mut th)?.keep(sf + 2, vm); StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }
             i = i + 1
         }
     }
@@ -151,10 +151,11 @@ pub fn MCError.toSequenceOfRecords(this: MCError, includeHeaders: bool, vm: VM, 
 
 @overflow(wrap)
 pub fn MCError.isLasso(this: MCError, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    if ArrayList.isEmpty(this.states_(vm).nn()?, vm) {
-        return false
+    let sf = th.enter(1, vm)?
+    if ArrayList.isEmpty_v(this.states_(vm), vm, mut th)? {
+        return leave(false, sf, mut th)
     }
-    return MCState.isBackToState(MCState.cast(({ let t1: i32 = ArrayList.size(this.states_(vm).nn()?, vm) - 1; ArrayList.get(this.states_(vm).nn()?, t1, vm, mut th)? }).r, vm)?.nn()?, vm)
+    return leave(MCState.isBackToState_v(MCState.cast(ArrayList.get_v(this.states_(vm), ArrayList.size_v(this.states_(vm), vm, mut th)? - 1, vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
 /// The same state or states may appear multiple times in a (liveness) trace. For
@@ -163,17 +164,17 @@ pub fn MCError.isLasso(this: MCError, vm: VM, mut th: Th) -> bool needs { Os } f
 /// words, t and u are mutually exclusive).
 @overflow(wrap)
 pub fn MCError.isLassoWithDuplicates(this: MCError, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
-    if MCError.isLasso(this, vm, mut th)? {
+    let sf = th.enter(3, vm)?
+    if MCError.isLasso_v(this, vm, mut th)? {
         let valueVec: ValueVec = ({ let _ = ValueVec.on(vm, mut th)?; ValueVec.new(vm, mut th)? }).keep(sf, vm)
         {
             let i: i32 = 0
-            while i < (ArrayList.size(this.states_(vm).nn()?, vm) - 1) {
-                { let t1: ValueVec = valueVec; let t2: Value = MCState.getRecord(MCState.cast(ArrayList.get(this.states_(vm).nn()?, i, vm, mut th)?.r, vm)?.nn()?, vm).keep(sf + 1, vm); ValueVec.addElement(t1.nn()?, t2, vm, mut th)? }
+            while i < (ArrayList.size_v(this.states_(vm), vm, mut th)? - 1) {
+                { let t1: ValueVec = valueVec; let t2: Value = MCState.getRecord_v(MCState.cast(ArrayList.get_v(this.states_(vm), i, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm); ValueVec.addElement(t1.nn()?, t2, vm, mut th)? }
                 i = i + 1
             }
         }
-        return leave(ArrayList.size(this.states_(vm).nn()?, vm) != SetEnumValue.size(({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean(valueVec, false, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?, sf, mut th)
+        return leave(ArrayList.size_v(this.states_(vm), vm, mut th)? != SetEnumValue.size(({ let _ = SetEnumValue.on(vm, mut th)?; SetEnumValue.new_ValueVec_boolean(valueVec, false, vm, mut th)? }).keep(sf + 1, vm), vm, mut th)?, sf, mut th)
     }
     return leave(false, sf, mut th)
 }

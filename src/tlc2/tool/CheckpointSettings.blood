@@ -9,19 +9,19 @@ namespace stla
 // class tlc2.tool.CheckpointSettings
 @derive(Copy, Eq) pub struct CheckpointSettings { pub r: u32 }
 pub const CheckpointSettings.null: CheckpointSettings = CheckpointSettings { r: 0 }
-@inline(always) pub fn CheckpointSettings.nn(this: CheckpointSettings) -> CheckpointSettings fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn CheckpointSettings.keep(this: CheckpointSettings, at: u32, vm: VM) -> CheckpointSettings { vm.st(at, this.r); this }
-@inline(always) pub fn CheckpointSettings.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CheckpointSettings }
+@inline(always) pub fn CheckpointSettings.nn(this: CheckpointSettings) -> CheckpointSettings fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn CheckpointSettings.keep(this: CheckpointSettings, at: u32, vm: VM) -> CheckpointSettings { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn CheckpointSettings.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_CheckpointSettings || (k >= CLASS_COUNT && vm.isUser(k, C_CheckpointSettings)) }
 @inline(always) pub fn CheckpointSettings.cast(o: u32, vm: VM) -> CheckpointSettings fails { Ex } { if o != 0 && !CheckpointSettings.is(o, vm) { fail badCast(o, C_CheckpointSettings, vm) }; CheckpointSettings { r: o } }
 pub const CheckpointSettings.CHECKPOINT_SETTINGS_PREFIX: Str = S_settings
 pub const CheckpointSettings.CHECKPOINT_SETTINGS_LINES: i32 = 5
 pub const CheckpointSettings.CHECKPOINT_SETTINGS_MAX_BYTES: i32 = 4096
-@inline(always) pub fn CheckpointSettings.metadir_(this: CheckpointSettings, vm: VM) -> Str { Str { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn CheckpointSettings.metadir_set(this: CheckpointSettings, v: Str, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn CheckpointSettings.fromChkpt_(this: CheckpointSettings, vm: VM) -> Str { Str { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn CheckpointSettings.fromChkpt_set(this: CheckpointSettings, v: Str, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn CheckpointSettings.workers_(this: CheckpointSettings, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn CheckpointSettings.workers_set(this: CheckpointSettings, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn CheckpointSettings.metadir_(this: CheckpointSettings, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CheckpointSettings.metadir_set(this: CheckpointSettings, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn CheckpointSettings.fromChkpt_(this: CheckpointSettings, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn CheckpointSettings.fromChkpt_set(this: CheckpointSettings, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings.workers_(this: CheckpointSettings, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings.workers_set(this: CheckpointSettings, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 // Larger than any settings file TLC writes; anything bigger is not metadata.
 @inline(always) pub fn CheckpointSettings.init_Str_Str_int(this: CheckpointSettings, metadir: Str, fromChkpt: Str, workers: i32, vm: VM) {
@@ -81,8 +81,8 @@ pub fn CheckpointSettings.beginChkpt(this: CheckpointSettings, vm: VM, mut th: T
         let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
         if IOException.is(xx7.r, vm) {
             let e: IOException = IOException { r: xx7.r }.keep(sf + 2, vm)
-            if !File.delete(tmp.nn()?, vm, mut th)? && File.exists(tmp.nn()?, vm, mut th)? {
-                File.deleteOnExit(tmp.nn()?, vm, mut th)?
+            if !File.delete_v(tmp, vm, mut th)? && File.exists_v(tmp, vm, mut th)? {
+                File.deleteOnExit_v(tmp, vm, mut th)?
             }
             fail thrown(e.nn()?.r)
         } else { fail ee6 }
@@ -101,7 +101,7 @@ pub fn CheckpointSettings.commitChkpt(this: CheckpointSettings, vm: VM, mut th: 
     let oldChkpt: File = CheckpointSettings.checkpointSettingsFile(this.metadir_(vm), S_chkpt, vm, mut th)?.keep(sf, vm)
     let newChkpt: File = CheckpointSettings.checkpointSettingsFile(this.metadir_(vm), S_tmp, vm, mut th)?
     // A failed move leaves the previous sidecar in place and reports its own cause.
-    let _ = Files.move_(File.toPath(newChkpt.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 4, vm), File.toPath(oldChkpt.nn()?, vm, mut th)?.keep(sf + 3, vm), Arr.from([CopyOption { r: StandardCopyOption.ATOMIC_MOVE_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?
+    let _ = Files.move_(File.toPath_v(newChkpt.keep(sf + 1, vm), vm, mut th)?.keep(sf + 4, vm), File.toPath_v(oldChkpt, vm, mut th)?.keep(sf + 3, vm), Arr.from([CopyOption { r: StandardCopyOption.ATOMIC_MOVE_(StandardCopyOption.on(vm, mut th)?).r }.r], C_CopyOption, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?
     th.sp = sf; return ()
 }
 
@@ -133,15 +133,15 @@ pub fn CheckpointSettings.fingerprintIndex(poly: i64, vm: VM, mut th: Th) -> i32
 /// @return the stored settings, or null when the sidecar is absent or could not be checked
 @overflow(wrap)
 pub fn CheckpointSettings.recover(this: CheckpointSettings, vm: VM, mut th: Th) -> CheckpointSettings_Values needs { Os } fails { Ex } {
-    let sf = th.enter(7, vm)?
+    let sf = th.enter(8, vm)?
     let file: File = CheckpointSettings.checkpointSettingsFile(this.fromChkpt_(vm), S_chkpt, vm, mut th)?.keep(sf, vm)
-    if !File.isFile(file.nn()?, vm, mut th)? {
+    if !File.isFile_v(file, vm, mut th)? {
         return leave(CheckpointSettings_Values.null, sf, mut th)
     }
     let bytes: ByteArr = ByteArr.new(4097, vm, mut th)?.keep(sf + 1, vm)
     let byteLength: i32 = 0
     try {
-        let input: InputStream = Files.newInputStream(File.toPath(file.nn()?, vm, mut th)?.keep(sf + 3, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
+        let input: InputStream = Files.newInputStream(File.toPath_v(file, vm, mut th)?.keep(sf + 3, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 2, vm), Files.on(vm, mut th)?, mut th)?.keep(sf + 2, vm)
         try {
             while byteLength < bytes.len(vm)? {
                 let count: i32 = InputStream.read_bytes_int_int_v(input, bytes, byteLength, bytes.len(vm)? - byteLength, vm, mut th)?
@@ -151,7 +151,7 @@ pub fn CheckpointSettings.recover(this: CheckpointSettings, vm: VM, mut th: Th) 
                 byteLength = byteLength + count
             }
         } catch { ee2 => {
-            th.sp = sf + 7
+            th.sp = sf + 8
             let xx3: Throwable = caught(ee2, sf + 3, vm, mut th)
             if Throwable.is(xx3.r, vm) {
                 let t_: Throwable = xx3.keep(sf + 4, vm)
@@ -159,7 +159,7 @@ pub fn CheckpointSettings.recover(this: CheckpointSettings, vm: VM, mut th: Th) 
                     try {
                         InputStream.close_v(input, vm, mut th)?
                     } catch { ee4 => {
-                        th.sp = sf + 7
+                        th.sp = sf + 8
                         let xx5: Throwable = caught(ee4, sf + 5, vm, mut th)
                         if Throwable.is(xx5.r, vm) {
                             let x2: Throwable = xx5
@@ -176,7 +176,7 @@ pub fn CheckpointSettings.recover(this: CheckpointSettings, vm: VM, mut th: Th) 
             }
         }
     } catch { ee6 => {
-        th.sp = sf + 7
+        th.sp = sf + 8
         let xx7: Throwable = caught(ee6, sf + 2, vm, mut th)
         if NoSuchFileException.is(xx7.r, vm) {
             let e: NoSuchFileException = NoSuchFileException { r: xx7.r }
@@ -189,9 +189,9 @@ pub fn CheckpointSettings.recover(this: CheckpointSettings, vm: VM, mut th: Th) 
     }
     let text: Str = Str.null
     try {
-        text = CharBuffer.toString(({ let t5: CharsetDecoder = ({ let t3: CharsetDecoder = ({ let t1: CharsetDecoder = Charset.newDecoder(StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?).nn()?, vm, mut th)?.keep(sf + 3, vm); let t2: CodingErrorAction = CodingErrorAction.REPORT_(CodingErrorAction.on(vm, mut th)?); CharsetDecoder.onMalformedInput(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm); let t4: CodingErrorAction = CodingErrorAction.REPORT_(CodingErrorAction.on(vm, mut th)?); CharsetDecoder.onUnmappableCharacter(t3.nn()?, t4) }).keep(sf + 6, vm); let t6: ByteBuffer = ByteBuffer.wrap_bytes_int_int(bytes, 0, byteLength, vm, mut th)?.keep(sf + 5, vm); CharsetDecoder.decode(t5.nn()?, t6, vm, mut th)? }).nn()?, vm).keep(sf + 2, vm)
+        text = CharBuffer.toString(({ let t5: CharsetDecoder = ({ let t3: CharsetDecoder = ({ let t1: CharsetDecoder = Charset.newDecoder(StandardCharsets.UTF_8_(StandardCharsets.on(vm, mut th)?).nn()?, vm, mut th)?.keep(sf + 3, vm); let t2: CodingErrorAction = CodingErrorAction.REPORT_(CodingErrorAction.on(vm, mut th)?); CharsetDecoder.onMalformedInput(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm); let t4: CodingErrorAction = CodingErrorAction.REPORT_(CodingErrorAction.on(vm, mut th)?); CharsetDecoder.onUnmappableCharacter(t3.nn()?, t4) }).keep(sf + 6, vm); let t6: ByteBuffer = ByteBuffer.wrap_bytes_int_int(bytes, 0, byteLength, vm, mut th)?.keep(sf + 5, vm); CharsetDecoder.decode(t5.nn()?, t6, vm, mut th)? }).keep(sf + 7, vm).nn()?, vm, mut th)?.keep(sf + 2, vm)
     } catch { ee8 => {
-        th.sp = sf + 7
+        th.sp = sf + 8
         let xx9: Throwable = caught(ee8, sf + 3, vm, mut th)
         if CharacterCodingException.is(xx9.r, vm) {
             let e: CharacterCodingException = CharacterCodingException { r: xx9.r }
@@ -344,18 +344,18 @@ pub fn CheckpointSettings.appendChangedSetting(changed: StringBuilder, name: Str
 // class tlc2.tool.CheckpointSettings$Values
 @derive(Copy, Eq) pub struct CheckpointSettings_Values { pub r: u32 }
 pub const CheckpointSettings_Values.null: CheckpointSettings_Values = CheckpointSettings_Values { r: 0 }
-@inline(always) pub fn CheckpointSettings_Values.nn(this: CheckpointSettings_Values) -> CheckpointSettings_Values fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn CheckpointSettings_Values.keep(this: CheckpointSettings_Values, at: u32, vm: VM) -> CheckpointSettings_Values { vm.st(at, this.r); this }
+@inline(always) pub fn CheckpointSettings_Values.nn(this: CheckpointSettings_Values) -> CheckpointSettings_Values fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn CheckpointSettings_Values.keep(this: CheckpointSettings_Values, at: u32, vm: VM) -> CheckpointSettings_Values { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn CheckpointSettings_Values.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_CheckpointSettings_Values }
 @inline(always) pub fn CheckpointSettings_Values.cast(o: u32, vm: VM) -> CheckpointSettings_Values fails { Ex } { if o != 0 && !CheckpointSettings_Values.is(o, vm) { fail badCast(o, C_CheckpointSettings_Values, vm) }; CheckpointSettings_Values { r: o } }
-@inline(always) pub fn CheckpointSettings_Values.seed_(this: CheckpointSettings_Values, vm: VM) -> i64 { vm.getJ(this.r, 1) }
-@inline(always) pub fn CheckpointSettings_Values.seed_set(this: CheckpointSettings_Values, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
-@inline(always) pub fn CheckpointSettings_Values.fpIndex_(this: CheckpointSettings_Values, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn CheckpointSettings_Values.fpIndex_set(this: CheckpointSettings_Values, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn CheckpointSettings_Values.fp_(this: CheckpointSettings_Values, vm: VM) -> i64 { vm.getJ(this.r, 4) }
-@inline(always) pub fn CheckpointSettings_Values.fp_set(this: CheckpointSettings_Values, v: i64, vm: VM) { vm.putJ(this.r, 4, v) }
-@inline(always) pub fn CheckpointSettings_Values.workers_(this: CheckpointSettings_Values, vm: VM) -> i32 { vm.getI(this.r, 6) }
-@inline(always) pub fn CheckpointSettings_Values.workers_set(this: CheckpointSettings_Values, v: i32, vm: VM) { vm.putI(this.r, 6, v) }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.seed_(this: CheckpointSettings_Values, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.seed_set(this: CheckpointSettings_Values, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.fpIndex_(this: CheckpointSettings_Values, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.fpIndex_set(this: CheckpointSettings_Values, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.fp_(this: CheckpointSettings_Values, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 5].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.fp_set(this: CheckpointSettings_Values, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 4].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 5].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.workers_(this: CheckpointSettings_Values, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 6].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn CheckpointSettings_Values.workers_set(this: CheckpointSettings_Values, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 6].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn CheckpointSettings_Values.init(this: CheckpointSettings_Values, seed: i64, fpIndex: i32, fp: i64, workers: i32, vm: VM) {
     this.seed_set(seed, vm)

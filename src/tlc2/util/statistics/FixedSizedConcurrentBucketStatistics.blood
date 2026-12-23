@@ -28,14 +28,14 @@ namespace stla
 // class tlc2.util.statistics.FixedSizedConcurrentBucketStatistics extends tlc2.util.statistics.AbstractBucketStatistics implements tlc2.util.statistics.IBucketStatistics
 @derive(Copy, Eq) pub struct FixedSizedConcurrentBucketStatistics { pub r: u32 }
 pub const FixedSizedConcurrentBucketStatistics.null: FixedSizedConcurrentBucketStatistics = FixedSizedConcurrentBucketStatistics { r: 0 }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.nn(this: FixedSizedConcurrentBucketStatistics) -> FixedSizedConcurrentBucketStatistics fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.keep(this: FixedSizedConcurrentBucketStatistics, at: u32, vm: VM) -> FixedSizedConcurrentBucketStatistics { vm.st(at, this.r); this }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_FixedSizedConcurrentBucketStatistics }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.nn(this: FixedSizedConcurrentBucketStatistics) -> FixedSizedConcurrentBucketStatistics fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.keep(this: FixedSizedConcurrentBucketStatistics, at: u32, vm: VM) -> FixedSizedConcurrentBucketStatistics { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_FixedSizedConcurrentBucketStatistics || (k >= CLASS_COUNT && vm.isUser(k, C_FixedSizedConcurrentBucketStatistics)) }
 @inline(always) pub fn FixedSizedConcurrentBucketStatistics.cast(o: u32, vm: VM) -> FixedSizedConcurrentBucketStatistics fails { Ex } { if o != 0 && !FixedSizedConcurrentBucketStatistics.is(o, vm) { fail badCast(o, C_FixedSizedConcurrentBucketStatistics, vm) }; FixedSizedConcurrentBucketStatistics { r: o } }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.observations_(this: FixedSizedConcurrentBucketStatistics, vm: VM) -> LongAdder { LongAdder { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.observations_set(this: FixedSizedConcurrentBucketStatistics, v: LongAdder, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.buckets_(this: FixedSizedConcurrentBucketStatistics, vm: VM) -> AtomicLongArray { AtomicLongArray { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn FixedSizedConcurrentBucketStatistics.buckets_set(this: FixedSizedConcurrentBucketStatistics, v: AtomicLongArray, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.observations_(this: FixedSizedConcurrentBucketStatistics, vm: VM) -> LongAdder { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); LongAdder { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.observations_set(this: FixedSizedConcurrentBucketStatistics, v: LongAdder, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.buckets_(this: FixedSizedConcurrentBucketStatistics, vm: VM) -> AtomicLongArray { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); AtomicLongArray { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn FixedSizedConcurrentBucketStatistics.buckets_set(this: FixedSizedConcurrentBucketStatistics, v: AtomicLongArray, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 // The amount of samples seen by this statistics. It's identical
 // to the sum of the value of all buckets.
@@ -72,15 +72,15 @@ pub fn FixedSizedConcurrentBucketStatistics.addSample(this: FixedSizedConcurrent
     // If the amount exceeds the fixed maximum, increment the overflow
     // bucket. The overflow bucket is the very last bucket.
     let idx: i32 = Math.min_int_int(AtomicLongArray.length(this.buckets_(vm).nn()?, vm)? - 1, amount)
-    let _ = AtomicLongArray.incrementAndGet(this.buckets_(vm).nn()?, idx, vm)?
-    LongAdder.increment(this.observations_(vm).nn()?, vm, mut th)?
+    let _ = AtomicLongArray.incrementAndGet(this.buckets_(vm).nn()?, idx, vm, mut th)?
+    LongAdder.increment_v(this.observations_(vm), vm, mut th)?
     th.sp = sf; return ()
 }
 
 // (non-Javadoc)
 // @see tlc2.util.statistics.AbstractBucketStatistics#getObservations()
 @inline(always) pub fn FixedSizedConcurrentBucketStatistics.getObservations(this: FixedSizedConcurrentBucketStatistics, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
-    return LongAdder.sum(this.observations_(vm).nn()?, vm, mut th)?
+    return LongAdder.sum_v(this.observations_(vm), vm, mut th)?
 }
 
 // (non-Javadoc)
@@ -92,7 +92,7 @@ pub fn FixedSizedConcurrentBucketStatistics.getSamples(this: FixedSizedConcurren
     {
         let i: i32 = 0
         while i < AtomicLongArray.length(this.buckets_(vm).nn()?, vm)? {
-            let value: i64 = AtomicLongArray.get(this.buckets_(vm).nn()?, i, vm)?
+            let value: i64 = AtomicLongArray.get(this.buckets_(vm).nn()?, i, vm, mut th)?
             if value > 0i64 {
                 let _ = Map.put_v(Map { r: res.r }, Object { r: Integer.valueOf_int(i, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm), Object { r: Long.valueOf_long(value, Long.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?
             }

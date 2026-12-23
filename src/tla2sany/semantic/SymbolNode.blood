@@ -18,12 +18,12 @@ namespace stla
 // abstract class tla2sany.semantic.SymbolNode extends tla2sany.semantic.LevelNode
 @derive(Copy, Eq) pub struct SymbolNode { pub r: u32 }
 pub const SymbolNode.null: SymbolNode = SymbolNode { r: 0 }
-@inline(always) pub fn SymbolNode.nn(this: SymbolNode) -> SymbolNode fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn SymbolNode.keep(this: SymbolNode, at: u32, vm: VM) -> SymbolNode { vm.st(at, this.r); this }
-@inline(always) pub fn SymbolNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_SymbolNode && k <= 1621 }
+@inline(always) pub fn SymbolNode.nn(this: SymbolNode) -> SymbolNode fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn SymbolNode.keep(this: SymbolNode, at: u32, vm: VM) -> SymbolNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn SymbolNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_SymbolNode && k <= 1765) || (k >= CLASS_COUNT && vm.isUser(k, C_SymbolNode)) }
 @inline(always) pub fn SymbolNode.cast(o: u32, vm: VM) -> SymbolNode fails { Ex } { if o != 0 && !SymbolNode.is(o, vm) { fail badCast(o, C_SymbolNode, vm) }; SymbolNode { r: o } }
-@inline(always) pub fn SymbolNode.name_(this: SymbolNode, vm: VM) -> UniqueString { UniqueString { r: vm.getL(this.r, 14) } }
-@inline(always) pub fn SymbolNode.name_set(this: SymbolNode, v: UniqueString, vm: VM) { vm.putL(this.r, 14, v.r) }
+@inline(always) pub fn SymbolNode.name_(this: SymbolNode, vm: VM) -> UniqueString { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); UniqueString { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn SymbolNode.name_set(this: SymbolNode, v: UniqueString, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 14].store(v.r, std.sync.Ordering.Relaxed) }
 
 // the name of this symbol
 @inline(always) pub fn SymbolNode.init(this: SymbolNode, kind: i32, stn: TreeNode, name: UniqueString, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -93,7 +93,7 @@ pub fn SymbolNode.occur(this: SymbolNode, params: Arr, vm: VM) -> bool fails { E
 /// @param otherNode
 /// @return
 pub fn SymbolNode.sameOriginallyDefinedInModule(this: SymbolNode, otherNode: SymbolNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(3, vm)?
     if (Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).r == Object.getClass(Object { r: otherNode.r }.nn()?, vm, mut th)?.r) {
         let thisModule: ModuleNode = ModuleNode.null.keep(sf + 1, vm)
         if OpDefNode.is(this.r, vm) {
@@ -103,11 +103,11 @@ pub fn SymbolNode.sameOriginallyDefinedInModule(this: SymbolNode, otherNode: Sym
             }
             thisModule = OpDefOrDeclNode.getOriginallyDefinedInModuleNode(OpDefOrDeclNode { r: thisSrc.r }.nn()?, vm).keep(sf + 1, vm)
         } else if ThmOrAssumpDefNode.is(this.r, vm) {
-            let thisSrc: ThmOrAssumpDefNode = ThmOrAssumpDefNode.getSource(ThmOrAssumpDefNode.cast(this.r, vm)?, vm)
-            if thisSrc.r != ThmOrAssumpDefNode.getSource(ThmOrAssumpDefNode.cast(otherNode.r, vm)?.nn()?, vm).r {
+            let thisSrc: ThmOrAssumpDefNode = ThmOrAssumpDefNode.getSource_v(ThmOrAssumpDefNode.cast(this.r, vm)?, vm, mut th)?.keep(sf + 2, vm)
+            if thisSrc.r != ThmOrAssumpDefNode.getSource_v(ThmOrAssumpDefNode.cast(otherNode.r, vm)?, vm, mut th)?.r {
                 return leave(false, sf, mut th)
             }
-            thisModule = ThmOrAssumpDefNode.getOriginallyDefinedInModuleNode(thisSrc.nn()?, vm).keep(sf + 1, vm)
+            thisModule = ThmOrAssumpDefNode.getOriginallyDefinedInModuleNode_v(thisSrc, vm, mut th)?.keep(sf + 1, vm)
         } else {
             return leave(false, sf, mut th)
         }
@@ -123,16 +123,16 @@ pub fn SymbolNode.sameOriginallyDefinedInModule(this: SymbolNode, otherNode: Sym
 /// we need to add location and level information here.
 pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
     let sf = th.enter(5, vm)?
-    if !SymbolContext.isTop_level_entry(context.nn()?, vm) {
+    if !SymbolContext.isTop_level_entry_v(context, vm, mut th)? {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat5(S_Exporting_definition, Str.valueOf_Object(Object { r: SymbolNode.getName(this, vm).r }.keep(sf, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_ref__a676, SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf + 1, vm), S_twice, vm, mut th)?.keep(sf + 3, vm), vm, mut th)? }).r)
     }
-    SymbolContext.resetTop_level_entry(context.nn()?, vm)
+    SymbolContext.resetTop_level_entry_v(context, vm, mut th)?
     try {
         let e: Element = SymbolNode.getSymbolElement_v(this, doc, context, filter, vm, mut th)?.keep(sf, vm)
         // level
         try {
-            let l: Element = SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
-            let _ = Node_java.insertBefore_v(Node_java { r: e.r }, Node_java { r: l.r }.keep(sf + 2, vm), Tree.getFirstChild(Tree { r: e.r }.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
+            let l: Element = SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_level, Integer.toString_int(LevelNode.getLevel_v(LevelNode { r: this.r }, vm, mut th)?, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
+            let _ = Node_java.insertBefore_v(Node_java { r: e.r }, Node_java { r: l.r }.keep(sf + 2, vm), Node_java.getFirstChild_v(Node_java { r: e.r }, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
         } catch { ee1 => {
             th.sp = sf + 5
             let xx2: Throwable = caught(ee1, sf + 1, vm, mut th)
@@ -143,8 +143,8 @@ pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: Sym
         } }
         // location
         try {
-            let loc: Element = SemanticNode.getLocationElement(SemanticNode { r: this.r }, doc, vm, mut th)?
-            let _ = Node_java.insertBefore_v(Node_java { r: e.r }, Node_java { r: loc.r }.keep(sf + 2, vm), Tree.getFirstChild(Tree { r: e.r }.nn()?, vm).keep(sf + 1, vm), vm, mut th)?
+            let loc: Element = SemanticNode.getLocationElement_v(SemanticNode { r: this.r }, doc, vm, mut th)?
+            let _ = Node_java.insertBefore_v(Node_java { r: e.r }, Node_java { r: loc.r }.keep(sf + 2, vm), Node_java.getFirstChild_v(Node_java { r: e.r }, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?
         } catch { ee3 => {
             th.sp = sf + 5
             let xx4: Throwable = caught(ee3, sf + 1, vm, mut th)
@@ -160,7 +160,7 @@ pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: Sym
         if RuntimeException.is(xx6.r, vm) {
             let ee_: RuntimeException = RuntimeException { r: xx6.r }.keep(sf + 1, vm)
             PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 4, vm), cat3(S_failed_for_node_toString, SemanticNode.toString_v(SemanticNode { r: this.r }, vm, mut th)?.keep(sf + 2, vm), S_with_error, vm, mut th)?.keep(sf + 3, vm), vm, mut th)?
-            Throwable.printStackTrace(Throwable { r: ee_.r }.nn()?, vm, mut th)?
+            Throwable.printStackTrace_v(Throwable { r: ee_.r }, vm, mut th)?
             fail thrown(ee_.nn()?.r)
         } else { fail ee5 }
     } }
@@ -183,8 +183,8 @@ pub fn SymbolNode.exportDefinition(this: SymbolNode, doc: Document, context: Sym
 pub fn SymbolNode.export(this: SymbolNode, doc: Document, context: SymbolContext, filter: BiPredicate, vm: VM, mut th: Th) -> Element needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
     // first add symbol to context
-    SymbolContext.put_SymbolNode_Document_BiPredicate(context.nn()?, this, doc, filter, vm, mut th)?
-    let e: Element = ({ let t1: Tree_Doc = Tree_Doc { r: doc.r }; let t2: Str = SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf, vm); Tree_Doc.createElement(t1.nn()?, t2, vm, mut th)? }).keep(sf, vm)
-    let _ = { let t3: Tree = Tree { r: e.r }; let t4: Node_java = Node_java { r: SemanticNode.appendText(SemanticNode { r: this.r }, doc, S_UID, Integer.toString_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm); Tree.appendChild(t3.nn()?, t4, vm, mut th)? }
+    SymbolContext.put_SymbolNode_Document_BiPredicate_v(context, this, doc, filter, vm, mut th)?
+    let e: Element = Document.createElement_v(doc, SymbolNode.getNodeRef_v(this, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf, vm)
+    let _ = Node_java.appendChild_v(Node_java { r: e.r }, Node_java { r: SemanticNode.appendText_v(SemanticNode { r: this.r }, doc, S_UID, Integer.toString_int(SemanticNode { r: this.r }.myUID_(vm), Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
     return leave(e, sf, mut th)
 }

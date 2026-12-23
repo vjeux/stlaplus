@@ -10,16 +10,16 @@ namespace stla
 // class tlc2.util.MemObjectStack extends tlc2.util.ObjectStack
 @derive(Copy, Eq) pub struct MemObjectStack { pub r: u32 }
 pub const MemObjectStack.null: MemObjectStack = MemObjectStack { r: 0 }
-@inline(always) pub fn MemObjectStack.nn(this: MemObjectStack) -> MemObjectStack fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn MemObjectStack.keep(this: MemObjectStack, at: u32, vm: VM) -> MemObjectStack { vm.st(at, this.r); this }
+@inline(always) pub fn MemObjectStack.nn(this: MemObjectStack) -> MemObjectStack fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn MemObjectStack.keep(this: MemObjectStack, at: u32, vm: VM) -> MemObjectStack { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn MemObjectStack.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_MemObjectStack }
 @inline(always) pub fn MemObjectStack.cast(o: u32, vm: VM) -> MemObjectStack fails { Ex } { if o != 0 && !MemObjectStack.is(o, vm) { fail badCast(o, C_MemObjectStack, vm) }; MemObjectStack { r: o } }
 pub const MemObjectStack.InitialSize: i32 = 4096
 pub const MemObjectStack.GrowthFactor: i32 = 2
-@inline(always) pub fn MemObjectStack.states_(this: MemObjectStack, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn MemObjectStack.states_set(this: MemObjectStack, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn MemObjectStack.filename_(this: MemObjectStack, vm: VM) -> Str { Str { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn MemObjectStack.filename_set(this: MemObjectStack, v: Str, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn MemObjectStack.states_(this: MemObjectStack, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MemObjectStack.states_set(this: MemObjectStack, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn MemObjectStack.filename_(this: MemObjectStack, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn MemObjectStack.filename_set(this: MemObjectStack, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 // Fields
 @inline(always) pub fn MemObjectStack.init(this: MemObjectStack, metadir: Str, name: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
@@ -62,7 +62,7 @@ pub fn MemObjectStack.beginChkpt(this: MemObjectStack, vm: VM, mut th: Th) needs
     let sf = th.enter(2, vm)?
     let tmpfile: Str = cat2(this.filename_(vm), S_tmp__a2e8, vm, mut th)?
     let oos: ObjectOutputStream = FileUtil.newOBFOS_Str(tmpfile.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    ObjectOutputStream.writeInt(oos.nn()?, ObjectStack { r: this.r }.len_(vm), vm, mut th)?
+    ObjectOutputStream.writeInt_v(oos, ObjectStack { r: this.r }.len_(vm), vm, mut th)?
     {
         let i: i32 = 0
         while (i < ObjectStack { r: this.r }.len_(vm)) {
@@ -70,7 +70,7 @@ pub fn MemObjectStack.beginChkpt(this: MemObjectStack, vm: VM, mut th: Th) needs
             i = i + 1
         }
     }
-    ObjectOutputStream.close(oos.nn()?, vm, mut th)?
+    ObjectOutputStream.close_v(oos, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -80,7 +80,7 @@ pub fn MemObjectStack.commitChkpt(this: MemObjectStack, vm: VM, mut th: Th) need
     let oldChkpt: File = ({ let _ = File.on(vm, mut th)?; File.new_Str(oldName, vm, mut th)? }).keep(sf + 1, vm)
     let newName: Str = cat2(this.filename_(vm), S_tmp__a2e8, vm, mut th)?.keep(sf + 2, vm)
     let newChkpt: File = { let _ = File.on(vm, mut th)?; File.new_Str(newName, vm, mut th)? }
-    if !File.renameTo(newChkpt.keep(sf + 3, vm).nn()?, oldChkpt, vm, mut th)? {
+    if !File.renameTo_v(newChkpt.keep(sf + 3, vm), oldChkpt, vm, mut th)? {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IOException.new_Str(cat2(S_MemObjectStack_commitChkpt_cannot_dele, Str.valueOf_Object(Object { r: oldChkpt.r }, Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), vm, mut th)?.keep(sf + 5, vm), vm, mut th)? }).r)
     }
     th.sp = sf; return ()
@@ -91,7 +91,7 @@ pub fn MemObjectStack.recover(this: MemObjectStack, vm: VM, mut th: Th) needs { 
     let sf = th.enter(4, vm)?
     let chkptfile: Str = cat2(this.filename_(vm), S_chkpt__ec01, vm, mut th)?
     let ois: ObjectInputStream = FileUtil.newOBFIS_Str(chkptfile.keep(sf, vm), FileUtil.on(vm, mut th)?, mut th)?.keep(sf, vm)
-    ObjectStack { r: this.r }.len_set(ObjectInputStream.readInt(ois.nn()?, vm, mut th)?, vm)
+    ObjectStack { r: this.r }.len_set(ObjectInputStream.readInt_v(ois, vm, mut th)?, vm)
     try {
         try {
             {
@@ -113,12 +113,12 @@ pub fn MemObjectStack.recover(this: MemObjectStack, vm: VM, mut th: Th) needs { 
         th.sp = sf + 4
         vm.st(sf + 1, ee4.ref())
         {
-            ObjectInputStream.close(ois.nn()?, vm, mut th)?
+            ObjectInputStream.close_v(ois, vm, mut th)?
         }
         fail ee4
     } }
     {
-        ObjectInputStream.close(ois.nn()?, vm, mut th)?
+        ObjectInputStream.close_v(ois, vm, mut th)?
     }
     th.sp = sf; return ()
 }

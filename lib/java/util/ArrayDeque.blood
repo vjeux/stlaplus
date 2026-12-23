@@ -5,16 +5,16 @@ namespace stla
 // class java.util.ArrayDeque extends java.util.AbstractCollection implements java.util.Deque, java.lang.Cloneable, java.io.Serializable
 @derive(Copy, Eq) pub struct ArrayDeque { pub r: u32 }
 pub const ArrayDeque.null: ArrayDeque = ArrayDeque { r: 0 }
-@inline(always) pub fn ArrayDeque.nn(this: ArrayDeque) -> ArrayDeque fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn ArrayDeque.keep(this: ArrayDeque, at: u32, vm: VM) -> ArrayDeque { vm.st(at, this.r); this }
-@inline(always) pub fn ArrayDeque.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ArrayDeque }
+@inline(always) pub fn ArrayDeque.nn(this: ArrayDeque) -> ArrayDeque fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ArrayDeque.keep(this: ArrayDeque, at: u32, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ArrayDeque.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_ArrayDeque || (k >= CLASS_COUNT && vm.isUser(k, C_ArrayDeque)) }
 @inline(always) pub fn ArrayDeque.cast(o: u32, vm: VM) -> ArrayDeque fails { Ex } { if o != 0 && !ArrayDeque.is(o, vm) { fail badCast(o, C_ArrayDeque, vm) }; ArrayDeque { r: o } }
-@inline(always) pub fn ArrayDeque.a_(this: ArrayDeque, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn ArrayDeque.a_set(this: ArrayDeque, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn ArrayDeque.head_(this: ArrayDeque, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn ArrayDeque.head_set(this: ArrayDeque, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
-@inline(always) pub fn ArrayDeque.n_(this: ArrayDeque, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn ArrayDeque.n_set(this: ArrayDeque, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
+@inline(always) pub fn ArrayDeque.a_(this: ArrayDeque, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ArrayDeque.a_set(this: ArrayDeque, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ArrayDeque.head_(this: ArrayDeque, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ArrayDeque.head_set(this: ArrayDeque, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ArrayDeque.n_(this: ArrayDeque, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ArrayDeque.n_set(this: ArrayDeque, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn ArrayDeque.init(this: ArrayDeque, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     ArrayDeque.init_int(this, 16, vm, mut th)?
@@ -108,12 +108,12 @@ pub fn ArrayDeque.addLast(this: ArrayDeque, e: Object, vm: VM, mut th: Th) needs
 }
 
 @inline(always) pub fn ArrayDeque.offerFirst(this: ArrayDeque, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    ArrayDeque.addFirst(this, e, vm, mut th)?
+    ArrayDeque.addFirst_v(this, e, vm, mut th)?
     return true
 }
 
 @inline(always) pub fn ArrayDeque.offerLast(this: ArrayDeque, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    ArrayDeque.addLast(this, e, vm, mut th)?
+    ArrayDeque.addLast_v(this, e, vm, mut th)?
     return true
 }
 
@@ -142,7 +142,7 @@ pub fn ArrayDeque.pollLast(this: ArrayDeque, vm: VM) -> Object fails { Ex } {
 
 pub fn ArrayDeque.removeFirst(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.pollFirst(this, vm)?.keep(sf, vm)
+    let e: Object = ArrayDeque.pollFirst_v(this, vm, mut th)?.keep(sf, vm)
     if e.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
     }
@@ -151,7 +151,7 @@ pub fn ArrayDeque.removeFirst(this: ArrayDeque, vm: VM, mut th: Th) -> Object ne
 
 pub fn ArrayDeque.removeLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.pollLast(this, vm)?.keep(sf, vm)
+    let e: Object = ArrayDeque.pollLast_v(this, vm, mut th)?.keep(sf, vm)
     if e.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
     }
@@ -168,7 +168,7 @@ pub fn ArrayDeque.removeLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object nee
 
 pub fn ArrayDeque.getFirst(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.peekFirst(this, vm)?.keep(sf, vm)
+    let e: Object = ArrayDeque.peekFirst_v(this, vm, mut th)?.keep(sf, vm)
     if e.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
     }
@@ -177,7 +177,7 @@ pub fn ArrayDeque.getFirst(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs
 
 pub fn ArrayDeque.getLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let e: Object = ArrayDeque.peekLast(this, vm)?.keep(sf, vm)
+    let e: Object = ArrayDeque.peekLast_v(this, vm, mut th)?.keep(sf, vm)
     if e.r == 0 {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; NoSuchElementException.new(vm, mut th)? }).r)
     }
@@ -185,38 +185,38 @@ pub fn ArrayDeque.getLast(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs 
 }
 
 @inline(always) pub fn ArrayDeque.add(this: ArrayDeque, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    ArrayDeque.addLast(this, e, vm, mut th)?
+    ArrayDeque.addLast_v(this, e, vm, mut th)?
     return true
 }
 
 @inline(always) pub fn ArrayDeque.offer(this: ArrayDeque, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    ArrayDeque.addLast(this, e, vm, mut th)?
+    ArrayDeque.addLast_v(this, e, vm, mut th)?
     return true
 }
 
 @inline(always) pub fn ArrayDeque.remove(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return ArrayDeque.removeFirst(this, vm, mut th)?
+    return ArrayDeque.removeFirst_v(this, vm, mut th)?
 }
 
-@inline(always) pub fn ArrayDeque.poll(this: ArrayDeque, vm: VM) -> Object fails { Ex } {
-    return ArrayDeque.pollFirst(this, vm)?
+@inline(always) pub fn ArrayDeque.poll(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return ArrayDeque.pollFirst_v(this, vm, mut th)?
 }
 
 @inline(always) pub fn ArrayDeque.element(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return ArrayDeque.getFirst(this, vm, mut th)?
+    return ArrayDeque.getFirst_v(this, vm, mut th)?
 }
 
-@inline(always) pub fn ArrayDeque.peek(this: ArrayDeque, vm: VM) -> Object fails { Ex } {
-    return ArrayDeque.peekFirst(this, vm)?
+@inline(always) pub fn ArrayDeque.peek(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return ArrayDeque.peekFirst_v(this, vm, mut th)?
 }
 
 @inline(always) pub fn ArrayDeque.push(this: ArrayDeque, e: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    ArrayDeque.addFirst(this, e, vm, mut th)?
+    ArrayDeque.addFirst_v(this, e, vm, mut th)?
     return ()
 }
 
 @inline(always) pub fn ArrayDeque.pop(this: ArrayDeque, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return ArrayDeque.removeFirst(this, vm, mut th)?
+    return ArrayDeque.removeFirst_v(this, vm, mut th)?
 }
 
 @overflow(wrap)
@@ -264,7 +264,7 @@ pub fn ArrayDeque.removeLastOccurrence(this: ArrayDeque, o: Object, vm: VM, mut 
 }
 
 @inline(always) pub fn ArrayDeque.remove_Object(this: ArrayDeque, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return ArrayDeque.removeFirstOccurrence(this, o, vm, mut th)?
+    return ArrayDeque.removeFirstOccurrence_v(this, o, vm, mut th)?
 }
 
 @overflow(wrap)
@@ -282,9 +282,9 @@ pub fn ArrayDeque.contains(this: ArrayDeque, o: Object, vm: VM, mut th: Th) -> b
     return leave(false, sf, mut th)
 }
 
-pub fn ArrayDeque.clear(this: ArrayDeque, vm: VM) fails { Ex } {
+pub fn ArrayDeque.clear(this: ArrayDeque, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     while this.n_(vm) > 0 {
-        let _ = ArrayDeque.pollFirst(this, vm)?
+        let _ = ArrayDeque.pollFirst_v(this, vm, mut th)?
     }
     this.head_set(0, vm)
     return ()
@@ -302,17 +302,44 @@ pub fn ArrayDeque.clear(this: ArrayDeque, vm: VM) fails { Ex } {
     return Iterator { r: ArrayDeque_2.new(this, vm, mut th)?.r }
 }
 
+pub fn ArrayDeque.writeObject(this: ArrayDeque, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    ObjectOutputStream.writeInt_v(o, this.n_(vm), vm, mut th)?
+    {
+        let i_: Iterator = ArrayDeque.iterator_v(this, vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let e: Object = Iterator.next_v(i_, vm, mut th)?
+            ObjectOutputStream.writeObject(o.nn()?, e.keep(sf + 1, vm), vm, mut th)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn ArrayDeque.readObject(this: ArrayDeque, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ObjectInputStream.defaultReadObject_v(i, vm, mut th)?
+    let k: i32 = ObjectInputStream.readInt_v(i, vm, mut th)?
+    this.a_set(Arr.new(Math.max_int_int(k, 1), C_Object, vm, mut th)?, vm)
+    while k > 0 {
+        let _ = ArrayDeque.add_v(this, ObjectInputStream.readObject(i.nn()?, vm, mut th)?.keep(sf, vm), vm, mut th)?
+        k = k - 1
+    }
+    th.sp = sf; return ()
+}
+
 // class java.util.ArrayDeque$1 implements java.util.Iterator
 @derive(Copy, Eq) pub struct ArrayDeque_1 { pub r: u32 }
 pub const ArrayDeque_1.null: ArrayDeque_1 = ArrayDeque_1 { r: 0 }
-@inline(always) pub fn ArrayDeque_1.nn(this: ArrayDeque_1) -> ArrayDeque_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn ArrayDeque_1.keep(this: ArrayDeque_1, at: u32, vm: VM) -> ArrayDeque_1 { vm.st(at, this.r); this }
+@inline(always) pub fn ArrayDeque_1.nn(this: ArrayDeque_1) -> ArrayDeque_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ArrayDeque_1.keep(this: ArrayDeque_1, at: u32, vm: VM) -> ArrayDeque_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ArrayDeque_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ArrayDeque_1 }
 @inline(always) pub fn ArrayDeque_1.cast(o: u32, vm: VM) -> ArrayDeque_1 fails { Ex } { if o != 0 && !ArrayDeque_1.is(o, vm) { fail badCast(o, C_ArrayDeque_1, vm) }; ArrayDeque_1 { r: o } }
-@inline(always) pub fn ArrayDeque_1.this_0_(this: ArrayDeque_1, vm: VM) -> ArrayDeque { ArrayDeque { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn ArrayDeque_1.this_0_set(this: ArrayDeque_1, v: ArrayDeque, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn ArrayDeque_1.i_(this: ArrayDeque_1, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn ArrayDeque_1.i_set(this: ArrayDeque_1, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn ArrayDeque_1.this_0_(this: ArrayDeque_1, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ArrayDeque { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ArrayDeque_1.this_0_set(this: ArrayDeque_1, v: ArrayDeque, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ArrayDeque_1.i_(this: ArrayDeque_1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ArrayDeque_1.i_set(this: ArrayDeque_1, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn ArrayDeque_1.init(this: ArrayDeque_1, this_0: ArrayDeque, vm: VM) {
     this.this_0_set(this_0, vm)
@@ -345,14 +372,14 @@ pub fn ArrayDeque_1.next(this: ArrayDeque_1, vm: VM, mut th: Th) -> Object needs
 // class java.util.ArrayDeque$2 implements java.util.Iterator
 @derive(Copy, Eq) pub struct ArrayDeque_2 { pub r: u32 }
 pub const ArrayDeque_2.null: ArrayDeque_2 = ArrayDeque_2 { r: 0 }
-@inline(always) pub fn ArrayDeque_2.nn(this: ArrayDeque_2) -> ArrayDeque_2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn ArrayDeque_2.keep(this: ArrayDeque_2, at: u32, vm: VM) -> ArrayDeque_2 { vm.st(at, this.r); this }
+@inline(always) pub fn ArrayDeque_2.nn(this: ArrayDeque_2) -> ArrayDeque_2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ArrayDeque_2.keep(this: ArrayDeque_2, at: u32, vm: VM) -> ArrayDeque_2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn ArrayDeque_2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_ArrayDeque_2 }
 @inline(always) pub fn ArrayDeque_2.cast(o: u32, vm: VM) -> ArrayDeque_2 fails { Ex } { if o != 0 && !ArrayDeque_2.is(o, vm) { fail badCast(o, C_ArrayDeque_2, vm) }; ArrayDeque_2 { r: o } }
-@inline(always) pub fn ArrayDeque_2.this_0_(this: ArrayDeque_2, vm: VM) -> ArrayDeque { ArrayDeque { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn ArrayDeque_2.this_0_set(this: ArrayDeque_2, v: ArrayDeque, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn ArrayDeque_2.i_(this: ArrayDeque_2, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn ArrayDeque_2.i_set(this: ArrayDeque_2, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn ArrayDeque_2.this_0_(this: ArrayDeque_2, vm: VM) -> ArrayDeque { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ArrayDeque { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ArrayDeque_2.this_0_set(this: ArrayDeque_2, v: ArrayDeque, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn ArrayDeque_2.i_(this: ArrayDeque_2, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn ArrayDeque_2.i_set(this: ArrayDeque_2, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) @overflow(wrap) pub fn ArrayDeque_2.init(this: ArrayDeque_2, this_0: ArrayDeque, vm: VM) {
     this.this_0_set(this_0, vm)

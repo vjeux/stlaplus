@@ -5,16 +5,16 @@ namespace stla
 // class java.lang.Runtime
 @derive(Copy, Eq) pub struct Runtime { pub r: u32 }
 pub const Runtime.null: Runtime = Runtime { r: 0 }
-@inline(always) pub fn Runtime.nn(this: Runtime) -> Runtime fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Runtime.keep(this: Runtime, at: u32, vm: VM) -> Runtime { vm.st(at, this.r); this }
-@inline(always) pub fn Runtime.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Runtime }
+@inline(always) pub fn Runtime.nn(this: Runtime) -> Runtime fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Runtime.keep(this: Runtime, at: u32, vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Runtime.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Runtime || (k >= CLASS_COUNT && vm.isUser(k, C_Runtime)) }
 @inline(always) pub fn Runtime.cast(o: u32, vm: VM) -> Runtime fails { Ex } { if o != 0 && !Runtime.is(o, vm) { fail badCast(o, C_Runtime, vm) }; Runtime { r: o } }
-@inline(always) pub fn Runtime.ONE_(vm: VM) -> Runtime { Runtime { r: vm.getL(61, 0) } }
-@inline(always) pub fn Runtime.ONE_set(v: Runtime, vm: VM) { vm.putL(61, 0, v.r) }
-@inline(always) pub fn Runtime.hooks_(this: Runtime, vm: VM) -> List_java { List_java { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Runtime.hooks_set(this: Runtime, v: List_java, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn Runtime.down_(this: Runtime, vm: VM) -> bool { vm.getZ(this.r, 2) }
-@inline(always) pub fn Runtime.down_set(this: Runtime, v: bool, vm: VM) { vm.putZ(this.r, 2, v) }
+@inline(always) pub fn Runtime.ONE_(vm: VM) -> Runtime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Runtime { r: m[67].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Runtime.ONE_set(v: Runtime, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[67].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Runtime.hooks_(this: Runtime, vm: VM) -> List_java { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); List_java { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Runtime.hooks_set(this: Runtime, v: List_java, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Runtime.down_(this: Runtime, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Runtime.down_set(this: Runtime, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Runtime.init(this: Runtime, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.hooks_set(List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }, vm)
@@ -101,8 +101,18 @@ pub fn Runtime.removeShutdownHook(this: Runtime, t: Thread, vm: VM, mut th: Th) 
     return false
 }
 
+pub fn Runtime.allowed(code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let s: SecurityManager = System.getSecurityManager(System.on(vm, mut th)?)
+    if s.r != 0 {
+        SecurityManager.checkExit_v(s.keep(sf, vm), code, vm, mut th)?
+    }
+    th.sp = sf; return ()
+}
+
 pub fn Runtime.exit_(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
+    Runtime.allowed(code, vm, mut th)?
     let mm1: Object = Object { r: this.hooks_(vm).r }
     mm1.enter(vm, mut th)?
     try {
@@ -113,7 +123,7 @@ pub fn Runtime.exit_(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } 
                     let i_: Iterator = Iterable.iterator_v(Iterable { r: this.hooks_(vm).r }, vm, mut th)?.keep(sf, vm)
                     while Iterator.hasNext_v(i_, vm, mut th)? {
                         let t: Thread = Thread.cast(Iterator.next_v(i_, vm, mut th)?.r, vm)?
-                        Thread.start_(t.keep(sf + 1, vm).nn()?, vm, mut th)?
+                        Thread.start__v(t.keep(sf + 1, vm), vm, mut th)?
                     }
                 }
                 {
@@ -144,17 +154,18 @@ pub fn Runtime.exit_(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } 
         fail ee5
     } }
     mm1.exit(vm, mut th)
-    Runtime.halt(this, code, vm)
+    Sys.exit_(code, vm)
     th.sp = sf; return ()
 }
 
-@inline(always) pub fn Runtime.halt(this: Runtime, code: i32, vm: VM) needs { Os } {
+@inline(always) pub fn Runtime.halt(this: Runtime, code: i32, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    Runtime.allowed(code, vm, mut th)?
     Sys.exit_(code, vm)
     return ()
 }
 
 @inline(always) pub fn Runtime.exec_Str(this: Runtime, cmd: Str, vm: VM, mut th: Th) -> Process needs { Os } fails { Ex } {
-    return Runtime.exec_Str_Strs_File(this, cmd, Arr.null, File.null, vm, mut th)?
+    return Runtime.exec_Str_Strs_File_v(this, cmd, Arr.null, File.null, vm, mut th)?
 }
 
 pub fn Runtime.exec_Str_Strs_File(this: Runtime, cmd: Str, env: Arr, dir: File, vm: VM, mut th: Th) -> Process needs { Os } fails { Ex } {
@@ -165,15 +176,15 @@ pub fn Runtime.exec_Str_Strs_File(this: Runtime, cmd: Str, env: Arr, dir: File, 
     let l: List_java = List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r }.keep(sf, vm)
     {
         let t: StringTokenizer = StringTokenizer.new_Str(cmd, vm, mut th)?.keep(sf + 1, vm)
-        while StringTokenizer.hasMoreTokens(t.nn()?, vm, mut th)? {
-            let _ = List_java.add_Object_v(l, Object { r: StringTokenizer.nextToken(t.nn()?, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
+        while StringTokenizer.hasMoreTokens_v(t, vm, mut th)? {
+            let _ = List_java.add_Object_v(l, Object { r: StringTokenizer.nextToken_v(t, vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
         }
     }
-    return leave(Runtime.exec_Strs_Strs_File(this, Arr.cast(Collection.toArray_Objects_v(Collection { r: l.r }, Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r, C_Str, vm)?.keep(sf + 2, vm), env, dir, vm, mut th)?, sf, mut th)
+    return leave(Runtime.exec_Strs_Strs_File_v(this, Arr.cast(Collection.toArray_Objects_v(Collection { r: l.r }, Arr.new(0, C_Str, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r, C_Str, vm)?.keep(sf + 2, vm), env, dir, vm, mut th)?, sf, mut th)
 }
 
 @inline(always) pub fn Runtime.exec_Strs(this: Runtime, cmd: Arr, vm: VM, mut th: Th) -> Process needs { Os } fails { Ex } {
-    return Runtime.exec_Strs_Strs_File(this, cmd, Arr.null, File.null, vm, mut th)?
+    return Runtime.exec_Strs_Strs_File_v(this, cmd, Arr.null, File.null, vm, mut th)?
 }
 
 @overflow(wrap)
@@ -206,11 +217,11 @@ pub fn Runtime.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Runtime.ONE_set(Runtime.new(vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn Runtime.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(60) { return vm }; Runtime.start(vm, mut th)?; vm }
+@inline(always) pub fn Runtime.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(66) { return vm }; Runtime.start(vm, mut th)?; vm }
 @cold pub fn Runtime.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(60, C_Runtime, vm, mut th)? { return () }
+    if !initBegin(66, C_Runtime, vm, mut th)? { return () }
     try {
         Runtime.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(60, C_Runtime, e, vm, mut th) } }
-    initEnd(60, vm)
+    } catch { e => { fail initFailed(66, C_Runtime, e, vm, mut th) } }
+    initEnd(66, vm)
 }

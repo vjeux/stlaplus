@@ -1,17 +1,30 @@
 package java.util.concurrent.atomic;
 
+import java.io.Raw;
+import java.util.Arrays;
+import java.util.function.*;
+
 public class AtomicLongArray implements java.io.Serializable {
-  private final AtomicLong[] a;
-  public AtomicLongArray(int n) { a = new AtomicLong[n]; for (int i = 0; i < n; i++) a[i] = new AtomicLong(); }
-  public AtomicLongArray(long[] v) { this(v.length); for (int i = 0; i < v.length; i++) a[i].set(v[i]); }
-  public final int length() { return a.length; }
-  public final long get(int i) { return a[i].get(); }
-  public final void set(int i, long v) { a[i].set(v); }
-  public final boolean compareAndSet(int i, long x, long y) { return a[i].compareAndSet(x, y); }
-  public final long addAndGet(int i, long d) { return a[i].addAndGet(d); }
-  public final long getAndAdd(int i, long d) { return a[i].getAndAdd(d); }
-  public final long incrementAndGet(int i) { return a[i].incrementAndGet(); }
-  public final long getAndIncrement(int i) { return a[i].getAndIncrement(); }
-  public final long decrementAndGet(int i) { return a[i].decrementAndGet(); }
-  public String toString() { StringBuilder b = new StringBuilder("["); for (int i = 0; i < a.length; i++) b.append(i > 0 ? ", " : "").append(a[i]); return b.append(']').toString(); }
+  private final long[] array;
+  public AtomicLongArray(int n) { array = new long[n]; }
+  public AtomicLongArray(long[] a) { array = a.clone(); }
+  /** The word of an element. */
+  private int at(int i) { java.util.Objects.checkIndex(i, array.length); return 2 + 2 * i; }
+  public final int length() { return array.length; }
+  public final long get(int i) { return Raw.getLongV(array, at(i)); }
+  public final void set(int i, long v) { Raw.putLongV(array, at(i), v); }
+  public final void lazySet(int i, long v) { set(i, v); }
+  public final boolean compareAndSet(int i, long a, long b) { return Raw.casLong(array, at(i), a, b); }
+  public final long getAndAdd(int i, long d) { while (true) { long o = get(i); if (compareAndSet(i, o, o + d)) return o; } }
+  public final long addAndGet(int i, long d) { return getAndAdd(i, d) + d; }
+  public final long getAndSet(int i, long v) { while (true) { long o = get(i); if (compareAndSet(i, o, v)) return o; } }
+  public final long getAndIncrement(int i) { return getAndAdd(i, 1); }
+  public final long getAndDecrement(int i) { return getAndAdd(i, -1); }
+  public final long incrementAndGet(int i) { return getAndAdd(i, 1) + 1; }
+  public final long decrementAndGet(int i) { return getAndAdd(i, -1) - 1; }
+  public final long getAndUpdate(int i, LongUnaryOperator f) { while (true) { long o = get(i); if (compareAndSet(i, o, f.applyAsLong(o))) return o; } }
+  public final long updateAndGet(int i, LongUnaryOperator f) { while (true) { long o = get(i), n = f.applyAsLong(o); if (compareAndSet(i, o, n)) return n; } }
+  public final long getAndAccumulate(int i, long x, LongBinaryOperator f) { while (true) { long o = get(i); if (compareAndSet(i, o, f.applyAsLong(o, x))) return o; } }
+  public final long accumulateAndGet(int i, long x, LongBinaryOperator f) { while (true) { long o = get(i), n = f.applyAsLong(o, x); if (compareAndSet(i, o, n)) return n; } }
+  @Override public String toString() { StringBuilder b = new StringBuilder("["); for (int i = 0; i < array.length; i++) b.append(i > 0 ? ", " : "").append(get(i)); return b.append(']').toString(); }
 }

@@ -27,6 +27,9 @@ public final class Charset implements Comparable<Charset> {
   public int compareTo(Charset o) { return name.compareToIgnoreCase(o.name); }
   public boolean utf8() { return kind == 0; }
   public CharsetDecoder newDecoder() { return new CharsetDecoder(this); }
+  public CharsetEncoder newEncoder() { return new CharsetEncoder(this); }
+  /** The last character that it has. */
+  int last() { return kind == 1 ? 255 : kind == 2 ? 127 : 0xffff; }
 
   public byte[] encode(char[] v, int off, int n) {
     if (kind == 0) return new String(v, off, n).getBytes();

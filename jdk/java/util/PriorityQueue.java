@@ -3,7 +3,7 @@ package java.util;
 public class PriorityQueue<E> extends AbstractQueue<E> implements java.io.Serializable {
   private Object[] a;
   private int n;
-  private final Comparator<? super E> c;
+  private Comparator<? super E> c;
   public PriorityQueue() { this(11, null); }
   public PriorityQueue(int cap) { this(cap, null); }
   public PriorityQueue(Comparator<? super E> c) { this(11, c); }
@@ -21,4 +21,6 @@ public class PriorityQueue<E> extends AbstractQueue<E> implements java.io.Serial
   public void clear() { Arrays.fill(a, 0, n, null); n = 0; }
   public Comparator<? super E> comparator() { return c; }
   public Iterator<E> iterator() { return new Iterator<E>() { int i; public boolean hasNext() { return i < n; } @SuppressWarnings("unchecked") public E next() { if (i >= n) throw new NoSuchElementException(); return (E) a[i++]; } public void remove() { removeAt(--i); } }; }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("size", n); f.put("comparator", (Object) c); o.writeFields(); o.writeInt(Math.max(2, n + 1)); for (int k = 0; k < n; k++) o.writeObject(a[k]); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); n = f.get("size", 0); c = (Comparator<? super E>) f.get("comparator", (Object) null); i.readInt(); a = new Object[Math.max(n, 1)]; for (int k = 0; k < n; k++) a[k] = i.readObject(); }
 }

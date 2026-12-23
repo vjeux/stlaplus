@@ -9,15 +9,15 @@ namespace stla
 // class tlc2.util.LongVec implements java.io.Serializable
 @derive(Copy, Eq) pub struct LongVec { pub r: u32 }
 pub const LongVec.null: LongVec = LongVec { r: 0 }
-@inline(always) pub fn LongVec.nn(this: LongVec) -> LongVec fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn LongVec.keep(this: LongVec, at: u32, vm: VM) -> LongVec { vm.st(at, this.r); this }
-@inline(always) pub fn LongVec.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_LongVec }
+@inline(always) pub fn LongVec.nn(this: LongVec) -> LongVec fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn LongVec.keep(this: LongVec, at: u32, vm: VM) -> LongVec { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn LongVec.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_LongVec || (k >= CLASS_COUNT && vm.isUser(k, C_LongVec)) }
 @inline(always) pub fn LongVec.cast(o: u32, vm: VM) -> LongVec fails { Ex } { if o != 0 && !LongVec.is(o, vm) { fail badCast(o, C_LongVec, vm) }; LongVec { r: o } }
 pub const LongVec.serialVersionUID: i64 = 2406899362740899071i64
-@inline(always) pub fn LongVec.elementData_(this: LongVec, vm: VM) -> LongArr { LongArr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn LongVec.elementData_set(this: LongVec, v: LongArr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn LongVec.elementCount_(this: LongVec, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn LongVec.elementCount_set(this: LongVec, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
+@inline(always) pub fn LongVec.elementData_(this: LongVec, vm: VM) -> LongArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); LongArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn LongVec.elementData_set(this: LongVec, v: LongArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn LongVec.elementCount_(this: LongVec, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn LongVec.elementCount_set(this: LongVec, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn LongVec.init(this: LongVec, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     LongVec.init_int(this, 10, vm, mut th)?
@@ -130,12 +130,12 @@ pub fn LongVec.ensureCapacity(this: LongVec, minCapacity: i32, vm: VM, mut th: T
 @overflow(wrap)
 pub fn LongVec.readObject(this: LongVec, ois: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    this.elementCount_set(ObjectInputStream.readInt(ois.nn()?, vm, mut th)?, vm)
+    this.elementCount_set(ObjectInputStream.readInt_v(ois, vm, mut th)?, vm)
     this.elementData_set(LongArr.new(this.elementCount_(vm), vm, mut th)?, vm)
     {
         let i: i32 = 0
         while i < this.elementCount_(vm) {
-            this.elementData_(vm).keep(sf, vm).set(i, ObjectInputStream.readLong(ois.nn()?, vm, mut th)?, vm)?
+            this.elementData_(vm).keep(sf, vm).set(i, ObjectInputStream.readLong_v(ois, vm, mut th)?, vm)?
             i = i + 1
         }
     }
@@ -144,11 +144,11 @@ pub fn LongVec.readObject(this: LongVec, ois: ObjectInputStream, vm: VM, mut th:
 
 @overflow(wrap)
 pub fn LongVec.writeObject(this: LongVec, oos: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    ObjectOutputStream.writeInt(oos.nn()?, this.elementCount_(vm), vm, mut th)?
+    ObjectOutputStream.writeInt_v(oos, this.elementCount_(vm), vm, mut th)?
     {
         let i: i32 = 0
         while i < this.elementCount_(vm) {
-            { let t1: ObjectOutputStream = oos; let t2: i64 = this.elementData_(vm).at(i, vm)?; ObjectOutputStream.writeLong(t1.nn()?, t2, vm, mut th)? }
+            ObjectOutputStream.writeLong_v(oos, this.elementData_(vm).at(i, vm)?, vm, mut th)?
             i = i + 1
         }
     }
@@ -181,15 +181,15 @@ pub fn LongVec.main_(args: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     LongVec.addElement(vec.nn()?, 1i64, vm, mut th)?
     LongVec.addElement(vec.nn()?, 3i64, vm, mut th)?
     LongVec.addElement(vec.nn()?, 5i64, vm, mut th)?
-    { let t1: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 1, vm); let t2: i32 = LongVec.size(vec.nn()?, vm); PrintStream.println_int(t1.nn()?, t2, vm, mut th)? }
+    PrintStream.println_int_v(System.err_(System.on(vm, mut th)?).keep(sf + 1, vm), LongVec.size(vec.nn()?, vm), vm, mut th)?
     let oos: ObjectOutputStream = FileUtil.newOBFOS_Str(S_XXX, FileUtil.on(vm, mut th)?, mut th)?
     ObjectOutputStream.writeObject(oos.keep(sf + 1, vm).nn()?, Object { r: vec.r }, vm, mut th)?
     let ois: ObjectInputStream = FileUtil.newOBFIS_Str(S_XXX, FileUtil.on(vm, mut th)?, mut th)?
     let vec1: LongVec = LongVec.cast(ObjectInputStream.readObject(ois.keep(sf + 1, vm).nn()?, vm, mut th)?.r, vm)?.keep(sf + 1, vm)
-    { let t3: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 2, vm); let t4: i32 = LongVec.size(vec1.nn()?, vm); PrintStream.println_int(t3.nn()?, t4, vm, mut th)? }
-    { let t5: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 2, vm); let t6: i64 = LongVec.elementAt(vec1.nn()?, 0, vm, mut th)?; PrintStream.println_long(t5.nn()?, t6, vm, mut th)? }
-    { let t7: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 2, vm); let t8: i64 = LongVec.elementAt(vec1.nn()?, 1, vm, mut th)?; PrintStream.println_long(t7.nn()?, t8, vm, mut th)? }
-    { let t9: PrintStream = System.err_(System.on(vm, mut th)?).keep(sf + 2, vm); let t10: i64 = LongVec.elementAt(vec1.nn()?, 2, vm, mut th)?; PrintStream.println_long(t9.nn()?, t10, vm, mut th)? }
+    PrintStream.println_int_v(System.err_(System.on(vm, mut th)?).keep(sf + 2, vm), LongVec.size(vec1.nn()?, vm), vm, mut th)?
+    PrintStream.println_long_v(System.err_(System.on(vm, mut th)?).keep(sf + 2, vm), LongVec.elementAt(vec1.nn()?, 0, vm, mut th)?, vm, mut th)?
+    PrintStream.println_long_v(System.err_(System.on(vm, mut th)?).keep(sf + 2, vm), LongVec.elementAt(vec1.nn()?, 1, vm, mut th)?, vm, mut th)?
+    PrintStream.println_long_v(System.err_(System.on(vm, mut th)?).keep(sf + 2, vm), LongVec.elementAt(vec1.nn()?, 2, vm, mut th)?, vm, mut th)?
     th.sp = sf; return ()
 }
 

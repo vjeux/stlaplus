@@ -6,12 +6,39 @@ public final class Class<T> implements java.io.Serializable {
   private int id;            // class number; for an array the number of the element class with its dimensions
   private boolean array;
   private String name;
+  // Only for classes that are not part of the program: what the runtime needs to know, see runtime/user.blood.
+  UserClass user;
+  private int words, sup, kind;
+  private int[] refs, supers;
 
-  /** Only for arrays: the other class objects are there from the start. */
+  /** Only for arrays and classes of the user: the other class objects are there from the start. */
   Class(int elem) { id = elem; array = true; }
+  Class(int id, String name, UserClass user, int words, int[] refs, int[] supers, int sup, int kind) { this.id = id; this.name = name; this.user = user; this.words = words; this.refs = refs; this.supers = supers; this.sup = sup; this.kind = kind; }
 
   @Fx("") static native Class<?> primitive(int i);
-  @Fx("") private static native Class<?> of(int id);
+  @Fx("vm") private static native Class<?> of(int id);
+  @Fx("vm") static native boolean register(Class<?> c);
+  @Fx("") static native int first();
+  @Fx("gc") private static native int[] interfacesOf(int id);
+  @Fx("vm") private static native int wordsOf(int id);
+  @Fx("gc") private static native int[] placesOf(int id);
+  /** Words of an object, and which of them are references. */
+  int words() { return user != null ? words : wordsOf(id); }
+  int[] places() { return user != null ? refs : placesOf(id); }
+  /** All interfaces, inherited ones too. */
+  java.util.List<Class<?>> allInterfaces() {
+    java.util.List<Class<?>> l = new java.util.ArrayList<>();
+    if (!array) for (int i : user != null ? supers : interfacesOf(id)) if ((flags(i) & 1) != 0) l.add(of(i));
+    return l;
+  }
+  public Class<?>[] getInterfaces() {
+    if (array) return new Class<?>[] {Cloneable.class, java.io.Serializable.class};
+    if (user != null) return user.ifs.clone();
+    int[] l = interfacesOf(id);
+    Class<?>[] r = new Class<?>[flags(id) >> 4 & 0xfff];
+    for (int i = 0; i < r.length; i++) r[i] = of(l[i]);
+    return r;
+  }
   @Fx("vm") private static native int superId(int id);
   @Fx("vm") private static native int flags(int id);
   @Fx("vm") private static native boolean below(int a, int b);
@@ -46,7 +73,7 @@ public final class Class<T> implements java.io.Serializable {
   public boolean isPrimitive() { return !array && id < 32; }
   public boolean isInterface() { return !array && (flags(id) & 1) != 0; }
   public boolean isEnum() { return !array && (flags(id) & 4) != 0; }
-  public int getModifiers() { return 1 | ((flags(id) & 2) != 0 ? 0x400 : 0) | ((flags(id) & 1) != 0 ? 0x200 : 0); }
+  public int getModifiers() { return array ? getComponentType().getModifiers() & 7 | 0x410 : user != null ? user.modifiers : isPrimitive() ? 0x411 : flags(id) >> 16; }
   public Class<?> getComponentType() {
     if (!array) return null;
     if (id > 0xffff) return Native.arrayClass(id - 0x10000);
@@ -72,20 +99,24 @@ public final class Class<T> implements java.io.Serializable {
     if (c.isAssignableFrom(this)) return (Class<? extends U>) this;
     throw new ClassCastException(toString());
   }
-  @SuppressWarnings("unchecked") public T[] getEnumConstants() { return isEnum() ? (T[]) Reflection.enumConstants(id) : null; }
+  @SuppressWarnings("unchecked") public T[] getEnumConstants() { return !isEnum() ? null : (T[]) (user != null ? Calls.enumConstants(user) : Reflection.enumConstants(id)); }
   public boolean desiredAssertionStatus() { return Reflection.assertions(); }
 
   public static Class<?> forName(String name) throws ClassNotFoundException {
-    int id = find(name);
-    if (id == 0) throw new ClassNotFoundException(name);
-    Reflection.start(id);
-    return of(id);
+    return forName(name, true, ClassLoader.getSystemClassLoader());
   }
-  public ClassLoader getClassLoader() { return isPrimitive() || getName().startsWith("java.") ? null : ClassLoader.getSystemClassLoader(); }
+  public static Class<?> forName(String name, boolean start, ClassLoader l) throws ClassNotFoundException {
+    Class<?> c = name.startsWith("[") ? Reflection.type(name) : (l == null ? ClassLoader.getSystemClassLoader() : l).loadClass(name);
+    if (start) UserClass.start(c);
+    return c;
+  }
+  /** A class of the program, or null. */
+  static Class<?> program(String name) { int id = find(name); return id == 0 ? null : of(id); }
+  public ClassLoader getClassLoader() { return user != null ? user.loader : isPrimitive() || getName().startsWith("java.") ? null : ClassLoader.getSystemClassLoader(); }
   public java.security.ProtectionDomain getProtectionDomain() { return new java.security.ProtectionDomain(new java.security.CodeSource(Resources.home())); }
   private String path(String name) { return name.startsWith("/") ? name.substring(1) : getPackageName().isEmpty() ? name : getPackageName().replace('.', '/') + "/" + name; }
-  public java.net.URL getResource(String name) { return Resources.url(path(name)); }
-  public java.io.InputStream getResourceAsStream(String name) { return Resources.open(path(name)); }
+  public java.net.URL getResource(String name) { return user != null ? user.loader.getResource(path(name)) : Resources.url(path(name)); }
+  public java.io.InputStream getResourceAsStream(String name) { return user != null ? user.loader.getResourceAsStream(path(name)) : Resources.open(path(name)); }
 
   @SuppressWarnings("unchecked") public T newInstance() throws InstantiationException, IllegalAccessException {
     try { return getDeclaredConstructor().newInstance(); }
@@ -108,5 +139,4 @@ public final class Class<T> implements java.io.Serializable {
   @SuppressWarnings("unchecked") public <A extends java.lang.annotation.Annotation> A getAnnotation(Class<A> c) { for (java.lang.annotation.Annotation a : Reflection.annotationsOf(this)) if (c.isInstance(a)) return (A) a; return null; }
   public boolean isAnnotationPresent(Class<? extends java.lang.annotation.Annotation> c) { return getAnnotation(c) != null; }
   public java.lang.reflect.Constructor<?>[] getDeclaredConstructors() { return Reflection.constructors(this); }
-  static boolean exists(String name) { return find(name) != 0; }
 }

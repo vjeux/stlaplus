@@ -28,14 +28,14 @@ namespace stla
 // class tlc2.debug.AttachingDebugger extends tlc2.debug.TLCDebugger
 @derive(Copy, Eq) pub struct AttachingDebugger { pub r: u32 }
 pub const AttachingDebugger.null: AttachingDebugger = AttachingDebugger { r: 0 }
-@inline(always) pub fn AttachingDebugger.nn(this: AttachingDebugger) -> AttachingDebugger fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AttachingDebugger.keep(this: AttachingDebugger, at: u32, vm: VM) -> AttachingDebugger { vm.st(at, this.r); this }
-@inline(always) pub fn AttachingDebugger.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AttachingDebugger }
+@inline(always) pub fn AttachingDebugger.nn(this: AttachingDebugger) -> AttachingDebugger fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AttachingDebugger.keep(this: AttachingDebugger, at: u32, vm: VM) -> AttachingDebugger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AttachingDebugger.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AttachingDebugger || (k >= CLASS_COUNT && vm.isUser(k, C_AttachingDebugger)) }
 @inline(always) pub fn AttachingDebugger.cast(o: u32, vm: VM) -> AttachingDebugger fails { Ex } { if o != 0 && !AttachingDebugger.is(o, vm) { fail badCast(o, C_AttachingDebugger, vm) }; AttachingDebugger { r: o } }
-@inline(always) pub fn AttachingDebugger.buffer_(this: AttachingDebugger, vm: VM) -> Str { Str { r: vm.getL(this.r, 14) } }
-@inline(always) pub fn AttachingDebugger.buffer_set(this: AttachingDebugger, v: Str, vm: VM) { vm.putL(this.r, 14, v.r) }
-@inline(always) pub fn AttachingDebugger.port_(this: AttachingDebugger, vm: VM) -> i32 { vm.getI(this.r, 15) }
-@inline(always) pub fn AttachingDebugger.port_set(this: AttachingDebugger, v: i32, vm: VM) { vm.putI(this.r, 15, v) }
+@inline(always) pub fn AttachingDebugger.buffer_(this: AttachingDebugger, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 14].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AttachingDebugger.buffer_set(this: AttachingDebugger, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 14].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn AttachingDebugger.port_(this: AttachingDebugger, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 15].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn AttachingDebugger.port_set(this: AttachingDebugger, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 15].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn AttachingDebugger.init(this: AttachingDebugger, port: i32, s: IDebugTarget_Step, halt: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(3, vm)?
@@ -78,7 +78,7 @@ pub fn AttachingDebugger.new(a0: i32, a1: IDebugTarget_Step, a2: bool, vm: VM, m
 pub fn AttachingDebugger.setTool(this: AttachingDebugger, tool: Tool, vm: VM, mut th: Th) -> IDebugTarget needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
     let _ = TLCDebugger.setTool(TLCDebugger { r: this.r }, tool, vm)
-    let _ = { let t1: ThreadPoolExecutor = ThreadPoolExecutor { r: Executors.newSingleThreadExecutor(Executors.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t2: Callable = Callable { r: AttachingDebugger_L1.new(this, vm, mut th)?.r }.keep(sf, vm); ThreadPoolExecutor.submit_Callable(t1.nn()?, t2, vm, mut th)? }
+    let _ = ExecutorService.submit_Callable_v(Executors.newSingleThreadExecutor(Executors.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), Callable { r: AttachingDebugger_L1.new(this, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
     // Immediately re-open the debugger to front-end requests after a front-end disconnected.
     // TODO: This doesn't terminate when TLC terminates.
     // Beware: Do not remove "Debugger is listening on %s\n" below, because the
@@ -98,8 +98,8 @@ pub fn AttachingDebugger.setTool(this: AttachingDebugger, tool: Tool, vm: VM, mu
 
 pub fn AttachingDebugger.launch(this: AttachingDebugger, args: Map, vm: VM, mut th: Th) -> CompletableFuture needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
-    Logger.finer(TLCDebugger.LOGGER_(vm).nn()?, S_launch, vm, mut th)?
-    let _ = { let t1: ThreadPoolExecutor = ThreadPoolExecutor { r: Executors.newSingleThreadExecutor(Executors.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm); let t2: Runnable = Runnable { r: AttachingDebugger_L2.new(this, vm, mut th)?.r }.keep(sf, vm); ThreadPoolExecutor.submit_Runnable(t1.nn()?, t2, vm, mut th)? }
+    Logger.finer_v(TLCDebugger.LOGGER_(vm).keep(sf, vm), S_launch, vm, mut th)?
+    let _ = ExecutorService.submit_Runnable_v(Executors.newSingleThreadExecutor(Executors.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), Runnable { r: AttachingDebugger_L2.new(this, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?
     // Debuggee -> Frontend initialize has to come after the capabilities according
     // to https://github.com/Microsoft/vscode/issues/4902#issuecomment-368583522.
     // Also see https://github.com/eclipse-lsp4j/lsp4j/issues/229#issuecomment-413826135
@@ -120,12 +120,12 @@ pub fn AttachingDebugger.lambda_launch_1(this: AttachingDebugger, vm: VM, mut th
     // Debuggee -> Frontend initialize has to come after the capabilities according
     // to https://github.com/Microsoft/vscode/issues/4902#issuecomment-368583522.
     // Also see https://github.com/eclipse-lsp4j/lsp4j/issues/229#issuecomment-413826135
-    Events.initialized(Events { r: IDebugProtocolClient.cast(DSPLauncher_Connection.getRemoteProxy_(DSPLauncher_Connection { r: TLCDebugger { r: this.r }.launcher_(vm).r }.nn()?, vm).r, vm)?.r }.keep(sf, vm).nn()?, vm, mut th)?
+    IDebugProtocolClient.initialized_v(IDebugProtocolClient.cast(Launcher.getRemoteProxy_v(TLCDebugger { r: this.r }.launcher_(vm).keep(sf, vm), vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?
     if (!Str.equals(S__00000, Object { r: this.buffer_(vm).r }.keep(sf, vm), vm, mut th)?) {
         // Send buffered TLC output that was printed before the debugger connected.
         let oea: OutputEventArguments = OutputEventArguments.new(vm, mut th)?.keep(sf + 1, vm)
-        OutputEventArguments.setOutput(oea.nn()?, this.buffer_(vm).keep(sf + 2, vm), vm, mut th)?
-        Events.output(Events { r: IDebugProtocolClient.cast(DSPLauncher_Connection.getRemoteProxy_(DSPLauncher_Connection { r: TLCDebugger { r: this.r }.launcher_(vm).r }.nn()?, vm).r, vm)?.r }.keep(sf + 2, vm).nn()?, oea, vm, mut th)?
+        OutputEventArguments.setOutput_v(oea, this.buffer_(vm).keep(sf + 2, vm), vm, mut th)?
+        IDebugProtocolClient.output_v(IDebugProtocolClient.cast(Launcher.getRemoteProxy_v(TLCDebugger { r: this.r }.launcher_(vm).keep(sf + 2, vm), vm, mut th)?.r, vm)?.keep(sf + 3, vm), oea, vm, mut th)?
         this.buffer_set(S__00000, vm)
     }
     // Warn users if TLC is running with multiple workers, as the debugger only
@@ -135,17 +135,17 @@ pub fn AttachingDebugger.lambda_launch_1(this: AttachingDebugger, vm: VM, mut th
     // TLCDebugger.getExceptionBreakpointFilters().
     if TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)? > 1 {
         let oea: OutputEventArguments = OutputEventArguments.new(vm, mut th)?.keep(sf, vm)
-        { let t1: OutputEventArguments = oea; let t2: Str = Str.format_Str_Objects(S_Warning_TLC_is_running_with_d_workers_b, Arr.from([Object { r: Integer.valueOf_int(TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm); OutputEventArguments.setOutput(t1.nn()?, t2, vm, mut th)? }
-        OutputEventArguments.setCategory(oea.nn()?, OutputEventArgumentsCategory.CONSOLE, vm)
-        Events.output(Events { r: IDebugProtocolClient.cast(DSPLauncher_Connection.getRemoteProxy_(DSPLauncher_Connection { r: TLCDebugger { r: this.r }.launcher_(vm).r }.nn()?, vm).r, vm)?.r }.keep(sf + 1, vm).nn()?, oea, vm, mut th)?
+        OutputEventArguments.setOutput_v(oea, Str.format_Str_Objects(S_Warning_TLC_is_running_with_d_workers_b, Arr.from([Object { r: Integer.valueOf_int(TLCGlobals.getNumWorkers(TLCGlobals.on(vm, mut th)?, mut th)?, Integer.on(vm, mut th)?, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?
+        OutputEventArguments.setCategory_v(oea, OutputEventArgumentsCategory.CONSOLE, vm, mut th)?
+        IDebugProtocolClient.output_v(IDebugProtocolClient.cast(Launcher.getRemoteProxy_v(TLCDebugger { r: this.r }.launcher_(vm).keep(sf + 1, vm), vm, mut th)?.r, vm)?.keep(sf + 2, vm), oea, vm, mut th)?
     }
     let eventArguments: StoppedEventArguments = StoppedEventArguments.new(vm, mut th)?.keep(sf, vm)
-    { let t3: StoppedEventArguments = eventArguments; let t4: Integer = Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?; StoppedEventArguments.setThreadId(t3.nn()?, t4, vm) }
+    StoppedEventArguments.setThreadId_v(eventArguments, Integer.valueOf_int(0, Integer.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), vm, mut th)?
     // DAP mandates non-null reason in StoppedEvent by spec.
     // Since StoppedEvent created here is to stop the execution voluntarily on launch which
     // pre-defined reasons doesn't fit, we fill empty-string as default.
-    StoppedEventArguments.setReason(eventArguments.nn()?, S__00000, vm, mut th)?
-    Events.stopped(Events { r: IDebugProtocolClient.cast(DSPLauncher_Connection.getRemoteProxy_(DSPLauncher_Connection { r: TLCDebugger { r: this.r }.launcher_(vm).r }.nn()?, vm).r, vm)?.r }.keep(sf + 1, vm).nn()?, eventArguments, vm, mut th)?
+    StoppedEventArguments.setReason_v(eventArguments, S__00000, vm, mut th)?
+    IDebugProtocolClient.stopped_v(IDebugProtocolClient.cast(Launcher.getRemoteProxy_v(TLCDebugger { r: this.r }.launcher_(vm).keep(sf + 1, vm), vm, mut th)?.r, vm)?.keep(sf + 2, vm), eventArguments, vm, mut th)?
     th.sp = sf; return ()
 }
 
@@ -161,12 +161,12 @@ pub fn AttachingDebugger.lambda_setTool_0(this: AttachingDebugger, vm: VM, mut t
                 // debugger front-end of the VSCode extension waits for TLC to print this
                 // message when connecting to the TLA+ debugger:
                 // https://github.com/alygin/vscode-tlaplus/commit/74d4a34cf9e2b3864f7ee51402d88fc3b9f7525f#commitcomment-51478347
-                let _ = PrintStream.printf_Str_Objects_v(System.out_(System.on(vm, mut th)?).keep(sf + 3, vm), S_Debugger_is_listening_on_s, Arr.from([Object { r: ServerSocket.getLocalSocketAddress(serverSocket.nn()?, vm).r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
-                let socket: Socket = ServerSocket.accept(serverSocket.nn()?, vm, mut th)?.keep(sf + 1, vm)
-                let inputStream: InputStream = Socket.getInputStream(socket.nn()?, vm, mut th)?.keep(sf + 2, vm)
-                let outputStream: OutputStream = Socket.getOutputStream(socket.nn()?, vm, mut th)?
+                let _ = PrintStream.printf_Str_Objects_v(System.out_(System.on(vm, mut th)?).keep(sf + 3, vm), S_Debugger_is_listening_on_s, Arr.from([Object { r: ServerSocket.getLocalSocketAddress_v(serverSocket, vm, mut th)?.r }.keep(sf + 1, vm).r], C_Object, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
+                let socket: Socket = ServerSocket.accept_v(serverSocket, vm, mut th)?.keep(sf + 1, vm)
+                let inputStream: InputStream = Socket.getInputStream_v(socket, vm, mut th)?.keep(sf + 2, vm)
+                let outputStream: OutputStream = Socket.getOutputStream_v(socket, vm, mut th)?
                 TLCDebugger { r: this.r }.launcher_set(DSPLauncher.createServerLauncher(IDebugProtocolServer { r: this.r }, inputStream, outputStream.keep(sf + 3, vm), DSPLauncher.on(vm, mut th)?, mut th)?, vm)
-                let _ = Future.get_v(DSPLauncher_Connection.startListening(DSPLauncher_Connection { r: TLCDebugger { r: this.r }.launcher_(vm).r }.keep(sf + 3, vm).nn()?, vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
+                let _ = Future.get_v(Launcher.startListening_v(TLCDebugger { r: this.r }.launcher_(vm).keep(sf + 3, vm), vm, mut th)?.keep(sf + 4, vm), vm, mut th)?
                 // This blocks until the front-end disconnects.
             }
         } catch { ee2 => {
@@ -175,7 +175,7 @@ pub fn AttachingDebugger.lambda_setTool_0(this: AttachingDebugger, vm: VM, mut t
             if Throwable.is(xx3.r, vm) {
                 let t_: Throwable = xx3.keep(sf + 2, vm)
                 try {
-                    ServerSocket.close(serverSocket.nn()?, vm, mut th)?
+                    ServerSocket.close_v(serverSocket, vm, mut th)?
                 } catch { ee4 => {
                     th.sp = sf + 5
                     let xx5: Throwable = caught(ee4, sf + 3, vm, mut th)
@@ -199,7 +199,7 @@ pub fn AttachingDebugger.lambda_setTool_0(this: AttachingDebugger, vm: VM, mut t
             // backend suppresses this exception, making it difficult to diagnose why the
             // frontend stalls. To address this, emit a diagnostic hint that clearly
             // explains the root cause to the developer.
-            Throwable.printStackTrace(Throwable { r: e.r }.nn()?, vm, mut th)?
+            Throwable.printStackTrace_v(Throwable { r: e.r }, vm, mut th)?
             PrintStream.println_Str_v(System.err_(System.on(vm, mut th)?).keep(sf + 2, vm), S_Verify_that_the_three_bundles_o_e_lsp4, vm, mut th)?
             fail thrown(e.nn()?.r)
         } else { fail ee6 }
@@ -210,11 +210,11 @@ pub fn AttachingDebugger.lambda_setTool_0(this: AttachingDebugger, vm: VM, mut t
 // java.util.concurrent.Callable for tlc2.debug.AttachingDebugger.lambda$setTool$0()Ljava.lang.Object;
 @derive(Copy, Eq) pub struct AttachingDebugger_L1 { pub r: u32 }
 pub const AttachingDebugger_L1.null: AttachingDebugger_L1 = AttachingDebugger_L1 { r: 0 }
-@inline(always) pub fn AttachingDebugger_L1.nn(this: AttachingDebugger_L1) -> AttachingDebugger_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AttachingDebugger_L1.keep(this: AttachingDebugger_L1, at: u32, vm: VM) -> AttachingDebugger_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn AttachingDebugger_L1.nn(this: AttachingDebugger_L1) -> AttachingDebugger_L1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AttachingDebugger_L1.keep(this: AttachingDebugger_L1, at: u32, vm: VM) -> AttachingDebugger_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AttachingDebugger_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AttachingDebugger_L1 }
 @inline(always) pub fn AttachingDebugger_L1.cast(o: u32, vm: VM) -> AttachingDebugger_L1 fails { Ex } { if o != 0 && !AttachingDebugger_L1.is(o, vm) { fail badCast(o, C_AttachingDebugger_L1, vm) }; AttachingDebugger_L1 { r: o } }
-@inline(always) pub fn AttachingDebugger_L1.c0_(this: AttachingDebugger_L1, vm: VM) -> AttachingDebugger { AttachingDebugger { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn AttachingDebugger_L1.c0_(this: AttachingDebugger_L1, vm: VM) -> AttachingDebugger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); AttachingDebugger { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 pub fn AttachingDebugger_L1.new(c0: AttachingDebugger, vm: VM, mut th: Th) -> AttachingDebugger_L1 needs { Os } fails { Ex } {
     let this = AttachingDebugger_L1 { r: alloc(C_AttachingDebugger_L1, 2, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)
@@ -228,11 +228,11 @@ pub fn AttachingDebugger_L1.call(this: AttachingDebugger_L1, vm: VM, mut th: Th)
 // java.lang.Runnable for tlc2.debug.AttachingDebugger.lambda$launch$1()V
 @derive(Copy, Eq) pub struct AttachingDebugger_L2 { pub r: u32 }
 pub const AttachingDebugger_L2.null: AttachingDebugger_L2 = AttachingDebugger_L2 { r: 0 }
-@inline(always) pub fn AttachingDebugger_L2.nn(this: AttachingDebugger_L2) -> AttachingDebugger_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AttachingDebugger_L2.keep(this: AttachingDebugger_L2, at: u32, vm: VM) -> AttachingDebugger_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn AttachingDebugger_L2.nn(this: AttachingDebugger_L2) -> AttachingDebugger_L2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AttachingDebugger_L2.keep(this: AttachingDebugger_L2, at: u32, vm: VM) -> AttachingDebugger_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AttachingDebugger_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AttachingDebugger_L2 }
 @inline(always) pub fn AttachingDebugger_L2.cast(o: u32, vm: VM) -> AttachingDebugger_L2 fails { Ex } { if o != 0 && !AttachingDebugger_L2.is(o, vm) { fail badCast(o, C_AttachingDebugger_L2, vm) }; AttachingDebugger_L2 { r: o } }
-@inline(always) pub fn AttachingDebugger_L2.c0_(this: AttachingDebugger_L2, vm: VM) -> AttachingDebugger { AttachingDebugger { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn AttachingDebugger_L2.c0_(this: AttachingDebugger_L2, vm: VM) -> AttachingDebugger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); AttachingDebugger { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 pub fn AttachingDebugger_L2.new(c0: AttachingDebugger, vm: VM, mut th: Th) -> AttachingDebugger_L2 needs { Os } fails { Ex } {
     let this = AttachingDebugger_L2 { r: alloc(C_AttachingDebugger_L2, 2, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)
@@ -247,12 +247,12 @@ pub fn AttachingDebugger_L2.run(this: AttachingDebugger_L2, vm: VM, mut th: Th) 
 // class tlc2.debug.AttachingDebugger$1 extends java.io.PrintStream
 @derive(Copy, Eq) pub struct AttachingDebugger_1 { pub r: u32 }
 pub const AttachingDebugger_1.null: AttachingDebugger_1 = AttachingDebugger_1 { r: 0 }
-@inline(always) pub fn AttachingDebugger_1.nn(this: AttachingDebugger_1) -> AttachingDebugger_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AttachingDebugger_1.keep(this: AttachingDebugger_1, at: u32, vm: VM) -> AttachingDebugger_1 { vm.st(at, this.r); this }
+@inline(always) pub fn AttachingDebugger_1.nn(this: AttachingDebugger_1) -> AttachingDebugger_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AttachingDebugger_1.keep(this: AttachingDebugger_1, at: u32, vm: VM) -> AttachingDebugger_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn AttachingDebugger_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AttachingDebugger_1 }
 @inline(always) pub fn AttachingDebugger_1.cast(o: u32, vm: VM) -> AttachingDebugger_1 fails { Ex } { if o != 0 && !AttachingDebugger_1.is(o, vm) { fail badCast(o, C_AttachingDebugger_1, vm) }; AttachingDebugger_1 { r: o } }
-@inline(always) pub fn AttachingDebugger_1.this_0_(this: AttachingDebugger_1, vm: VM) -> AttachingDebugger { AttachingDebugger { r: vm.getL(this.r, 7) } }
-@inline(always) pub fn AttachingDebugger_1.this_0_set(this: AttachingDebugger_1, v: AttachingDebugger, vm: VM) { vm.putL(this.r, 7, v.r) }
+@inline(always) pub fn AttachingDebugger_1.this_0_(this: AttachingDebugger_1, vm: VM) -> AttachingDebugger { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); AttachingDebugger { r: m[this.r.to_u64() + 7].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn AttachingDebugger_1.this_0_set(this: AttachingDebugger_1, v: AttachingDebugger, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 7].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn AttachingDebugger_1.init(this: AttachingDebugger_1, this_0: AttachingDebugger, arg0: OutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.this_0_set(this_0, vm)
@@ -281,7 +281,7 @@ pub fn AttachingDebugger_1.print(this: AttachingDebugger_1, str: Str, vm: VM, mu
 }
 
 pub fn AttachingDebugger_1.sendOutput(this: AttachingDebugger_1, str: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(2, vm)?
+    let sf = th.enter(3, vm)?
     if (TLCDebugger { r: this.this_0_(vm).r }.launcher_(vm).r != 0) {
         let oea: OutputEventArguments = OutputEventArguments.new(vm, mut th)?.keep(sf, vm)
         // TODO Make use of OutputEventArgumentsCategory and OutputEventArgumentsGroup
@@ -292,8 +292,8 @@ pub fn AttachingDebugger_1.sendOutput(this: AttachingDebugger_1, str: Str, vm: V
         // When launched from the debugger (VScode), TLC does not run in -tool mode.
         // oea.setGroup(OutputEventArgumentsGroup.START_COLLAPSED);
         // oea.setCategory("Progress");
-        OutputEventArguments.setOutput(oea.nn()?, str, vm, mut th)?
-        Events.output(Events { r: IDebugProtocolClient.cast(DSPLauncher_Connection.getRemoteProxy_(DSPLauncher_Connection { r: TLCDebugger { r: this.this_0_(vm).r }.launcher_(vm).r }.nn()?, vm).r, vm)?.r }.keep(sf + 1, vm).nn()?, oea, vm, mut th)?
+        OutputEventArguments.setOutput_v(oea, str, vm, mut th)?
+        IDebugProtocolClient.output_v(IDebugProtocolClient.cast(Launcher.getRemoteProxy_v(TLCDebugger { r: this.this_0_(vm).r }.launcher_(vm).keep(sf + 1, vm), vm, mut th)?.r, vm)?.keep(sf + 2, vm), oea, vm, mut th)?
     } else {
         let t1: AttachingDebugger = this.this_0_(vm); t1.buffer_set(cat2(t1.buffer_(vm).keep(sf, vm), str, vm, mut th)?, vm)
     }

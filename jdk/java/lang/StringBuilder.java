@@ -34,4 +34,6 @@ public final class StringBuilder extends AbstractStringBuilder implements java.i
   public StringBuilder insert(int at, double v) { put(at, String.valueOf(v)); return this; }
   public StringBuilder reverse() { turn(); return this; }
   public String toString() { return new String(Native.sub(value, 0, count), true); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(count); o.writeObject(java.util.Arrays.copyOf(value, value.length)); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); count = i.readInt(); value = (char[]) i.readObject(); }
 }

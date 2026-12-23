@@ -76,7 +76,12 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
   @Override public final void writeObject(Object o) throws IOException {
     boolean before = mode(false);
     depth++;
-    try { object(o); } finally { depth--; mode(before); }
+    try { object(o); }
+    catch (IOException e) {
+      // The reader gets the exception too.
+      if (depth == 1) { mode(false); handles.clear(); next = 0; write(TC_EXCEPTION); object(e); handles.clear(); next = 0; }
+      throw e;
+    } finally { depth--; mode(before); }
   }
   /** Writes the fields of the current object, as if its class had no writeObject. */
   public void defaultWriteObject() throws IOException {
@@ -85,6 +90,64 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
     fields(current, currentClass);
     mode(true);
   }
+
+  /** The fields of the current object by name, for classes whose form differs from their fields. */
+  public abstract static class PutField {
+    public abstract void put(String name, boolean v);
+    public abstract void put(String name, byte v);
+    public abstract void put(String name, char v);
+    public abstract void put(String name, short v);
+    public abstract void put(String name, int v);
+    public abstract void put(String name, long v);
+    public abstract void put(String name, float v);
+    public abstract void put(String name, double v);
+    public abstract void put(String name, Object v);
+  }
+  private final class Put extends PutField {
+    final ObjectStreamClass d = currentClass;
+    final Object[] v = new Object[d.fields.length];
+    private void set(String n, char t, Object x) {
+      for (int i = 0; i < v.length; i++) if (d.fields[i].name.equals(n) && (t == 'L' ? !d.fields[i].primitive() : t == d.fields[i].type)) { v[i] = x; return; }
+      throw new IllegalArgumentException("no such field " + n + " with type " + (t == 'L' ? "class java.lang.Object" : t));
+    }
+    public void put(String n, boolean x) { set(n, 'Z', x); }
+    public void put(String n, byte x) { set(n, 'B', x); }
+    public void put(String n, char x) { set(n, 'C', x); }
+    public void put(String n, short x) { set(n, 'S', x); }
+    public void put(String n, int x) { set(n, 'I', x); }
+    public void put(String n, long x) { set(n, 'J', x); }
+    public void put(String n, float x) { set(n, 'F', x); }
+    public void put(String n, double x) { set(n, 'D', x); }
+    public void put(String n, Object x) { set(n, 'L', x); }
+    void write() throws IOException {
+      for (int i = 0; i < v.length; i++) switch (d.fields[i].type) {
+        case 'Z': writeBoolean(v[i] != null && (Boolean) v[i]); break;
+        case 'B': writeByte(v[i] == null ? 0 : (Byte) v[i]); break;
+        case 'C': writeChar(v[i] == null ? 0 : (Character) v[i]); break;
+        case 'S': writeShort(v[i] == null ? 0 : (Short) v[i]); break;
+        case 'I': writeInt(v[i] == null ? 0 : (Integer) v[i]); break;
+        case 'J': writeLong(v[i] == null ? 0 : (Long) v[i]); break;
+        case 'F': writeFloat(v[i] == null ? 0 : (Float) v[i]); break;
+        case 'D': writeDouble(v[i] == null ? 0 : (Double) v[i]); break;
+        default: object(v[i]);
+      }
+    }
+  }
+  private Put put;
+  public PutField putFields() throws IOException { if (current == null) throw new NotActiveException("not in call to writeObject"); if (put == null) put = new Put(); return put; }
+  public void writeFields() throws IOException {
+    if (put == null) throw new NotActiveException("no current PutField object");
+    mode(false);
+    put.write();
+    mode(true);
+  }
+
+  // For subclasses: other data about a class, and another object in place of one.
+  private boolean replaces;
+  protected boolean enableReplaceObject(boolean on) { boolean b = replaces; replaces = on; return b; }
+  protected Object replaceObject(Object o) throws IOException { return o; }
+  protected void annotateClass(Class<?> c) throws IOException {}
+  protected void annotateProxyClass(Class<?> c) throws IOException {}
 
   private void assign(Object o) { handles.put(o, next++); }
   /** Whether the stream has this object, or it is null. */
@@ -102,11 +165,16 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
     if (o instanceof ObjectStreamClass) { describe((ObjectStreamClass) o); return; }
     ObjectStreamClass d = ObjectStreamClass.of(o.getClass());
     Object original = o;
-    while (d.replace >= 0) {
+    while (d.replace != -1) {
       Class<?> c = o.getClass();
       o = call(d.replace, o, null);
       if (o == null || o.getClass() == c) break;
       d = ObjectStreamClass.of(o.getClass());
+    }
+    if (replaces) {
+      Object x = replaceObject(o);
+      if (x != o && x != null) d = ObjectStreamClass.of(x.getClass());
+      o = x;
     }
     if (o != original && seen(o)) return;
     if (o instanceof String) string((String) o);
@@ -117,13 +185,15 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
       describe(d);
       assign(o);
       for (ObjectStreamClass s : d.slots()) {
-        if (s.write < 0) { fields(o, s); continue; }
+        if (s.write == -1) { fields(o, s); continue; }
         Object c = current;
         ObjectStreamClass k = currentClass;
+        Put q = put;
         current = o;
         currentClass = s;
+        put = null;
         mode(true);
-        try { call(s.write, o, this); } finally { current = c; currentClass = k; }
+        try { call(s.write, o, this); } finally { current = c; currentClass = k; put = q; }
         mode(false);
         write(TC_ENDBLOCKDATA);
       }
@@ -148,6 +218,19 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
 
   private void describe(ObjectStreamClass d) throws IOException {
     if (seen(d)) return;
+    if (java.lang.reflect.Proxy.isProxyClass(d.type)) {
+      write(TC_PROXYCLASSDESC);
+      assign(d);
+      Class<?>[] ifs = d.type.getInterfaces();
+      writeInt(ifs.length);
+      for (Class<?> i : ifs) writeUTF(i.getName());
+      mode(true);
+      annotateProxyClass(d.type);
+      mode(false);
+      write(TC_ENDBLOCKDATA);
+      describe(d.sup);
+      return;
+    }
     write(TC_CLASSDESC);
     assign(d);
     writeUTF(d.name);
@@ -155,12 +238,16 @@ public class ObjectOutputStream extends OutputStream implements ObjectOutput, Ob
     write(d.flags);
     writeShort(d.fields.length);
     for (ObjectStreamClass.Fld f : d.fields) { write(f.type); writeUTF(f.name); if (!f.primitive()) text(f.signature); }
+    mode(true);
+    annotateClass(d.type);
+    mode(false);
     write(TC_ENDBLOCKDATA);
     describe(d.sup);
   }
 
   private void fields(Object o, ObjectStreamClass d) throws IOException {
     for (ObjectStreamClass.Fld f : d.fields) {
+      if (f.at < 0) { if (f.primitive()) number(0, f.type == 'J' || f.type == 'D' ? 8 : f.type == 'I' || f.type == 'F' ? 4 : f.type == 'B' || f.type == 'Z' ? 1 : 2); else write(TC_NULL); continue; }
       switch (f.type) {
         case 'B': case 'Z': write(Raw.getInt(o, f.at)); break;
         case 'C': case 'S': writeShort(Raw.getInt(o, f.at)); break;

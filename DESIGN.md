@@ -31,6 +31,13 @@ Two of the files have no Blood counterpart because they have no code: `util/Byte
 
 Each Java thread is a thread of the system. Monitors, `wait` and `notify` live in the word before each object and in 64 wait queues (`runtime/thread.blood`). Loops that wait for other threads ask the collector now and then whether it wants them to stop.
 
+## Classes of users
+
+- Classes that a program loads while it runs get numbers above those of all translated classes. Their objects lie on the same heap, and their `Class` object says how long they are and where they have references.
+- An interpreter for bytecode runs their methods (`jdk/java/lang/Interpreter.java`, written in Java and translated like the rest). It calls translated methods by the numbers that reflection uses, for which `gen/reflect.blood` lists all public members.
+- When translated code calls a method that such a class can override, and the object has a number above the translated classes, `gen/dispatch.blood` hands the call to the interpreter.
+- Lambdas, annotations and `java.lang.reflect.Proxy` in such classes are made by the same means.
+
 ## Library
 
 `jdk/` has the parts of the Java library that the tools use. Iteration order, number formatting, random numbers, the serialization format and the texts of exceptions match Java's. Methods that call each other in Java and can be overridden call each other here too.
@@ -38,5 +45,5 @@ Each Java thread is a thread of the system. Monitors, `wait` and `notify` live i
 ## What cannot be the same
 
 - JMX and Java Flight Recorder only exist inside a JVM.
-- Stack traces have no Java line numbers.
+- There are no stack traces: compiled code does not know Java's lines.
 - Compressed trace files hold the same content, but other bytes.

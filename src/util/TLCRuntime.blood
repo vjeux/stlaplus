@@ -7,15 +7,15 @@ namespace stla
 // class util.TLCRuntime
 @derive(Copy, Eq) pub struct TLCRuntime { pub r: u32 }
 pub const TLCRuntime.null: TLCRuntime = TLCRuntime { r: 0 }
-@inline(always) pub fn TLCRuntime.nn(this: TLCRuntime) -> TLCRuntime fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TLCRuntime.keep(this: TLCRuntime, at: u32, vm: VM) -> TLCRuntime { vm.st(at, this.r); this }
-@inline(always) pub fn TLCRuntime.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCRuntime }
+@inline(always) pub fn TLCRuntime.nn(this: TLCRuntime) -> TLCRuntime fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TLCRuntime.keep(this: TLCRuntime, at: u32, vm: VM) -> TLCRuntime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TLCRuntime.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TLCRuntime || (k >= CLASS_COUNT && vm.isUser(k, C_TLCRuntime)) }
 @inline(always) pub fn TLCRuntime.cast(o: u32, vm: VM) -> TLCRuntime fails { Ex } { if o != 0 && !TLCRuntime.is(o, vm) { fail badCast(o, C_TLCRuntime, vm) }; TLCRuntime { r: o } }
 pub const TLCRuntime.MinFpMemSize: i64 = 10485760i64
-@inline(always) pub fn TLCRuntime.runtime_(vm: VM) -> TLCRuntime { TLCRuntime { r: vm.getL(2055, 0) } }
-@inline(always) pub fn TLCRuntime.runtime_set(v: TLCRuntime, vm: VM) { vm.putL(2055, 0, v.r) }
-@inline(always) pub fn TLCRuntime.physicalSystemMemory_(this: TLCRuntime, vm: VM) -> i64 { vm.getJ(this.r, 1) }
-@inline(always) pub fn TLCRuntime.physicalSystemMemory_set(this: TLCRuntime, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) pub fn TLCRuntime.runtime_(vm: VM) -> TLCRuntime { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TLCRuntime { r: m[2114].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCRuntime.runtime_set(v: TLCRuntime, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[2114].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn TLCRuntime.physicalSystemMemory_(this: TLCRuntime, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn TLCRuntime.physicalSystemMemory_set(this: TLCRuntime, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn TLCRuntime.init(this: TLCRuntime, vm: VM) {
     this.physicalSystemMemory_set(-1i64, vm)
@@ -57,14 +57,14 @@ pub fn TLCRuntime.getPhysicalSystemMemory(this: TLCRuntime, vm: VM, mut th: Th) 
     let sf = th.enter(2, vm)?
     let mBeanServer: MBeanServer = ManagementFactory.getPlatformMBeanServer(ManagementFactory.on(vm, mut th)?)
     try {
-        return leave(Long.longValue(Long.cast(({ let t1: MBeanServer = mBeanServer.keep(sf + 1, vm); let t2: ObjectName = ObjectName.new_Str_Str_Str(S_java_lang, S_type, S_OperatingSystem, vm, mut th)?.keep(sf, vm); MBeanServer.getAttribute(t1.nn()?, t2, S_TotalPhysicalMemorySize, vm, mut th)? }).r, vm)?.nn()?, vm), sf, mut th)
+        return leave(Long.longValue(Long.cast(MBeanServer.getAttribute_v(mBeanServer.keep(sf + 1, vm), ObjectName.new_Str_Str_Str(S_java_lang, S_type, S_OperatingSystem, vm, mut th)?.keep(sf, vm), S_TotalPhysicalMemorySize, vm, mut th)?.r, vm)?.nn()?, vm), sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 2
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
         if InstanceNotFoundException.is(xx2.r, vm) || AttributeNotFoundException.is(xx2.r, vm) || MalformedObjectNameException.is(xx2.r, vm) || ReflectionException.is(xx2.r, vm) || MBeanException.is(xx2.r, vm) || ClassCastException.is(xx2.r, vm) {
             let e: Exception = Exception { r: xx2.r }
             // as a safeguard default to the total memory available to this JVM
-            return leave(Runtime.totalMemory(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn()?, vm), sf, mut th)
+            return leave(Runtime.totalMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf + 1, vm), vm, mut th)?, sf, mut th)
         } else { fail ee1 }
     } }
     return 0
@@ -90,7 +90,7 @@ pub fn TLCRuntime.getNonHeapPhysicalMemory(this: TLCRuntime, vm: VM, mut th: Th)
     // XX:MaxDirectMemorySize if no other value is given.
     let l: i64 = 67108864i64
     let v_RuntimemxBean: RuntimeMXBean = ManagementFactory.getRuntimeMXBean(ManagementFactory.on(vm, mut th)?, mut th)?
-    let arguments: List_java = ManagementFactory_1.getInputArguments(ManagementFactory_1 { r: v_RuntimemxBean.r }.keep(sf, vm).nn()?, vm, mut th)?
+    let arguments: List_java = RuntimeMXBean.getInputArguments_v(v_RuntimemxBean.keep(sf, vm), vm, mut th)?
     {
         let i_: Iterator = Iterable.iterator_v(Iterable { r: arguments.r }.keep(sf, vm), vm, mut th)?.keep(sf, vm)
         while Iterator.hasNext_v(i_, vm, mut th)? {
@@ -142,9 +142,10 @@ pub fn TLCRuntime.getNonHeapPhysicalMemory(this: TLCRuntime, vm: VM, mut th: Th)
 // TODO rename to non-fp specific
 @overflow(wrap)
 pub fn TLCRuntime.getFPMemSize(this: TLCRuntime, fpMemSize: f64, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
     let fpMemSize: f64 = fpMemSize
     // determine amount of memory to be used for fingerprints
-    let maxMemory: i64 = Runtime.maxMemory(Runtime.getRuntime(Runtime.on(vm, mut th)?).nn()?, vm)
+    let maxMemory: i64 = Runtime.maxMemory_v(Runtime.getRuntime(Runtime.on(vm, mut th)?).keep(sf, vm), vm, mut th)?
     // -fpmem is given
     if fpMemSize == (-1.0f64) {
         // .25 * maxMemory
@@ -161,7 +162,7 @@ pub fn TLCRuntime.getFPMemSize(this: TLCRuntime, fpMemSize: f64, vm: VM, mut th:
         // .75*maxMemory
         fpMemSize = (maxMemory - (maxMemory >> 2i64)).to_f64()
     }
-    return fpMemSize.to_i64()
+    return leave(fpMemSize.to_i64(), sf, mut th)
 }
 
 pub fn TLCRuntime.getArchitecture(this: TLCRuntime, vm: VM, mut th: Th) -> TLCRuntime_ARCH needs { Os } fails { Ex } {
@@ -186,7 +187,7 @@ pub fn TLCRuntime.pid(this: TLCRuntime, vm: VM, mut th: Th) -> i64 needs { Os } 
     try {
         // Get class.
         let classLoader: ClassLoader = Class.getClassLoader(Object.getClass(Object { r: this.r }, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?
-        let aClass: Class = ClassLoader.loadClass(classLoader.keep(sf, vm).nn()?, S_java_lang_ProcessHandle, vm, mut th)?.keep(sf, vm)
+        let aClass: Class = ClassLoader.loadClass_v(classLoader.keep(sf, vm), S_java_lang_ProcessHandle, vm, mut th)?.keep(sf, vm)
         // Execute static current()
         let o: Object = Method.invoke(({ let t1: Class = aClass; let t2: Arr = Arr.new(0, C_Class, vm, mut th)?.keep(sf + 1, vm); Class.getMethod(t1.nn()?, S_current, t2, vm, mut th)? }).keep(sf + 2, vm).nn()?, Object.null, Arr.null, vm, mut th)?.keep(sf + 1, vm)
         // Execute instance method pid()
@@ -223,18 +224,18 @@ pub fn TLCRuntime.isThroughputOptimizedGC(this: TLCRuntime, vm: VM, mut th: Th) 
 // enum util.TLCRuntime$ARCH extends java.lang.Enum
 @derive(Copy, Eq) pub struct TLCRuntime_ARCH { pub r: u32 }
 pub const TLCRuntime_ARCH.null: TLCRuntime_ARCH = TLCRuntime_ARCH { r: 0 }
-@inline(always) pub fn TLCRuntime_ARCH.nn(this: TLCRuntime_ARCH) -> TLCRuntime_ARCH fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TLCRuntime_ARCH.keep(this: TLCRuntime_ARCH, at: u32, vm: VM) -> TLCRuntime_ARCH { vm.st(at, this.r); this }
+@inline(always) pub fn TLCRuntime_ARCH.nn(this: TLCRuntime_ARCH) -> TLCRuntime_ARCH fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TLCRuntime_ARCH.keep(this: TLCRuntime_ARCH, at: u32, vm: VM) -> TLCRuntime_ARCH { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn TLCRuntime_ARCH.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TLCRuntime_ARCH }
 @inline(always) pub fn TLCRuntime_ARCH.cast(o: u32, vm: VM) -> TLCRuntime_ARCH fails { Ex } { if o != 0 && !TLCRuntime_ARCH.is(o, vm) { fail badCast(o, C_TLCRuntime_ARCH, vm) }; TLCRuntime_ARCH { r: o } }
-@inline(always) pub fn TLCRuntime_ARCH.BIT_32_(vm: VM) -> TLCRuntime_ARCH { TLCRuntime_ARCH { r: vm.getL(2057, 0) } }
-@inline(always) pub fn TLCRuntime_ARCH.BIT_32_set(v: TLCRuntime_ARCH, vm: VM) { vm.putL(2057, 0, v.r) }
-@inline(always) pub fn TLCRuntime_ARCH.BIT_64_(vm: VM) -> TLCRuntime_ARCH { TLCRuntime_ARCH { r: vm.getL(2058, 0) } }
-@inline(always) pub fn TLCRuntime_ARCH.BIT_64_set(v: TLCRuntime_ARCH, vm: VM) { vm.putL(2058, 0, v.r) }
-@inline(always) pub fn TLCRuntime_ARCH._VALUES_(vm: VM) -> Arr { Arr { r: vm.getL(2059, 0) } }
-@inline(always) pub fn TLCRuntime_ARCH._VALUES_set(v: Arr, vm: VM) { vm.putL(2059, 0, v.r) }
-@inline(always) pub fn TLCRuntime_ARCH.label_(this: TLCRuntime_ARCH, vm: VM) -> Str { Str { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn TLCRuntime_ARCH.label_set(this: TLCRuntime_ARCH, v: Str, vm: VM) { vm.putL(this.r, 3, v.r) }
+@inline(always) pub fn TLCRuntime_ARCH.BIT_32_(vm: VM) -> TLCRuntime_ARCH { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TLCRuntime_ARCH { r: m[2116].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCRuntime_ARCH.BIT_32_set(v: TLCRuntime_ARCH, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[2116].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TLCRuntime_ARCH.BIT_64_(vm: VM) -> TLCRuntime_ARCH { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TLCRuntime_ARCH { r: m[2117].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCRuntime_ARCH.BIT_64_set(v: TLCRuntime_ARCH, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[2117].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TLCRuntime_ARCH._VALUES_(vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[2118].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCRuntime_ARCH._VALUES_set(v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[2118].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TLCRuntime_ARCH.label_(this: TLCRuntime_ARCH, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Str { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TLCRuntime_ARCH.label_set(this: TLCRuntime_ARCH, v: Str, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn TLCRuntime_ARCH._values(vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     return Arr.from([TLCRuntime_ARCH.BIT_32_(vm).r, TLCRuntime_ARCH.BIT_64_(vm).r], C_TLCRuntime_ARCH, vm, mut th)?
@@ -270,11 +271,11 @@ pub fn TLCRuntime_ARCH.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     TLCRuntime_ARCH._VALUES_set(TLCRuntime_ARCH._values(vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn TLCRuntime_ARCH.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2056) { return vm }; TLCRuntime_ARCH.start(vm, mut th)?; vm }
+@inline(always) pub fn TLCRuntime_ARCH.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(2115) { return vm }; TLCRuntime_ARCH.start(vm, mut th)?; vm }
 @cold pub fn TLCRuntime_ARCH.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(2056, C_TLCRuntime_ARCH, vm, mut th)? { return () }
+    if !initBegin(2115, C_TLCRuntime_ARCH, vm, mut th)? { return () }
     try {
         TLCRuntime_ARCH.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(2056, C_TLCRuntime_ARCH, e, vm, mut th) } }
-    initEnd(2056, vm)
+    } catch { e => { fail initFailed(2115, C_TLCRuntime_ARCH, e, vm, mut th) } }
+    initEnd(2115, vm)
 }

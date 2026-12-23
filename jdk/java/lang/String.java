@@ -84,14 +84,15 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     for (int i = 0; i < n; i++) if (value[i] != o.value[i]) return value[i] - o.value[i];
     return value.length - o.value.length;
   }
+  /** A character without its case. */
+  private static int fold(int c) { return Character.toLowerCase(Character.toUpperCase(c)); }
   public int compareToIgnoreCase(String o) {
-    int n = Math.min(value.length, o.value.length);
-    for (int i = 0; i < n; i++) {
-      char a = value[i], b = o.value[i];
-      if (a != b) {
-        a = Character.toUpperCase(a); b = Character.toUpperCase(b);
-        if (a != b) { a = Character.toLowerCase(a); b = Character.toLowerCase(b); if (a != b) return a - b; }
-      }
+    int i = 0, j = 0;
+    while (i < value.length && j < o.value.length) {
+      int a = Character.codePointAt(value, i, value.length), b = Character.codePointAt(o.value, j, o.value.length);
+      if (a != b) { int x = fold(a), y = fold(b); if (x != y) return x - y; }
+      i += Character.charCount(a);
+      j += Character.charCount(b);
     }
     return value.length - o.value.length;
   }
@@ -103,9 +104,10 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   public boolean regionMatches(boolean ignore, int at, String o, int oat, int n) {
     if (!ignore) return regionMatches(at, o, oat, n);
     if (oat < 0 || at < 0 || at > (long) value.length - n || oat > (long) o.value.length - n) return false;
-    for (int i = 0; i < n; i++) {
-      char a = value[at + i], b = o.value[oat + i];
-      if (a != b && Character.toUpperCase(a) != Character.toUpperCase(b) && Character.toLowerCase(a) != Character.toLowerCase(b)) return false;
+    for (int i = 0; i < n; ) {
+      int a = Character.codePointAt(value, at + i, at + n), b = Character.codePointAt(o.value, oat + i, oat + n);
+      if (a != b && (Character.charCount(a) != Character.charCount(b) || fold(a) != fold(b))) return false;
+      i += Character.charCount(a);
     }
     return true;
   }
@@ -186,22 +188,44 @@ public final class String implements java.io.Serializable, Comparable<String>, C
   public String[] split(String regex, int limit) { return Pattern.compile(regex).split(this, limit); }
 
   public String toLowerCase() {
-    for (int i = 0; i < value.length; i++) {
-      if (Character.toLowerCase(value[i]) == value[i]) continue;
-      char[] v = Native.sub(value, 0, value.length);
-      for (; i < v.length; i++) v[i] = Character.toLowerCase(v[i]);
-      return new String(v, true);
+    int i = 0;
+    while (i < value.length && value[i] < 128 && !(value[i] >= 'A' && value[i] <= 'Z')) i++;
+    if (i == value.length) return this;
+    StringBuilder b = new StringBuilder(value.length);
+    boolean same = true;
+    b.append(value, 0, i);
+    while (i < value.length) {
+      int c = Character.codePointAt(value, i, value.length), n = Character.charCount(c);
+      if (c == 0x130) { b.append("i\u0307"); same = false; } else {
+        int l = c == 0x3a3 && lastSigma(i) ? 0x3c2 : Character.toLowerCase(c);
+        same &= l == c;
+        b.appendCodePoint(l);
+      }
+      i += n;
     }
-    return this;
+    return same ? this : b.toString();
+  }
+  /** Whether a sigma is at the end of a word: there it has another small form. */
+  private boolean lastSigma(int at) {
+    int i = at;
+    while (i > 0) { int c = codePointBefore(i); i -= Character.charCount(c); if (Unicode.cased(c)) break; if (!Unicode.ignorable(c)) return false; if (i == 0) return false; }
+    if (i == at) return false;
+    for (i = at + 1; i < value.length; ) { int c = codePointAt(i); i += Character.charCount(c); if (Unicode.cased(c)) return false; if (!Unicode.ignorable(c)) return true; }
+    return true;
   }
   public String toUpperCase() {
-    for (int i = 0; i < value.length; i++) {
-      if (Character.toUpperCase(value[i]) == value[i] && value[i] != '\u00df') continue;
-      StringBuilder b = new StringBuilder(value.length);
-      for (char c : value) if (c == '\u00df') b.append("SS"); else b.append(Character.toUpperCase(c));
-      return b.toString();
+    int i = 0;
+    while (i < value.length && value[i] < 128 && !(value[i] >= 'a' && value[i] <= 'z')) i++;
+    if (i == value.length) return this;
+    StringBuilder b = new StringBuilder(value.length);
+    b.append(value, 0, i);
+    while (i < value.length) {
+      int c = Character.codePointAt(value, i, value.length);
+      if (c < 128) b.append((char) Character.toUpperCase(c)); else b.append(Unicode.upper(c));
+      i += Character.charCount(c);
     }
-    return this;
+    String r = b.toString();
+    return r.equals(this) ? this : r;
   }
   public String toLowerCase(Locale l) { return toLowerCase(); }
   public String toUpperCase(Locale l) { return toUpperCase(); }
@@ -280,4 +304,9 @@ public final class String implements java.io.Serializable, Comparable<String>, C
     for (CharSequence p : parts) { if (!first) b.append(sep); first = false; b.append(p); }
     return b.toString();
   }
+  public int codePointBefore(int i) { if (i < 1 || i > value.length) throw new StringIndexOutOfBoundsException("Index " + i + " out of bounds for length " + value.length); return Character.codePointBefore(value, i); }
+  public int offsetByCodePoints(int i, int n) { return Character.offsetByCodePoints(this, i, n); }
+  public boolean contentEquals(StringBuffer b) { return contentEquals((CharSequence) b); }
+  public <R> R transform(java.util.function.Function<? super String, ? extends R> f) { return f.apply(this); }
+  public static String copyValueOf(char[] v, int off, int n) { return new String(v, off, n); }
 }

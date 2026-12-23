@@ -5,16 +5,16 @@ namespace stla
 // class java.util.Timer
 @derive(Copy, Eq) pub struct Timer { pub r: u32 }
 pub const Timer.null: Timer = Timer { r: 0 }
-@inline(always) pub fn Timer.nn(this: Timer) -> Timer fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Timer.keep(this: Timer, at: u32, vm: VM) -> Timer { vm.st(at, this.r); this }
-@inline(always) pub fn Timer.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Timer }
+@inline(always) pub fn Timer.nn(this: Timer) -> Timer fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Timer.keep(this: Timer, at: u32, vm: VM) -> Timer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Timer.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Timer || (k >= CLASS_COUNT && vm.isUser(k, C_Timer)) }
 @inline(always) pub fn Timer.cast(o: u32, vm: VM) -> Timer fails { Ex } { if o != 0 && !Timer.is(o, vm) { fail badCast(o, C_Timer, vm) }; Timer { r: o } }
-@inline(always) pub fn Timer.names_(vm: VM) -> i32 { vm.getI(195, 0) }
-@inline(always) pub fn Timer.names_set(v: i32, vm: VM) { vm.putI(195, 0, v) }
-@inline(always) pub fn Timer.q_(this: Timer, vm: VM) -> PriorityQueue { PriorityQueue { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Timer.q_set(this: Timer, v: PriorityQueue, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn Timer.over_(this: Timer, vm: VM) -> bool { vm.getZ(this.r, 2) }
-@inline(always) pub fn Timer.over_set(this: Timer, v: bool, vm: VM) { vm.putZ(this.r, 2, v) }
+@inline(always) @overflow(wrap) pub fn Timer.names_(vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[253].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Timer.names_set(v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[253].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Timer.q_(this: Timer, vm: VM) -> PriorityQueue { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); PriorityQueue { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Timer.q_set(this: Timer, v: PriorityQueue, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Timer.over_(this: Timer, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn Timer.over_set(this: Timer, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
 
 @overflow(wrap)
 pub fn Timer.name(vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -77,7 +77,7 @@ pub fn Timer.init_Str_boolean(this: Timer, name: Str, daemon: bool, vm: VM, mut 
     this.q_set(PriorityQueue.new_Comparator(Comparator { r: Timer_L1.new(vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, vm)
     let t: Thread = Thread.new_Runnable_Str(Runnable { r: Timer_L2.new(this, vm, mut th)?.r }.keep(sf, vm), name, vm, mut th)?.keep(sf, vm)
     Thread.setDaemon(t.nn()?, daemon, vm, mut th)?
-    Thread.start_(t.nn()?, vm, mut th)?
+    Thread.start__v(t, vm, mut th)?
     th.sp = sf; return ()
 }
 pub fn Timer.new_Str_boolean(a0: Str, a1: bool, vm: VM, mut th: Th) -> Timer needs { Os } fails { Ex } {
@@ -113,7 +113,7 @@ pub fn Timer.loop_(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
                                 try {
                                     {
                                         this.over_set(true, vm)
-                                        PriorityQueue.clear(this.q_(vm).nn()?, vm, mut th)?
+                                        PriorityQueue.clear_v(this.q_(vm), vm, mut th)?
                                     }
                                 } catch { ee6 => {
                                     th.sp = sf + 2
@@ -125,10 +125,10 @@ pub fn Timer.loop_(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
                             }
                             th.sp = sf; return ()
                         }
-                        t = TimerTask.cast(PriorityQueue.peek(this.q_(vm).nn()?, vm)?.r, vm)?.keep(sf, vm)
+                        t = TimerTask.cast(PriorityQueue.peek_v(this.q_(vm), vm, mut th)?.r, vm)?.keep(sf, vm)
                         let now: i64 = System.currentTimeMillis(System.on(vm, mut th)?, mut th)
                         if t.nn()?.gone_(vm) {
-                            let _ = PriorityQueue.poll(this.q_(vm).nn()?, vm, mut th)?
+                            let _ = PriorityQueue.poll_v(this.q_(vm), vm, mut th)?
                             ff3 = true
                             mm2.exit(vm, mut th)
                             continue
@@ -139,12 +139,12 @@ pub fn Timer.loop_(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
                             mm2.exit(vm, mut th)
                             continue
                         }
-                        let _ = PriorityQueue.poll(this.q_(vm).nn()?, vm, mut th)?
+                        let _ = PriorityQueue.poll_v(this.q_(vm), vm, mut th)?
                         if t.nn()?.period_(vm) == 0i64 {
                             t.nn()?.gone_set(true, vm)
                         } else {
                             let t1: TimerTask = t; let t2: i64 = if t.nn()?.fixed_(vm) { t.nn()?.next_(vm) + t.nn()?.period_(vm) } else { now + t.nn()?.period_(vm) }; t1.nn()?.next_set(t2, vm)
-                            let _ = AbstractQueue.add(AbstractQueue { r: this.q_(vm).r }.nn()?, Object { r: t.r }, vm, mut th)?
+                            let _ = AbstractQueue.add_v(AbstractQueue { r: this.q_(vm).r }, Object { r: t.r }, vm, mut th)?
                         }
                     }
                 } catch { ee7 => {
@@ -175,7 +175,7 @@ pub fn Timer.loop_(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
             try {
                 {
                     this.over_set(true, vm)
-                    PriorityQueue.clear(this.q_(vm).nn()?, vm, mut th)?
+                    PriorityQueue.clear_v(this.q_(vm), vm, mut th)?
                 }
             } catch { ee13 => {
                 th.sp = sf + 2
@@ -193,7 +193,7 @@ pub fn Timer.loop_(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
         try {
             {
                 this.over_set(true, vm)
-                PriorityQueue.clear(this.q_(vm).nn()?, vm, mut th)?
+                PriorityQueue.clear_v(this.q_(vm), vm, mut th)?
             }
         } catch { ee16 => {
             th.sp = sf + 2
@@ -224,7 +224,7 @@ pub fn Timer.add(this: Timer, t: TimerTask, at: i64, period: i64, fixed: bool, v
         t.nn()?.next_set(at, vm)
         t.nn()?.period_set(period, vm)
         t.nn()?.fixed_set(fixed, vm)
-        let _ = AbstractQueue.add(AbstractQueue { r: this.q_(vm).r }.nn()?, Object { r: t.r }, vm, mut th)?
+        let _ = AbstractQueue.add_v(AbstractQueue { r: this.q_(vm).r }, Object { r: t.r }, vm, mut th)?
         Object.notify(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
         th.sp = sf + 1
@@ -246,7 +246,7 @@ pub fn Timer.schedule_TimerTask_long(this: Timer, t: TimerTask, delay: i64, vm: 
 }
 
 @inline(always) pub fn Timer.schedule_TimerTask_Date(this: Timer, t: TimerTask, d: Date, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    Timer.add(this, t, Date.getTime(d.nn()?, vm), 0i64, false, vm, mut th)?
+    Timer.add(this, t, Date.getTime_v(d, vm, mut th)?, 0i64, false, vm, mut th)?
     return ()
 }
 
@@ -281,7 +281,7 @@ pub fn Timer.cancel(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     mm1.enter(vm, mut th)?
     try {
         this.over_set(true, vm)
-        PriorityQueue.clear(this.q_(vm).nn()?, vm, mut th)?
+        PriorityQueue.clear_v(this.q_(vm), vm, mut th)?
         Object.notify(Object { r: this.r }, vm, mut th)?
     } catch { ee3 => {
         th.sp = sf + 1
@@ -305,8 +305,8 @@ pub fn Timer.cancel(this: Timer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
 // java.util.Comparator for java.util.Timer.lambda$new$0(Ljava.util.TimerTask;Ljava.util.TimerTask;)I
 @derive(Copy, Eq) pub struct Timer_L1 { pub r: u32 }
 pub const Timer_L1.null: Timer_L1 = Timer_L1 { r: 0 }
-@inline(always) pub fn Timer_L1.nn(this: Timer_L1) -> Timer_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Timer_L1.keep(this: Timer_L1, at: u32, vm: VM) -> Timer_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn Timer_L1.nn(this: Timer_L1) -> Timer_L1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Timer_L1.keep(this: Timer_L1, at: u32, vm: VM) -> Timer_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Timer_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Timer_L1 }
 @inline(always) pub fn Timer_L1.cast(o: u32, vm: VM) -> Timer_L1 fails { Ex } { if o != 0 && !Timer_L1.is(o, vm) { fail badCast(o, C_Timer_L1, vm) }; Timer_L1 { r: o } }
 pub fn Timer_L1.new(vm: VM, mut th: Th) -> Timer_L1 needs { Os } fails { Ex } {
@@ -320,11 +320,11 @@ pub fn Timer_L1.compare(this: Timer_L1, a0: Object, a1: Object, vm: VM, mut th: 
 // java.lang.Runnable for java.util.Timer.lambda$new$1()V
 @derive(Copy, Eq) pub struct Timer_L2 { pub r: u32 }
 pub const Timer_L2.null: Timer_L2 = Timer_L2 { r: 0 }
-@inline(always) pub fn Timer_L2.nn(this: Timer_L2) -> Timer_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Timer_L2.keep(this: Timer_L2, at: u32, vm: VM) -> Timer_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn Timer_L2.nn(this: Timer_L2) -> Timer_L2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Timer_L2.keep(this: Timer_L2, at: u32, vm: VM) -> Timer_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Timer_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Timer_L2 }
 @inline(always) pub fn Timer_L2.cast(o: u32, vm: VM) -> Timer_L2 fails { Ex } { if o != 0 && !Timer_L2.is(o, vm) { fail badCast(o, C_Timer_L2, vm) }; Timer_L2 { r: o } }
-@inline(always) pub fn Timer_L2.c0_(this: Timer_L2, vm: VM) -> Timer { Timer { r: vm.getL(this.r, 1) } }
+@inline(always) pub fn Timer_L2.c0_(this: Timer_L2, vm: VM) -> Timer { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Timer { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
 pub fn Timer_L2.new(c0: Timer, vm: VM, mut th: Th) -> Timer_L2 needs { Os } fails { Ex } {
     let this = Timer_L2 { r: alloc(C_Timer_L2, 2, vm, mut th)? }
     vm.putL(this.r, 1, c0.r)

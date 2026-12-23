@@ -9,9 +9,9 @@ namespace stla
 // class tlc2.tool.liveness.Liveness implements tlc2.tool.ToolGlobals, tla2sany.semantic.ASTConstants
 @derive(Copy, Eq) pub struct Liveness { pub r: u32 }
 pub const Liveness.null: Liveness = Liveness { r: 0 }
-@inline(always) pub fn Liveness.nn(this: Liveness) -> Liveness fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Liveness.keep(this: Liveness, at: u32, vm: VM) -> Liveness { vm.st(at, this.r); this }
-@inline(always) pub fn Liveness.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Liveness }
+@inline(always) pub fn Liveness.nn(this: Liveness) -> Liveness fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Liveness.keep(this: Liveness, at: u32, vm: VM) -> Liveness { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Liveness.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Liveness || (k >= CLASS_COUNT && vm.isUser(k, C_Liveness)) }
 @inline(always) pub fn Liveness.cast(o: u32, vm: VM) -> Liveness fails { Ex } { if o != 0 && !Liveness.is(o, vm) { fail badCast(o, C_Liveness, vm) }; Liveness { r: o } }
 
 @inline(always) pub fn Liveness.init(this: Liveness) {
@@ -89,14 +89,14 @@ pub fn Liveness.astToLive_ITool_ExprNode_Context_util_int(tool: ITool, expr: Exp
     // incurred at startup (during the construction of the liveness tableau).
     // Additionally, it only checks the level for MethodValues and EvaluatingValues.
     if level == LevelConstants.ConstantLevel {
-        level = { let t1: SymbolNodeValueLookupProvider = SymbolNodeValueLookupProvider { r: tool.r }; let t2: SemanticNode = SemanticNode { r: expr.r }; let t3: Context_util = con; let t4: i32 = Tool.getId(Tool { r: tool.r }.nn()?, vm); SymbolNodeValueLookupProvider.getLevelBound(t1.nn()?, t2, t3, t4, vm, mut th)? }
+        level = SymbolNodeValueLookupProvider.getLevelBound_v(SymbolNodeValueLookupProvider { r: tool.r }, SemanticNode { r: expr.r }, con, ITool.getId_v(tool, vm, mut th)?, vm, mut th)?
     }
     if level == LevelConstants.ConstantLevel {
         let val: IValue = ITool.eval_SemanticNode_Context_util_TLCState_v(tool, SemanticNode { r: expr.r }, con, TLCState.Empty_(vm).keep(sf, vm), vm, mut th)?.keep(sf, vm)
         if !IBoolValue.is(val.r, vm) {
             Assert_util.fail__int_Strs(EC.TLC_EXPECTED_VALUE, Arr.from([S_boolean.r, SemanticNode.toString_v(SemanticNode { r: expr.r }, vm, mut th)?.keep(sf + 1, vm).r], C_Str, vm, mut th)?.keep(sf + 2, vm), vm, mut th)?
         }
-        return leave(if (BoolValue.getVal(BoolValue { r: IBoolValue.cast(val.r, vm)?.r }.nn()?, vm)) { LiveExprNode { r: LNBool.TRUE_(LNBool.on(vm, mut th)?).r } } else { LiveExprNode { r: LNBool.FALSE_(LNBool.on(vm, mut th)?).r } }, sf, mut th)
+        return leave(if IBoolValue.getVal_v(IBoolValue.cast(val.r, vm)?, vm, mut th)? { LiveExprNode { r: LNBool.TRUE_(LNBool.on(vm, mut th)?).r } } else { LiveExprNode { r: LNBool.FALSE_(LNBool.on(vm, mut th)?).r } }, sf, mut th)
     } else if level == LevelConstants.VariableLevel {
         return leave(LiveExprNode { r: LNStateAST.new(expr, con, vm, mut th)?.r }, sf, mut th)
     } else {
@@ -138,7 +138,7 @@ pub fn Liveness.astToLive_ITool_ExprNode_Context_util(tool: ITool, expr: ExprNod
                     let i: i32 = 0
                     while i < slen {
                         let sub: Subst = Subst { r: subs.at(i, vm)? }
-                        con1 = ({ let t4: Context_util = con1; let t5: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn()?, vm).r }.keep(sf + 5, vm); let t6: Object = ({ let t1: Tool = Tool { r: tool.r }; let t2: ExprOrOpArgNode = Subst.getExpr(sub.nn()?, vm).keep(sf + 3, vm); let t3: Context_util = con; Tool.getVal(t1.nn()?, t2, t3, false, vm, mut th)? }).keep(sf + 4, vm); Context_util.cons(t4.nn()?, t5, t6, vm, mut th)? }).keep(sf + 2, vm)
+                        con1 = ({ let t1: Context_util = con1; let t2: SymbolNode = SymbolNode { r: Subst.getOp(sub.nn()?, vm).r }.keep(sf + 5, vm); let t3: Object = ITool.getVal_v(tool, Subst.getExpr(sub.nn()?, vm).keep(sf + 3, vm), con, false, vm, mut th)?.keep(sf + 4, vm); Context_util.cons(t1.nn()?, t2, t3, vm, mut th)? }).keep(sf + 2, vm)
                         i = i + 1
                     }
                 }
@@ -180,7 +180,7 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
         // This is a user-defined operator with one exception: it may
         // be substed by a builtin operator. This special case is handled
         // by checking if the lookup returns a OpDef with opcode = 0.
-        let val: Object = Tool.lookup(Tool { r: tool.r }.nn()?, opNode, con, false, vm, mut th)?.keep(sf + 2, vm)
+        let val: Object = ITool.lookup_SymbolNode_Context_util_boolean_v(tool, opNode, con, false, vm, mut th)?.keep(sf + 2, vm)
         if OpDefNode.is(val.r, vm) {
             let opDef: OpDefNode = OpDefNode.cast(val.r, vm)?.keep(sf + 3, vm)
             opcode = BuiltInOPs.getOpCode_UniqueString(SymbolNode.getName(SymbolNode { r: opDef.r }.nn()?, vm).keep(sf + 4, vm), BuiltInOPs.on(vm, mut th)?)?
@@ -233,11 +233,11 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
             // other branch-selection construct is reducible to it).
             let expand: bool = opcode == 0
             let recursive: bool = false
-            if expand && OpDefNode.getInRecursive(opDef.nn()?, vm) {
+            if expand && OpDefNode.getInRecursive_v(opDef, vm, mut th)? {
                 recursive = true
                 // Use ITool#getLevelBound (same helper as line 115);
                 // only expand when the level exceeds ActionLevel.
-                expand = ({ let t1: SymbolNodeValueLookupProvider = SymbolNodeValueLookupProvider { r: tool.r }; let t2: SemanticNode = SemanticNode { r: expr.r }; let t3: Context_util = con; let t4: i32 = Tool.getId(Tool { r: tool.r }.nn()?, vm); SymbolNodeValueLookupProvider.getLevelBound(t1.nn()?, t2, t3, t4, vm, mut th)? }) > LevelConstants.ActionLevel
+                expand = SymbolNodeValueLookupProvider.getLevelBound_v(SymbolNodeValueLookupProvider { r: tool.r }, SemanticNode { r: expr.r }, con, ITool.getId_v(tool, vm, mut th)?, vm, mut th)? > LevelConstants.ActionLevel
             }
             if expand {
                 try {
@@ -252,8 +252,8 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
                             // TLCState.Empty (fails for state variables), and
                             // OpArgNode args into OpLambdaValue (which downstream
                             // code cannot match as OpDefNode at line 188).
-                            let argVal: Object = { let t5: Tool = Tool { r: tool.r }; let t6: ExprOrOpArgNode = ExprOrOpArgNode { r: args.at(i, vm)? }.keep(sf + 6, vm); let t7: Context_util = con; Tool.getVal(t5.nn()?, t6, t7, false, vm, mut th)? }
-                            con1 = ({ let t8: Context_util = con1; let t9: SymbolNode = SymbolNode { r: FormalParamNode { r: formals.at(i, vm)? }.r }.keep(sf + 7, vm); let t10: Object = argVal.keep(sf + 6, vm); Context_util.cons(t8.nn()?, t9, t10, vm, mut th)? }).keep(sf + 5, vm)
+                            let argVal: Object = ITool.getVal_v(tool, ExprOrOpArgNode { r: args.at(i, vm)? }.keep(sf + 6, vm), con, false, vm, mut th)?
+                            con1 = ({ let t1: Context_util = con1; let t2: SymbolNode = SymbolNode { r: FormalParamNode { r: formals.at(i, vm)? }.r }.keep(sf + 7, vm); let t3: Object = argVal.keep(sf + 6, vm); Context_util.cons(t1.nn()?, t2, t3, vm, mut th)? }).keep(sf + 5, vm)
                             i = i + 1
                         }
                     }
@@ -290,7 +290,7 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
                 } }
             }
         } else if IBoolValue.is(val.r, vm) {
-            return leave(if (BoolValue.getVal(BoolValue { r: IBoolValue.cast(val.r, vm)?.r }.nn()?, vm)) { LiveExprNode { r: LNBool.TRUE_(LNBool.on(vm, mut th)?).r } } else { LiveExprNode { r: LNBool.FALSE_(LNBool.on(vm, mut th)?).r } }, sf, mut th)
+            return leave(if IBoolValue.getVal_v(IBoolValue.cast(val.r, vm)?, vm, mut th)? { LiveExprNode { r: LNBool.TRUE_(LNBool.on(vm, mut th)?).r } } else { LiveExprNode { r: LNBool.FALSE_(LNBool.on(vm, mut th)?).r } }, sf, mut th)
         }
         if opcode == 0 {
             let level: i32 = Specs.getLevel_LevelNode_Context_util(LevelNode { r: expr.r }, con, vm, mut th)?
@@ -306,10 +306,10 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
             {
                 let body: ExprNode = ExprNode.cast(ExprOrOpArgNode { r: args.at(0, vm)? }.r, vm)?.keep(sf + 2, vm)
                 try {
-                    let v_Enum: IContextEnumerator = Tool.contexts_OpApplNode_Context_util_TLCState_TLCState_int(Tool { r: tool.r }.nn()?, expr, con, TLCState.Empty_(vm).keep(sf + 4, vm), TLCState.Empty_(vm).keep(sf + 3, vm), EvalControl.Clear, vm, mut th)?.keep(sf + 3, vm)
+                    let v_Enum: IContextEnumerator = ITool.contexts_v(tool, expr, con, TLCState.Empty_(vm).keep(sf + 4, vm), TLCState.Empty_(vm).keep(sf + 3, vm), EvalControl.Clear, vm, mut th)?.keep(sf + 3, vm)
                     let con1: Context_util = Context_util.null
                     let res: LNDisj = LNDisj.new_int(0, vm, mut th)?.keep(sf + 5, vm)
-                    while (({ con1 = ContextEnumerator.nextElement(ContextEnumerator { r: v_Enum.r }.nn()?, vm, mut th)?.keep(sf + 4, vm); con1 }).r != 0) {
+                    while (({ con1 = IContextEnumerator.nextElement_v(v_Enum, vm, mut th)?.keep(sf + 4, vm); con1 }).r != 0) {
                         let kid: LiveExprNode = Liveness.astToLive_ITool_ExprNode_Context_util(tool, body, con1, vm, mut th)?
                         LNDisj.addDisj(res.nn()?, kid.keep(sf + 6, vm), vm, mut th)?
                     }
@@ -343,10 +343,10 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
             {
                 let body: ExprNode = ExprNode.cast(ExprOrOpArgNode { r: args.at(0, vm)? }.r, vm)?.keep(sf + 2, vm)
                 try {
-                    let v_Enum: IContextEnumerator = Tool.contexts_OpApplNode_Context_util_TLCState_TLCState_int(Tool { r: tool.r }.nn()?, expr, con, TLCState.Empty_(vm).keep(sf + 4, vm), TLCState.Empty_(vm).keep(sf + 3, vm), EvalControl.Clear, vm, mut th)?.keep(sf + 3, vm)
+                    let v_Enum: IContextEnumerator = ITool.contexts_v(tool, expr, con, TLCState.Empty_(vm).keep(sf + 4, vm), TLCState.Empty_(vm).keep(sf + 3, vm), EvalControl.Clear, vm, mut th)?.keep(sf + 3, vm)
                     let con1: Context_util = Context_util.null
                     let res: LNConj = LNConj.new_int(0, vm, mut th)?.keep(sf + 5, vm)
-                    while (({ con1 = ContextEnumerator.nextElement(ContextEnumerator { r: v_Enum.r }.nn()?, vm, mut th)?.keep(sf + 4, vm); con1 }).r != 0) {
+                    while (({ con1 = IContextEnumerator.nextElement_v(v_Enum, vm, mut th)?.keep(sf + 4, vm); con1 }).r != 0) {
                         let kid: LiveExprNode = Liveness.astToLive_ITool_ExprNode_Context_util(tool, body, con1, vm, mut th)?
                         LNConj.addConj(res.nn()?, kid.keep(sf + 6, vm), vm, mut th)?
                     }
@@ -424,21 +424,21 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
                     let fval: IValue = ITool.eval_SemanticNode_Context_util_TLCState_v(tool, SemanticNode { r: ExprOrOpArgNode { r: args.at(0, vm)? }.r }.keep(sf + 3, vm), con, TLCState.Empty_(vm).keep(sf + 2, vm), vm, mut th)?
                     if IFcnLambdaValue.is(fval.r, vm) {
                         let fcn: IFcnLambdaValue = IFcnLambdaValue.cast(fval.r, vm)?.keep(sf + 2, vm)
-                        if (!FcnLambdaValue.hasRcd(FcnLambdaValue { r: fcn.r }.nn()?, vm)) {
-                            let argVal: IValue = ({ let t11: Tool = Tool { r: tool.r }; let t12: SemanticNode = SemanticNode { r: ExprOrOpArgNode { r: args.at(1, vm)? }.r }.keep(sf + 5, vm); let t13: Context_util = con; Tool.eval_SemanticNode_Context_util_TLCState_TLCState_int(t11.nn()?, t12, t13, TLCState.Empty_(vm).keep(sf + 4, vm), TLCState.Empty_(vm).keep(sf + 3, vm), EvalControl.Clear, vm, mut th)? }).keep(sf + 3, vm)
+                        if !IFcnLambdaValue.hasRcd_v(fcn, vm, mut th)? {
+                            let argVal: IValue = ITool.eval_SemanticNode_Context_util_TLCState_TLCState_int_v(tool, SemanticNode { r: ExprOrOpArgNode { r: args.at(1, vm)? }.r }.keep(sf + 5, vm), con, TLCState.Empty_(vm).keep(sf + 4, vm), TLCState.Empty_(vm).keep(sf + 3, vm), EvalControl.Clear, vm, mut th)?.keep(sf + 3, vm)
                             let fallThrough: bool = false
                             if FcnLambdaValue.is(fcn.r, vm) {
                                 let flv: FcnLambdaValue = FcnLambdaValue.cast(fcn.r, vm)?
                                 if Value.is(argVal.r, vm) {
-                                    let match_: FcnLambdaValue_ExceptMatch = ({ let t14: FcnLambdaValue = flv.keep(sf + 4, vm); let t15: Value = Value.cast(argVal.r, vm)?; FcnLambdaValue.matchExcepts(t14.nn()?, t15, vm, mut th)? }).keep(sf + 4, vm)
+                                    let match_: FcnLambdaValue_ExceptMatch = ({ let t4: FcnLambdaValue = flv.keep(sf + 4, vm); let t5: Value = Value.cast(argVal.r, vm)?; FcnLambdaValue.matchExcepts(t4.nn()?, t5, vm, mut th)? }).keep(sf + 4, vm)
                                     if !FcnLambdaValue_ExceptMatch.isEmpty(match_.nn()?, vm) {
                                         let res: Value = Value.null
                                         if match_.nn()?.replacement_(vm).r != 0 {
                                             res = FcnLambdaValue_ExceptMatch.applyTo(match_.nn()?, Value.null, vm, mut th)?.keep(sf + 5, vm)
                                         } else {
-                                            let con1: Context_util = Tool.getFcnContext_IFcnLambdaValue_ExprOrOpArgNodes_IValue_Context_util(Tool { r: tool.r }.nn()?, fcn, args, argVal, con, vm, mut th)?
-                                            let base: Value = Value.cast(ITool.eval_SemanticNode_Context_util_TLCState_v(tool, FcnLambdaValue.getBody(FcnLambdaValue { r: fcn.r }.nn()?, vm).keep(sf + 8, vm), con1.keep(sf + 7, vm), TLCState.Empty_(vm).keep(sf + 6, vm), vm, mut th)?.r, vm)?
-                                            res = FcnLambdaValue_ExceptMatch.applyTo(match_.nn()?, base.keep(sf + 6, vm), vm, mut th)?.keep(sf + 5, vm)
+                                            let con1: Context_util = ITool.getFcnContext_IFcnLambdaValue_ExprOrOpArgNodes_IValue_Context_util_v(tool, fcn, args, argVal, con, vm, mut th)?.keep(sf + 6, vm)
+                                            let base: Value = Value.cast(ITool.eval_SemanticNode_Context_util_TLCState_v(tool, IFcnLambdaValue.getBody_v(fcn, vm, mut th)?.keep(sf + 8, vm), con1, TLCState.Empty_(vm).keep(sf + 7, vm), vm, mut th)?.r, vm)?
+                                            res = FcnLambdaValue_ExceptMatch.applyTo(match_.nn()?, base.keep(sf + 7, vm), vm, mut th)?.keep(sf + 5, vm)
                                         }
                                         if BoolValue.is(res.r, vm) {
                                             return leave(if BoolValue.cast(res.r, vm)?.nn()?.val_(vm) { LiveExprNode { r: LNBool.TRUE_(LNBool.on(vm, mut th)?).r } } else { LiveExprNode { r: LNBool.FALSE_(LNBool.on(vm, mut th)?).r } }, sf, mut th)
@@ -453,8 +453,8 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
                                 // SZ Jul 13, 2009: removed to kill the warning
                                 // SZ Feb 20, 2009: variable never read locally
                                 // Context con1 =
-                                let _ = Tool.getFcnContext_IFcnLambdaValue_ExprOrOpArgNodes_IValue_Context_util(Tool { r: tool.r }.nn()?, fcn, args, argVal, con, vm, mut th)?
-                                return leave(Liveness.astToLive_ITool_ExprNode_Context_util(tool, ExprNode.cast(FcnLambdaValue.getBody(FcnLambdaValue { r: fcn.r }.nn()?, vm).r, vm)?.keep(sf + 4, vm), con, vm, mut th)?, sf, mut th)
+                                let _ = ITool.getFcnContext_IFcnLambdaValue_ExprOrOpArgNodes_IValue_Context_util_v(tool, fcn, args, argVal, con, vm, mut th)?
+                                return leave(Liveness.astToLive_ITool_ExprNode_Context_util(tool, ExprNode.cast(IFcnLambdaValue.getBody_v(fcn, vm, mut th)?.r, vm)?.keep(sf + 4, vm), con, vm, mut th)?, sf, mut th)
                             }
                         }
                     }
@@ -511,7 +511,7 @@ pub fn Liveness.astToLiveAppl(tool: ITool, expr: OpApplNode, con: Context_util, 
                 try {
                     let guard: IValue = ITool.eval_SemanticNode_Context_util_TLCState_v(tool, SemanticNode { r: ExprNode.cast(ExprOrOpArgNode { r: args.at(0, vm)? }.r, vm)?.r }.keep(sf + 4, vm), con, TLCState.Empty_(vm).keep(sf + 3, vm), vm, mut th)?
                     if IBoolValue.is(guard.r, vm) {
-                        chosen = ExprNode.cast((if (BoolValue.getVal(BoolValue { r: IBoolValue.cast(guard.r, vm)?.r }.nn()?, vm)) { ExprOrOpArgNode { r: args.at(1, vm)? } } else { ExprOrOpArgNode { r: args.at(2, vm)? } }).r, vm)?.keep(sf + 2, vm)
+                        chosen = ExprNode.cast((if IBoolValue.getVal_v(IBoolValue.cast(guard.r, vm)?.keep(sf + 3, vm), vm, mut th)? { ExprOrOpArgNode { r: args.at(1, vm)? } } else { ExprOrOpArgNode { r: args.at(2, vm)? } }).r, vm)?.keep(sf + 2, vm)
                     }
                 } catch { ee9 => {
                     th.sp = sf + 10
@@ -671,7 +671,7 @@ pub fn Liveness.parseLiveness(tool: ITool, vm: VM, mut th: Th) -> LiveExprNode n
     // livespec (fairness)
     // For example, a conjunct with context for each WF in `\A self \in ProcSet :
     // WF_vars(Next(self))`.
-    let fairs: Arr = Spec.getTemporals(Spec { r: tool.r }.nn()?, vm)?.keep(sf, vm)
+    let fairs: Arr = ITool.getTemporals_v(tool, vm, mut th)?.keep(sf, vm)
     let lnc: LNConj = LNConj.new_int(fairs.len(vm)?, vm, mut th)?.keep(sf + 1, vm)
     {
         let i: i32 = 0
@@ -682,7 +682,7 @@ pub fn Liveness.parseLiveness(tool: ITool, vm: VM, mut th: Th) -> LiveExprNode n
         }
     }
     // livecheck
-    let checks: Arr = Spec.getImpliedTemporals(Spec { r: tool.r }.nn()?, vm)?.keep(sf + 2, vm)
+    let checks: Arr = ITool.getImpliedTemporals_v(tool, vm, mut th)?.keep(sf + 2, vm)
     if checks.len(vm)? == 0 {
         if fairs.len(vm)? == 0 {
             // No PROPERTIES and no fairness.
@@ -766,7 +766,7 @@ pub fn Liveness.parseLiveness(tool: ITool, vm: VM, mut th: Th) -> LiveExprNode n
 
 @overflow(wrap)
 pub fn Liveness.processLiveness_ITool_boolean(tool: ITool, silent: bool, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
-    let sf = th.enter(22, vm)?
+    let sf = th.enter(24, vm)?
     let lexpr: LiveExprNode = Liveness.parseLiveness(tool, vm, mut th)?.keep(sf, vm)
     // Contrary to the Manna & Pnueli book - which discusses LTL and LTL with only
     // future operators - the Temporal Logic of Actions (TLA) comes with actions. If
@@ -980,13 +980,13 @@ pub fn Liveness.processLiveness_ITool_boolean(tool: ITool, silent: bool, vm: VM,
                 let tbg: TBGraph = TBGraph.new_LiveExprNode(tf1, vm, mut th)?.keep(sf + 9, vm)
                 if System.getProperty_Str(cat2(Class.getName(classOf(C_Liveness), vm, mut th)?.keep(sf + 10, vm), S_tableauExportPath, vm, mut th)?.keep(sf + 11, vm), System.on(vm, mut th)?, mut th)?.r != 0 {
                     try {
-                        let _ = Files.write_Path_bytes_OpenOptions(Paths.get_Str_Strs(System.getProperty_Str_Str(cat2(Class.getName(classOf(C_Liveness), vm, mut th)?.keep(sf + 12, vm), S_tableauExportPath, vm, mut th)?.keep(sf + 13, vm), S_TBGraph_dot, System.on(vm, mut th)?, mut th)?.keep(sf + 15, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 14, vm), vm, mut th)?.keep(sf + 19, vm), Str.getBytes(TBGraph.toDotViz(tbg.nn()?, vm, mut th)?.keep(sf + 16, vm).nn()?, vm, mut th)?.keep(sf + 18, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 17, vm), Files.on(vm, mut th)?, mut th)?
+                        let _ = Files.write_Path_bytes_OpenOptions(Paths.get_Str_Strs(System.getProperty_Str_Str(cat2(Class.getName(classOf(C_Liveness), vm, mut th)?.keep(sf + 12, vm), S_tableauExportPath, vm, mut th)?.keep(sf + 13, vm), S_TBGraph_dot, System.on(vm, mut th)?, mut th)?.keep(sf + 15, vm), Arr.new(0, C_Str, vm, mut th)?.keep(sf + 14, vm), vm, mut th)?.keep(sf + 19, vm), Str.getBytes(TBGraph.toDotViz_v(tbg, vm, mut th)?.keep(sf + 16, vm).nn()?, vm, mut th)?.keep(sf + 18, vm), Arr.new(0, C_OpenOption, vm, mut th)?.keep(sf + 17, vm), Files.on(vm, mut th)?, mut th)?
                     } catch { ee1 => {
-                        th.sp = sf + 22
+                        th.sp = sf + 24
                         let xx2: Throwable = caught(ee1, sf + 12, vm, mut th)
                         if IOException.is(xx2.r, vm) {
                             let e: IOException = IOException { r: xx2.r }
-                            Throwable.printStackTrace(Throwable { r: e.r }.keep(sf + 13, vm).nn()?, vm, mut th)?
+                            Throwable.printStackTrace_v(Throwable { r: e.r }.keep(sf + 13, vm), vm, mut th)?
                         } else { fail ee1 }
                     } }
                 }
@@ -1012,7 +1012,7 @@ pub fn Liveness.processLiveness_ITool_boolean(tool: ITool, silent: bool, vm: VM,
                 let j: i32 = 0
                 while j < Vect.size(tfPems.nn()?, vm) {
                     let pem: Liveness_OSExprPem = Liveness_OSExprPem.cast(Vect.elementAt(tfPems.nn()?, j, vm)?.r, vm)?.keep(sf + 11, vm)
-                    OrderOfSolution.getPems(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).keep(sf + 15, vm).set(j, PossibleErrorModel.new(Liveness.addToBin_Vect_Vect(pem.nn()?.AEAction_(vm), actionBin, vm, mut th)?.keep(sf + 14, vm), Liveness.addToBin_Vect_Vect(pem.nn()?.AEState_(vm), stateBin, vm, mut th)?.keep(sf + 13, vm), Liveness.addToBin_Vect_Vect(pem.nn()?.EAAction_(vm), actionBin, vm, mut th)?.keep(sf + 12, vm), vm, mut th)?.r, vm)?
+                    OrderOfSolution.getPems_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 15, vm), vm, mut th)?.keep(sf + 16, vm).set(j, PossibleErrorModel.new(Liveness.addToBin_Vect_Vect(pem.nn()?.AEAction_(vm), actionBin, vm, mut th)?.keep(sf + 14, vm), Liveness.addToBin_Vect_Vect(pem.nn()?.AEState_(vm), stateBin, vm, mut th)?.keep(sf + 13, vm), Liveness.addToBin_Vect_Vect(pem.nn()?.EAAction_(vm), actionBin, vm, mut th)?.keep(sf + 12, vm), vm, mut th)?.r, vm)?
                     j = j + 1
                 }
             }
@@ -1021,7 +1021,7 @@ pub fn Liveness.processLiveness_ITool_boolean(tool: ITool, silent: bool, vm: VM,
             {
                 let j: i32 = 0
                 while j < Vect.size(stateBin.nn()?, vm) {
-                    OrderOfSolution.getCheckState(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).set(j, LiveExprNode.cast(Vect.elementAt(stateBin.nn()?, j, vm)?.r, vm)?.r, vm)?
+                    OrderOfSolution.getCheckState_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 11, vm), vm, mut th)?.set(j, LiveExprNode.cast(Vect.elementAt(stateBin.nn()?, j, vm)?.r, vm)?.r, vm)?
                     j = j + 1
                 }
             }
@@ -1029,16 +1029,16 @@ pub fn Liveness.processLiveness_ITool_boolean(tool: ITool, silent: bool, vm: VM,
             {
                 let j: i32 = 0
                 while j < Vect.size(actionBin.nn()?, vm) {
-                    OrderOfSolution.getCheckAction(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).set(j, LiveExprNode.cast(Vect.elementAt(actionBin.nn()?, j, vm)?.r, vm)?.r, vm)?
+                    OrderOfSolution.getCheckAction_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 11, vm), vm, mut th)?.set(j, LiveExprNode.cast(Vect.elementAt(actionBin.nn()?, j, vm)?.r, vm)?.r, vm)?
                     j = j + 1
                 }
             }
             // A debugging aid that prints stats about each OrderOfSolution.
             if Boolean.getBoolean(cat2(Class.getName(classOf(C_Liveness), vm, mut th)?.keep(sf + 11, vm), S_debug__1eea, vm, mut th)?.keep(sf + 12, vm), Boolean.on(vm, mut th)?, mut th)? {
-                let promises: Arr = OrderOfSolution.getPromises(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).keep(sf + 13, vm)
-                let checkAction: Arr = OrderOfSolution.getCheckAction(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).keep(sf + 14, vm)
-                let checkState: Arr = OrderOfSolution.getCheckState(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).keep(sf + 15, vm)
-                MP.printMessage_int_Strs(EC.TLC_LIVE_IMPLIED_DEBUG, Arr.from([Str.valueOf_int(if pems.r != 0 { pems.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 20, vm).r, Str.valueOf_int(if promises.r != 0 { promises.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 19, vm).r, Str.valueOf_int(if checkAction.r != 0 { checkAction.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 18, vm).r, Str.valueOf_int(if checkState.r != 0 { checkState.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 17, vm).r, Str.valueOf_int(if (OrderOfSolution.hasTableau(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm)) { Vect.size(Vect { r: OrderOfSolution.getTableau(OrderOfSolution { r: oss.at(i, vm)? }.nn()?, vm).r }.nn()?, vm) } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 16, vm).r], C_Str, vm, mut th)?.keep(sf + 21, vm), MP.on(vm, mut th)?, mut th)?
+                let promises: Arr = OrderOfSolution.getPromises_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 13, vm), vm, mut th)?.keep(sf + 13, vm)
+                let checkAction: Arr = OrderOfSolution.getCheckAction_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 14, vm), vm, mut th)?.keep(sf + 14, vm)
+                let checkState: Arr = OrderOfSolution.getCheckState_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 15, vm), vm, mut th)?.keep(sf + 15, vm)
+                MP.printMessage_int_Strs(EC.TLC_LIVE_IMPLIED_DEBUG, Arr.from([Str.valueOf_int(if pems.r != 0 { pems.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 22, vm).r, Str.valueOf_int(if promises.r != 0 { promises.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 21, vm).r, Str.valueOf_int(if checkAction.r != 0 { checkAction.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 20, vm).r, Str.valueOf_int(if checkState.r != 0 { checkState.len(vm)? } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 19, vm).r, Str.valueOf_int(if (OrderOfSolution.hasTableau_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 16, vm), vm, mut th)?) { Vect.size(Vect { r: OrderOfSolution.getTableau_v(OrderOfSolution { r: oss.at(i, vm)? }.keep(sf + 17, vm), vm, mut th)?.r }.nn()?, vm) } else { 0 }, Str.on(vm, mut th)?, mut th)?.keep(sf + 18, vm).r], C_Str, vm, mut th)?.keep(sf + 23, vm), MP.on(vm, mut th)?, mut th)?
             }
             i = i + 1
         }
@@ -1156,9 +1156,9 @@ pub fn Liveness.printTBGraph(tableau: TBGraph, vm: VM, mut th: Th) needs { Os } 
 // junction.
 pub fn Liveness.printStutteringCounterExampleWarning(tool: ITool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(5, vm)?
-    let specName: Str = ModelConfig.getSpec(Tool.getModelConfig(Tool { r: tool.r }.nn()?, vm).keep(sf, vm).nn()?, vm, mut th)?.keep(sf, vm)
-    if (!Str.isEmpty(specName.nn()?, vm)? && (Spec.getTemporals(Spec { r: tool.r }.nn()?, vm)?.len(vm)? == 0)) {
-        let spec: Object = Defns.get_Str(SpecProcessor.getDefns(Tool.getSpecProcessor(Tool { r: tool.r }.nn()?, vm).nn()?, vm).keep(sf + 1, vm).nn()?, specName, vm, mut th)?
+    let specName: Str = ModelConfig.getSpec(ITool.getModelConfig_v(tool, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf, vm)
+    if !Str.isEmpty(specName.nn()?, vm)? && (ITool.getTemporals_v(tool, vm, mut th)?.len(vm)? == 0) {
+        let spec: Object = Defns.get_Str_v(SpecProcessor.getDefns_v(ITool.getSpecProcessor_v(tool, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.keep(sf + 2, vm), specName, vm, mut th)?
         MP.printWarning_int_Strs(EC.TLC_CONFIG_NO_FAIRNESS_BUT_LIVE_PROPERTY, Arr.from([specName.r, Location.toString(SemanticNode.getLocation(SemanticNode { r: OpDefNode.cast(spec.r, vm)?.r }.keep(sf + 1, vm).nn()?, vm, mut th)?.keep(sf + 2, vm).nn()?, vm, mut th)?.keep(sf + 3, vm).r], C_Str, vm, mut th)?.keep(sf + 4, vm), MP.on(vm, mut th)?, mut th)?
     } else if Str.isEmpty(specName.nn()?, vm)? {
         MP.printWarning_int_Strs(EC.TLC_CONFIG_NO_SPEC_BUT_PROPERTY, Arr.from([S__00000.r], C_Str, vm, mut th)?.keep(sf + 1, vm), MP.on(vm, mut th)?, mut th)?
@@ -1184,7 +1184,7 @@ pub fn Liveness.findViolatedProperties_ITool_List_java_int(tool: ITool, states: 
     if (!vm.noAssert && !((cyclePos >= 0) && (cyclePos < Collection.size_v(Collection { r: states.r }, vm, mut th)?))) && vm.asserts(C_Liveness) {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; AssertionError.new_Object(Object { r: cat4(S_cyclePos, Str.valueOf_int(cyclePos, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_states_size, Str.valueOf_int(Collection.size_v(Collection { r: states.r }, vm, mut th)?, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.r }.keep(sf + 2, vm), vm, mut th)? }).r)
     }
-    let checks: Arr = Spec.getImpliedTemporals(Spec { r: tool.r }.nn()?, vm)?.keep(sf, vm)
+    let checks: Arr = ITool.getImpliedTemporals_v(tool, vm, mut th)?.keep(sf, vm)
     let violated: Set_java = Set_java { r: ({ let _ = HashSet.on(vm, mut th)?; LinkedHashSet.new(vm, mut th)? }).r }.keep(sf + 1, vm)
     // deterministic order
     {
@@ -1195,7 +1195,7 @@ pub fn Liveness.findViolatedProperties_ITool_List_java_int(tool: ITool, states: 
                 // create and store the LiveExprNode during parseLiveness, and reuse it here.
                 let prop_: LiveExprNode = Liveness.astToLive_ITool_ExprNode_Context_util(tool, ExprNode.cast(Action { r: checks.at(i, vm)? }.nn()?.pred_(vm).r, vm)?.keep(sf + 3, vm), Action { r: checks.at(i, vm)? }.nn()?.con_(vm).keep(sf + 2, vm), vm, mut th)?
                 if !LiveExprNode.evalOnLasso_v(prop_.keep(sf + 2, vm), tool, states, cyclePos, 0, vm, mut th)? {
-                    let _ = Collection.add_v(Collection { r: violated.r }, Object { r: Action.getNameOfDefault(Action { r: checks.at(i, vm)? }.keep(sf + 3, vm).nn()?, vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
+                    let _ = Collection.add_v(Collection { r: violated.r }, Object { r: Action.getNameOfDefault_v(Action { r: checks.at(i, vm)? }.keep(sf + 3, vm), vm, mut th)?.r }.keep(sf + 4, vm), vm, mut th)?
                 }
                 // The following two catch blocks are defensive. Since the counterexample is
                 // already valid, a failure in post-hoc attribution should degrade to an unnamed
@@ -1238,18 +1238,18 @@ pub fn Liveness.findViolatedProperties_ITool_List_java_int(tool: ITool, states: 
 // class tlc2.tool.liveness.Liveness$OSExprPem
 @derive(Copy, Eq) pub struct Liveness_OSExprPem { pub r: u32 }
 pub const Liveness_OSExprPem.null: Liveness_OSExprPem = Liveness_OSExprPem { r: 0 }
-@inline(always) pub fn Liveness_OSExprPem.nn(this: Liveness_OSExprPem) -> Liveness_OSExprPem fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Liveness_OSExprPem.keep(this: Liveness_OSExprPem, at: u32, vm: VM) -> Liveness_OSExprPem { vm.st(at, this.r); this }
+@inline(always) pub fn Liveness_OSExprPem.nn(this: Liveness_OSExprPem) -> Liveness_OSExprPem fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Liveness_OSExprPem.keep(this: Liveness_OSExprPem, at: u32, vm: VM) -> Liveness_OSExprPem { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Liveness_OSExprPem.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Liveness_OSExprPem }
 @inline(always) pub fn Liveness_OSExprPem.cast(o: u32, vm: VM) -> Liveness_OSExprPem fails { Ex } { if o != 0 && !Liveness_OSExprPem.is(o, vm) { fail badCast(o, C_Liveness_OSExprPem, vm) }; Liveness_OSExprPem { r: o } }
-@inline(always) pub fn Liveness_OSExprPem.EAAction_(this: Liveness_OSExprPem, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Liveness_OSExprPem.EAAction_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn Liveness_OSExprPem.AEState_(this: Liveness_OSExprPem, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn Liveness_OSExprPem.AEState_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn Liveness_OSExprPem.AEAction_(this: Liveness_OSExprPem, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 3) } }
-@inline(always) pub fn Liveness_OSExprPem.AEAction_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { vm.putL(this.r, 3, v.r) }
-@inline(always) pub fn Liveness_OSExprPem.tfs_(this: Liveness_OSExprPem, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn Liveness_OSExprPem.tfs_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn Liveness_OSExprPem.EAAction_(this: Liveness_OSExprPem, vm: VM) -> Vect { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vect { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Liveness_OSExprPem.EAAction_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Liveness_OSExprPem.AEState_(this: Liveness_OSExprPem, vm: VM) -> Vect { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vect { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Liveness_OSExprPem.AEState_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Liveness_OSExprPem.AEAction_(this: Liveness_OSExprPem, vm: VM) -> Vect { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vect { r: m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Liveness_OSExprPem.AEAction_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Liveness_OSExprPem.tfs_(this: Liveness_OSExprPem, vm: VM) -> Vect { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vect { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Liveness_OSExprPem.tfs_set(this: Liveness_OSExprPem, v: Vect, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 
 pub fn Liveness_OSExprPem.init(this: Liveness_OSExprPem, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.EAAction_set(Vect.new(vm, mut th)?, vm)

@@ -929,7 +929,7 @@ abstract class Emit {
     if (k.isStatic || k.ctor) return call(k, recv, args);
     Dispatch d = b.dispatch(k);
     if (d == null) return call(k, recv, args);
-    if (d.targets.size() == 1) return call(d.targets.keySet().iterator().next(), recv, args);
+    if (d.targets.size() == 1 && !d.open) return call(d.targets.keySet().iterator().next(), recv, args);
     return callAs(k.cls.name + "." + d.name, k, d.fx | Model.VM | Model.THR, as(recv, "L" + k.cls.flat + ";"), args, true, d.targets.keySet());
   }
 

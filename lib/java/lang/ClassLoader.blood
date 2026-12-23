@@ -2,33 +2,42 @@ namespace stla
 
 // Translated from java/lang/ClassLoader.java
 
-// All classes are part of the program, so there is one loader.
+// The system's loader knows the classes of the program and those on the class path; others ask their parent first.
 // class java.lang.ClassLoader
 @derive(Copy, Eq) pub struct ClassLoader { pub r: u32 }
 pub const ClassLoader.null: ClassLoader = ClassLoader { r: 0 }
-@inline(always) pub fn ClassLoader.nn(this: ClassLoader) -> ClassLoader fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn ClassLoader.keep(this: ClassLoader, at: u32, vm: VM) -> ClassLoader { vm.st(at, this.r); this }
-@inline(always) pub fn ClassLoader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k >= C_ClassLoader && k <= 277 }
+@inline(always) pub fn ClassLoader.nn(this: ClassLoader) -> ClassLoader fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn ClassLoader.keep(this: ClassLoader, at: u32, vm: VM) -> ClassLoader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn ClassLoader.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); (k >= C_ClassLoader && k <= 294) || (k >= CLASS_COUNT && vm.isUser(k, C_ClassLoader)) }
 @inline(always) pub fn ClassLoader.cast(o: u32, vm: VM) -> ClassLoader fails { Ex } { if o != 0 && !ClassLoader.is(o, vm) { fail badCast(o, C_ClassLoader, vm) }; ClassLoader { r: o } }
-@inline(always) pub fn ClassLoader.ONE_(vm: VM) -> ClassLoader { ClassLoader { r: vm.getL(38, 0) } }
-@inline(always) pub fn ClassLoader.ONE_set(v: ClassLoader, vm: VM) { vm.putL(38, 0, v.r) }
+@inline(always) pub fn ClassLoader.ONE_(vm: VM) -> ClassLoader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ClassLoader { r: m[41].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassLoader.ONE_set(v: ClassLoader, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[41].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassLoader.up_(this: ClassLoader, vm: VM) -> ClassLoader { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); ClassLoader { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassLoader.up_set(this: ClassLoader, v: ClassLoader, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn ClassLoader.loaded_(this: ClassLoader, vm: VM) -> Map { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Map { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn ClassLoader.loaded_set(this: ClassLoader, v: Map, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn ClassLoader.init(this: ClassLoader) {
+@inline(always) pub fn ClassLoader.init(this: ClassLoader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ClassLoader.init_ClassLoader(this, ClassLoader.ONE_(vm), vm, mut th)?
     return ()
 }
 pub fn ClassLoader.new(vm: VM, mut th: Th) -> ClassLoader needs { Os } fails { Ex } {
-    let this = ClassLoader { r: alloc(C_ClassLoader, 1, vm, mut th)? }
-    this.init()
-    return this
+    let sf = th.enter(1, vm)?
+    let this = ClassLoader { r: alloc(C_ClassLoader, 3, vm, mut th)? }.keep(sf, vm)
+    this.init(vm, mut th)?
+    return leave(this, sf, mut th)
 }
 
-@inline(always) pub fn ClassLoader.init_ClassLoader(this: ClassLoader, up: ClassLoader) {
+@inline(always) pub fn ClassLoader.init_ClassLoader(this: ClassLoader, up: ClassLoader, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    this.loaded_set(Map { r: HashMap.new(vm, mut th)?.r }, vm)
+    this.up_set(up, vm)
     return ()
 }
 pub fn ClassLoader.new_ClassLoader(a0: ClassLoader, vm: VM, mut th: Th) -> ClassLoader needs { Os } fails { Ex } {
-    let this = ClassLoader { r: alloc(C_ClassLoader, 1, vm, mut th)? }
-    this.init_ClassLoader(a0)
-    return this
+    let sf = th.enter(1, vm)?
+    let this = ClassLoader { r: alloc(C_ClassLoader, 3, vm, mut th)? }.keep(sf, vm)
+    this.init_ClassLoader(a0, vm, mut th)?
+    return leave(this, sf, mut th)
 }
 
 @inline(always) pub fn ClassLoader.getSystemClassLoader(vm: VM) -> ClassLoader {
@@ -37,50 +46,210 @@ pub fn ClassLoader.new_ClassLoader(a0: ClassLoader, vm: VM, mut th: Th) -> Class
 
 /// Whether `assert` statements in a class do something.
 pub fn ClassLoader.setClassAssertionStatus(this: ClassLoader, name: Str, on: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
+    let c: Class = Class.program(name, vm, mut th)?
+    if c.r != 0 {
+        Reflection.quiet(Class.id(c.nn()?, vm), !on, vm)
+    }
+    return ()
+}
+
+@inline(always) pub fn ClassLoader.getParent(this: ClassLoader, vm: VM) -> ClassLoader {
+    return this.up_(vm)
+}
+
+pub fn ClassLoader.loadClass(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    let c: Class = Class.program(name, vm, mut th)?.keep(sf, vm)
+    if c.r != 0 {
+        return leave(c, sf, mut th)
+    }
+    let mm1: Object = Object { r: this.loaded_(vm).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
     try {
-        Reflection.quiet(Class.id(Class.forName(name, vm, mut th)?.nn()?, vm), !on, vm)
+        {
+            c = Class.cast(Map.get_v(this.loaded_(vm), Object { r: name.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+            if c.r != 0 {
+                let rr3: Class = c
+                ff2 = true
+                mm1.exit(vm, mut th)
+                return leave(rr3, sf, mut th)
+            }
+            if this.up_(vm).r != 0 {
+                try {
+                    let rr4: Class = ClassLoader.loadClass_v(this.up_(vm), name, vm, mut th)?.keep(sf + 1, vm)
+                    ff2 = true
+                    mm1.exit(vm, mut th)
+                    return leave(rr4, sf, mut th)
+                } catch { ee5 => {
+                    if ff2 { fail ee5 }
+                    th.sp = sf + 2
+                    let xx6: Throwable = caught(ee5, sf + 1, vm, mut th)
+                    if ClassNotFoundException.is(xx6.r, vm) {
+                        let e: ClassNotFoundException = ClassNotFoundException { r: xx6.r }
+                    } else { fail ee5 }
+                } }
+            }
+            c = ClassLoader.findClass_v(this, name, vm, mut th)?.keep(sf, vm)
+            let _ = Map.put_v(this.loaded_(vm), Object { r: name.r }, Object { r: c.r }, vm, mut th)?
+            let rr7: Class = c
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr7, sf, mut th)
+        }
+    } catch { ee8 => {
+        if ff2 { fail ee8 }
+        th.sp = sf + 2
+        vm.st(sf + 1, ee8.ref())
+        mm1.exit(vm, mut th)
+        fail ee8
+    } }
+    return Class.null
+}
+
+pub fn ClassLoader.findClass(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if this.r != ClassLoader.ONE_(vm).r {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(name, vm, mut th)? }).r)
+    }
+    return leave(ClassLoader.define(this, name, Resources.outside(cat2(Str.replace_char_char(name.nn()?, '.', '/', vm, mut th)?.keep(sf, vm), S_class__e05c, vm, mut th)?.keep(sf + 1, vm), Resources.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), vm, mut th)?, sf, mut th)
+}
+
+/// Reads a class from a file that was found, or null.
+pub fn ClassLoader.define(this: ClassLoader, name: Str, u: URL, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let sf = th.enter(6, vm)?
+    if u.r == 0 {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str(name, vm, mut th)? }).r)
+    }
+    let b: ByteArr = ByteArr.null
+    try {
+        let in_: InputStream = URL.openStream(u.nn()?, vm, mut th)?.keep(sf + 1, vm)
+        try {
+            b = InputStream.readAllBytes_v(in_, vm, mut th)?.keep(sf, vm)
+        } catch { ee2 => {
+            th.sp = sf + 6
+            let xx3: Throwable = caught(ee2, sf + 2, vm, mut th)
+            if Throwable.is(xx3.r, vm) {
+                let t_: Throwable = xx3.keep(sf + 3, vm)
+                if in_.r != 0 {
+                    try {
+                        InputStream.close_v(in_, vm, mut th)?
+                    } catch { ee4 => {
+                        th.sp = sf + 6
+                        let xx5: Throwable = caught(ee4, sf + 4, vm, mut th)
+                        if Throwable.is(xx5.r, vm) {
+                            let x2: Throwable = xx5
+                            Throwable.addSuppressed(t_.nn()?, x2.keep(sf + 5, vm), vm, mut th)?
+                        } else { fail ee4 }
+                    } }
+                }
+                fail thrown(t_.nn()?.r)
+            } else { fail ee2 }
+        } }
+        {
+            if in_.r != 0 {
+                InputStream.close_v(in_, vm, mut th)?
+            }
+        }
+    } catch { ee6 => {
+        th.sp = sf + 6
+        let xx7: Throwable = caught(ee6, sf + 1, vm, mut th)
+        if IOException.is(xx7.r, vm) {
+            let e: IOException = IOException { r: xx7.r }.keep(sf + 2, vm)
+            fail thrown(({ let _ = Throwable.on(vm, mut th)?; ClassNotFoundException.new_Str_Throwable(name, Throwable { r: e.r }, vm, mut th)? }).r)
+        } else { fail ee6 }
+    } }
+    return leave(ClassReader.define(this, name, b, ClassReader.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+@overflow(wrap)
+pub fn ClassLoader.defineClass(this: ClassLoader, name: Str, b: ByteArr, at: i32, n: i32, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(ClassReader.define(this, name, Arrays.copyOfRange_bytes_int_int(b, at, at + n, vm, mut th)?.keep(sf, vm), ClassReader.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+pub fn ClassLoader.findLoadedClass(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let mm1: Object = Object { r: this.loaded_(vm).r }
+    mm1.enter(vm, mut th)?
+    let ff2: bool = false
+    try {
+        {
+            let rr3: Class = Class.cast(Map.get_v(this.loaded_(vm), Object { r: name.r }, vm, mut th)?.r, vm)?.keep(sf, vm)
+            ff2 = true
+            mm1.exit(vm, mut th)
+            return leave(rr3, sf, mut th)
+        }
+    } catch { ee4 => {
+        if ff2 { fail ee4 }
+        th.sp = sf + 1
+        vm.st(sf, ee4.ref())
+        mm1.exit(vm, mut th)
+        fail ee4
+    } }
+    return Class.null
+}
+
+pub fn ClassLoader.getResource(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> URL needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let u: URL = if this.up_(vm).r == 0 { URL.null } else { ClassLoader.getResource_v(this.up_(vm), name, vm, mut th)? }
+    return leave(if u.r != 0 { u } else { ClassLoader.findResource_v(this, name, vm, mut th)? }, sf, mut th)
+}
+
+@inline(always) pub fn ClassLoader.findResource(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> URL needs { Os } fails { Ex } {
+    return if this.r == ClassLoader.ONE_(vm).r { Resources.url_Str(name, Resources.on(vm, mut th)?, mut th)? } else { URL.null }
+}
+
+pub fn ClassLoader.getResourceAsStream(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let u: URL = ClassLoader.getResource_v(this, name, vm, mut th)?
+    try {
+        return leave(if u.r == 0 { InputStream.null } else { URL.openStream(u.keep(sf, vm).nn()?, vm, mut th)? }, sf, mut th)
     } catch { ee1 => {
         th.sp = sf + 1
         let xx2: Throwable = caught(ee1, sf, vm, mut th)
-        if ClassNotFoundException.is(xx2.r, vm) {
-            let e: ClassNotFoundException = ClassNotFoundException { r: xx2.r }
+        if IOException.is(xx2.r, vm) {
+            let e: IOException = IOException { r: xx2.r }
+            return leave(InputStream.null, sf, mut th)
         } else { fail ee1 }
     } }
-    th.sp = sf; return ()
-}
-
-@inline(always) pub fn ClassLoader.getParent(this: ClassLoader) -> ClassLoader {
-    return ClassLoader.null
-}
-
-@inline(always) pub fn ClassLoader.loadClass(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> Class needs { Os } fails { Ex } {
-    return Class.forName(name, vm, mut th)?
-}
-
-@inline(always) pub fn ClassLoader.getResource(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> URL needs { Os } fails { Ex } {
-    return Resources.url_Str(name, Resources.on(vm, mut th)?, mut th)?
-}
-
-@inline(always) pub fn ClassLoader.getResourceAsStream(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
-    return Resources.open(name, Resources.on(vm, mut th)?, mut th)?
+    return InputStream.null
 }
 
 pub fn ClassLoader.getResources(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    let l: List_java = (if this.up_(vm).r == 0 { List_java { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r } } else { List_java { r: Collections.list(ClassLoader.getResources_v(this.up_(vm), name, vm, mut th)?.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?.r } }).keep(sf, vm)
+    let _ = Collection.addAll_v(Collection { r: l.r }, Collection { r: Collections.list(ClassLoader.findResources_v(this, name, vm, mut th)?.keep(sf + 1, vm), Collections.on(vm, mut th)?, mut th)?.r }.keep(sf + 2, vm), vm, mut th)?
+    return leave(Collections.enumeration(Collection { r: l.r }, Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+pub fn ClassLoader.findResources(this: ClassLoader, name: Str, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(Collections.enumeration(Collection { r: Resources.urls(name, Resources.on(vm, mut th)?, mut th)?.r }.keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+    return leave(Collections.enumeration((if this.r == ClassLoader.ONE_(vm).r { Collection { r: Resources.urls(name, Resources.on(vm, mut th)?, mut th)?.r } } else { Collection { r: ({ let _ = ArrayList.on(vm, mut th)?; ArrayList.new(vm, mut th)? }).r } }).keep(sf, vm), Collections.on(vm, mut th)?, mut th)?, sf, mut th)
+}
+
+@inline(always) pub fn ClassLoader.getSystemResources(name: Str, vm: VM, mut th: Th) -> Enumeration needs { Os } fails { Ex } {
+    return ClassLoader.getResources_v(ClassLoader.ONE_(vm), name, vm, mut th)?
+}
+
+@inline(always) pub fn ClassLoader.getSystemResource(name: Str, vm: VM, mut th: Th) -> URL needs { Os } fails { Ex } {
+    return ClassLoader.getResource_v(ClassLoader.ONE_(vm), name, vm, mut th)?
+}
+
+@inline(always) pub fn ClassLoader.getSystemResourceAsStream(name: Str, vm: VM, mut th: Th) -> InputStream needs { Os } fails { Ex } {
+    return ClassLoader.getResourceAsStream_v(ClassLoader.ONE_(vm), name, vm, mut th)?
 }
 
 // Static initializers
 pub fn ClassLoader.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    ClassLoader.ONE_set(ClassLoader.new(vm, mut th)?, vm)
+    ClassLoader.ONE_set(ClassLoader.new_ClassLoader(ClassLoader.null, vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn ClassLoader.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(37) { return vm }; ClassLoader.start(vm, mut th)?; vm }
+@inline(always) pub fn ClassLoader.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(40) { return vm }; ClassLoader.start(vm, mut th)?; vm }
 @cold pub fn ClassLoader.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(37, C_ClassLoader, vm, mut th)? { return () }
+    if !initBegin(40, C_ClassLoader, vm, mut th)? { return () }
     try {
         ClassLoader.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(37, C_ClassLoader, e, vm, mut th) } }
-    initEnd(37, vm)
+    } catch { e => { fail initFailed(40, C_ClassLoader, e, vm, mut th) } }
+    initEnd(40, vm)
 }

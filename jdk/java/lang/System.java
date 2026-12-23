@@ -64,21 +64,34 @@ public final class System {
   public static String clearProperty(String k) { check(k); return (String) getProperties().remove(k); }
   public static void setProperties(Properties p) { props = p; }
 
+  private static final class Name {
+    final String s;
+    Name(String s) { this.s = s; }
+    @Override public int hashCode() { return Arrays.hashCode(s.getBytes()); }
+    @Override public boolean equals(Object o) { return o instanceof Name && s.equals(((Name) o).s); }
+  }
   public static synchronized Map<String, String> getenv() {
     if (env == null) {
-      Map<String, String> m = new HashMap<>();
+      List<String> l = new ArrayList<>();
       byte[] b = Sys.environment();
-      for (int a = 0, i = 0; i < b.length; i++) {
-        if (b[i] != 0) continue;
-        String s = new String(b, a, i - a);
-        int k = s.indexOf('=', 1);
-        if (k > 0) m.put(s.substring(0, k), s.substring(k + 1));
-        a = i + 1;
-      }
+      for (int a = 0, i = 0; i < b.length; i++) if (b[i] == 0) { String s = new String(b, a, i - a); if (s.indexOf('=', 1) > 0) l.add(s); a = i + 1; }
+      // The first of two equal names counts. The order is the one of Java's table, which has the names as bytes.
+      Map<Name, String> t = new HashMap<>(l.size() + 3);
+      for (int i = l.size() - 1; i >= 0; i--) { String s = l.get(i); int k = s.indexOf('=', 1); t.put(new Name(s.substring(0, k)), s.substring(k + 1)); }
+      Map<String, String> m = new LinkedHashMap<>();
+      for (Map.Entry<Name, String> e : t.entrySet()) m.put(e.getKey().s, e.getValue());
       env = Collections.unmodifiableMap(m);
     }
     return env;
   }
   public static String getenv(String k) { return getenv().get(k); }
-  public static SecurityManager getSecurityManager() { return null; }
+  private static volatile SecurityManager security;
+  public static SecurityManager getSecurityManager() { return security; }
+  /** As in Java, only a program that starts with `-Djava.security.manager=allow` can do this. */
+  public static void setSecurityManager(SecurityManager s) {
+    if (s == null && security == null) return;
+    if (!"allow".equals(getProperty("java.security.manager"))) throw new UnsupportedOperationException("The Security Manager is deprecated and will be removed in a future release");
+    if (security != null) security.checkPermission(new RuntimePermission("setSecurityManager"));
+    security = s;
+  }
 }

@@ -5,8 +5,8 @@ namespace stla
 // class java.util.Arrays
 @derive(Copy, Eq) pub struct Arrays { pub r: u32 }
 pub const Arrays.null: Arrays = Arrays { r: 0 }
-@inline(always) pub fn Arrays.nn(this: Arrays) -> Arrays fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Arrays.keep(this: Arrays, at: u32, vm: VM) -> Arrays { vm.st(at, this.r); this }
+@inline(always) pub fn Arrays.nn(this: Arrays) -> Arrays fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Arrays.keep(this: Arrays, at: u32, vm: VM) -> Arrays { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Arrays.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arrays }
 @inline(always) pub fn Arrays.cast(o: u32, vm: VM) -> Arrays fails { Ex } { if o != 0 && !Arrays.is(o, vm) { fail badCast(o, C_Arrays, vm) }; Arrays { r: o } }
 
@@ -197,6 +197,7 @@ pub fn Arrays.quick_ints_int_int(a: IntArr, lo: i32, hi: i32, vm: VM, mut th: Th
 
 @overflow(wrap)
 pub fn Arrays.binarySearch_ints_int_int_int(a: IntArr, from_: i32, to: i32, k: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
     Arrays.check(a.len(vm)?, from_, to, vm, mut th)?
     let lo: i32 = from_
     let hi: i32 = to - 1
@@ -208,10 +209,10 @@ pub fn Arrays.binarySearch_ints_int_int_int(a: IntArr, from_: i32, to: i32, k: i
         } else if c > 0 {
             hi = m - 1
         } else {
-            return m
+            return leave(m, sf, mut th)
         }
     }
-    return -(lo + 1)
+    return leave(-(lo + 1), sf, mut th)
 }
 
 // ---- long[]
@@ -1513,7 +1514,7 @@ pub fn Arrays.copyOf_Objects_int(a: Arr, n: i32, vm: VM, mut th: Th) -> Arr need
 
 pub fn Arrays.copyOf_Objects_int_Class(a: Arr, n: i32, c: Class, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let r: Arr = (if (Object { r: c.r }.r == Object { r: classOfArray(C_Object, vm, mut th)?.r }.r) { Arr.new(n, C_Object, vm, mut th)? } else { Arr.cast(Array.newInstance(Class.getComponentType(c.nn()?, vm, mut th)?.keep(sf, vm), n, vm, mut th)?.r, C_Object, vm)? }).keep(sf, vm)
+    let r: Arr = (if (Object { r: c.r }.r == Object { r: classOfArray(C_Object, vm, mut th)?.r }.r) { Arr.new(n, C_Object, vm, mut th)? } else { Arr.cast(Array.newInstance_Class_int(Class.getComponentType(c.nn()?, vm, mut th)?.keep(sf, vm), n, vm, mut th)?.r, C_Object, vm)? }).keep(sf, vm)
     System.arraycopy(Object { r: a.r }, 0, Object { r: r.r }, 0, Math.min_int_int(a.len(vm)?, n), System.on(vm, mut th)?, mut th)?
     return leave(r, sf, mut th)
 }
@@ -1524,7 +1525,7 @@ pub fn Arrays.copyOfRange_Objects_int_int(a: Arr, from_: i32, to: i32, vm: VM, m
     if from_ > to {
         fail thrown(({ let _ = Throwable.on(vm, mut th)?; IllegalArgumentException.new_Str(cat3(Str.valueOf_int(from_, Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__6b69, Str.valueOf_int(to, Str.on(vm, mut th)?, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
     }
-    let r: Arr = Arr.cast(Array.newInstance(Class.getComponentType(Object.getClass(Object { r: a.r }.nn()?, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 1, vm), to - from_, vm, mut th)?.r, C_Object, vm)?.keep(sf, vm)
+    let r: Arr = Arr.cast(Array.newInstance_Class_int(Class.getComponentType(Object.getClass(Object { r: a.r }.nn()?, vm, mut th)?.keep(sf, vm).nn()?, vm, mut th)?.keep(sf + 1, vm), to - from_, vm, mut th)?.r, C_Object, vm)?.keep(sf, vm)
     System.arraycopy(Object { r: a.r }, from_, Object { r: r.r }, 0, Math.min_int_int(a.len(vm)? - from_, to - from_), System.on(vm, mut th)?, mut th)?
     return leave(r, sf, mut th)
 }
@@ -1807,7 +1808,7 @@ pub fn Arrays.binarySearch_Objects_Object_Comparator(a: Arr, k: Object, c: Compa
 }
 
 @inline(always) pub fn Arrays.asList(a: Arr, vm: VM, mut th: Th) -> List_java needs { Os } fails { Ex } {
-    return List_java { r: Arrays_Wrap.new(a, vm, mut th)?.r }
+    return List_java { r: Arrays_ArrayList.new(a, vm, mut th)?.r }
 }
 
 @inline(always) pub fn Arrays.stream_Objects(a: Arr, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
@@ -1848,7 +1849,7 @@ pub fn Arrays.setAll_ints_IntUnaryOperator(a: IntArr, f: IntUnaryOperator, vm: V
     {
         let i: i32 = 0
         while i < a.len(vm)? {
-            a.set(i, IntStream_L19.applyAsInt(IntStream_L19 { r: f.r }.nn()?, i, vm, mut th)?, vm)?
+            a.set(i, IntUnaryOperator.applyAsInt_v(f, i, vm, mut th)?, vm)?
             i = i + 1
         }
     }
@@ -1856,15 +1857,36 @@ pub fn Arrays.setAll_ints_IntUnaryOperator(a: IntArr, f: IntUnaryOperator, vm: V
 }
 
 @overflow(wrap)
-pub fn Arrays.setAll_longs_IntToLongFunction(a: LongArr, f: IntToLongFunction, vm: VM) fails { Ex } {
+pub fn Arrays.setAll_longs_IntToLongFunction(a: LongArr, f: IntToLongFunction, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     {
         let i: i32 = 0
         while i < a.len(vm)? {
-            a.set(i, IntToLongFunction.applyAsLong_v(f, i, vm)?, vm)?
+            a.set(i, IntToLongFunction.applyAsLong_v(f, i, vm, mut th)?, vm)?
             i = i + 1
         }
     }
     return ()
+}
+
+@overflow(wrap)
+pub fn Arrays.compareUnsigned(x: ByteArr, y: ByteArr, vm: VM) -> i32 fails { Ex } {
+    if x.r == y.r {
+        return 0
+    }
+    if (x.r == 0) || (y.r == 0) {
+        return if x.r == 0 { -1i32 } else { 1 }
+    }
+    let n: i32 = Math.min_int_int(x.len(vm)?, y.len(vm)?)
+    {
+        let i: i32 = 0
+        while i < n {
+            if x.at(i, vm)? != y.at(i, vm)? {
+                return (x.at(i, vm)?.to_i32() & 255) - (y.at(i, vm)?.to_i32() & 255)
+            }
+            i = i + 1
+        }
+    }
+    return x.len(vm)? - y.len(vm)?
 }
 
 @inline(always) pub fn Arrays.lambda_binarySearch_1(x: Object, y: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
@@ -1878,8 +1900,8 @@ pub fn Arrays.setAll_longs_IntToLongFunction(a: LongArr, f: IntToLongFunction, v
 // java.util.Comparator for java.util.Arrays.lambda$sort$0(Ljava.lang.Object;Ljava.lang.Object;)I
 @derive(Copy, Eq) pub struct Arrays_L1 { pub r: u32 }
 pub const Arrays_L1.null: Arrays_L1 = Arrays_L1 { r: 0 }
-@inline(always) pub fn Arrays_L1.nn(this: Arrays_L1) -> Arrays_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Arrays_L1.keep(this: Arrays_L1, at: u32, vm: VM) -> Arrays_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn Arrays_L1.nn(this: Arrays_L1) -> Arrays_L1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Arrays_L1.keep(this: Arrays_L1, at: u32, vm: VM) -> Arrays_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Arrays_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arrays_L1 }
 @inline(always) pub fn Arrays_L1.cast(o: u32, vm: VM) -> Arrays_L1 fails { Ex } { if o != 0 && !Arrays_L1.is(o, vm) { fail badCast(o, C_Arrays_L1, vm) }; Arrays_L1 { r: o } }
 pub fn Arrays_L1.new(vm: VM, mut th: Th) -> Arrays_L1 needs { Os } fails { Ex } {
@@ -1894,8 +1916,8 @@ pub fn Arrays_L1.compare(this: Arrays_L1, a0: Object, a1: Object, vm: VM, mut th
 // java.util.Comparator for java.util.Arrays.lambda$binarySearch$1(Ljava.lang.Object;Ljava.lang.Object;)I
 @derive(Copy, Eq) pub struct Arrays_L2 { pub r: u32 }
 pub const Arrays_L2.null: Arrays_L2 = Arrays_L2 { r: 0 }
-@inline(always) pub fn Arrays_L2.nn(this: Arrays_L2) -> Arrays_L2 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Arrays_L2.keep(this: Arrays_L2, at: u32, vm: VM) -> Arrays_L2 { vm.st(at, this.r); this }
+@inline(always) pub fn Arrays_L2.nn(this: Arrays_L2) -> Arrays_L2 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Arrays_L2.keep(this: Arrays_L2, at: u32, vm: VM) -> Arrays_L2 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Arrays_L2.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arrays_L2 }
 @inline(always) pub fn Arrays_L2.cast(o: u32, vm: VM) -> Arrays_L2 fails { Ex } { if o != 0 && !Arrays_L2.is(o, vm) { fail badCast(o, C_Arrays_L2, vm) }; Arrays_L2 { r: o } }
 pub fn Arrays_L2.new(vm: VM, mut th: Th) -> Arrays_L2 needs { Os } fails { Ex } {
@@ -1907,48 +1929,48 @@ pub fn Arrays_L2.compare(this: Arrays_L2, a0: Object, a1: Object, vm: VM, mut th
     return leave(Arrays.lambda_binarySearch_1(a0, a1, vm, mut th)?, sf, mut th)
 }
 
-// class java.util.Arrays$Wrap extends java.util.AbstractList implements java.util.RandomAccess, java.io.Serializable
-@derive(Copy, Eq) pub struct Arrays_Wrap { pub r: u32 }
-pub const Arrays_Wrap.null: Arrays_Wrap = Arrays_Wrap { r: 0 }
-@inline(always) pub fn Arrays_Wrap.nn(this: Arrays_Wrap) -> Arrays_Wrap fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Arrays_Wrap.keep(this: Arrays_Wrap, at: u32, vm: VM) -> Arrays_Wrap { vm.st(at, this.r); this }
-@inline(always) pub fn Arrays_Wrap.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arrays_Wrap }
-@inline(always) pub fn Arrays_Wrap.cast(o: u32, vm: VM) -> Arrays_Wrap fails { Ex } { if o != 0 && !Arrays_Wrap.is(o, vm) { fail badCast(o, C_Arrays_Wrap, vm) }; Arrays_Wrap { r: o } }
-@inline(always) pub fn Arrays_Wrap.a_(this: Arrays_Wrap, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn Arrays_Wrap.a_set(this: Arrays_Wrap, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+// class java.util.Arrays$ArrayList extends java.util.AbstractList implements java.util.RandomAccess, java.io.Serializable
+@derive(Copy, Eq) pub struct Arrays_ArrayList { pub r: u32 }
+pub const Arrays_ArrayList.null: Arrays_ArrayList = Arrays_ArrayList { r: 0 }
+@inline(always) pub fn Arrays_ArrayList.nn(this: Arrays_ArrayList) -> Arrays_ArrayList fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Arrays_ArrayList.keep(this: Arrays_ArrayList, at: u32, vm: VM) -> Arrays_ArrayList { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Arrays_ArrayList.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arrays_ArrayList }
+@inline(always) pub fn Arrays_ArrayList.cast(o: u32, vm: VM) -> Arrays_ArrayList fails { Ex } { if o != 0 && !Arrays_ArrayList.is(o, vm) { fail badCast(o, C_Arrays_ArrayList, vm) }; Arrays_ArrayList { r: o } }
+@inline(always) pub fn Arrays_ArrayList.a_(this: Arrays_ArrayList, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Arrays_ArrayList.a_set(this: Arrays_ArrayList, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
-@inline(always) pub fn Arrays_Wrap.init(this: Arrays_Wrap, a: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@inline(always) pub fn Arrays_ArrayList.init(this: Arrays_ArrayList, a: Arr, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     AbstractList.init(AbstractList { r: this.r })
     this.a_set(Arr.cast(Objects.requireNonNull_Object(Object { r: a.r }, vm, mut th)?.r, C_Object, vm)?, vm)
     return ()
 }
-pub fn Arrays_Wrap.new(a0: Arr, vm: VM, mut th: Th) -> Arrays_Wrap needs { Os } fails { Ex } {
+pub fn Arrays_ArrayList.new(a0: Arr, vm: VM, mut th: Th) -> Arrays_ArrayList needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let this = Arrays_Wrap { r: alloc(C_Arrays_Wrap, 3, vm, mut th)? }.keep(sf, vm)
+    let this = Arrays_ArrayList { r: alloc(C_Arrays_ArrayList, 3, vm, mut th)? }.keep(sf, vm)
     this.init(a0, vm, mut th)?
     return leave(this, sf, mut th)
 }
 
-@inline(always) pub fn Arrays_Wrap.size(this: Arrays_Wrap, vm: VM) -> i32 fails { Ex } {
+@inline(always) pub fn Arrays_ArrayList.size(this: Arrays_ArrayList, vm: VM) -> i32 fails { Ex } {
     return this.a_(vm).len(vm)?
 }
 
-@inline(always) pub fn Arrays_Wrap.get(this: Arrays_Wrap, i: i32, vm: VM) -> Object fails { Ex } {
+@inline(always) pub fn Arrays_ArrayList.get(this: Arrays_ArrayList, i: i32, vm: VM) -> Object fails { Ex } {
     return Object { r: this.a_(vm).at(i, vm)? }
 }
 
-@inline(always) pub fn Arrays_Wrap.set(this: Arrays_Wrap, i: i32, e: Object, vm: VM) -> Object fails { Ex } {
+@inline(always) pub fn Arrays_ArrayList.set(this: Arrays_ArrayList, i: i32, e: Object, vm: VM) -> Object fails { Ex } {
     let o: Object = Object { r: this.a_(vm).at(i, vm)? }
     this.a_(vm).set(i, e.r, vm)?
     return o
 }
 
-pub fn Arrays_Wrap.toArray(this: Arrays_Wrap, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
+pub fn Arrays_ArrayList.toArray(this: Arrays_ArrayList, vm: VM, mut th: Th) -> Arr needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     return leave(Arrays.copyOf_Objects_int_Class(this.a_(vm), this.a_(vm).len(vm)?, classOfArray(C_Object, vm, mut th)?.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn Arrays_Wrap.sort(this: Arrays_Wrap, c: Comparator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+@inline(always) pub fn Arrays_ArrayList.sort(this: Arrays_ArrayList, c: Comparator, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Arrays.sort_Objects_Comparator(this.a_(vm), c, vm, mut th)?
     return ()
 }
@@ -1956,18 +1978,18 @@ pub fn Arrays_Wrap.toArray(this: Arrays_Wrap, vm: VM, mut th: Th) -> Arr needs {
 // class java.util.Arrays$1 implements java.util.Iterator
 @derive(Copy, Eq) pub struct Arrays_1 { pub r: u32 }
 pub const Arrays_1.null: Arrays_1 = Arrays_1 { r: 0 }
-@inline(always) pub fn Arrays_1.nn(this: Arrays_1) -> Arrays_1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Arrays_1.keep(this: Arrays_1, at: u32, vm: VM) -> Arrays_1 { vm.st(at, this.r); this }
+@inline(always) pub fn Arrays_1.nn(this: Arrays_1) -> Arrays_1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Arrays_1.keep(this: Arrays_1, at: u32, vm: VM) -> Arrays_1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Arrays_1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Arrays_1 }
 @inline(always) pub fn Arrays_1.cast(o: u32, vm: VM) -> Arrays_1 fails { Ex } { if o != 0 && !Arrays_1.is(o, vm) { fail badCast(o, C_Arrays_1, vm) }; Arrays_1 { r: o } }
-@inline(always) pub fn Arrays_1.val_a_(this: Arrays_1, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Arrays_1.val_a_set(this: Arrays_1, v: Arr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn Arrays_1.val_to_(this: Arrays_1, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn Arrays_1.val_to_set(this: Arrays_1, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
-@inline(always) pub fn Arrays_1.val_from_(this: Arrays_1, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn Arrays_1.val_from_set(this: Arrays_1, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn Arrays_1.i_(this: Arrays_1, vm: VM) -> i32 { vm.getI(this.r, 4) }
-@inline(always) pub fn Arrays_1.i_set(this: Arrays_1, v: i32, vm: VM) { vm.putI(this.r, 4, v) }
+@inline(always) pub fn Arrays_1.val_a_(this: Arrays_1, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Arrays_1.val_a_set(this: Arrays_1, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Arrays_1.val_to_(this: Arrays_1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Arrays_1.val_to_set(this: Arrays_1, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Arrays_1.val_from_(this: Arrays_1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Arrays_1.val_from_set(this: Arrays_1, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Arrays_1.i_(this: Arrays_1, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Arrays_1.i_set(this: Arrays_1, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.to_u32(), std.sync.Ordering.Relaxed) }
 
 pub fn Arrays_1.init(this: Arrays_1, val_from: i32, val_to: i32, val_a: Arr, vm: VM) {
     this.val_from_set(val_from, vm)

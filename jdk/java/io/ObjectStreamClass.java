@@ -23,6 +23,8 @@ public class ObjectStreamClass implements Serializable {
   ObjectStreamClass sup;
   /** Numbers of the methods writeObject, readObject, writeReplace, readResolve, or -1. */
   int write = -1, read = -1, replace = -1, resolve = -1;
+  /** Number of the constructor of the first superclass that is not serializable, for new objects. */
+  int start = -1;
 
   ObjectStreamClass(Class<?> type, String name, long suid, int flags, Fld[] fields) { this.type = type; this.name = name; this.suid = suid; this.flags = flags; this.fields = fields; }
   public String getName() { return name; }
@@ -51,8 +53,23 @@ public class ObjectStreamClass implements Serializable {
         if (h.length < 6) throw new IllegalStateException("no data about " + c.getName());
         Fld[] f = new Fld[l.length - 1];
         for (int i = 0; i < f.length; i++) { String[] x = l[i + 1].split(" "); f[i] = new Fld(x[0].charAt(0), x[1], signature(x[2]), Integer.parseInt(x[3])); }
+        // A class can say itself what its fields are.
+        if (h.length > 6 && !h[6].equals("-1")) {
+          ObjectStreamField[] own = ((ObjectStreamField[]) Reflection.invokeDirect(Integer.parseInt(h[6]), null, null)).clone();
+          Arrays.sort(own);
+          Fld[] g = new Fld[own.length];
+          for (int i = 0; i < g.length; i++) {
+            String t = own[i].signature();
+            int at = -1;
+            for (Fld x : f) if (x.name.equals(own[i].getName()) && (x.primitive() ? t.charAt(0) == x.type : t.equals(x.signature))) at = x.at;
+            g[i] = new Fld(t.charAt(0), own[i].getName(), t.length() > 1 ? signature(t) : "-", at);
+          }
+          f = g;
+        }
         d = new ObjectStreamClass(c, c.getName(), Long.parseLong(h[0]), Integer.parseInt(h[1]), f);
+        if (java.lang.reflect.Proxy.isProxyClass(c)) d = new ObjectStreamClass(c, c.getName(), 0, serial, new Fld[0]);
         d.write = Integer.parseInt(h[2]); d.read = Integer.parseInt(h[3]); d.replace = Integer.parseInt(h[4]); d.resolve = Integer.parseInt(h[5]);
+        if (h.length > 7) d.start = Integer.parseInt(h[7]);
         Class<?> s = c.getSuperclass();
         if (s != null && Serializable.class.isAssignableFrom(s)) d.sup = of(s);
       }

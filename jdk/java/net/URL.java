@@ -4,8 +4,8 @@ import java.io.*;
 
 /** Files, files in jars, and HTTP. */
 public final class URL implements Serializable {
-  private final String protocol, host, file, ref;
-  private final int port;
+  private String protocol, host, file, ref;
+  private int port;
   public URL(String s) throws MalformedURLException {
     int i = s.indexOf(':');
     if (i <= 0) throw new MalformedURLException("no protocol: " + s);
@@ -56,4 +56,6 @@ public final class URL implements Serializable {
     for (byte x : s.getBytes()) { int c = x & 0xff; if (c > 32 && c < 127 && "\"%<>?#[]^`{|}\\".indexOf(c) < 0) b.append((char) c); else b.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16))).append(Character.toUpperCase(Character.forDigit(c & 15, 16))); }
     return b.toString();
   }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("hashCode", -1); f.put("port", port); f.put("authority", (Object) (host.isEmpty() ? null : host + (port < 0 ? "" : ":" + port))); f.put("file", (Object) file); f.put("host", (Object) host); f.put("protocol", (Object) protocol); f.put("ref", (Object) ref); o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { java.io.ObjectInputStream.GetField f = i.readFields(); protocol = (String) f.get("protocol", (Object) null); host = (String) f.get("host", (Object) ""); file = (String) f.get("file", (Object) ""); ref = (String) f.get("ref", (Object) null); port = f.get("port", -1); }
 }

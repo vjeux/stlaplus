@@ -1,6 +1,7 @@
 package java.rmi;
 
 public class ServerException extends RemoteException {
-  public ServerException(String m) { super(m); }
-  public ServerException(String m, Throwable t) { super(m, t); }
+  private static final long serialVersionUID = -4775845313121906682L;
+  public ServerException(String s) { super(s); }
+  public ServerException(String s, Exception e) { super(s, e); }
 }

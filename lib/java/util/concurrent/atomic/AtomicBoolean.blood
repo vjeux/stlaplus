@@ -5,57 +5,68 @@ namespace stla
 // class java.util.concurrent.atomic.AtomicBoolean implements java.io.Serializable
 @derive(Copy, Eq) pub struct AtomicBoolean { pub r: u32 }
 pub const AtomicBoolean.null: AtomicBoolean = AtomicBoolean { r: 0 }
-@inline(always) pub fn AtomicBoolean.nn(this: AtomicBoolean) -> AtomicBoolean fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AtomicBoolean.keep(this: AtomicBoolean, at: u32, vm: VM) -> AtomicBoolean { vm.st(at, this.r); this }
-@inline(always) pub fn AtomicBoolean.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AtomicBoolean }
+@inline(always) pub fn AtomicBoolean.nn(this: AtomicBoolean) -> AtomicBoolean fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AtomicBoolean.keep(this: AtomicBoolean, at: u32, vm: VM) -> AtomicBoolean { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicBoolean.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicBoolean || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicBoolean)) }
 @inline(always) pub fn AtomicBoolean.cast(o: u32, vm: VM) -> AtomicBoolean fails { Ex } { if o != 0 && !AtomicBoolean.is(o, vm) { fail badCast(o, C_AtomicBoolean, vm) }; AtomicBoolean { r: o } }
-@inline(always) pub fn AtomicBoolean.v_(this: AtomicBoolean, vm: VM) -> AtomicInteger { AtomicInteger { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn AtomicBoolean.v_set(this: AtomicBoolean, v: AtomicInteger, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) @overflow(wrap) pub fn AtomicBoolean.value_(this: AtomicBoolean, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.SeqCst).to_i32() }
+/// For an object that no other thread can see yet.
+@inline(always) @overflow(wrap) pub fn AtomicBoolean.value_init(this: AtomicBoolean, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Release) }
+@inline(always) @overflow(wrap) pub fn AtomicBoolean.value_set(this: AtomicBoolean, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.SeqCst) }
 
-@inline(always) pub fn AtomicBoolean.init(this: AtomicBoolean, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    AtomicBoolean.init_boolean(this, false, vm, mut th)?
+// the first field, so it is word 1
+@inline(always) pub fn AtomicBoolean.init(this: AtomicBoolean) {
     return ()
 }
 pub fn AtomicBoolean.new(vm: VM, mut th: Th) -> AtomicBoolean needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AtomicBoolean { r: alloc(C_AtomicBoolean, 2, vm, mut th)? }.keep(sf, vm)
-    this.init(vm, mut th)?
-    return leave(this, sf, mut th)
+    let this = AtomicBoolean { r: alloc(C_AtomicBoolean, 2, vm, mut th)? }
+    this.init()
+    return this
 }
 
-@inline(always) pub fn AtomicBoolean.init_boolean(this: AtomicBoolean, b: bool, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    this.v_set(AtomicInteger.new_int(if b { 1i32 } else { 0 }, vm, mut th)?, vm)
+@inline(always) pub fn AtomicBoolean.init_boolean(this: AtomicBoolean, b: bool, vm: VM) {
+    this.value_init(if b { 1i32 } else { 0 }, vm)
     return ()
 }
 pub fn AtomicBoolean.new_boolean(a0: bool, vm: VM, mut th: Th) -> AtomicBoolean needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    let this = AtomicBoolean { r: alloc(C_AtomicBoolean, 2, vm, mut th)? }.keep(sf, vm)
-    this.init_boolean(a0, vm, mut th)?
-    return leave(this, sf, mut th)
+    let this = AtomicBoolean { r: alloc(C_AtomicBoolean, 2, vm, mut th)? }
+    this.init_boolean(a0, vm)
+    return this
 }
 
-@inline(always) pub fn AtomicBoolean.get(this: AtomicBoolean, vm: VM) -> bool fails { Ex } {
-    return AtomicInteger.get(this.v_(vm).nn()?, vm) != 0
+@inline(always) pub fn AtomicBoolean.get(this: AtomicBoolean, vm: VM) -> bool {
+    return this.value_(vm) != 0
 }
 
-@inline(always) pub fn AtomicBoolean.set(this: AtomicBoolean, b: bool, vm: VM) fails { Ex } {
-    AtomicInteger.set(this.v_(vm).nn()?, if b { 1i32 } else { 0 }, vm)
+@inline(always) pub fn AtomicBoolean.set(this: AtomicBoolean, b: bool, vm: VM) {
+    this.value_set(if b { 1i32 } else { 0 }, vm)
     return ()
 }
 
-@inline(always) pub fn AtomicBoolean.lazySet(this: AtomicBoolean, b: bool, vm: VM) fails { Ex } {
-    AtomicBoolean.set(this, b, vm)?
+@inline(always) pub fn AtomicBoolean.lazySet(this: AtomicBoolean, b: bool, vm: VM) {
+    AtomicBoolean.set(this, b, vm)
     return ()
 }
 
-@inline(always) pub fn AtomicBoolean.compareAndSet(this: AtomicBoolean, a: bool, b: bool, vm: VM) -> bool fails { Ex } {
-    return AtomicInteger.compareAndSet(this.v_(vm).nn()?, if a { 1i32 } else { 0 }, if b { 1i32 } else { 0 }, vm)
+@inline(always) pub fn AtomicBoolean.compareAndSet(this: AtomicBoolean, a: bool, b: bool, vm: VM) -> bool {
+    return Raw.cas(Object { r: this.r }, 1, if a { 1i32 } else { 0 }, if b { 1i32 } else { 0 }, vm)
 }
 
-@inline(always) pub fn AtomicBoolean.getAndSet(this: AtomicBoolean, b: bool, vm: VM) -> bool fails { Ex } {
-    return AtomicInteger.getAndSet(this.v_(vm).nn()?, if b { 1i32 } else { 0 }, vm) != 0
+@inline(always) pub fn AtomicBoolean.weakCompareAndSet(this: AtomicBoolean, a: bool, b: bool, vm: VM) -> bool {
+    return AtomicBoolean.compareAndSet(this, a, b, vm)
+}
+
+pub fn AtomicBoolean.getAndSet(this: AtomicBoolean, b: bool, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    loop {
+        th.poll(vm)
+        let o: bool = AtomicBoolean.get(this, vm)
+        if AtomicBoolean.compareAndSet(this, o, b, vm) {
+            return o
+        }
+    }
+    return false
 }
 
 @inline(always) pub fn AtomicBoolean.toString(this: AtomicBoolean, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
-    return { let t1: bool = AtomicBoolean.get(this, vm)?; let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t1) }
+    return { let t1: bool = AtomicBoolean.get(this, vm); let _ = Str.on(vm, mut th)?; Str.valueOf_boolean(t1) }
 }

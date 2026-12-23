@@ -5,12 +5,12 @@ namespace stla
 // class java.util.TreeSet extends java.util.AbstractSet implements java.util.NavigableSet, java.lang.Cloneable, java.io.Serializable
 @derive(Copy, Eq) pub struct TreeSet { pub r: u32 }
 pub const TreeSet.null: TreeSet = TreeSet { r: 0 }
-@inline(always) pub fn TreeSet.nn(this: TreeSet) -> TreeSet fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TreeSet.keep(this: TreeSet, at: u32, vm: VM) -> TreeSet { vm.st(at, this.r); this }
-@inline(always) pub fn TreeSet.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TreeSet }
+@inline(always) pub fn TreeSet.nn(this: TreeSet) -> TreeSet fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TreeSet.keep(this: TreeSet, at: u32, vm: VM) -> TreeSet { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TreeSet.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TreeSet || (k >= CLASS_COUNT && vm.isUser(k, C_TreeSet)) }
 @inline(always) pub fn TreeSet.cast(o: u32, vm: VM) -> TreeSet fails { Ex } { if o != 0 && !TreeSet.is(o, vm) { fail badCast(o, C_TreeSet, vm) }; TreeSet { r: o } }
-@inline(always) pub fn TreeSet.m_(this: TreeSet, vm: VM) -> TreeMap { TreeMap { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn TreeSet.m_set(this: TreeSet, v: TreeMap, vm: VM) { vm.putL(this.r, 1, v.r) }
+@inline(always) pub fn TreeSet.m_(this: TreeSet, vm: VM) -> TreeMap { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TreeMap { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TreeSet.m_set(this: TreeSet, v: TreeMap, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn TreeSet.init_TreeMap(this: TreeSet, m: TreeMap, vm: VM) {
     AbstractSet.init(AbstractSet { r: this.r })
@@ -63,7 +63,7 @@ pub fn TreeSet.new_Collection(a0: Collection, vm: VM, mut th: Th) -> TreeSet nee
 pub fn TreeSet.init_SortedSet(this: TreeSet, s: SortedSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     AbstractSet.init(AbstractSet { r: this.r })
-    this.m_set(TreeMap.new_Comparator(TreeSet.comparator(TreeSet { r: s.r }.nn()?, vm)?.keep(sf, vm), vm, mut th)?, vm)
+    this.m_set(TreeMap.new_Comparator(SortedSet.comparator_v(s, vm, mut th)?.keep(sf, vm), vm, mut th)?, vm)
     let _ = AbstractCollection.addAll_v(AbstractCollection { r: this.r }, Collection { r: s.r }, vm, mut th)?
     th.sp = sf; return ()
 }
@@ -74,101 +74,144 @@ pub fn TreeSet.new_SortedSet(a0: SortedSet, vm: VM, mut th: Th) -> TreeSet needs
     return leave(this, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.comparator(this: TreeSet, vm: VM) -> Comparator fails { Ex } {
-    return TreeMap.comparator(this.m_(vm).nn()?, vm)
+pub fn TreeSet.comparator(this: TreeSet, vm: VM, mut th: Th) -> Comparator needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.comparator_v(this.m_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.size(this: TreeSet, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return TreeMap.size_v(this.m_(vm), vm, mut th)?
+pub fn TreeSet.size(this: TreeSet, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.size_v(this.m_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.isEmpty(this: TreeSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return AbstractMap.isEmpty_v(AbstractMap { r: this.m_(vm).r }, vm, mut th)?
+pub fn TreeSet.isEmpty(this: TreeSet, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(AbstractMap.isEmpty_v(AbstractMap { r: this.m_(vm).r }.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.contains(this: TreeSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return TreeMap.containsKey_v(this.m_(vm), o, vm, mut th)?
+pub fn TreeSet.contains(this: TreeSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.containsKey_v(this.m_(vm).keep(sf, vm), o, vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.add(this: TreeSet, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return TreeMap.put_v(this.m_(vm), e, Object { r: Boolean.TRUE_(Boolean.on(vm, mut th)?).r }, vm, mut th)?.r == 0
+pub fn TreeSet.add(this: TreeSet, e: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.put_v(this.m_(vm).keep(sf, vm), e, Object { r: Boolean.TRUE_(Boolean.on(vm, mut th)?).r }, vm, mut th)?.r == 0, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.remove(this: TreeSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
-    return TreeMap.remove_v(this.m_(vm), o, vm, mut th)?.r != 0
+pub fn TreeSet.remove(this: TreeSet, o: Object, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.remove_v(this.m_(vm).keep(sf, vm), o, vm, mut th)?.r != 0, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.clear(this: TreeSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    TreeMap.clear_v(this.m_(vm), vm, mut th)?
-    return ()
+pub fn TreeSet.clear(this: TreeSet, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    TreeMap.clear_v(this.m_(vm).keep(sf, vm), vm, mut th)?
+    th.sp = sf; return ()
 }
 
 pub fn TreeSet.iterator(this: TreeSet, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Iterator { r: HashMap_Keys.new(TreeMap.walk(this.m_(vm).nn()?, true, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, vm)?
+    return leave(Iterator { r: HashMap_Keys.new(TreeMap.walk(this.m_(vm).keep(sf, vm).nn()?, true, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn TreeSet.descendingIterator(this: TreeSet, vm: VM, mut th: Th) -> Iterator needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(Iterator { r: HashMap_Keys.new(TreeMap.walk(this.m_(vm).nn()?, false, vm, mut th)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, vm)?
+    return leave(Iterator { r: HashMap_Keys.new(TreeMap.walk(this.m_(vm).keep(sf, vm).nn()?, false, vm, mut th)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn TreeSet.descendingSet(this: TreeSet, vm: VM, mut th: Th) -> NavigableSet needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    return leave(NavigableSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.descendingMap_v(this.m_(vm).keep(sf, vm), vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
+}
+
+pub fn TreeSet.first(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(NavigableSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.descendingMap(this.m_(vm).nn()?, vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    return leave(TreeMap.firstKey_v(this.m_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.first(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TreeMap.firstKey_v(this.m_(vm), vm, mut th)?
+pub fn TreeSet.last(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.lastKey_v(this.m_(vm).keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.last(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TreeMap.lastKey_v(this.m_(vm), vm, mut th)?
+pub fn TreeSet.lower(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.lowerKey_v(this.m_(vm).keep(sf, vm), e, vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.lower(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TreeMap.lowerKey(this.m_(vm).nn()?, e, vm, mut th)?
+pub fn TreeSet.floor(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.floorKey_v(this.m_(vm).keep(sf, vm), e, vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.floor(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TreeMap.floorKey(this.m_(vm).nn()?, e, vm, mut th)?
+pub fn TreeSet.ceiling(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.ceilingKey_v(this.m_(vm).keep(sf, vm), e, vm, mut th)?, sf, mut th)
 }
 
-@inline(always) pub fn TreeSet.ceiling(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TreeMap.ceilingKey(this.m_(vm).nn()?, e, vm, mut th)?
-}
-
-@inline(always) pub fn TreeSet.higher(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
-    return TreeMap.higherKey(this.m_(vm).nn()?, e, vm, mut th)?
+pub fn TreeSet.higher(this: TreeSet, e: Object, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(TreeMap.higherKey_v(this.m_(vm).keep(sf, vm), e, vm, mut th)?, sf, mut th)
 }
 
 pub fn TreeSet.pollFirst(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let e: Map_Entry = TreeMap.pollFirstEntry_v(this.m_(vm), vm, mut th)?
+    let e: Map_Entry = TreeMap.pollFirstEntry_v(this.m_(vm).keep(sf, vm), vm, mut th)?
     return leave(if e.r == 0 { Object.null } else { Map_Entry.getKey_v(e.keep(sf, vm), vm, mut th)? }, sf, mut th)
 }
 
 pub fn TreeSet.pollLast(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    let e: Map_Entry = TreeMap.pollLastEntry_v(this.m_(vm), vm, mut th)?
+    let e: Map_Entry = TreeMap.pollLastEntry_v(this.m_(vm).keep(sf, vm), vm, mut th)?
     return leave(if e.r == 0 { Object.null } else { Map_Entry.getKey_v(e.keep(sf, vm), vm, mut th)? }, sf, mut th)
 }
 
 pub fn TreeSet.subSet(this: TreeSet, a: Object, b: Object, vm: VM, mut th: Th) -> SortedSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(SortedSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.subMap_Object_boolean_Object_boolean(this.m_(vm).nn()?, a, true, b, false, vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, vm)?
+    return leave(SortedSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.subMap_Object_boolean_Object_boolean_v(this.m_(vm).keep(sf, vm), a, true, b, false, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn TreeSet.headSet(this: TreeSet, b: Object, vm: VM, mut th: Th) -> SortedSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(SortedSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.headMap_Object_boolean(this.m_(vm).nn()?, b, false, vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, vm)?
+    return leave(SortedSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.headMap_Object_boolean_v(this.m_(vm).keep(sf, vm), b, false, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 pub fn TreeSet.tailSet(this: TreeSet, a: Object, vm: VM, mut th: Th) -> SortedSet needs { Os } fails { Ex } {
-    let sf = th.enter(1, vm)?
-    return leave(SortedSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.tailMap_Object_boolean(this.m_(vm).nn()?, a, true, vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?.r }, sf, mut th)
+    let sf = th.enter(2, vm)?
+    return leave(SortedSet { r: TreeSet.new_TreeMap(TreeMap.cast(TreeMap.tailMap_Object_boolean_v(this.m_(vm).keep(sf, vm), a, true, vm, mut th)?.r, vm)?.keep(sf + 1, vm), vm, mut th)?.r }, sf, mut th)
 }
 
 @inline(always) pub fn TreeSet.clone_(this: TreeSet, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
     return Object { r: TreeSet.new_SortedSet(SortedSet { r: this.r }, vm, mut th)?.r }
+}
+
+pub fn TreeSet.writeObject(this: TreeSet, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(2, vm)?
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    { let t1: ObjectOutputStream = o; let t2: Object = Object { r: TreeMap.comparator_v(this.m_(vm).keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm); ObjectOutputStream.writeObject(t1.nn()?, t2, vm, mut th)? }
+    ObjectOutputStream.writeInt_v(o, TreeMap.size_v(this.m_(vm).keep(sf, vm), vm, mut th)?, vm, mut th)?
+    {
+        let i_: Iterator = Iterable.iterator_v(Iterable { r: AbstractMap.keySet_v(AbstractMap { r: this.m_(vm).r }.keep(sf, vm), vm, mut th)?.r }.keep(sf + 1, vm), vm, mut th)?.keep(sf, vm)
+        while Iterator.hasNext_v(i_, vm, mut th)? {
+            let e: Object = Iterator.next_v(i_, vm, mut th)?
+            ObjectOutputStream.writeObject(o.nn()?, e.keep(sf + 1, vm), vm, mut th)?
+        }
+    }
+    th.sp = sf; return ()
+}
+
+@overflow(wrap)
+pub fn TreeSet.readObject(this: TreeSet, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    ObjectInputStream.defaultReadObject_v(i, vm, mut th)?
+    this.m_set(TreeMap.new_Comparator(Comparator.cast(ObjectInputStream.readObject(i.nn()?, vm, mut th)?.r, vm)?.keep(sf, vm), vm, mut th)?, vm)
+    {
+        let n: i32 = ObjectInputStream.readInt_v(i, vm, mut th)?
+        while n > 0 {
+            let _ = TreeSet.add_v(this, ObjectInputStream.readObject(i.nn()?, vm, mut th)?.keep(sf, vm), vm, mut th)?
+            n = n - 1
+        }
+    }
+    th.sp = sf; return ()
 }

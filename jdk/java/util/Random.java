@@ -6,14 +6,14 @@ import java.util.stream.*;
 public class Random implements java.io.Serializable {
   private static long uniquifier = 8682522807148012L;
   private long seed;
-  private double nextGaussian;
-  private boolean haveGaussian;
+  private double nextNextGaussian;
+  private boolean haveNextNextGaussian;
 
   private static synchronized long unique() { return uniquifier *= 1181783497276652981L; }
   public Random() { this(unique() ^ System.nanoTime()); }
   public Random(long s) { if (getClass() == Random.class) seed = scramble(s); else { seed = 0; setSeed(s); } }
   private static long scramble(long s) { return (s ^ 0x5DEECE66DL) & (1L << 48) - 1; }
-  public synchronized void setSeed(long s) { seed = scramble(s); haveGaussian = false; }
+  public synchronized void setSeed(long s) { seed = scramble(s); haveNextNextGaussian = false; }
   protected synchronized int next(int bits) { seed = seed * 0x5DEECE66DL + 0xBL & (1L << 48) - 1; return (int) (seed >>> 48 - bits); }
   public void nextBytes(byte[] b) { for (int i = 0; i < b.length; ) for (int r = nextInt(), n = Math.min(b.length - i, 4); n-- > 0; r >>= 8) b[i++] = (byte) r; }
   public int nextInt() { return next(32); }
@@ -37,12 +37,12 @@ public class Random implements java.io.Serializable {
   public float nextFloat() { return next(24) / (float) (1 << 24); }
   public double nextDouble() { return (((long) next(26) << 27) + next(27)) * 0x1.0p-53; }
   public synchronized double nextGaussian() {
-    if (haveGaussian) { haveGaussian = false; return nextGaussian; }
+    if (haveNextNextGaussian) { haveNextNextGaussian = false; return nextNextGaussian; }
     double a, b, s;
     do { a = 2 * nextDouble() - 1; b = 2 * nextDouble() - 1; s = a * a + b * b; } while (s >= 1 || s == 0);
-    double m = Math.sqrt(-2 * Math.log(s) / s);
-    nextGaussian = b * m;
-    haveGaussian = true;
+    double m = Math.sqrt(-2 * StrictMath.log(s) / s);
+    nextNextGaussian = b * m;
+    haveNextNextGaussian = true;
     return a * m;
   }
   public IntStream ints(long n, int a, int b) { return IntStream.generate(() -> nextInt(a, b)).limit(n); }
@@ -63,4 +63,5 @@ public class Random implements java.io.Serializable {
     while (r < from || r >= bound) r = nextLong();
     return r;
   }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); }
 }

@@ -304,10 +304,10 @@ public final class Arrays {
     return -(lo + 1);
   }
 
-  @SafeVarargs public static <T> List<T> asList(T... a) { return new Wrap<>(a); }
-  private static final class Wrap<E> extends AbstractList<E> implements RandomAccess, java.io.Serializable {
+  @SafeVarargs public static <T> List<T> asList(T... a) { return new ArrayList<>(a); }
+  private static final class ArrayList<E> extends AbstractList<E> implements RandomAccess, java.io.Serializable {
     private final E[] a;
-    Wrap(E[] a) { this.a = Objects.requireNonNull(a); }
+    ArrayList(E[] a) { this.a = Objects.requireNonNull(a); }
     public int size() { return a.length; }
     public E get(int i) { return a[i]; }
     public E set(int i, E e) { E o = a[i]; a[i] = e; return o; }
@@ -325,4 +325,5 @@ public final class Arrays {
   public static <T> void setAll(T[] a, IntFunction<? extends T> f) { for (int i = 0; i < a.length; i++) a[i] = f.apply(i); }
   public static void setAll(int[] a, IntUnaryOperator f) { for (int i = 0; i < a.length; i++) a[i] = f.applyAsInt(i); }
   public static void setAll(long[] a, IntToLongFunction f) { for (int i = 0; i < a.length; i++) a[i] = f.applyAsLong(i); }
+  public static int compareUnsigned(byte[] x, byte[] y) { if (x == y) return 0; if (x == null || y == null) return x == null ? -1 : 1; int n = Math.min(x.length, y.length); for (int i = 0; i < n; i++) if (x[i] != y[i]) return (x[i] & 255) - (y[i] & 255); return x.length - y.length; }
 }

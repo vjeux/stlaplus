@@ -5,16 +5,16 @@ namespace stla
 // class java.util.OptionalLong
 @derive(Copy, Eq) pub struct OptionalLong { pub r: u32 }
 pub const OptionalLong.null: OptionalLong = OptionalLong { r: 0 }
-@inline(always) pub fn OptionalLong.nn(this: OptionalLong) -> OptionalLong fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn OptionalLong.keep(this: OptionalLong, at: u32, vm: VM) -> OptionalLong { vm.st(at, this.r); this }
+@inline(always) pub fn OptionalLong.nn(this: OptionalLong) -> OptionalLong fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn OptionalLong.keep(this: OptionalLong, at: u32, vm: VM) -> OptionalLong { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn OptionalLong.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_OptionalLong }
 @inline(always) pub fn OptionalLong.cast(o: u32, vm: VM) -> OptionalLong fails { Ex } { if o != 0 && !OptionalLong.is(o, vm) { fail badCast(o, C_OptionalLong, vm) }; OptionalLong { r: o } }
-@inline(always) pub fn OptionalLong.EMPTY_(vm: VM) -> OptionalLong { OptionalLong { r: vm.getL(191, 0) } }
-@inline(always) pub fn OptionalLong.EMPTY_set(v: OptionalLong, vm: VM) { vm.putL(191, 0, v.r) }
-@inline(always) pub fn OptionalLong.present_(this: OptionalLong, vm: VM) -> bool { vm.getZ(this.r, 1) }
-@inline(always) pub fn OptionalLong.present_set(this: OptionalLong, v: bool, vm: VM) { vm.putZ(this.r, 1, v) }
-@inline(always) pub fn OptionalLong.value_(this: OptionalLong, vm: VM) -> i64 { vm.getJ(this.r, 2) }
-@inline(always) pub fn OptionalLong.value_set(this: OptionalLong, v: i64, vm: VM) { vm.putJ(this.r, 2, v) }
+@inline(always) pub fn OptionalLong.EMPTY_(vm: VM) -> OptionalLong { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); OptionalLong { r: m[249].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn OptionalLong.EMPTY_set(v: OptionalLong, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[249].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn OptionalLong.present_(this: OptionalLong, vm: VM) -> bool { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) != 0 }
+@inline(always) pub fn OptionalLong.present_set(this: OptionalLong, v: bool, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(if v { 1 } else { 0 }, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn OptionalLong.value_(this: OptionalLong, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn OptionalLong.value_set(this: OptionalLong, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 2].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 3].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn OptionalLong.init(this: OptionalLong, p: bool, v: i64, vm: VM) {
     this.present_set(p, vm)
@@ -61,9 +61,9 @@ pub fn OptionalLong.new(a0: bool, a1: i64, vm: VM, mut th: Th) -> OptionalLong n
     return !this.present_(vm)
 }
 
-@inline(always) pub fn OptionalLong.ifPresent(this: OptionalLong, f: LongConsumer, vm: VM) fails { Ex } {
+@inline(always) pub fn OptionalLong.ifPresent(this: OptionalLong, f: LongConsumer, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     if this.present_(vm) {
-        LongStream_L29.accept(LongStream_L29 { r: f.r }.nn()?, this.value_(vm), vm)?
+        LongConsumer.accept_v(f, this.value_(vm), vm, mut th)?
     }
     return ()
 }
@@ -89,16 +89,30 @@ pub fn OptionalLong.toString(this: OptionalLong, vm: VM, mut th: Th) -> Str need
     return leave(if this.present_(vm) { cat3(S_OptionalLong, Str.valueOf_long(this.value_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__7a27, vm, mut th)? } else { S_OptionalLong_empty }, sf, mut th)
 }
 
+pub fn OptionalLong.ifPresentOrElse(this: OptionalLong, f: LongConsumer, r: Runnable, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    if OptionalLong.isPresent(this, vm) {
+        LongConsumer.accept_v(f, OptionalLong.getAsLong(this, vm, mut th)?, vm, mut th)?
+    } else {
+        Runnable.run_v(r, vm, mut th)?
+    }
+    return ()
+}
+
+pub fn OptionalLong.stream(this: OptionalLong, vm: VM, mut th: Th) -> LongStream needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    return leave(if OptionalLong.isPresent(this, vm) { LongStream.of(LongArr.from([OptionalLong.getAsLong(this, vm, mut th)?], vm, mut th)?.keep(sf, vm), vm, mut th)? } else { LongStream.empty(vm, mut th)? }, sf, mut th)
+}
+
 // Static initializers
 pub fn OptionalLong.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     OptionalLong.EMPTY_set(OptionalLong.new(false, 0i64, vm, mut th)?, vm)
     return ()
 }
-@inline(always) pub fn OptionalLong.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(190) { return vm }; OptionalLong.start(vm, mut th)?; vm }
+@inline(always) pub fn OptionalLong.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(248) { return vm }; OptionalLong.start(vm, mut th)?; vm }
 @cold pub fn OptionalLong.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(190, C_OptionalLong, vm, mut th)? { return () }
+    if !initBegin(248, C_OptionalLong, vm, mut th)? { return () }
     try {
         OptionalLong.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(190, C_OptionalLong, e, vm, mut th) } }
-    initEnd(190, vm)
+    } catch { e => { fail initFailed(248, C_OptionalLong, e, vm, mut th) } }
+    initEnd(248, vm)
 }

@@ -82,4 +82,6 @@ public class LinkedList<E> extends AbstractSequentialList<E> implements List<E>,
     ListIterator<E> i = listIterator(n);
     return new Iterator<E>() { public boolean hasNext() { return i.hasPrevious(); } public E next() { return i.previous(); } public void remove() { i.remove(); } };
   }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(n); for (Object x : this) o.writeObject(x); }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); for (int k = i.readInt(); k > 0; k--) before(null, (E) i.readObject()); }
 }

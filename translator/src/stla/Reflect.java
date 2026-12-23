@@ -46,14 +46,17 @@ final class Reflect {
       for (Fld v : c.fields) {
         if (!priv && (v.decl.sym.flags() & Flags.PRIVATE) != 0 || Build.isAssertFlag(v)) continue;
         String as = annotations(v.decl.mods);
-        t.append("F ").append(field(c, v, priv || !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append('\n');
+        t.append("F ").append(field(c, v, priv || !as.equals("-"))).append(' ').append(v.jname).append(' ').append(v.decl.sym.flags() & 0xfff).append(" - ").append(v.ty).append(' ').append(as).append(' ').append(v.constant != null && v.isStatic ? -1 : v.off).append('\n');
       }
       for (Meth m : c.meths.values()) {
-        if (only || m.body == null && (m.flags & Flags.ABSTRACT) == 0 || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0 || m.ctor && c.abs) continue;
-        int n = method(c, m);
-        t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & 0xfff | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
-            .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m.decl.mods)).append('\n');
+        if (only || m.absent || m.body == null && (m.flags & Flags.ABSTRACT) == 0 && !m.nat || m.decl == null || !priv && (m.flags & Flags.PRIVATE) != 0) continue;
+        int n = m.ctor && c.abs ? -1 : method(c, m);
+        // The same without choosing by class, for `super` in classes that the user brings; a constructor runs on an object that is there.
+        int direct = m.ctor || Build.open(m) && !m.isAbstract() ? direct(c, m) : -1;
+        t.append(m.ctor ? "C " : "M ").append(n).append(' ').append(m.ctor ? "-" : m.jname).append(' ').append(m.flags & (m.isAbstract() ? 0xfff : 0xbff) | ((m.flags & Flags.VARARGS) != 0 ? 0x80 : 0) | ((m.flags & Flags.SYNTHETIC) != 0 ? 0x1000 : 0)).append(' ')
+            .append(m.params.isEmpty() ? "-" : String.join(",", m.params)).append(' ').append(m.ret).append(' ').append(annotations(m.decl.mods)).append(' ').append(direct).append(' ').append(thrown(c, m)).append('\n');
       }
+      if ((c.flags & Flags.ANNOTATION) != 0) defaults(c, t);
       d.append("        C_").append(c.name).append(" => \"").append(t.toString().replace("$", "$$").replace("\n", "\\n")).append("\",\n");
     }
     s.append("\n// For serialization: number, flags, the methods writeObject, readObject, writeReplace and readResolve, then the fields.\nfn serialData(id: u32) -> str {\n    match id {\n");
@@ -93,12 +96,30 @@ final class Reflect {
     StringBuilder t = new StringBuilder(suid + " ");
     int write = hook(c, "writeObject(Ljava.io.ObjectOutputStream;)V"), read = hook(c, "readObject(Ljava.io.ObjectInputStream;)V");
     t.append(write >= 0 ? 3 : 2).append(' ').append(write).append(' ').append(read).append(' ').append(hook(c, "writeReplace()Ljava.lang.Object;")).append(' ').append(hook(c, "readResolve()Ljava.lang.Object;"));
+    Fld own = c.fieldByName.get("serialPersistentFields");
+    t.append(' ').append(own != null && own.isStatic ? field(c, own, false) : -1);
+    Cls up = c.sup;
+    while (up != null && up.isSubOf(w.classes.get("java.io.Serializable"))) up = up.sup;
+    Meth start = up == null ? null : up.meths.get("<init>()V");
+    t.append(' ').append(start == null || start.body == null || (start.flags & Flags.PRIVATE) != 0 ? -1 : direct(up, start));
+    String form = FORMS.get(c.flat);
+    if (form != null) {
+      // Fields as in Java. Those that the class here does not have are at -1: it has methods that write and read them.
+      if (!form.equals("-")) for (String x : form.split(" ")) {
+        String n = x.substring(0, x.indexOf(':')), ty = x.substring(x.indexOf(':') + 1);
+        Fld v = c.fieldByName.get(n);
+        t.append('\n').append(ty.charAt(0)).append(' ').append(n).append(' ').append(ty.length() > 1 ? ty : "-").append(' ').append(v != null && !v.isStatic && v.ty.replace('.', '/').equals(ty) ? v.off : -1);
+      }
+      return t.toString();
+    }
     for (Fld v : fs) t.append('\n').append(v.ty.charAt(0)).append(' ').append(v.jname).append(' ').append(Model.isRef(v.ty) ? v.ty.replace('.', '/') : "-").append(' ').append(v.off);
     return t.toString();
   }
   private int hook(Cls c, String id) { Meth m = c.meths.get(id); return m == null || m.body == null ? -1 : method(c, m); }
   /** What Java computes for classes without a serialVersionUID: `suids.txt` has the numbers of the original classes. */
   static final Map<String, String> SUIDS = new HashMap<>();
+  /** Fields of classes of the Java library in their serialized form, from the same file: Forms.java writes them. */
+  static final Map<String, String> FORMS = new HashMap<>();
 
   /** Emits one function `memberN` with the same conversions that a reflective call makes. */
   private Body fake(int n) {
@@ -138,6 +159,36 @@ final class Reflect {
       if (m.ctor) return e.construct(c, m, as);
       return m.isStatic ? e.call(m, null, as) : e.invoke(m, self(e, c), as);
     });
+  }
+  private static String thrown(Cls c, Meth m) {
+    StringJoiner j = new StringJoiner(",");
+    for (Type t : m.decl.sym.type.getThrownTypes()) j.add(c.unit.front.types.erasure(t).tsym.flatName());
+    return j.length() == 0 ? "-" : j.toString();
+  }
+  private int direct(Cls c, Meth m) {
+    return add(e -> {
+      List<Emit.X> as = new ArrayList<>();
+      for (int i = 0; i < m.params.size(); i++) {
+        Emit.X a = wide("args.at(" + i + ", vm)?", m.params.get(i));
+        e.thrPoint();
+        as.add(e.adapt(a, m.params.get(i)));
+      }
+      return e.call(m, self(e, c), as);
+    });
+  }
+  /** What the elements of an annotation are if it does not say: `E name type value`. */
+  private void defaults(Cls c, StringBuilder t) {
+    for (Meth m : c.meths.values()) {
+      Attribute d = m.decl.sym.defaultValue;
+      StringBuilder v = new StringBuilder();
+      if (d instanceof Attribute.Constant) {
+        Object k = ((Attribute.Constant) d).value;
+        v.append(k instanceof String ? "s" : "n" + k);
+        if (k instanceof String) for (char ch : ((String) k).toCharArray()) v.append(String.format("%04x", (int) ch));
+      } else if (d instanceof Attribute.Class) v.append('c').append(((Attribute.Class) d).classType.tsym.flatName());
+      else v.append('-');
+      t.append("E ").append(m.jname).append(' ').append(m.ret).append(' ').append(v).append('\n');
+    }
   }
   /** Reads a field, or writes it if there is an argument. That works for classes with private members in the table, and fields with annotations. */
   private int field(Cls c, Fld v, boolean write) {

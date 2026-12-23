@@ -165,4 +165,6 @@ public class TreeMap<K, V> extends AbstractMap<K, V> implements NavigableMap<K, 
       public void clear() { TreeMap.this.clear(); }
     };
   }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { o.defaultWriteObject(); o.writeInt(size); for (Entry<K, V> e : entrySet()) { o.writeObject(e.getKey()); o.writeObject(e.getValue()); } }
+  @SuppressWarnings("unchecked") private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { i.defaultReadObject(); for (int n = i.readInt(); n > 0; n--) { K k = (K) i.readObject(); put(k, (V) i.readObject()); } }
 }

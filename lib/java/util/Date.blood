@@ -5,12 +5,12 @@ namespace stla
 // class java.util.Date implements java.io.Serializable, java.lang.Cloneable, java.lang.Comparable
 @derive(Copy, Eq) pub struct Date { pub r: u32 }
 pub const Date.null: Date = Date { r: 0 }
-@inline(always) pub fn Date.nn(this: Date) -> Date fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Date.keep(this: Date, at: u32, vm: VM) -> Date { vm.st(at, this.r); this }
-@inline(always) pub fn Date.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Date }
+@inline(always) pub fn Date.nn(this: Date) -> Date fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Date.keep(this: Date, at: u32, vm: VM) -> Date { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Date.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Date || (k >= CLASS_COUNT && vm.isUser(k, C_Date)) }
 @inline(always) pub fn Date.cast(o: u32, vm: VM) -> Date fails { Ex } { if o != 0 && !Date.is(o, vm) { fail badCast(o, C_Date, vm) }; Date { r: o } }
-@inline(always) pub fn Date.time_(this: Date, vm: VM) -> i64 { vm.getJ(this.r, 1) }
-@inline(always) pub fn Date.time_set(this: Date, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
+@inline(always) @overflow(wrap) pub fn Date.time_(this: Date, vm: VM) -> i64 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); (m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_u64() | (m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_u64() << 32)).to_i64() }
+@inline(always) @overflow(wrap) pub fn Date.time_set(this: Date, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Date.init(this: Date, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Date.init_long(this, System.currentTimeMillis(System.on(vm, mut th)?, mut th), vm)
@@ -75,6 +75,18 @@ pub fn Date.toString(this: Date, vm: VM, mut th: Th) -> Str needs { Os } fails {
     return Instant.ofEpochMilli(this.time_(vm), vm, mut th)?
 }
 
+@inline(always) pub fn Date.writeObject(this: Date, o: ObjectOutputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ObjectOutputStream.defaultWriteObject_v(o, vm, mut th)?
+    ObjectOutputStream.writeLong_v(o, this.time_(vm), vm, mut th)?
+    return ()
+}
+
+@inline(always) pub fn Date.readObject(this: Date, i: ObjectInputStream, vm: VM, mut th: Th) needs { Os } fails { Ex } {
+    ObjectInputStream.defaultReadObject_v(i, vm, mut th)?
+    this.time_set(ObjectInputStream.readLong_v(i, vm, mut th)?, vm)
+    return ()
+}
+
 @inline(always) pub fn Date.compareTo_Object(this: Date, d: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return Date.compareTo_Date(this, Date.cast(d.r, vm)?, vm, mut th)?
+    return Date.compareTo_Date_v(this, Date.cast(d.r, vm)?, vm, mut th)?
 }

@@ -20,4 +20,6 @@ public final class OptionalInt {
   public boolean equals(Object o) { return o instanceof OptionalInt && present == ((OptionalInt) o).present && Integer.compare(value, ((OptionalInt) o).value) == 0; }
   public int hashCode() { return present ? Integer.hashCode(value) : 0; }
   public String toString() { return present ? "OptionalInt[" + value + "]" : "OptionalInt.empty"; }
+  public void ifPresentOrElse(java.util.function.IntConsumer f, Runnable r) { if (isPresent()) f.accept(getAsInt()); else r.run(); }
+  public java.util.stream.IntStream stream() { return isPresent() ? java.util.stream.IntStream.of(getAsInt()) : java.util.stream.IntStream.empty(); }
 }

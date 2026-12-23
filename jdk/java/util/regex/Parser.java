@@ -219,6 +219,7 @@ final class Parser {
   private Chars property() {
     String n;
     if (eat("{")) { int e = s.indexOf('}', at); if (e < 0) throw bad("Unclosed character family"); n = s.substring(at, e); at = e + 1; } else n = String.valueOf(s.charAt(at++));
+    if (n.startsWith("In")) return block(n.substring(2));
     if (n.startsWith("Is")) n = n.substring(2);
     switch (n) {
       case "Lower": return new Kind('l');
@@ -238,6 +239,15 @@ final class Parser {
       case "Graph": return new Range(33, 126);
       default: throw bad("Unknown character property name {" + n + "}");
     }
+  }
+
+  /** Lines with a name, the first and the last character. */
+  private static String[] blocks;
+  private Chars block(String n) {
+    if (blocks == null) try (java.io.InputStream in = Resources.open("unicode-blocks.txt")) { blocks = new String(in.readAllBytes()).split("\n"); } catch (java.io.IOException e) { throw new InternalError(e); }
+    String k = n.toUpperCase().replaceAll("[ _-]", "");
+    for (String b : blocks) { String[] x = b.split(" "); if (x[0].equals(k)) return new Range(Integer.parseInt(x[1], 16), Integer.parseInt(x[2], 16)); }
+    throw bad("Unknown character property name {In" + n + "}");
   }
 
   /** What is between brackets, after the first one. */

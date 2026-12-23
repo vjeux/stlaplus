@@ -5,16 +5,16 @@ namespace stla
 // class java.lang.String implements java.io.Serializable, java.lang.Comparable, java.lang.CharSequence
 @derive(Copy, Eq) pub struct Str { pub r: u32 }
 pub const Str.null: Str = Str { r: 0 }
-@inline(always) pub fn Str.nn(this: Str) -> Str fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Str.keep(this: Str, at: u32, vm: VM) -> Str { vm.st(at, this.r); this }
+@inline(always) pub fn Str.nn(this: Str) -> Str fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Str.keep(this: Str, at: u32, vm: VM) -> Str { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Str.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Str }
 @inline(always) pub fn Str.cast(o: u32, vm: VM) -> Str fails { Ex } { if o != 0 && !Str.is(o, vm) { fail badCast(o, C_Str, vm) }; Str { r: o } }
-@inline(always) pub fn Str.value_(this: Str, vm: VM) -> CharArr { CharArr { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn Str.value_set(this: Str, v: CharArr, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn Str.hash_(this: Str, vm: VM) -> i32 { vm.getI(this.r, 2) }
-@inline(always) pub fn Str.hash_set(this: Str, v: i32, vm: VM) { vm.putI(this.r, 2, v) }
-@inline(always) pub fn Str.CASE_INSENSITIVE_ORDER_(vm: VM) -> Comparator { Comparator { r: vm.getL(66, 0) } }
-@inline(always) pub fn Str.CASE_INSENSITIVE_ORDER_set(v: Comparator, vm: VM) { vm.putL(66, 0, v.r) }
+@inline(always) pub fn Str.value_(this: Str, vm: VM) -> CharArr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); CharArr { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Str.value_set(this: Str, v: CharArr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn Str.hash_(this: Str, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Str.hash_set(this: Str, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Str.CASE_INSENSITIVE_ORDER_(vm: VM) -> Comparator { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Comparator { r: m[72].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Str.CASE_INSENSITIVE_ORDER_set(v: Comparator, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[72].store(v.r, std.sync.Ordering.Relaxed) }
 
 @inline(always) pub fn Str.init(this: Str, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     this.value_set(CharArr.new(0, vm, mut th)?, vm)
@@ -218,7 +218,7 @@ pub fn Str.checkRange(a: i32, b: i32, n: i32, vm: VM, mut th: Th) needs { Os } f
 
 @inline(always) pub fn Str.codePointAt(this: Str, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
     Str.checkIndex(i, this.value_(vm).len(vm)?, vm, mut th)?
-    return Character.codePointAt(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?
+    return Character.codePointAt_chars_int_int(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?
 }
 
 @overflow(wrap)
@@ -289,7 +289,7 @@ pub fn Str.hashCode(this: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { E
 }
 
 @overflow(wrap)
-pub fn Str.contentEquals(this: Str, o: CharSequence, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+pub fn Str.contentEquals_CharSequence(this: Str, o: CharSequence, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
     if CharSequence.length_v(o, vm, mut th)? != this.value_(vm).len(vm)? {
         return false
     }
@@ -324,29 +324,30 @@ pub fn Str.compareTo_Str(this: Str, o: Str, vm: VM) -> i32 fails { Ex } {
     return this.value_(vm).len(vm)? - o.nn()?.value_(vm).len(vm)?
 }
 
+/// A character without its case.
+@inline(always) pub fn Str.fold(c: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return Character.toLowerCase_int(Character.toUpperCase_int(c, Character.on(vm, mut th)?, mut th)?, Character.on(vm, mut th)?, mut th)?
+}
+
 @overflow(wrap)
 pub fn Str.compareToIgnoreCase(this: Str, o: Str, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    let n: i32 = Math.min_int_int(this.value_(vm).len(vm)?, o.nn()?.value_(vm).len(vm)?)
-    {
-        let i: i32 = 0
-        while i < n {
-            let a: u16 = this.value_(vm).at(i, vm)?
-            let b: u16 = o.nn()?.value_(vm).at(i, vm)?
-            if a != b {
-                a = { let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(a) }
-                b = { let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(b) }
-                if a != b {
-                    a = { let _ = Character.on(vm, mut th)?; Character.toLowerCase_char(a) }
-                    b = { let _ = Character.on(vm, mut th)?; Character.toLowerCase_char(b) }
-                    if a != b {
-                        return a.to_i32() - b.to_i32()
-                    }
-                }
+    let sf = th.enter(1, vm)?
+    let i: i32 = 0
+    let j: i32 = 0
+    while (i < this.value_(vm).len(vm)?) && (j < o.nn()?.value_(vm).len(vm)?) {
+        let a: i32 = Character.codePointAt_chars_int_int(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?
+        let b: i32 = Character.codePointAt_chars_int_int(o.nn()?.value_(vm), j, o.nn()?.value_(vm).len(vm)?, Character.on(vm, mut th)?)?
+        if a != b {
+            let x: i32 = Str.fold(a, vm, mut th)?
+            let y: i32 = Str.fold(b, vm, mut th)?
+            if x != y {
+                return leave(x - y, sf, mut th)
             }
-            i = i + 1
         }
+        i = i + ({ let _ = Character.on(vm, mut th)?; Character.charCount(a) })
+        j = j + ({ let _ = Character.on(vm, mut th)?; Character.charCount(b) })
     }
-    return this.value_(vm).len(vm)? - o.nn()?.value_(vm).len(vm)?
+    return leave(this.value_(vm).len(vm)? - o.nn()?.value_(vm).len(vm)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -368,24 +369,25 @@ pub fn Str.regionMatches_int_Str_int_int(this: Str, at: i32, o: Str, oat: i32, n
 
 @overflow(wrap)
 pub fn Str.regionMatches_boolean_int_Str_int_int(this: Str, ignore: bool, at: i32, o: Str, oat: i32, n: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
     if !ignore {
-        return Str.regionMatches_int_Str_int_int(this, at, o, oat, n, vm)?
+        return leave(Str.regionMatches_int_Str_int_int(this, at, o, oat, n, vm)?, sf, mut th)
     }
     if (((oat < 0) || (at < 0)) || (at.to_i64() > (this.value_(vm).len(vm)?.to_i64() - n.to_i64()))) || (oat.to_i64() > (o.nn()?.value_(vm).len(vm)?.to_i64() - n.to_i64())) {
-        return false
+        return leave(false, sf, mut th)
     }
     {
         let i: i32 = 0
         while i < n {
-            let a: u16 = this.value_(vm).at(at + i, vm)?
-            let b: u16 = o.nn()?.value_(vm).at(oat + i, vm)?
-            if (((a != b) && (({ let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(a) }) != ({ let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(b) }))) && (({ let _ = Character.on(vm, mut th)?; Character.toLowerCase_char(a) }) != ({ let _ = Character.on(vm, mut th)?; Character.toLowerCase_char(b) }))) {
-                return false
+            let a: i32 = Character.codePointAt_chars_int_int(this.value_(vm), at + i, at + n, Character.on(vm, mut th)?)?
+            let b: i32 = Character.codePointAt_chars_int_int(o.nn()?.value_(vm), oat + i, oat + n, Character.on(vm, mut th)?)?
+            if ((a != b) && ((({ let _ = Character.on(vm, mut th)?; Character.charCount(a) }) != ({ let _ = Character.on(vm, mut th)?; Character.charCount(b) })) || (Str.fold(a, vm, mut th)? != Str.fold(b, vm, mut th)?))) {
+                return leave(false, sf, mut th)
             }
-            i = i + 1
+            i = i + ({ let _ = Character.on(vm, mut th)?; Character.charCount(a) })
         }
     }
-    return true
+    return leave(true, sf, mut th)
 }
 
 @inline(always) @overflow(wrap) pub fn Str.startsWith_Str_int(this: Str, p: Str, at: i32, vm: VM) -> bool fails { Ex } {
@@ -600,53 +602,92 @@ pub fn Str.split_Str_int(this: Str, regex: Str, limit: i32, vm: VM, mut th: Th) 
 @overflow(wrap)
 pub fn Str.toLowerCase(this: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    {
-        let i: i32 = 0
-        while i < this.value_(vm).len(vm)? {
-            if (({ let t1: u16 = this.value_(vm).at(i, vm)?; let _ = Character.on(vm, mut th)?; Character.toLowerCase_char(t1) }) == this.value_(vm).at(i, vm)?) {
-                i = i + 1
-                continue
-            }
-            let v: CharArr = Native.sub(this.value_(vm), 0, this.value_(vm).len(vm)?, Native.on(vm, mut th)?, mut th)?.keep(sf, vm)
-            while i < v.len(vm)? {
-                v.set(i, { let t2: u16 = v.at(i, vm)?; let _ = Character.on(vm, mut th)?; Character.toLowerCase_char(t2) }, vm)?
-                i = i + 1
-            }
-            return leave(Str.new_chars_boolean(v, true, vm, mut th)?, sf, mut th)
+    let i: i32 = 0
+    while ((i < this.value_(vm).len(vm)?) && (this.value_(vm).at(i, vm)? < 128u16)) && !((this.value_(vm).at(i, vm)? >= 'A') && (this.value_(vm).at(i, vm)? <= 'Z')) {
+        i = i + 1
+    }
+    if i == this.value_(vm).len(vm)? {
+        return leave(this, sf, mut th)
+    }
+    let b: StringBuilder = StringBuilder.new_int(this.value_(vm).len(vm)?, vm, mut th)?.keep(sf, vm)
+    let same: bool = true
+    let _ = StringBuilder.append_chars_int_int(b.nn()?, this.value_(vm), 0, i, vm, mut th)?
+    while i < this.value_(vm).len(vm)? {
+        let c: i32 = Character.codePointAt_chars_int_int(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?
+        let n: i32 = { let _ = Character.on(vm, mut th)?; Character.charCount(c) }
+        if c == 304 {
+            let _ = StringBuilder.append_Str(b.nn()?, S_i__ad4d, vm, mut th)?
+            same = false
+        } else {
+            let l: i32 = if (c == 931) && Str.lastSigma(this, i, vm, mut th)? { 962 } else { Character.toLowerCase_int(c, Character.on(vm, mut th)?, mut th)? }
+            same = band(same, l == c)
+            let _ = StringBuilder.appendCodePoint(b.nn()?, l, vm, mut th)?
+        }
+        i = i + n
+    }
+    return leave(if same { this } else { StringBuilder.toString(b.nn()?, vm, mut th)? }, sf, mut th)
+}
+
+/// Whether a sigma is at the end of a word: there it has another small form.
+@overflow(wrap)
+pub fn Str.lastSigma(this: Str, at: i32, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
+    let i: i32 = at
+    while i > 0 {
+        let c: i32 = Str.codePointBefore(this, i, vm, mut th)?
+        i = i - ({ let _ = Character.on(vm, mut th)?; Character.charCount(c) })
+        if Unicode.cased(c, Unicode.on(vm, mut th)?, mut th)? {
+            break
+        }
+        if !Unicode.ignorable(c, Unicode.on(vm, mut th)?, mut th)? {
+            return leave(false, sf, mut th)
+        }
+        if i == 0 {
+            return leave(false, sf, mut th)
         }
     }
-    return leave(this, sf, mut th)
+    if i == at {
+        return leave(false, sf, mut th)
+    }
+    {
+        i = at + 1
+        while i < this.value_(vm).len(vm)? {
+            let c: i32 = Str.codePointAt(this, i, vm, mut th)?
+            i = i + ({ let _ = Character.on(vm, mut th)?; Character.charCount(c) })
+            if Unicode.cased(c, Unicode.on(vm, mut th)?, mut th)? {
+                return leave(false, sf, mut th)
+            }
+            if !Unicode.ignorable(c, Unicode.on(vm, mut th)?, mut th)? {
+                return leave(true, sf, mut th)
+            }
+        }
+    }
+    return leave(true, sf, mut th)
 }
 
 @overflow(wrap)
 pub fn Str.toUpperCase(this: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(2, vm)?
-    {
-        let i: i32 = 0
-        while i < this.value_(vm).len(vm)? {
-            if ((({ let t1: u16 = this.value_(vm).at(i, vm)?; let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(t1) }) == this.value_(vm).at(i, vm)?) && (this.value_(vm).at(i, vm)? != 223u16)) {
-                i = i + 1
-                continue
-            }
-            let b: StringBuilder = StringBuilder.new_int(this.value_(vm).len(vm)?, vm, mut th)?.keep(sf, vm)
-            {
-                let arr_: CharArr = this.value_(vm).keep(sf + 1, vm)
-                let len_: i32 = arr_.len(vm)?
-                let i_: i32 = 0
-                while i_ < len_ {
-                    let c: u16 = arr_.at(i_, vm)?
-                    if c == 223u16 {
-                        let _ = StringBuilder.append_Str(b.nn()?, S_SS, vm, mut th)?
-                    } else {
-                        let _ = { let t2: StringBuilder = b; let t3: u16 = { let _ = Character.on(vm, mut th)?; Character.toUpperCase_char(c) }; StringBuilder.append_char(t2.nn()?, t3, vm, mut th)? }
-                    }
-                    i_ = i_ + 1
-                }
-            }
-            return leave(StringBuilder.toString(b.nn()?, vm, mut th)?, sf, mut th)
-        }
+    let i: i32 = 0
+    while ((i < this.value_(vm).len(vm)?) && (this.value_(vm).at(i, vm)? < 128u16)) && !((this.value_(vm).at(i, vm)? >= 'a') && (this.value_(vm).at(i, vm)? <= 'z')) {
+        i = i + 1
     }
-    return leave(this, sf, mut th)
+    if i == this.value_(vm).len(vm)? {
+        return leave(this, sf, mut th)
+    }
+    let b: StringBuilder = StringBuilder.new_int(this.value_(vm).len(vm)?, vm, mut th)?.keep(sf, vm)
+    let _ = StringBuilder.append_chars_int_int(b.nn()?, this.value_(vm), 0, i, vm, mut th)?
+    while i < this.value_(vm).len(vm)? {
+        let c: i32 = Character.codePointAt_chars_int_int(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?
+        if c < 128 {
+            let _ = { let t1: StringBuilder = b; let t2: u16 = Character.toUpperCase_int(c, Character.on(vm, mut th)?, mut th)?.to_u16(); StringBuilder.append_char(t1.nn()?, t2, vm, mut th)? }
+        } else {
+            let _ = { let t3: StringBuilder = b; let t4: Str = Unicode.upper(c, Unicode.on(vm, mut th)?, mut th)?.keep(sf + 1, vm); StringBuilder.append_Str(t3.nn()?, t4, vm, mut th)? }
+        }
+        i = i + ({ let _ = Character.on(vm, mut th)?; Character.charCount(c) })
+    }
+    let r: Str = StringBuilder.toString(b.nn()?, vm, mut th)?.keep(sf + 1, vm)
+    return leave(if (Str.equals(r.nn()?, Object { r: this.r }, vm, mut th)?) { this } else { r }, sf, mut th)
 }
 
 @inline(always) pub fn Str.toLowerCase_Locale(this: Str, l: Locale, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
@@ -680,7 +721,7 @@ pub fn Str.strip(this: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex }
 pub fn Str.stripLeading(this: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     let a: i32 = 0
-    while ((a < this.value_(vm).len(vm)?) && ({ let t1: u16 = this.value_(vm).at(a, vm)?; let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(t1) })) {
+    while (a < this.value_(vm).len(vm)?) && Character.isWhitespace_char(this.value_(vm).at(a, vm)?, Character.on(vm, mut th)?, mut th)? {
         a = a + 1
     }
     return leave(Str.substring_int(this, a, vm, mut th)?, sf, mut th)
@@ -690,7 +731,7 @@ pub fn Str.stripLeading(this: Str, vm: VM, mut th: Th) -> Str needs { Os } fails
 pub fn Str.stripTrailing(this: Str, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
     let b: i32 = this.value_(vm).len(vm)?
-    while ((b > 0) && ({ let t1: u16 = this.value_(vm).at(b - 1, vm)?; let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(t1) })) {
+    while (b > 0) && Character.isWhitespace_char(this.value_(vm).at(b - 1, vm)?, Character.on(vm, mut th)?, mut th)? {
         b = b - 1
     }
     return leave(Str.substring_int_int(this, 0, b, vm, mut th)?, sf, mut th)
@@ -705,7 +746,7 @@ pub fn Str.isBlank(this: Str, vm: VM, mut th: Th) -> bool needs { Os } fails { E
         let i_: i32 = 0
         while i_ < len_ {
             let c: u16 = arr_.at(i_, vm)?
-            if (!({ let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(c) })) {
+            if !Character.isWhitespace_char(c, Character.on(vm, mut th)?, mut th)? {
                 return leave(false, sf, mut th)
             }
             i_ = i_ + 1
@@ -746,10 +787,10 @@ pub fn Str.indent(this: Str, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fai
                 let _ = StringBuilder.append_Str(({ let t1: StringBuilder = b; let t2: Str = Str.repeat(S__c6ef, n, vm, mut th)?.keep(sf + 3, vm); StringBuilder.append_Str(t1.nn()?, t2, vm, mut th)? }).keep(sf + 4, vm).nn()?, l, vm, mut th)?
             } else {
                 let k: i32 = 0
-                while (((k < (-n)) && (k < Str.length(l.nn()?, vm)?)) && ({ let t3: u16 = Str.charAt(l.nn()?, k, vm, mut th)?; let _ = Character.on(vm, mut th)?; Character.isWhitespace_char(t3) })) {
+                while ((k < (-n)) && (k < Str.length(l.nn()?, vm)?)) && Character.isWhitespace_char(Str.charAt(l.nn()?, k, vm, mut th)?, Character.on(vm, mut th)?, mut th)? {
                     k = k + 1
                 }
-                let _ = { let t4: StringBuilder = b; let t5: CharSequence = CharSequence { r: l.r }; let t6: i32 = k; let t7: i32 = Str.length(l.nn()?, vm)?; StringBuilder.append_CharSequence_int_int(t4.nn()?, t5, t6, t7, vm, mut th)? }
+                let _ = { let t3: StringBuilder = b; let t4: CharSequence = CharSequence { r: l.r }; let t5: i32 = k; let t6: i32 = Str.length(l.nn()?, vm)?; StringBuilder.append_CharSequence_int_int(t3.nn()?, t4, t5, t6, vm, mut th)? }
             }
             let _ = StringBuilder.append_char(b.nn()?, '\n', vm, mut th)?
         }
@@ -785,7 +826,7 @@ pub fn Str.lineList(this: Str, vm: VM, mut th: Th) -> List_java needs { Os } fai
 
 pub fn Str.lines(this: Str, vm: VM, mut th: Th) -> Stream needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    return leave(Collection.stream(Collection { r: Str.lineList(this, vm, mut th)?.r }.keep(sf, vm).nn()?, vm, mut th)?, sf, mut th)
+    return leave(Collection.stream_v(Collection { r: Str.lineList(this, vm, mut th)?.r }.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
 @overflow(wrap)
@@ -810,7 +851,7 @@ pub fn Str.codePoints(this: Str, vm: VM, mut th: Th) -> IntStream needs { Os } f
         let i: i32 = 0
         let k: i32 = 0
         while i < this.value_(vm).len(vm)? {
-            v.set(k, Character.codePointAt(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?, vm)?
+            v.set(k, Character.codePointAt_chars_int_int(this.value_(vm), i, this.value_(vm).len(vm)?, Character.on(vm, mut th)?)?, vm)?
             i = i + ({ let t1: i32 = v.at(k, vm)?; let _ = Character.on(vm, mut th)?; Character.charCount(t1) })
             k = k + 1
         }
@@ -842,7 +883,7 @@ pub fn Str.codePoints(this: Str, vm: VM, mut th: Th) -> IntStream needs { Os } f
     return Str.new_chars_int_int(v, off, n, vm, mut th)?
 }
 
-@inline(always) pub fn Str.copyValueOf(v: CharArr, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+@inline(always) pub fn Str.copyValueOf_chars(v: CharArr, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     return Str.new_chars(v, vm, mut th)?
 }
 
@@ -922,6 +963,30 @@ pub fn Str.join_CharSequence_Iterable(sep: CharSequence, parts: Iterable, vm: VM
     return leave(StringBuilder.toString(b.nn()?, vm, mut th)?, sf, mut th)
 }
 
+pub fn Str.codePointBefore(this: Str, i: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    let sf = th.enter(3, vm)?
+    if (i < 1) || (i > this.value_(vm).len(vm)?) {
+        fail thrown(({ let _ = Throwable.on(vm, mut th)?; StringIndexOutOfBoundsException.new_Str(cat4(S_Index__3c30, Str.valueOf_int(i, vm, mut th)?.keep(sf + 1, vm), S_out_of_bounds_for_length__9ea4, Str.valueOf_int(this.value_(vm).len(vm)?, vm, mut th)?.keep(sf, vm), vm, mut th)?.keep(sf + 2, vm), vm, mut th)? }).r)
+    }
+    return leave(Character.codePointBefore_chars_int(this.value_(vm), i, Character.on(vm, mut th)?)?, sf, mut th)
+}
+
+@inline(always) pub fn Str.offsetByCodePoints(this: Str, i: i32, n: i32, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
+    return Character.offsetByCodePoints(CharSequence { r: this.r }, i, n, Character.on(vm, mut th)?, mut th)?
+}
+
+@inline(always) pub fn Str.contentEquals_StringBuffer(this: Str, b: StringBuffer, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    return Str.contentEquals_CharSequence(this, CharSequence { r: b.r }, vm, mut th)?
+}
+
+@inline(always) pub fn Str.transform(this: Str, f: Function, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    return Function.apply_v(f, Object { r: this.r }, vm, mut th)?
+}
+
+@inline(always) pub fn Str.copyValueOf_chars_int_int(v: CharArr, off: i32, n: i32, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
+    return Str.new_chars_int_int(v, off, n, vm, mut th)?
+}
+
 @inline(always) pub fn Str.compareTo_Object(this: Str, o: Object, vm: VM) -> i32 fails { Ex } {
     return Str.compareTo_Str(this, Str.cast(o.r, vm)?, vm)?
 }
@@ -935,20 +1000,20 @@ pub fn Str.clinit(vm: VM, mut th: Th) needs { Os } fails { Ex } {
     Str.CASE_INSENSITIVE_ORDER_set(Comparator { r: Str_L1.new(vm, mut th)?.r }, vm)
     return ()
 }
-@inline(always) pub fn Str.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(65) { return vm }; Str.start(vm, mut th)?; vm }
+@inline(always) pub fn Str.on(vm: VM, mut th: Th) -> view VM from { vm } needs { Os } fails { Ex } { if vm.started(71) { return vm }; Str.start(vm, mut th)?; vm }
 @cold pub fn Str.start(vm: VM, mut th: Th) needs { Os } fails { Ex } {
-    if !initBegin(65, C_Str, vm, mut th)? { return () }
+    if !initBegin(71, C_Str, vm, mut th)? { return () }
     try {
         Str.clinit(vm, mut th)?
-    } catch { e => { fail initFailed(65, C_Str, e, vm, mut th) } }
-    initEnd(65, vm)
+    } catch { e => { fail initFailed(71, C_Str, e, vm, mut th) } }
+    initEnd(71, vm)
 }
 
 // java.util.Comparator for java.lang.String.lambda$static$0(Ljava.lang.String;Ljava.lang.String;)I
 @derive(Copy, Eq) pub struct Str_L1 { pub r: u32 }
 pub const Str_L1.null: Str_L1 = Str_L1 { r: 0 }
-@inline(always) pub fn Str_L1.nn(this: Str_L1) -> Str_L1 fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Str_L1.keep(this: Str_L1, at: u32, vm: VM) -> Str_L1 { vm.st(at, this.r); this }
+@inline(always) pub fn Str_L1.nn(this: Str_L1) -> Str_L1 fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Str_L1.keep(this: Str_L1, at: u32, vm: VM) -> Str_L1 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
 @inline(always) pub fn Str_L1.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Str_L1 }
 @inline(always) pub fn Str_L1.cast(o: u32, vm: VM) -> Str_L1 fails { Ex } { if o != 0 && !Str_L1.is(o, vm) { fail badCast(o, C_Str_L1, vm) }; Str_L1 { r: o } }
 pub fn Str_L1.new(vm: VM, mut th: Th) -> Str_L1 needs { Os } fails { Ex } {
@@ -956,5 +1021,6 @@ pub fn Str_L1.new(vm: VM, mut th: Th) -> Str_L1 needs { Os } fails { Ex } {
     return this
 }
 pub fn Str_L1.compare(this: Str_L1, a0: Object, a1: Object, vm: VM, mut th: Th) -> i32 needs { Os } fails { Ex } {
-    return Str.lambda_static_0(Str.cast(a0.r, vm)?, Str.cast(a1.r, vm)?, Str.on(vm, mut th)?, mut th)?
+    let sf = th.enter(1, vm)?
+    return leave(Str.lambda_static_0(Str.cast(a0.r, vm)?, Str.cast(a1.r, vm)?, Str.on(vm, mut th)?, mut th)?, sf, mut th)
 }

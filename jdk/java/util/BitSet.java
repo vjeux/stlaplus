@@ -32,4 +32,6 @@ public class BitSet implements Cloneable, java.io.Serializable {
   public boolean equals(Object x) { if (!(x instanceof BitSet)) return false; BitSet o = (BitSet) x; if (used != o.used) return false; for (int i = 0; i < used; i++) if (w[i] != o.w[i]) return false; return true; }
   public Object clone() { BitSet b = new BitSet(0); b.w = w.clone(); b.used = used; return b; }
   public String toString() { StringBuilder b = new StringBuilder("{"); String sep = ""; for (int i = nextSetBit(0); i >= 0; i = nextSetBit(i + 1)) { b.append(sep).append(i); sep = ", "; } return b.append('}').toString(); }
+  private void writeObject(java.io.ObjectOutputStream o) throws java.io.IOException { java.io.ObjectOutputStream.PutField f = o.putFields(); f.put("bits", Arrays.copyOf(w, used)); o.writeFields(); }
+  private void readObject(java.io.ObjectInputStream i) throws java.io.IOException, ClassNotFoundException { w = (long[]) i.readFields().get("bits", (Object) null); used = w.length; while (used > 0 && w[used - 1] == 0) used--; }
 }

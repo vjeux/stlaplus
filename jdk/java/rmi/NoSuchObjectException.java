@@ -1,6 +1,6 @@
 package java.rmi;
 
 public class NoSuchObjectException extends RemoteException {
-  public NoSuchObjectException(String m) { super(m); }
-  public NoSuchObjectException(String m, Throwable t) { super(m, t); }
+  private static final long serialVersionUID = 6619395951570472985L;
+  public NoSuchObjectException(String s) { super(s); }
 }

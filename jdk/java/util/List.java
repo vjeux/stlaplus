@@ -40,7 +40,7 @@ public interface List<E> extends Collection<E> {
   @SuppressWarnings("unchecked") static <E> List<E> copyOf(Collection<? extends E> c) { return c instanceof Fixed ? (List<E>) c : new Fixed<>((E[]) c.toArray()); }
 
   /** The immutable lists of `List.of`. They hold no nulls. */
-  final class Fixed<E> extends AbstractList<E> implements RandomAccess {
+  final class Fixed<E> extends AbstractList<E> implements RandomAccess, java.io.Serializable {
     private final E[] a;
     @SafeVarargs Fixed(E... a) { this.a = a; for (E e : a) Objects.requireNonNull(e); }
     public E get(int i) { return a[i]; }
@@ -54,5 +54,6 @@ public interface List<E> extends Collection<E> {
     public boolean removeAll(Collection<?> c) { throw no(); }
     public boolean retainAll(Collection<?> c) { throw no(); }
     public void sort(Comparator<? super E> c) { throw no(); }
+    private Object writeReplace() { return new CollSer(CollSer.LIST, (Object[]) a); }
   }
 }

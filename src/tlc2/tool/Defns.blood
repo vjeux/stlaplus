@@ -23,14 +23,14 @@ namespace stla
 // class tlc2.tool.Defns implements tlc2.tool.ToolGlobals, java.io.Serializable
 @derive(Copy, Eq) pub struct Defns { pub r: u32 }
 pub const Defns.null: Defns = Defns { r: 0 }
-@inline(always) pub fn Defns.nn(this: Defns) -> Defns fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn Defns.keep(this: Defns, at: u32, vm: VM) -> Defns { vm.st(at, this.r); this }
-@inline(always) pub fn Defns.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_Defns }
+@inline(always) pub fn Defns.nn(this: Defns) -> Defns fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn Defns.keep(this: Defns, at: u32, vm: VM) -> Defns { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn Defns.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_Defns || (k >= CLASS_COUNT && vm.isUser(k, C_Defns)) }
 @inline(always) pub fn Defns.cast(o: u32, vm: VM) -> Defns fails { Ex } { if o != 0 && !Defns.is(o, vm) { fail badCast(o, C_Defns, vm) }; Defns { r: o } }
-@inline(always) pub fn Defns.defnIdx_(this: Defns, vm: VM) -> i32 { vm.getI(this.r, 1) }
-@inline(always) pub fn Defns.defnIdx_set(this: Defns, v: i32, vm: VM) { vm.putI(this.r, 1, v) }
-@inline(always) pub fn Defns.table_(this: Defns, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn Defns.table_set(this: Defns, v: Arr, vm: VM) { vm.putL(this.r, 2, v.r) }
+@inline(always) @overflow(wrap) pub fn Defns.defnIdx_(this: Defns, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn Defns.defnIdx_set(this: Defns, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn Defns.table_(this: Defns, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn Defns.table_set(this: Defns, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
 
 /// Constructs the storage of initial size + 32
 // SZ 10.04.2009: changed constructor to accept the initial
@@ -85,9 +85,10 @@ pub fn Defns.get_UniqueString(this: Defns, key: UniqueString, vm: VM) -> Object 
 /// Convenience method for {@link Defns#get(UniqueString)}
 /// @param key
 /// @return
-@inline(always) pub fn Defns.get_Str(this: Defns, key: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+pub fn Defns.get_Str(this: Defns, key: Str, vm: VM, mut th: Th) -> Object needs { Os } fails { Ex } {
+    let sf = th.enter(1, vm)?
     let var: UniqueString = UniqueString.uniqueStringOf(key, UniqueString.on(vm, mut th)?, mut th)?
-    return Defns.get_UniqueString(this, var, vm)?
+    return leave(Defns.get_UniqueString_v(this, var.keep(sf, vm), vm, mut th)?, sf, mut th)
 }
 
 /// Store a new definition for key.  If there was an entry in the
@@ -118,7 +119,7 @@ pub fn Defns.put_UniqueString_Object(this: Defns, key: UniqueString, val: Object
 /// @param val the object to be stored
 pub fn Defns.put_Str_Object(this: Defns, key: Str, val: Object, vm: VM, mut th: Th) needs { Os } fails { Ex } {
     let sf = th.enter(1, vm)?
-    Defns.put_UniqueString_Object(this, UniqueString.uniqueStringOf(key, UniqueString.on(vm, mut th)?, mut th)?.keep(sf, vm), val, vm, mut th)?
+    Defns.put_UniqueString_Object_v(this, UniqueString.uniqueStringOf(key, UniqueString.on(vm, mut th)?, mut th)?.keep(sf, vm), val, vm, mut th)?
     th.sp = sf; return ()
 }
 

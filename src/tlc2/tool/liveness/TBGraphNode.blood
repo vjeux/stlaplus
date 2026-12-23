@@ -9,18 +9,18 @@ namespace stla
 // class tlc2.tool.liveness.TBGraphNode
 @derive(Copy, Eq) pub struct TBGraphNode { pub r: u32 }
 pub const TBGraphNode.null: TBGraphNode = TBGraphNode { r: 0 }
-@inline(always) pub fn TBGraphNode.nn(this: TBGraphNode) -> TBGraphNode fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn TBGraphNode.keep(this: TBGraphNode, at: u32, vm: VM) -> TBGraphNode { vm.st(at, this.r); this }
-@inline(always) pub fn TBGraphNode.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_TBGraphNode }
+@inline(always) pub fn TBGraphNode.nn(this: TBGraphNode) -> TBGraphNode fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn TBGraphNode.keep(this: TBGraphNode, at: u32, vm: VM) -> TBGraphNode { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn TBGraphNode.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_TBGraphNode || (k >= CLASS_COUNT && vm.isUser(k, C_TBGraphNode)) }
 @inline(always) pub fn TBGraphNode.cast(o: u32, vm: VM) -> TBGraphNode fails { Ex } { if o != 0 && !TBGraphNode.is(o, vm) { fail badCast(o, C_TBGraphNode, vm) }; TBGraphNode { r: o } }
-@inline(always) pub fn TBGraphNode.par_(this: TBGraphNode, vm: VM) -> TBPar { TBPar { r: vm.getL(this.r, 1) } }
-@inline(always) pub fn TBGraphNode.par_set(this: TBGraphNode, v: TBPar, vm: VM) { vm.putL(this.r, 1, v.r) }
-@inline(always) pub fn TBGraphNode.nexts_(this: TBGraphNode, vm: VM) -> Vect { Vect { r: vm.getL(this.r, 2) } }
-@inline(always) pub fn TBGraphNode.nexts_set(this: TBGraphNode, v: Vect, vm: VM) { vm.putL(this.r, 2, v.r) }
-@inline(always) pub fn TBGraphNode.index_(this: TBGraphNode, vm: VM) -> i32 { vm.getI(this.r, 3) }
-@inline(always) pub fn TBGraphNode.index_set(this: TBGraphNode, v: i32, vm: VM) { vm.putI(this.r, 3, v) }
-@inline(always) pub fn TBGraphNode.statePreds_(this: TBGraphNode, vm: VM) -> Arr { Arr { r: vm.getL(this.r, 4) } }
-@inline(always) pub fn TBGraphNode.statePreds_set(this: TBGraphNode, v: Arr, vm: VM) { vm.putL(this.r, 4, v.r) }
+@inline(always) pub fn TBGraphNode.par_(this: TBGraphNode, vm: VM) -> TBPar { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); TBPar { r: m[this.r.to_u64() + 1].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TBGraphNode.par_set(this: TBGraphNode, v: TBPar, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 1].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TBGraphNode.nexts_(this: TBGraphNode, vm: VM) -> Vect { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Vect { r: m[this.r.to_u64() + 2].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TBGraphNode.nexts_set(this: TBGraphNode, v: Vect, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 2].store(v.r, std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn TBGraphNode.index_(this: TBGraphNode, vm: VM) -> i32 { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].load(std.sync.Ordering.Relaxed).to_i32() }
+@inline(always) @overflow(wrap) pub fn TBGraphNode.index_set(this: TBGraphNode, v: i32, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 3].store(v.to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) pub fn TBGraphNode.statePreds_(this: TBGraphNode, vm: VM) -> Arr { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); Arr { r: m[this.r.to_u64() + 4].load(std.sync.Ordering.Relaxed) } }
+@inline(always) pub fn TBGraphNode.statePreds_set(this: TBGraphNode, v: Arr, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[this.r.to_u64() + 4].store(v.r, std.sync.Ordering.Relaxed) }
 
 // TBGraphNode represents a node in the tableau graph. Read MP for what a
 // particle tableau graph is. We give each node in the tableau-graph an
@@ -147,15 +147,15 @@ pub fn TBGraphNode.isConsistent(this: TBGraphNode, state: TLCState, tool: ITool,
     return leave(true, sf, mut th)
 }
 
-@inline(always) pub fn TBGraphNode.isSelfLoop(this: TBGraphNode, vm: VM) -> bool fails { Ex } {
-    if TBGraphNode.nextSize(this, vm)? == 1 {
-        return TBGraphNode.nextAt(this, 0, vm)?.r == this.r
+@inline(always) pub fn TBGraphNode.isSelfLoop(this: TBGraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if TBGraphNode.nextSize_v(this, vm, mut th)? == 1 {
+        return TBGraphNode.nextAt_v(this, 0, vm, mut th)?.r == this.r
     }
     return false
 }
 
-@inline(always) pub fn TBGraphNode.isAccepting(this: TBGraphNode, vm: VM) -> bool fails { Ex } {
-    if (Vect.isEmpty(Vect { r: this.par_(vm).r }.nn()?, vm) && TBGraphNode.isSelfLoop(this, vm)?) {
+@inline(always) pub fn TBGraphNode.isAccepting(this: TBGraphNode, vm: VM, mut th: Th) -> bool needs { Os } fails { Ex } {
+    if (Vect.isEmpty(Vect { r: this.par_(vm).r }.nn()?, vm) && TBGraphNode.isSelfLoop(this, vm, mut th)?) {
         return true
     }
     return false
@@ -177,7 +177,7 @@ pub fn TBGraphNode.toString_StringBuffer_SetOfLong(this: TBGraphNode, buf_: Stri
         {
             let i: i32 = 0
             while i < Vect.size(this.nexts_(vm).nn()?, vm) {
-                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(Str.valueOf_int(TBGraphNode.nextAt(this, i, vm)?.nn()?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__c6ef, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
+                let _ = { let t3: StringBuffer = buf_; let t4: Str = cat2(Str.valueOf_int(TBGraphNode.nextAt_v(this, i, vm, mut th)?.nn()?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf, vm), S__c6ef, vm, mut th)?.keep(sf + 1, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
                 i = i + 1
             }
         }
@@ -185,7 +185,7 @@ pub fn TBGraphNode.toString_StringBuffer_SetOfLong(this: TBGraphNode, buf_: Stri
         {
             let i: i32 = 0
             while i < Vect.size(this.nexts_(vm).nn()?, vm) {
-                TBGraphNode.toString_StringBuffer_SetOfLong(TBGraphNode.nextAt(this, i, vm)?.keep(sf, vm).nn()?, buf_, visited, vm, mut th)?
+                TBGraphNode.toString_StringBuffer_SetOfLong(TBGraphNode.nextAt_v(this, i, vm, mut th)?.keep(sf, vm).nn()?, buf_, visited, vm, mut th)?
                 i = i + 1
             }
         }
@@ -197,8 +197,8 @@ pub fn TBGraphNode.toString_StringBuffer_SetOfLong(this: TBGraphNode, buf_: Stri
 @overflow(wrap)
 pub fn TBGraphNode.toDotViz(this: TBGraphNode, isInitNode: bool, vm: VM, mut th: Th) -> Str needs { Os } fails { Ex } {
     let sf = th.enter(6, vm)?
-    let label: Str = cat5(S_Id, Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__2e2a, TBPar.toDotViz(this.par_(vm).nn()?, vm, mut th)?.keep(sf, vm), S__035e, vm, mut th)?.keep(sf, vm)
-    let buf_: StringBuffer = StringBuffer.new_int(TBGraphNode.nextSize(this, vm)?, vm, mut th)?.keep(sf + 1, vm)
+    let label: Str = cat5(S_Id, Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 1, vm), S__2e2a, TBPar.toDotViz_v(this.par_(vm), vm, mut th)?.keep(sf, vm), S__035e, vm, mut th)?.keep(sf, vm)
+    let buf_: StringBuffer = StringBuffer.new_int(TBGraphNode.nextSize_v(this, vm, mut th)?, vm, mut th)?.keep(sf + 1, vm)
     let _ = { let t1: StringBuffer = buf_; let t2: Str = cat4(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 2, vm), S_label__4e70, label, S__f8ea, vm, mut th)?.keep(sf + 3, vm); StringBuffer.append_Str(t1.nn()?, t2, vm, mut th)? }
     // nodes label
     if isInitNode {
@@ -206,8 +206,8 @@ pub fn TBGraphNode.toDotViz(this: TBGraphNode, isInitNode: bool, vm: VM, mut th:
     }
     {
         let i: i32 = 0
-        while i < TBGraphNode.nextSize(this, vm)? {
-            let successor: TBGraphNode = TBGraphNode.nextAt(this, i, vm)?.keep(sf + 2, vm)
+        while i < TBGraphNode.nextSize_v(this, vm, mut th)? {
+            let successor: TBGraphNode = TBGraphNode.nextAt_v(this, i, vm, mut th)?.keep(sf + 2, vm)
             let _ = { let t3: StringBuffer = buf_; let t4: Str = cat3(Str.valueOf_int(this.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 4, vm), S__bbf2, Str.valueOf_int(successor.nn()?.index_(vm), Str.on(vm, mut th)?, mut th)?.keep(sf + 3, vm), vm, mut th)?.keep(sf + 5, vm); StringBuffer.append_Str(t3.nn()?, t4, vm, mut th)? }
             let _ = StringBuffer.append_Str(buf_.nn()?, S__2e2a, vm, mut th)?
             i = i + 1

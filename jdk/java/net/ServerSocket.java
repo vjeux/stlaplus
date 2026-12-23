@@ -23,7 +23,7 @@ public class ServerSocket implements Closeable {
     Sys.sockname(fd, new byte[16], n);
     at = new InetSocketAddress(a, n[0]);
   }
-  public Socket accept() throws IOException { int[] p = new int[2]; byte[] b = new byte[16]; int f = Sys.accept(fd, b, p); if (f < 0) throw new SocketException(fd < 0 ? "Socket closed" : Sys.error(f)); return new Socket(f, new InetSocketAddress(new InetAddress(null, java.util.Arrays.copyOf(b, p[1])), p[0])); }
+  public Socket accept() throws IOException { int[] p = new int[2]; byte[] b = new byte[16]; int f = Sys.accept(fd, b, p); if (f < 0) throw new SocketException(fd < 0 ? "Socket closed" : Sys.error(f)); return new Socket(f, new InetSocketAddress(InetAddress.make(null, java.util.Arrays.copyOf(b, p[1])), p[0])); }
   public int getLocalPort() { return at.getPort(); }
   public SocketAddress getLocalSocketAddress() { return at; }
   public InetAddress getInetAddress() { return at.getAddress(); }

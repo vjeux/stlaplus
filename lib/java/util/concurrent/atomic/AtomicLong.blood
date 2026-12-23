@@ -5,14 +5,14 @@ namespace stla
 // class java.util.concurrent.atomic.AtomicLong extends java.lang.Number
 @derive(Copy, Eq) pub struct AtomicLong { pub r: u32 }
 pub const AtomicLong.null: AtomicLong = AtomicLong { r: 0 }
-@inline(always) pub fn AtomicLong.nn(this: AtomicLong) -> AtomicLong fails { Ex } { if this.r == 0 { fail npe() }; this }
-@inline(always) pub fn AtomicLong.keep(this: AtomicLong, at: u32, vm: VM) -> AtomicLong { vm.st(at, this.r); this }
-@inline(always) pub fn AtomicLong.is(o: u32, vm: VM) -> bool { vm.cls(o) == C_AtomicLong }
+@inline(always) pub fn AtomicLong.nn(this: AtomicLong) -> AtomicLong fails { Ex } { if this.r == 0 { fail Ex { v: 1 } }; this }
+@inline(always) pub fn AtomicLong.keep(this: AtomicLong, at: u32, vm: VM) -> AtomicLong { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); m[at].store(this.r, std.sync.Ordering.Relaxed); this }
+@inline(always) pub fn AtomicLong.is(o: u32, vm: VM) -> bool { let k = vm.cls(o); k == C_AtomicLong || (k >= CLASS_COUNT && vm.isUser(k, C_AtomicLong)) }
 @inline(always) pub fn AtomicLong.cast(o: u32, vm: VM) -> AtomicLong fails { Ex } { if o != 0 && !AtomicLong.is(o, vm) { fail badCast(o, C_AtomicLong, vm) }; AtomicLong { r: o } }
-@inline(always) pub fn AtomicLong.value_(this: AtomicLong, vm: VM) -> i64 { vm.getJv(this.r, 1) }
+@inline(always) @overflow(wrap) pub fn AtomicLong.value_(this: AtomicLong, vm: VM) -> i64 { vm.getJv(this.r, 1) }
 /// For an object that no other thread can see yet.
-@inline(always) pub fn AtomicLong.value_init(this: AtomicLong, v: i64, vm: VM) { vm.putJ(this.r, 1, v) }
-@inline(always) pub fn AtomicLong.value_set(this: AtomicLong, v: i64, vm: VM) { vm.putJv(this.r, 1, v) }
+@inline(always) @overflow(wrap) pub fn AtomicLong.value_init(this: AtomicLong, v: i64, vm: VM) { let m: [std.sync.Atomic<u32>] = vm.mem.view_of(); let w = v.to_u64(); m[this.r.to_u64() + 1].store(w.to_u32(), std.sync.Ordering.Relaxed); m[this.r.to_u64() + 2].store((w >> 32).to_u32(), std.sync.Ordering.Relaxed) }
+@inline(always) @overflow(wrap) pub fn AtomicLong.value_set(this: AtomicLong, v: i64, vm: VM) { vm.putJv(this.r, 1, v) }
 
 // the runtime expects it to be the first field
 @inline(always) pub fn AtomicLong.init(this: AtomicLong) {
@@ -82,7 +82,6 @@ pub fn AtomicLong.new_long(a0: i64, vm: VM, mut th: Th) -> AtomicLong needs { Os
 
 pub fn AtomicLong.updateAndGet(this: AtomicLong, f: LongUnaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i64 = this.value_(vm)
         let b: i64 = LongUnaryOperator.applyAsLong_v(f, a, vm, mut th)?
         if AtomicLong.compareAndSet(this, a, b, vm) {
@@ -94,7 +93,6 @@ pub fn AtomicLong.updateAndGet(this: AtomicLong, f: LongUnaryOperator, vm: VM, m
 
 pub fn AtomicLong.getAndUpdate(this: AtomicLong, f: LongUnaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i64 = this.value_(vm)
         if AtomicLong.compareAndSet(this, a, LongUnaryOperator.applyAsLong_v(f, a, vm, mut th)?, vm) {
             return a
@@ -105,9 +103,8 @@ pub fn AtomicLong.getAndUpdate(this: AtomicLong, f: LongUnaryOperator, vm: VM, m
 
 pub fn AtomicLong.accumulateAndGet(this: AtomicLong, x: i64, f: LongBinaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i64 = this.value_(vm)
-        let b: i64 = LongBinaryOperator.applyAsLong_v(f, a, x, vm)?
+        let b: i64 = LongBinaryOperator.applyAsLong_v(f, a, x, vm, mut th)?
         if AtomicLong.compareAndSet(this, a, b, vm) {
             return b
         }
@@ -117,9 +114,8 @@ pub fn AtomicLong.accumulateAndGet(this: AtomicLong, x: i64, f: LongBinaryOperat
 
 pub fn AtomicLong.getAndAccumulate(this: AtomicLong, x: i64, f: LongBinaryOperator, vm: VM, mut th: Th) -> i64 needs { Os } fails { Ex } {
     loop {
-        th.poll(vm)
         let a: i64 = this.value_(vm)
-        if AtomicLong.compareAndSet(this, a, LongBinaryOperator.applyAsLong_v(f, a, x, vm)?, vm) {
+        if AtomicLong.compareAndSet(this, a, LongBinaryOperator.applyAsLong_v(f, a, x, vm, mut th)?, vm) {
             return a
         }
     }
