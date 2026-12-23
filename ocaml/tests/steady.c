@@ -1,5 +1,6 @@
 /* Loaded into tlapm while it is checked (LD_PRELOAD), so that two runs with the same input write the same: the clock
-   stands still, and random numbers start from the same seed. Other programs are left alone. */
+   stands still, random numbers start from the same seed, and there seems to be one processor, so tlapm runs one prover at
+   a time unless it is told otherwise. Other programs are left alone. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -54,4 +55,12 @@ ssize_t getrandom(void *b, size_t n, unsigned flags)
 int getentropy(void *b, size_t n)
 {
   return getrandom(b, n, 0) == (ssize_t) n ? 0 : -1;
+}
+
+long sysconf(int name)
+{
+  static long (*real)(int);
+  if (steady() && name == _SC_NPROCESSORS_ONLN) return 1;
+  if (real == NULL) real = dlsym(RTLD_NEXT, "sysconf");
+  return real(name);
 }

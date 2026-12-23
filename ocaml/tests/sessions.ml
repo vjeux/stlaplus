@@ -5,7 +5,7 @@
    For each module the client opens it, asks for what an editor asks for at up to POSITIONS places, lets the server prove it,
    changes it and asks again. The server starts the `tlapm` beside it; the variables of `prover.ml` say where the provers
    are, STLA_STEADY is the library made of `steady.c`. While something is proved the server sends states every half second:
-   of those only the last one is compared, since the others depend on the time. *)
+   of those only the last one is compared, since the others depend on the time. Backtraces are left out: the port has none. *)
 
 let jobs = ref 4
 let limit = ref 120.
@@ -207,6 +207,20 @@ let run program options input ~base =
   write (Filename.concat base "end") how;
   List.length c.got, Unix.gettimeofday () -. start
 
+(** Backtraces in messages are left out: the port has none. *)
+let without_traces s =
+  let start = Str.regexp "\\(Raised at\\|Re-raised at\\|Called from\\|Raised by primitive operation at\\) " in
+  let b = Buffer.create (String.length s) in
+  let rec go i =
+    match Str.search_forward start s i with
+    | exception Not_found -> Buffer.add_substring b s i (String.length s - i)
+    | j -> (
+        Buffer.add_substring b s i (j - i);
+        match Str.search_forward (Str.regexp_string "\\n") s j with k -> go (k + 2) | exception Not_found -> ())
+  in
+  go 0;
+  Buffer.contents b
+
 let plain a b s = List.fold_left (fun s (r, by) -> Str.global_replace (Str.regexp_string r) by s) s [ a, "RUN"; b, "RUN" ]
 
 let one i reference port options input =
@@ -216,7 +230,7 @@ let one i reference port options input =
   let _, tb = run port options input ~base:(base "prt") in
   let text side f = Str.global_replace (Str.regexp_string (home (if side = "ref" then reference else port))) "HOME" (plain (base "ref") (base "prt") (read (Filename.concat (base side) f))) in
   (* The provers run beside each other, so their order is not the same. *)
-  let sorted side f = let s = text side f in if f = "calls" then String.concat "\n" (List.sort compare (String.split_on_char '\n' s)) else s in
+  let sorted side f = let s = without_traces (text side f) in if f = "calls" then String.concat "\n" (List.sort compare (String.split_on_char '\n' s)) else s in
   let diffs = List.filter (fun f -> sorted "ref" f <> sorted "prt" f) [ "messages"; "end"; "calls" ] in
   let verdict = if has (text "ref" "end") "timeout" then "slow" else if diffs = [] then "same" else "differ" in
   if verdict = "same" && not !keep then List.iter (fun s -> remove (base s)) [ "ref"; "prt" ];

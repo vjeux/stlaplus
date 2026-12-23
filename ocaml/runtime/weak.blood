@@ -52,7 +52,7 @@ pub fn caml_ephe_blit_key(a: V, i: i64, b: V, j: i64, n: i64, vm: VM) { caml_wea
 pub fn caml_ephe_blit_data(a: V, b: V, vm: VM) { vm.set(b, EPHE_DATA, vm.f(a, EPHE_DATA)) }
 
 /// Whether the collection has reached a value.
-@overflow(wrap) fn VM.reached(vm: VM, x: u64, color: u64) -> bool { (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) == color }
+@overflow(wrap) fn VM.reached(vm: VM, x: u64, color: u64) -> bool { (x & 1) != 0 || (x >> 1) < vm.gc.start || (vm.ld((x >> 1) - 1) & COLOR) == (color & COLOR) }
 /// Data lives as long as all its keys and the ephemeron do. Marks what this keeps, until nothing is new.
 @overflow(wrap) pub fn VM.mark_ephemerons(vm: VM, color: u64, mut work: Vec<u64>) {
     loop {
@@ -162,15 +162,19 @@ pub fn VM.keep_final(vm: VM, color: u64, mut work: Vec<u64>) { let e = V { v: vm
     vm.st(G_ASK, 0)
 }
 
+/// Words of small objects, words that became old, and words that were old at once or became so.
+@overflow(wrap) fn VM.counters(vm: VM) -> [f64; 3] { let p = vm.ld(G_PROMOTED); [vm.allocated().to_f64(), p.to_f64(), (p + vm.ld(G_LONG) + vm.ld(G_DIRECT)).to_f64()] }
 /// `Gc.stat`. What this collector does not count is 0.
 @overflow(wrap) pub fn caml_gc_quick_stat(u: V, vm: VM, sp: u64) -> V {
     // The size of the heap, as OCaml counts it: without new objects and without the gaps that only this collector has.
     let words = (vm.ld(G_OLD) + vm.ld(G_DIRECT)).to_i64()
     let live = words
-    let z = vm.flt(0.0, sp).keep(vm, sp)
-    let r = V.block(vm.alloc(18, 0, sp + 1))
+    let c = vm.counters()
     let i: u64 = 0
-    while i < 18 { vm.set(r, i, if i < 3 { z } else { V.int(0) }); i += 1 }
+    while i < 3 { vm.root(sp + i, vm.flt(c[i], sp + i)); i += 1 }
+    let r = V.block(vm.alloc(18, 0, sp + 3))
+    i = 0
+    while i < 18 { vm.set(r, i, if i < 3 { V { v: vm.ld(sp + i) } } else { V.int(0) }); i += 1 }
     vm.set(r, 3, V.int(vm.ld(G_ROUNDS).to_i64()))
     vm.set(r, 4, V.int(vm.ld(G_ROUNDS_ALL).to_i64()))
     vm.set(r, 5, V.int(words))
@@ -180,8 +184,14 @@ pub fn VM.keep_final(vm: VM, color: u64, mut work: Vec<u64>) { let e = V { v: vm
     r
 }
 pub fn caml_gc_stat(u: V, vm: VM, sp: u64) -> V { caml_gc_quick_stat(u, vm, sp) }
-pub fn caml_gc_minor_words(u: V, vm: VM) -> f64 { 0.0 }
-pub fn caml_gc_counters(u: V, vm: VM, sp: u64) -> V { let z = vm.flt(0.0, sp); vm.tuple3(z, z, z, sp) }
+pub fn caml_gc_minor_words(u: V, vm: VM) -> f64 { vm.counters()[0] }
+pub fn caml_gc_counters(u: V, vm: VM, sp: u64) -> V {
+    let c = vm.counters()
+    let a = vm.flt(c[0], sp).keep(vm, sp)
+    let b = vm.flt(c[1], sp + 1).keep(vm, sp + 1)
+    let d = vm.flt(c[2], sp + 2)
+    vm.tuple3(a, b, d, sp + 2)
+}
 /// The settings of OCaml's collector. Only the first one means something here: after how many words it collects.
 pub fn caml_gc_get(u: V, vm: VM, sp: u64) -> V { vm.new(0, [V.int(vm.ld(G_NURSERY).to_i64()), V.int(0), V.int(120), V.int(0), V.int(0), V.int(134217728), V.int(0), V.int(0), V.int(44), V.int(100), V.int(70000)], sp) }
 @overflow(wrap) pub fn caml_gc_set(c: V, vm: VM, sp: u64) {

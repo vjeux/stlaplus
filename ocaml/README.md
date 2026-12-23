@@ -10,6 +10,7 @@ The TLA+ proof manager and the programs it comes with are written in OCaml. This
 | `lsp` | its language server, `tlapm_lsp` | `lsp` in tlapm |
 | `stdlib` | the part of OCaml's standard library, of its libraries `unix` and `str` that they use | OCaml 5.5.2 |
 | `packages` | the parts of other packages that they use, each with its license | see the first line of each file |
+| `library` | the modules that proofs can use, unchanged, with their licenses | `library` in tlapm, and three of the CommunityModules |
 | `own` | modules that stand for others: two that dune makes when it builds tlapm, and small replacements for `re2`, `eio_main`, tracing and threads | |
 
 The proof manager starts the provers as separate programs with the same command lines as the original, and looks for its
@@ -32,8 +33,12 @@ output, messages, exit code, the calls of the provers with their input files, fi
 | `tlapm` | all 583 modules in its `test`, `examples` and `library`, run as its own tests do it: 4,144 calls of provers, 51,623 files | 583 |
 | | 582 of them, twice in the same directory so that the second run uses the fingerprints of the first, which are printed as well | 582 |
 | | 582 of them with all other provers asked before the usual ones, so that every way to write an obligation is used: 16,485 calls | 582 |
-| `tlapm_lsp` | sessions with 58 of these modules: opening, code actions, renaming, proving, editing and proving again; 12,291 messages from the server | 58 |
-| | the 24 tests in tlapm's `lsp/test`, run against the port | all pass |
+| | 579 of them with SANY as the parser (`--parser sany`), which is the original SANY in Java | 579 |
+| | 97 of them with 23 other sets of options: `--toolbox-vsn 2 --printallobs`, `-C`, `--summary`, `--strict`, `--verbose`, `--noflatten`, `--nonormal`, `--timing`, `-k`, `--stdin`, all flags of `--debug`, all options for fingerprints, wrong options and others | 97 each |
+| | 21 scenes with provers that never answer: time limits, `stop` and `kill` from the Toolbox, interrupts and other signals | 21 |
+| | tlapm's own 52 inline tests (`let%test`), translated too | all pass |
+| `tlapm_lsp` | sessions with 579 of these modules: opening, code actions, renaming, proving, editing and proving again; about 107,000 messages from the server | 579 |
+| | the 24 tests in tlapm's `lsp/test`, run against the port, and the server's 41 inline tests, translated too | all pass |
 | `translate` | the 231 formulas that tlapm made in these runs, and 2,000 random ones with 7 sets of options | all |
 | `zenon` | 519 obligations that tlapm made in these runs | see below |
 
@@ -63,7 +68,7 @@ in the port at Zenon's limit for its memory, which counts words that OCaml's col
 
 ```
 blood build main -o stla_ocaml
-./stla_ocaml translate -i formula.ptl
+./stla_ocaml ptl_to_trp -i formula.ptl
 ```
 
 The program to run is the first argument, or the name under which the file is called.
@@ -76,6 +81,8 @@ directories it wants.
 - `tests/proofs.ml` runs tlapm and its port on modules and compares everything. `tests/prover.ml` stands in for the provers:
   it notes the calls and keeps the answers of the real ones. `tests/steady.c` stops the clock.
 - `tests/sessions.ml` talks to the language server and to its port in the same way and compares their messages.
+- `tests/commands.ml` lets provers hang and sends commands and signals to tlapm.
+- `tests/inline` has what it takes to translate and run the tests that stand in tlapm's sources.
 - `tests/compare.ml` runs an original program and its port on the same inputs and compares what they write and how they end.
   `tests/formulas.ml` makes random inputs for `translate`.
 - `tests/programs` has small programs that test the translator and the runtime.

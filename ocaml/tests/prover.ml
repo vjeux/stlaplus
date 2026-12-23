@@ -5,7 +5,9 @@
    STLA_PROVERS  directory with the real provers; the answer of one that is not there is "unknown"
    STLA_ANSWERS  directory for the answers
    STLA_CALLS    file to which the calls are added
-   STLA_LIMIT    seconds after which the real prover is stopped; what it wrote until then is its answer *)
+   STLA_LIMIT    seconds after which the real prover is stopped; what it wrote until then is its answer
+   STLA_HANG     if this is set and the input has it, there is never an answer
+   STLA_HUNG     file to which the numbers of processes are added that wait in this way *)
 
 let env n = try Sys.getenv n with Not_found -> prerr_endline ("prover: no " ^ n); exit 2
 let read f = In_channel.with_open_bin f In_channel.input_all
@@ -41,6 +43,13 @@ let () =
   let asks_version = files = [] && name <> "ls4" in
   let contents = List.map read files in
   let real_name = match contents with s :: _ -> ( try ignore (Str.search_forward temp s 0); Str.matched_string s with Not_found -> "") | [] -> "" in
+  (match Sys.getenv_opt "STLA_HANG" with
+  | Some w when List.exists (fun s -> try ignore (Str.search_forward (Str.regexp_string w) s 0); true with Not_found -> false) (input :: contents) ->
+      let oc = open_out_gen [ Open_append; Open_creat; Open_binary ] 0o644 (env "STLA_HUNG") in
+      output_string oc (string_of_int (Unix.getpid ()) ^ "\n");
+      close_out oc;
+      while true do Unix.sleep 1000 done
+  | _ -> ());
   let line = plain (List.fold_left (fun l f -> Str.global_replace (Str.regexp_string f) (Filename.basename f) l) line files) in
   let line = Str.global_replace (Str.regexp "\"[^\"]*/Isabelle-install") "\"Isabelle-install" line in
   let text = Printf.sprintf "%s %s\n%s" name line (plain (String.concat "\n" (contents @ [ input ]))) in

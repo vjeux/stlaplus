@@ -12,7 +12,10 @@ let show = ref 20
 
 let read f = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "(no file)"
 
-(** Runs a command; gives how it ended and the seconds it took. *)
+(** Processor time of the programs that ran so far. *)
+let used () = let t = Unix.times () in t.tms_cutime +. t.tms_cstime
+
+(** Runs a command; gives how it ended and the seconds of processor time it took. *)
 let run cmd args ~input ~base =
   let subst a =
     let b = Buffer.create 50 in
@@ -30,7 +33,7 @@ let run cmd args ~input ~base =
   let flags = [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] in
   let out = Unix.openfile (base ^ ".out") flags 0o644 and err = Unix.openfile (base ^ ".err") flags 0o644 in
   let null = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
-  let start = Unix.gettimeofday () in
+  let start = Unix.gettimeofday () and before = used () in
   let pid = Unix.create_process (List.hd words) (Array.of_list words) null out err in
   List.iter Unix.close [ out; err; null ];
   let rec wait () =
@@ -43,7 +46,7 @@ let run cmd args ~input ~base =
     | _, Unix.WSTOPPED n -> "stopped " ^ string_of_int n
   in
   let how = wait () in
-  how, Unix.gettimeofday () -. start
+  how, used () -. before
 
 let one i reference port args input =
   let base side = Filename.concat !dir (Printf.sprintf "%d.%s" i side) in
@@ -101,13 +104,19 @@ let () =
               | [ v; ta; tb; f; d ] ->
                   let ta = float_of_string ta and tb = float_of_string tb in
                   add v 1.;
-                  if v = "same" then (add "time reference" ta; add "time port" tb; if tb /. (ta +. 0.01) > fst !worst then worst := tb /. (ta +. 0.01), Printf.sprintf "%s (%.2f s, port %.2f s)" f ta tb)
-                  else if v <> "both" && !shown < !show then (incr shown; Printf.printf "%s: %s %s [%d]\n" v f d ((k * !jobs) + w))
+                  if v = "same" || v = "differ" then begin
+                    add "time reference" ta;
+                    add "time port" tb;
+                    if ta > 1. then (add "long" 1.; add "long reference" ta; add "long port" tb);
+                    if tb /. (ta +. 0.01) > fst !worst then worst := tb /. (ta +. 0.01), Printf.sprintf "%s (%.2f s, port %.2f s)" f ta tb
+                  end;
+                  if v <> "same" && v <> "both" && !shown < !show then (incr shown; Printf.printf "%s: %s %s [%d]\n" v f d ((k * !jobs) + w))
               | _ -> ())
             (String.split_on_char '\n' (read (Filename.concat !dir (Printf.sprintf "worker%d" w)))))
         (List.init !jobs Fun.id);
       let get k = try Hashtbl.find count k with Not_found -> 0. in
       Printf.printf "%d inputs: %.0f the same, %.0f differ; did not end in %.0f s: %.0f with both, %.0f only with the reference, %.0f only with the port\n" n (get "same") (get "differ") !limit (get "both") (get "ref") (get "port");
-      Printf.printf "time where they are the same: reference %.2f s, port %.2f s; slowest in proportion: %s\n" (get "time reference") (get "time port") (snd !worst);
+      Printf.printf "processor time where both ended: reference %.2f s, port %.2f s; slowest in proportion: %s\n" (get "time reference") (get "time port") (snd !worst);
+      if get "long" > 0. then Printf.printf "%.0f of them took the reference more than a second: reference %.2f s, port %.2f s\n" (get "long") (get "long reference") (get "long port");
       exit (if get "differ" +. get "ref" +. get "port" > 0. then 1 else 0)
   | _ -> prerr_endline "compare [-j JOBS] [-t SECONDS] [-w DIR] REFERENCE PORT ARGUMENTS... -- FILES..."; exit 2

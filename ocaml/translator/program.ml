@@ -364,7 +364,7 @@ let unit_file dir u =
   if l <> [] then begin
     let e = List.fold_left (fun x f -> join x f.feff) pure l in
     let taken = List.map (fun f -> f.fname) (functions u @ u.start) in
-    let rec free n = if List.mem n taken then free (n ^ "_") else n in
+    let rec free n = if List.mem n taken || Hashtbl.mem Lower.names n then free (n ^ "_") else n in
     u.start_name <- free ((if src.Load.space = "" then "" else src.Load.space ^ ".") ^ src.Load.short ^ ".start");
     sep ();
     Buffer.add_string b "// What runs when the program starts, in order.\n";

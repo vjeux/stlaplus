@@ -140,7 +140,7 @@ let instruction l =
   | "leave_out" :: ns -> List.iter (fun n -> Hashtbl.replace left_out n (ref 0)) ns
   | w :: _ -> failwith ("unknown instruction " ^ w)
 
-let () =
+let main () =
   let file = ref "" in
   Array.iteri
     (fun i a ->
@@ -232,3 +232,6 @@ let () =
   Hashtbl.iter (fun n k -> if !k > 0 then Printf.eprintf "left out: %d calls of %s\n" !k n) left_out;
   if !verbose then prerr_endline ("labels and constructors without a name: " ^ String.concat " " (List.sort compare (Hashtbl.fold (fun n k l -> Printf.sprintf "%s(%d)" n !k :: l) Lower.unnamed [])));
   phase "done"
+
+(** What the compiler's own library complains about is shown as the compiler shows it. *)
+let () = try main () with e when Location.error_of_exn e <> None -> Location.report_exception Format.err_formatter e; exit 2

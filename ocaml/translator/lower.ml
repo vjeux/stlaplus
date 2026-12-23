@@ -2423,6 +2423,9 @@ and scan st prefix l =
 
 (* ---------------------------------------------------------------- compilation units *)
 
+(** All names that were given, of functions, values, labels and constructors. *)
+let names : (string, unit) Hashtbl.t = Hashtbl.create 20000
+
 let new_state src = { src; ivals = Hashtbl.create 500; imods = Hashtbl.create 50; iexts = Hashtbl.create 50; iclasses = Hashtbl.create 10; smeths = Hashtbl.create 10; ameths = Hashtbl.create 10; svars = Hashtbl.create 10; tpaths = Hashtbl.create 100; entries = []; pending = []; used = Hashtbl.create 500; later = Hashtbl.create 200 }
 
 (** Notes for every type of the unit in which modules it is. *)
@@ -2496,5 +2499,6 @@ let unit_ (src : Load.source) : entry list =
           | _ -> ())
         s.sig_items
   | _ -> failwith (src.uname ^ ": no typed tree of the whole unit"));
+  Hashtbl.iter (fun n () -> Hashtbl.replace names n ()) st.used;
   List.rev st.entries
 let () = force_ := fun st a -> force st a.loc (coerce V a)

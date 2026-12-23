@@ -11,11 +11,9 @@
 /// Everything that changes lies in the memory, the counters below too.
 pub struct VM {
     pub mem: Vec<std.sync.Atomic<u64>>
-    /// One for each fiber, to give it the control. `spawn` asks for a new thread, or for a look at the signals, and `allowed`
-    /// says that it was taken.
+    /// One for each fiber, to give it the control. After them `SPAWN` asks for a new thread, or for a look at the signals, and
+    /// `ALLOWED` says that it was taken. They are not fields: with an atomic number in this struct it would not be constant.
     pub turn: Vec<std.sync.Semaphore>
-    pub spawn: std.sync.Semaphore
-    pub allowed: std.sync.Semaphore
     pub gc: Gc
     /// The command line.
     pub args: Vec<Vec<u8>>
@@ -43,11 +41,10 @@ pub const G_BIG: u64 = 10
 pub const G_BIG_END: u64 = 11
 /// The first memory block that was never used.
 pub const G_TOP: u64 = 12
-/// Which entries of `part` and `free` are not taken yet.
-pub const G_PART_AT: u64 = 13
+/// How many entries `part`, `free` and `fresh` have.
 pub const G_PART_END: u64 = 14
-pub const G_FREE_AT: u64 = 15
 pub const G_FREE_END: u64 = 16
+pub const G_FRESH: u64 = 13
 /// Entries of the logs.
 pub const G_LOG: u64 = 17
 pub const G_WEAK_LOG: u64 = 18
@@ -99,6 +96,11 @@ pub const G_SPAWN: u64 = 46
 pub const G_LEAST: u64 = 47
 /// Words of old objects.
 pub const G_OLD: u64 = 48
+/// Words that survived their first collection, and words of longer objects before the last one.
+pub const G_PROMOTED: u64 = 50
+pub const G_LONG: u64 = 51
+/// A memory block is used again if so many of its lines are free.
+pub const G_ROOM: u64 = 52
 /// When the clock was asked first.
 pub const G_STARTED: u64 = 49
 /// Values of the runtime itself that the collector looks at.
@@ -237,13 +239,17 @@ pub const FALSE: V = V { v: 1 }
     vm.st(p, (n << 10) | tag)
     p + 1
 }
+/// Some words in a row: the bounds are checked once for all of them.
+@inline(always) @overflow(wrap) fn VM.row(vm: VM, a: u64, n: u64) -> [std.sync.Atomic<u64>] { let m: [std.sync.Atomic<u64>] = vm.mem.view_of(); m[a..a + n] }
+@inline(always) fn put(m: [std.sync.Atomic<u64>], i: u64, x: u64) { m[i].store(x, std.sync.Ordering.Relaxed) }
 // Blocks with given fields. `con` is twice the tag. If there is no room, the fields have to be seen by the collector.
 @inline(always) @overflow(wrap) pub fn VM.new1(vm: VM, con: u64, a: V, sp: u64) -> V {
     let p = vm.ld(G_CUR)
     if p + 2 > vm.ld(G_END) { return vm.slow1(con, a, sp) }
     vm.st(G_CUR, p + 2)
-    vm.st(p, (1 << 10) | (con >> 1))
-    vm.st(p + 1, a.v)
+    let m = vm.row(p, 2)
+    put(m, 0, (1 << 10) | (con >> 1))
+    put(m, 1, a.v)
     V.block(p + 1)
 }
 @cold @overflow(wrap) fn VM.slow1(vm: VM, con: u64, a: V, sp: u64) -> V { vm.root(sp, a); let p = vm.alloc_slow(1, con >> 1, sp + 1); vm.st(p, a.v); V.block(p) }
@@ -251,9 +257,10 @@ pub const FALSE: V = V { v: 1 }
     let p = vm.ld(G_CUR)
     if p + 3 > vm.ld(G_END) { return vm.slow2(con, a, b, sp) }
     vm.st(G_CUR, p + 3)
-    vm.st(p, (2 << 10) | (con >> 1))
-    vm.st(p + 1, a.v)
-    vm.st(p + 2, b.v)
+    let m = vm.row(p, 3)
+    put(m, 0, (2 << 10) | (con >> 1))
+    put(m, 1, a.v)
+    put(m, 2, b.v)
     V.block(p + 1)
 }
 @cold @overflow(wrap) fn VM.slow2(vm: VM, con: u64, a: V, b: V, sp: u64) -> V { vm.root(sp, a); vm.root(sp + 1, b); let p = vm.alloc_slow(2, con >> 1, sp + 2); vm.st(p, a.v); vm.st(p + 1, b.v); V.block(p) }
@@ -261,25 +268,52 @@ pub const FALSE: V = V { v: 1 }
     let p = vm.ld(G_CUR)
     if p + 4 > vm.ld(G_END) { return vm.new(con, [a, b, c], sp) }
     vm.st(G_CUR, p + 4)
-    vm.st(p, (3 << 10) | (con >> 1))
-    vm.st(p + 1, a.v)
-    vm.st(p + 2, b.v)
-    vm.st(p + 3, c.v)
+    let m = vm.row(p, 4)
+    put(m, 0, (3 << 10) | (con >> 1))
+    put(m, 1, a.v)
+    put(m, 2, b.v)
+    put(m, 3, c.v)
     V.block(p + 1)
 }
 @inline(always) @overflow(wrap) pub fn VM.new4(vm: VM, con: u64, a: V, b: V, c: V, d: V, sp: u64) -> V {
     let p = vm.ld(G_CUR)
     if p + 5 > vm.ld(G_END) { return vm.new(con, [a, b, c, d], sp) }
     vm.st(G_CUR, p + 5)
-    vm.st(p, (4 << 10) | (con >> 1))
-    vm.st(p + 1, a.v)
-    vm.st(p + 2, b.v)
-    vm.st(p + 3, c.v)
-    vm.st(p + 4, d.v)
+    let m = vm.row(p, 5)
+    put(m, 0, (4 << 10) | (con >> 1))
+    put(m, 1, a.v)
+    put(m, 2, b.v)
+    put(m, 3, c.v)
+    put(m, 4, d.v)
     V.block(p + 1)
 }
-@inline(always) pub fn VM.new5(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e], sp) }
-@inline(always) pub fn VM.new6(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f], sp) }
+@inline(always) @overflow(wrap) pub fn VM.new5(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 6 > vm.ld(G_END) { return vm.new(con, [a, b, c, d, e], sp) }
+    vm.st(G_CUR, p + 6)
+    let m = vm.row(p, 6)
+    put(m, 0, (5 << 10) | (con >> 1))
+    put(m, 1, a.v)
+    put(m, 2, b.v)
+    put(m, 3, c.v)
+    put(m, 4, d.v)
+    put(m, 5, e.v)
+    V.block(p + 1)
+}
+@inline(always) @overflow(wrap) pub fn VM.new6(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, sp: u64) -> V {
+    let p = vm.ld(G_CUR)
+    if p + 7 > vm.ld(G_END) { return vm.new(con, [a, b, c, d, e, f], sp) }
+    vm.st(G_CUR, p + 7)
+    let m = vm.row(p, 7)
+    put(m, 0, (6 << 10) | (con >> 1))
+    put(m, 1, a.v)
+    put(m, 2, b.v)
+    put(m, 3, c.v)
+    put(m, 4, d.v)
+    put(m, 5, e.v)
+    put(m, 6, f.v)
+    V.block(p + 1)
+}
 @inline(always) pub fn VM.new7(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, g: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f, g], sp) }
 @inline(always) pub fn VM.new8(vm: VM, con: u64, a: V, b: V, c: V, d: V, e: V, f: V, g: V, h: V, sp: u64) -> V { vm.new(con, [a, b, c, d, e, f, g, h], sp) }
 @overflow(wrap) pub fn VM.new(vm: VM, con: u64, l: [V], sp: u64) -> V {
@@ -294,16 +328,17 @@ pub const FALSE: V = V { v: 1 }
         vm.st(p, (n << 10) | (con >> 1))
         p += 1
     }
+    let m = vm.row(p, n)
     let i: u64 = 0
-    while i < n { vm.st(p + i, l[i].v); i += 1 }
+    while i < n { put(m, i, l[i].v); i += 1 }
     V.block(p)
 }
 @inline(always) pub fn VM.tuple1(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
 @inline(always) pub fn VM.tuple2(vm: VM, a: V, b: V, sp: u64) -> V { vm.new2(0, a, b, sp) }
 @inline(always) pub fn VM.tuple3(vm: VM, a: V, b: V, c: V, sp: u64) -> V { vm.new3(0, a, b, c, sp) }
 @inline(always) pub fn VM.tuple4(vm: VM, a: V, b: V, c: V, d: V, sp: u64) -> V { vm.new4(0, a, b, c, d, sp) }
-@inline(always) pub fn VM.tuple5(vm: VM, a: V, b: V, c: V, d: V, e: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e], sp) }
-@inline(always) pub fn VM.tuple6(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e, f], sp) }
+@inline(always) pub fn VM.tuple5(vm: VM, a: V, b: V, c: V, d: V, e: V, sp: u64) -> V { vm.new5(0, a, b, c, d, e, sp) }
+@inline(always) pub fn VM.tuple6(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, sp: u64) -> V { vm.new6(0, a, b, c, d, e, f, sp) }
 @inline(always) pub fn VM.tuple7(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, g: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e, f, g], sp) }
 @inline(always) pub fn VM.tuple8(vm: VM, a: V, b: V, c: V, d: V, e: V, f: V, g: V, h: V, sp: u64) -> V { vm.new(0, [a, b, c, d, e, f, g, h], sp) }
 @inline(always) pub fn VM.some(vm: VM, a: V, sp: u64) -> V { vm.new1(0, a, sp) }
@@ -332,8 +367,9 @@ pub const FALSE: V = V { v: 1 }
         p += 1
     }
     vm.st(p, (code << 1) | 1)
+    let m = vm.row(p + 1, n)
     let i: u64 = 0
-    while i < n { vm.st(p + 1 + i, l[i].v); i += 1 }
+    while i < n { put(m, i, l[i].v); i += 1 }
     V.block(p)
 }
 /// Fills in a variable of a closure that was not known when the closure was made.

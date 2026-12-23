@@ -58,7 +58,7 @@ let commands options input =
   end
   else begin
     let rec split acc = function "{then}" :: l -> List.rev acc :: split [] l | o :: l -> split (o :: acc) l | [] -> [ List.rev acc ] in
-    List.map (fun l -> "$PROGRAM " ^ String.concat " " (List.map (fun o -> if o = "{}" then q file else q (Str.global_replace (Str.regexp_string "{m}") (Filename.remove_extension file) o)) l)) (split [] options)
+    List.map (fun l -> "$PROGRAM " ^ String.concat " " (List.map (fun o -> if o = "{}" then q file else if o = "{<}" then "< " ^ q file else q (Str.global_replace (Str.regexp_string "{m}") (Filename.remove_extension file) o)) l)) (split [] options)
   end
 
 let run program options input ~base =
