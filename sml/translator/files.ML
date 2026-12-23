@@ -258,8 +258,11 @@ fun param_uses f =
     fun go e () =
       (case e of
         XArg (p as Param {fctor, path, ...}, es) =>
-          if #os (Analysis.param_props p) then go (Gen.as_closure p es) ()
-          else (if fctor = fctor_id f then Unsynchronized.change calls (Symtab.update (path, p)) else (); fold go es ())
+          (if fctor = fctor_id f then
+              (Unsynchronized.change calls (Symtab.update (path, p));
+                if #os (Analysis.param_props p) then Unsynchronized.change values (Symtab.update (path, p)) else ())
+            else ();
+            fold go es ())
       | XParam (p as Param {fctor, path, ...}) => if fctor = fctor_id f then Unsynchronized.change values (Symtab.update (path, p)) else ()
       | XMatch (_, cs, _, _) =>
           (List.app (fn {pats, ...} => List.app (fn p => fold_pat_cx go p ()) pats) cs; fold_cx go e ())
@@ -287,15 +290,36 @@ fun find_uses ms codes =
       end)
   end;
 
+fun param_names (Param {ty, ...}) =
+  let val n = Integer.sum (map (fn t => if is_unit t then 0 else ty_size t) (#1 (strip_fun ty)))
+  in take n ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"] end;
+fun is_mixed p = #os (Analysis.param_props p);
+
+(*Of an argument that some instances cannot give as a function of a trait, they give the value instead.*)
 fun call_sig (p as Param {name, ty, ...}) =
   let
-    val (tys, r) = strip_fun ty;
-    val n = Integer.sum (map (fn t => if is_unit t then 0 else ty_size t) tys);
-    val names = take n ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"];
-    val r = rep_of r;
+    val r = rep_of (#2 (strip_fun ty));
+    val {fails, gc, alloc, ...} = Analysis.param_props p;
   in
-    "fn " ^ name ^ "(" ^ commas (map (fn n => n ^ ": V") names @ ["mut vm: VM"]) ^ ")" ^
-    (case r of RU => "" | r => " -> " ^ Gen.rep_text r) ^ Gen.effects (Analysis.param_props p)
+    "fn " ^ name ^ "(" ^ commas (map (fn n => n ^ ": V") (param_names p) @ ["mut vm: VM"]) ^ ")" ^
+    (case r of RU => "" | r => " -> " ^ Gen.rep_text r) ^ Gen.effects {fails = fails, os = false, gc = gc, alloc = alloc}
+  end;
+fun direct_sig (Param {name, ...}) = "fn " ^ name ^ "_direct() -> bool";
+fun arg_lines f (p as Param {name, ty, ...}) =
+  let
+    val r = rep_of (#2 (strip_fun ty));
+    val names = param_names p;
+    val vars = map (fn n => new_var n RV false) names;
+    val shape = Gen.call_shape (case Gen.as_closure p (map XVar vars) of XApp (_, es) => es | _ => raise Fail "arg_lines");
+    val closure = Gen.ap_text shape ^ "(K." ^ name ^ "_v(mut vm), " ^ commas (names @ ["mut vm"]) ^ ")?";
+  in
+    ["@inline(always) pub fn " ^ fctor_name f ^ ".arg_" ^ name ^ "<K: " ^ fctor_name f ^ ".ARG>(" ^
+        commas (map (fn n => n ^ ": V") names @ ["mut vm: VM"]) ^ ")" ^
+        (case r of RU => "" | r => " -> " ^ Gen.rep_text r) ^ " needs { Os } fails { Ex } {",
+      "    if K." ^ name ^ "_direct() { K." ^ name ^ "(" ^ commas (names @ ["mut vm"]) ^ ")" ^
+        (if #fails (Analysis.param_props p) then "?" else "") ^ " } else { " ^
+        (case r of RU => "let _ = " ^ closure | RB => closure ^ ".b()" | RV => closure) ^ " }",
+      "}"]
   end;
 fun value_sig (p as Param {name, ...}) =
   "fn " ^ name ^ (if Whole.is_fun_param p then "_v" else "") ^ "(mut vm: VM) -> V";
@@ -310,12 +334,13 @@ fun functor_head f =
      "    fn code(i: u32) -> u32;",
      "    fn fun_(i: u32) -> V;"] @
     map (fn p => "    " ^ call_sig p ^ ";") calls @
+    map (fn p => "    " ^ direct_sig p ^ ";") (filter is_mixed calls) @
     map (fn p => "    " ^ value_sig p ^ ";") values @
     ["}",
      "@inline(always) @overflow(wrap) pub fn " ^ name ^ ".at<K: " ^ name ^ ".ARG>(i: u32) -> u32 { K.base() + i }",
      "@inline(always) pub fn " ^ name ^ ".code<K: " ^ name ^ ".ARG>(i: u32) -> u32 { K.code(i) }",
-     "@inline(always) pub fn " ^ name ^ ".fun_<K: " ^ name ^ ".ARG>(i: u32) -> V { K.fun_(i) }",
-     ""]
+     "@inline(always) pub fn " ^ name ^ ".fun_<K: " ^ name ^ ".ARG>(i: u32) -> V { K.fun_(i) }"] @
+    maps (arg_lines f) (filter is_mixed calls) @ [""]
   end;
 
 fun indent_lines n ls = map (fn "" => "" | l => Blood.spaces n ^ l) ls;
@@ -339,9 +364,26 @@ fun marker_lines m =
       let
         val (c, inner) = the (Symtab.lookup (! Whole.impl_codes) (Whole.impl_key m p));
         val not_used = "    let _ = panic(\"not used\")" :: (case code_ret c of RU => [] | RB => ["    false"] | RV => ["    unit"]) @ ["}"];
+        val direct = not (#os (Analysis.code_props c));
+        fun flag b = if is_mixed p then [direct_sig p ^ " { " ^ b ^ " }"] else [];
+        (*passed on from the outer functor*)
+        val passed =
+          (case code_body c of
+            XArg (q as Param {name = n, ...}, es) =>
+              if is_mixed p andalso is_mixed q andalso length es = length (code_params c) andalso
+                forall (fn (v, XVar w) => eq_var (v, w) | _ => false) (code_params c ~~ es) then SOME n else NONE
+          | _ => NONE);
+        val names = param_names p;
       in
-        if is_used p then (maps function_lines inner, call_sig p ^ " {" :: tl (Gen.function c))
-        else ([], call_sig p ^ " {" :: not_used)
+        if not (is_used p) then ([], (call_sig p ^ " {" :: not_used) @ flag "false")
+        else
+          (case passed of
+            SOME n =>
+              ([], [call_sig p ^ " { K." ^ n ^ "(" ^ commas (names @ ["mut vm"]) ^ ")" ^ (if #fails (Analysis.param_props p) then "?" else "") ^ " }"] @
+                flag ("K." ^ n ^ "_direct()"))
+          | NONE =>
+              if is_mixed p andalso not direct then ([], (call_sig p ^ " {" :: not_used) @ flag "false")
+              else (maps function_lines inner, (call_sig p ^ " {" :: tl (Gen.function c)) @ flag "true"))
       end;
     fun value p =
       let

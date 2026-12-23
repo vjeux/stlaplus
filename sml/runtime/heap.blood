@@ -41,12 +41,20 @@ pub const MARGIN: u32 = 1024
 
 @inline(always) pub fn VM.ld(vm: VM, a: u32) -> u32 { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); m[a].get() }
 @inline(always) pub fn VM.st(vm: VM, a: u32, x: u32) { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); m[a].set(x) }
+/// The words of an object, looked up once.
+@inline(always) @overflow(wrap) pub fn VM.words(vm: VM, p: u32, n: u64) -> [std.cell.Cell<u32>] { let i = p.to_u64(); vm.mem.view_of()[i..i + n] }
+@inline(always) @overflow(wrap) pub fn VM.frame(vm: VM, sf: u32, n: u64) -> [std.cell.Cell<u32>] { let i = sf.to_u64(); vm.stack.view_of()[i..i + n] }
 /// A value at the top level.
 @inline(always) pub fn VM.g(vm: VM, a: u32) -> V { V { r: vm.ld(a) } }
 @inline(always) pub fn VM.set_g(vm: VM, a: u32, v: V) { vm.st(a, v.r) }
 
 /// Field i of a tuple, a constructor or a closure. The sum is taken in 64 bits, which the processor does as part of the access.
-@inline(always) @overflow(wrap) pub fn V.a(v: V, i: u32, vm: VM) -> V { let m: [std.cell.Cell<u32>] = vm.mem.view_of(); V { r: m[v.r.to_u64() + i.to_u64() + 1].get() } }
+@inline(always) @overflow(wrap) pub fn V.a(v: V, i: u32, vm: VM) -> V {
+    let m: [std.cell.Cell<u32>] = vm.mem.view_of()
+    let x = V { r: m[v.r.to_u64() + i.to_u64() + 1].get() }
+    if CHECKS && x.r >= POISON && x.ptr() { let _ = lost_object(v.r, x.r) }
+    x
+}
 @inline(always) @overflow(wrap) pub fn V.tag(v: V, vm: VM) -> u32 { (vm.ld(v.r) >> 4) & 0xfff }
 @inline(always) pub fn V.is(v: V, tag: u32, vm: VM) -> bool { v.ptr() && v.tag(vm) == tag }
 
@@ -62,15 +70,17 @@ pub const MARGIN: u32 = 1024
 
 @inline(always) @overflow(wrap) pub fn cons(x: V, xs: V, mut vm: VM) -> V {
     let p = vm.alloc(3)
-    vm.st(p, header(0, 2))
-    vm.st(p + 1, x.r)
-    vm.st(p + 2, xs.r)
+    let m = vm.words(p, 3)
+    m[0].set(header(0, 2))
+    m[1].set(x.r)
+    m[2].set(xs.r)
     V { r: p }
 }
 @inline(always) @overflow(wrap) pub fn some(x: V, mut vm: VM) -> V {
     let p = vm.alloc(2)
-    vm.st(p, header(0, 1))
-    vm.st(p + 1, x.r)
+    let m = vm.words(p, 2)
+    m[0].set(header(0, 1))
+    m[1].set(x.r)
     V { r: p }
 }
 @inline(always) @overflow(wrap) pub fn ref_(x: V, mut vm: VM) -> V {
@@ -81,9 +91,10 @@ pub const MARGIN: u32 = 1024
 }
 @inline(always) @overflow(wrap) pub fn pair(a: V, b: V, mut vm: VM) -> V {
     let p = vm.alloc(3)
-    vm.st(p, header(0, 2))
-    vm.st(p + 1, a.r)
-    vm.st(p + 2, b.r)
+    let m = vm.words(p, 3)
+    m[0].set(header(0, 2))
+    m[1].set(a.r)
+    m[2].set(b.r)
     V { r: p }
 }
 @overflow(wrap) pub fn list(xs: [V], mut vm: VM) -> V {
@@ -117,6 +128,8 @@ pub const MARGIN: u32 = 1024
     let c = vm.ld(f.r + 1)
     fail_with("no function: object ${f.r}, header ${vm.ld(f.r)}, code ${c}", mut vm)
 }
+@cold pub fn lost_object(o: u32, x: u32) -> bool { let w = "object ${o} was freed by collection ${x - POISON}"; assert w.len() == 0; false }
+@cold pub fn wrong_frame(c: u32, before: u32, vm: VM) -> bool { let w = "code ${c}: second stack at ${vm.sp}, was at ${before}"; assert w.len() == 0; false }
 @cold pub fn no_program(n: u32, mut vm: VM) -> Ex { fail_with("no program ${n}", mut vm) }
 /// Something that has no meaning. `what` tells a reader of the code; the trap shows this function.
 @cold pub fn panic(what: str) -> bool { assert what.len() == 0; false }
@@ -124,7 +137,7 @@ pub const MARGIN: u32 = 1024
 // ---------------------------------------------------------------- references
 
 @inline(always) pub fn get(r: V, vm: VM) -> V { r.a(0, vm) }
-@inline(always) @overflow(wrap) pub fn set(r: V, v: V, vm: VM) { vm.st(r.r + 1, v.r) }
+@inline(always) @overflow(wrap) pub fn set(r: V, v: V, mut vm: VM) { vm.st(r.r + 1, v.r); if v.ptr() { vm.wrote(r.r) } }
 @inline(always) pub fn new_exn(mut vm: VM) -> V { ref_(unit, mut vm) }
 @inline(always) pub fn new_mutex(mut vm: VM) -> V { ref_(word(0), mut vm) }
 @inline(always) pub fn VM.thread(vm: VM) -> V { vm.self_ }
@@ -181,7 +194,10 @@ pub const EX_BIND: V = V { r: 0x8000000c }
     V { r: p }
 }
 pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg, NONE, mut vm) }
-@cold pub fn exn(id: V, name: V, arg: V, place: V, mut vm: VM) -> Ex { Ex { v: packet(id, name, arg, place, mut vm).r.to_u64() } }
+@cold pub fn exn(id: V, name: V, arg: V, place: V, mut vm: VM) -> Ex {
+    if CHECKS && vm.gc.trap != 0 && id == num(vm.gc.trap.to_i32()) { let _ = panic("this exception") }
+    Ex { v: packet(id, name, arg, place, mut vm).r.to_u64() }
+}
 /// `raise` with a packet: a copy that knows this place.
 @cold pub fn raise_(e: V, place: V, mut vm: VM) -> Ex { exn(e.a(0, vm), e.a(1, vm), e.a(2, vm), place, mut vm) }
 @inline(always) pub fn reraise(e: V) -> Ex { Ex { v: e.r.to_u64() } }
@@ -199,7 +215,7 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
 // Offsets are in words or bytes from the first word behind the header.
 
 @inline(always) pub fn load_word(x: V, i: V, vm: VM) -> V { x.a(i.w(), vm) }
-@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, vm: VM) { vm.st(x.r + 1 + i.w(), v.r) }
+@inline(always) @overflow(wrap) pub fn store_word(x: V, i: V, v: V, mut vm: VM) { vm.st(x.r + 1 + i.w(), v.r); if v.ptr() { vm.wrote(x.r) } }
 /// The length of a string: a plain number.
 @inline(always) pub fn load_untagged(x: V, i: V, vm: VM) -> V { word(x.a(i.w(), vm).r) }
 @inline(always) @overflow(wrap) pub fn store_untagged(x: V, i: V, v: V, vm: VM) { vm.st(x.r + 1 + i.w(), v.w()) }
@@ -229,9 +245,11 @@ pub fn exn_value(id: V, name: V, arg: V, mut vm: VM) -> V { packet(id, name, arg
     while i < k { vm.st(p + 1 + i, 0); i += 1 }
     V { r: p }
 }
-@inline(always) pub fn freeze(x: V, vm: VM) { let h = vm.ld(x.r); if (h & KIND) >= K_WORDS { vm.st(x.r, h & ~F_MUTABLE) } }
+/// The end of its changes. The log may have it still, and then without the flag for that.
+@inline(always) pub fn freeze(x: V, vm: VM) { let h = vm.ld(x.r); if (h & KIND) >= K_WORDS { vm.st(x.r, h & ~(F_MUTABLE | F_LOGGED)) } }
 @inline(always) pub fn cell_length(x: V, vm: VM) -> V { word(words_of(vm.ld(x.r))) }
-@overflow(wrap) pub fn move_words(from_: V, to: V, i: V, j: V, n: V, vm: VM) {
+@overflow(wrap) pub fn move_words(from_: V, to: V, i: V, j: V, n: V, mut vm: VM) {
+    vm.wrote(to.r)
     let a = from_.r + 1 + i.w()
     let b = to.r + 1 + j.w()
     let k = n.w()

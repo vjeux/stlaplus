@@ -5,15 +5,14 @@ namespace isabelle
 // addresses of a machine, and code only as numbers of functions; that is why it only fits the program that wrote it.
 //
 //   16 words      a mark, the version of this format, the program (SHA-1, 5 words), SLOTS_END, first word of the objects,
-//                 their size, number of mutable objects, the thread
+//                 their size, the thread
 //   SLOTS_END     values at the top level
 //   ..            objects
-//   ..            places of mutable objects, which lead to new objects later
 //
 // All words are little-endian.
 
 const MARK: u32 = 0x4c425349
-const FORMAT: u32 = 1
+const FORMAT: u32 = 2
 const HEAD: u32 = 16
 /// In place of the first word of an object that has a new place already: the place, above these three bits.
 const MOVED: u32 = 7
@@ -22,7 +21,6 @@ const IMAGE_AT: u32 = (STATIC_END / BLOCK + 1) * BLOCK
 
 struct Image {
     out: Vec<u32>
-    roots: Vec<u32>
     /// Places of objects by their contents.
     table: Vec<u32>
     used: u64
@@ -104,10 +102,9 @@ fn Image.grow(mut im: Image, vm: VM) {
     let h = vm.ld(o)
     if (h & KIND) < K_WORDS || (h & F_MUTABLE) == 0 { return () }
     let p = IMAGE_AT + im.out.len().to_u32()
-    im.out.push(h)
+    im.out.push(h & ~F_LOGGED)
     let i: u32 = 0
     while i < words_of(h) { im.out.push(0); i += 1 }
-    if (h & KIND) == K_WORDS { im.roots.push(p) }
     vm.st(o, (p << 3) | MOVED)
 }
 
@@ -148,7 +145,7 @@ fn Image.grow(mut im: Image, vm: VM) {
 @overflow(wrap) pub fn Rts.PolySaveImage(name: V, mut vm: VM) -> V needs { Os } fails { Ex } {
     let path = vm.path(name)
     let fd = try { Os.open(path, 0x241 | 0x80000, 438)? } catch { std.os.Errno { code } => fail sys_err("Cannot open", code, mut vm) }
-    let im = Image { out: Vec.new(), roots: Vec.new(), table: std.Vec.filled<u32>(1048576, 0), used: 0 }
+    let im = Image { out: Vec.new(), table: std.Vec.filled<u32>(1048576, 0), used: 0 }
     // Strings and large integers of the program can stand for equal ones.
     let a = STRINGS_AT
     while a < STATIC_END {
@@ -164,11 +161,10 @@ fn Image.grow(mut im: Image, vm: VM) {
     let me = im.place(vm.self_.r, vm)
     let head: Vec<u32> = [MARK, FORMAT]
     for w in program_words() { head.push(w) }
-    for w in [SLOTS_END, IMAGE_AT, im.out.len().to_u32(), im.roots.len().to_u32(), me, 0, 0, 0, 0] { head.push(w) }
+    for w in [SLOTS_END, IMAGE_AT, im.out.len().to_u32(), me, 0, 0, 0, 0, 0] { head.push(w) }
     write_all(fd, head, mut vm)?
     write_all(fd, slots, mut vm)?
     write_all(fd, im.out, mut vm)?
-    write_all(fd, im.roots, mut vm)?
     let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
     Os.exit(0)
     unit
@@ -205,10 +201,7 @@ fn hex_low(c: u8) -> u32 { if c >= 'a' { (c - 'a').to_u32() + 10 } else { (c - '
     if n > vm.gc.max * BLOCK - IMAGE_AT { return "too large for this machine" }
     vm.reach_to(IMAGE_AT + n)
     if !vm.read_words(fd, 0, SLOTS_END) || !vm.read_words(fd, IMAGE_AT, n) { return "cut off" }
-    let roots = read_all(fd, head[10])
-    if roots.len() < head[10].to_u64() { return "cut off" }
-    vm.gc.roots = roots
-    vm.self_ = V { r: head[11] }
+    vm.self_ = V { r: head[10] }
     let _ = try { Os.close(fd)? } catch { std.os.Errno { .. } => 0 }
     vm.place_heap(IMAGE_AT + n)
     ""

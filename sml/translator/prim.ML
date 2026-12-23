@@ -128,13 +128,13 @@ fun other name nargs =
   | "loadUntaggedFromImmutable" => SOME (reads "load_untagged" VV RV)
   | "storeWord" =>
       SOME (special [RV, RV, RV] RU
-        (fn [r, T "word(0)", x] => Call ("set", [r, x, vm], false) | es => Call ("store_word", es @ [vm], false)))
-  | "storeWordInitialise" => SOME (reads "store_word" [RV, RV, RV] RU)
+        (fn [r, T "word(0)", x] => Call ("set", [r, x, mvm], false) | es => Call ("store_word", es @ [mvm], false)))
+  | "storeWordInitialise" => SOME (special [RV, RV, RV] RU (fn es => Call ("store_word", es @ [mvm], false)))
   | "storeByte" => SOME (reads "store_byte" [RV, RV, RV] RU)
   | "storeByteInitialise" => SOME (reads "store_byte" [RV, RV, RV] RU)
   | "storeUntagged" => SOME (reads "store_untagged" [RV, RV, RV] RU)
   | "moveBytes" => SOME (reads "move_bytes" [RV, RV, RV, RV, RV] RU)
-  | "moveWords" => SOME (reads "move_words" [RV, RV, RV, RV, RV] RU)
+  | "moveWords" => SOME (special [RV, RV, RV, RV, RV] RU (fn es => Call ("move_words", es @ [mvm], false)))
   | "byteVectorEqual" => SOME (reads "bytes_equal" [RV, RV, RV, RV, RV] RB)
   | "byteVectorCompare" => SOME (reads "bytes_compare" [RV, RV, RV, RV, RV] RV)
   | "allocateByteMemory" => SOME (allocs "new_bytes" VV RV)

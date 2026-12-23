@@ -7,6 +7,40 @@ of Isabelle does otherwise, and runs theories in them.
 structure Main =
 struct
 
+(* system options *)
+
+(*Reads the declarations of a file etc/options, as options.scala does.*)
+local
+
+val keywords =
+  Keyword.empty_keywords |> Keyword.add_keywords
+    (map (fn s => ((s, Position.none), Keyword.no_spec)) [":", "=", "--", "(", ")", "-", "for", "public", "standard"] @
+     map (fn s => ((s, Position.none), Keyword.command_spec (Keyword.diag, []))) ["section", "option"]);
+
+val nat = Parse.nat >> string_of_int;
+val value = Parse.$$$ "-" |-- (nat || Parse.float_number) >> prefix "-" || nat || Parse.float_number || Parse.name;
+val standard = Parse.$$$ "(" -- Parse.$$$ "standard" -- Scan.option value -- Parse.$$$ ")";
+
+val entry =
+  Parse.command_name "section" |-- Parse.!!! Parse.embedded >> K NONE ||
+  Scan.option (Parse.$$$ "public") -- Parse.command_name "option" |--
+    Parse.!!! (Parse.name_position -- (Parse.$$$ ":" |-- Parse.name) -- (Parse.$$$ "=" |-- value) --|
+      Scan.option standard --| Scan.option (Parse.$$$ "for" -- Scan.repeat Parse.name) --|
+      Scan.option (Parse.$$$ "--" -- Parse.embedded)) >> SOME;
+
+in
+
+fun read_options path options =
+  Token.explode keywords (Position.file (File.symbolic_path path)) (File.read path)
+  |> filter Token.is_proper
+  |> Scan.error (Scan.finite Token.stopper (Scan.repeat entry --| Scan.ahead Parse.eof))
+  |> #1 |> map_filter I
+  |> (fn entries => fold (fn (((name, pos), typ), value) =>
+      Options.declare {pos = pos, name = name, typ = typ, value = value}) entries options);
+
+end;
+
+
 (* sessions *)
 
 val sessions = ["Pure", "TLA+"];
@@ -111,6 +145,22 @@ fun save_image file =
   write_state file);
 
 
+(* the texts with which tlapm starts Poly/ML *)
+
+fun eval text =
+  let
+    val toks = ML_Lex.tokenize text |> filter_out ML_Lex.is_improper |> map ML_Lex.content_of;
+    fun string s = the_default "" (String.fromString (String.substring (s, 1, size s - 2)));
+    val _ =
+      (case toks of
+        "PolyML.SaveState.loadHierarchy" :: _ => ()  (*was loaded before*)
+      | ["(", "use_thy", file, ";", "writeln", msg, ")"] =>
+          (Runtime.toplevel_program (fn () => Thy_Info.use_thy (string file)); writeln (string msg))
+      | _ => error ("This is not Poly/ML: it only knows the texts with which tlapm starts that, not " ^ quote text));
+  in TextIO.print "val it = (): unit\n" end
+  handle Runtime.TOPLEVEL_ERROR => (TextIO.print "Exception- TOPLEVEL_ERROR raised\n"; OS.Process.exit OS.Process.failure);
+
+
 (* command line *)
 
 fun arguments args =
@@ -118,6 +168,7 @@ fun arguments args =
     [] => ()
   | "--build" :: pure_dir :: tla_dir :: rest => (build pure_dir tla_dir; arguments rest)
   | "--theory" :: file :: rest => (Thy_Info.use_thy file; writeln "((TLAPS SUCCESS))"; arguments rest)
+  | "--eval" :: text :: rest => (eval text; arguments rest)
   | "--image" :: _ :: rest => arguments rest  (*was loaded before*)
   | "--save" :: file :: rest => (save_image file; arguments rest)
   | "--facts" :: file :: rest => (write_facts file; arguments rest)
@@ -125,7 +176,8 @@ fun arguments args =
 
 fun run () =
  (Private_Output.protocol_message_fn := (fn _ => fn _ => ());
-  (arguments (CommandLine.arguments ()); OS.Process.exit OS.Process.success)
+  (if take 1 (CommandLine.arguments ()) = ["--eval"] then TextIO.print "Poly/ML 5.9.1 Release\n" else ();
+    arguments (CommandLine.arguments ()); OS.Process.exit OS.Process.success)
     handle exn => (Output.error_message (Runtime.exn_message exn); OS.Process.exit OS.Process.failure));
 
 end;

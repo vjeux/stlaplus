@@ -835,6 +835,8 @@ fun define (Top {def, ...}) d = def := d;
 (*A hook for the simplifier.*)
 val simplify = Unsynchronized.ref (I: cx -> cx);
 val simplify_lam = Unsynchronized.ref (I: lam -> lam);
+val eta = Unsynchronized.ref (I: cx -> cx);
+val unpack = Unsynchronized.ref (fn _: ty list => fn lam: lam => lam);
 val note_function = Unsynchronized.ref (fn _: top => fn _: lam => ());
 
 (*Functions that call C libraries, and functions of sml/runtime that do the same.*)
@@ -857,7 +859,7 @@ fun compiler_body [P1 get, P1 params] = compiler_body [PN [get, params]]
 (*The simplifier may expand calls of functions that are complete.*)
 fun define_fun place top lam =
   let
-    val lam' = ! simplify_lam lam;
+    val lam' = ! unpack (#1 (strip_fun (top_ty top))) (! simplify_lam lam);
     val lam' =
       if top_name top = "polyCompiler" then
         {pars = #pars lam', body = compiler_body (#pars lam'), ret = #ret lam', name = #name lam', loc = #loc lam'}
@@ -882,7 +884,7 @@ fun define_val place name ty loc e env0 env =
       in add_val (name, top_ent place top) env end
   | _ =>
       let
-        val a = ! simplify (elab env0 e);
+        val a = ! eta (! simplify (elab env0 e));
         fun alias ent = add_val (name, ent) env;
       in
         (case a of

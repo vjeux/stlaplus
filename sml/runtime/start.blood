@@ -65,8 +65,8 @@ fn VM.fresh(mut vm: VM) {
     // The thread: a number for the runtime, flags (broadcast interrupts, asynchronous ones), local values, interrupts that
     // wait, size of the stack, four words for the debugger.
     let t = new_words(word(9), word(0x40), num(0), mut vm)
-    store_word(t, word(1), word(5), vm)
-    store_word(t, word(2), nil, vm)
+    store_word(t, word(1), word(5), mut vm)
+    store_word(t, word(2), nil, mut vm)
     vm.self_ = t
 }
 
@@ -145,16 +145,46 @@ fn VM.fresh(mut vm: VM) {
     vm.hl = 0
 }
 
-/// Loads a saved state (`--image FILE` as the first arguments) or the whole program, and does what the command line says.
+fn setting(env: Vec<str>, name: str) -> u32 {
+    let n: u32 = 0
+    for e in env { if e.starts_with(name) { for c in std.bytes.of_str(e[name.len()..e.len()]) { n = n * 10 + (c - '0').to_u32() } } }
+    n
+}
+
+/// The file with the saved state: `--image FILE` as the first arguments, or the last file in the text with which tlapm loads
+/// those of Poly/ML, `--eval 'PolyML.SaveState.loadHierarchy ["..", ..]'`.
+fn image_of(args: Vec<str>) -> str {
+    if args.len() < 2 { return "" }
+    if args[0] == "--image" { return args[1].clone() }
+    if args[0] != "--eval" || !args[1].starts_with("PolyML.SaveState.loadHierarchy") { return "" }
+    let last = ""
+    let r = Reader { at: 0 }
+    let s: [u8] = args[1]
+    while r.at < s.len() {
+        let c = r.next(s)
+        r.at += 1
+        if c != '"' { continue }
+        let t: Vec<u8> = Vec.new()
+        let good = try { r.string(s, mut t)?; true } catch { Unknown { .. } => false }
+        if !good { return "" }
+        last = try { t.to_str()? } catch { std.Malformed { .. } => "" }
+    }
+    last
+}
+
+/// Loads a saved state or the whole program, and does what the command line says.
 pub fn main() -> u8 needs { std.sys.Env } {
     let args = std.os.args()
     let env: Vec<str> = Vec.new()
     for e in std.os.environ_bytes() { let t = try { e.to_str()? } catch { std.Malformed { .. } => "" }; if t != "" { env.push(t) } }
     let _ = provide { std.os.Libc } { std.os.raise_stack_limit(1073741824) }
     provide { Os } {
-        let stress: u32 = 0
-        let image = if args.len() >= 2 && args[0] == "--image" { args[1].clone() } else { "" }
+        // For tests of the memory management: a collection after so many looks, and a trap at one of them.
+        let stress = setting(env, "SML_STRESS=")
+        let image = image_of(args)
         let vm = boot(stress, args, env)
+        vm.gc.stop = setting(env, "SML_STOP=")
+        vm.gc.trap = setting(env, "SML_TRAP=")
         if image != "" {
             let wrong = vm.load_image(image)
             if wrong != "" { say(2, "${image}: ${wrong}\n"); return 1 }

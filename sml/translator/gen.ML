@@ -85,7 +85,7 @@ fun ap_text ns = (Unsynchronized.change ap_shapes (Symtab.update (shape_text ns,
 
 fun call_shape es = map (fn XTuple es => length es | XUnit => 0 | _ => 1) es;
 
-(*Traits have no functions that use the system: such an argument of a functor is called as a value.*)
+(*Traits have no functions that use the system: an argument of a functor that does so is called as a value.*)
 fun as_closure (p as Param {ty, ...}) es =
   let
     fun group [] es = if null es then [] else raise Fail "as_closure"
@@ -371,13 +371,15 @@ fun value (st: st) (live: vset) e want : bs list * bx =
         val (s, xs) = args st live (es ~~ reps);
       in result (s0 @ s) (Call (code_text c i, xs @ [mvm], fails)) (code_ret c) want end
   | XArg (p as Param {name, ...}, es) =>
-      if #os (Analysis.param_props p) then value st live (as_closure p es) want
-      else
       let
-        val {gc, fails, ...} = Analysis.param_props p;
+        val {gc, fails, os, ...} = Analysis.param_props p;
+        val f =
+          (case code_owner (#code st) of
+            SOME g => if os then q (fctor_name g) ^ ".arg_" ^ name ^ "<K>" else "K." ^ name
+          | NONE => raise Error ("argument of a functor", no_loc));
         val s0 = if gc andalso not (is_empty live) then open_frame st (union live (fv e)) else [];
         val (s, xs) = args st live (map (rpair RV) es);
-      in result (s0 @ s) (Call ("K." ^ name, xs @ [mvm], fails)) (param_ret p) want end
+      in result (s0 @ s) (Call (f, xs @ [mvm], fails orelse os)) (param_ret p) want end
   | XApp (f, es) =>
       let
         val sizes = call_shape es;
@@ -501,7 +503,7 @@ and effect st live e line =
     val natural =
       (case e of
         XCall (c, _, _) => code_ret c
-      | XArg (p, _) => if #os (Analysis.param_props p) then RV else param_ret p
+      | XArg (p, _) => param_ret p
       | XPrim (n, ty, _) => #ret (Analysis.prim_info (n, ty))
       | XApp _ => RV
       | XSel _ => RV
@@ -524,9 +526,9 @@ and args st live (es: (cx * rep) list) : bs list * bx list =
           let
             val live' = union prior (union live (union_all (map (fv o #1) rest)));
             val (s, x) = value st live' e want;
-            (*what was not evaluated yet has to come prior the statements*)
+            (*what was not evaluated yet has to come before the statements, also before those of a block that gets a name*)
             val (binds, xs') =
-              if null s then ([], xs)
+              if null s andalso not (is_block x) then ([], xs)
               else
                 fold_rev (fn y => fn (bs, ys) =>
                   if is_text y then (bs, y :: ys)
@@ -616,7 +618,7 @@ fun tail (st: st) e : bs list =
               let val x' = if framed then Call ("leave", [x, T "sf", mvm], false) else x
               in s @ [if loop then Ret x' else Val x'] end
           end);
-    (*frames are left prior the last call, which does not need them*)
+    (*frames are left before the last call, which does not need them*)
     fun last s x =
       if ! (#frame st) then
         (case x of
@@ -680,10 +682,11 @@ and is_self (st: st) e =
 and again st es =
   let
     val params = code_params (#code st);
-    val pairs = filter_out (fn (v, e) => (case e of XVar w => eq_var (v, w) | _ => false)) (params ~~ es);
+    val (same, pairs) = List.partition (fn (v, e) => (case e of XVar w => eq_var (v, w) | _ => false)) (params ~~ es);
+    val live = fold (add o #1) same Inttab.empty;  (*needed in the next round*)
     val changed = map #1 pairs;
     val framed = ! (#frame st);
-    val (s, xs) = args st Inttab.empty (map (fn (v, e) => (e, #rep v)) pairs);
+    val (s, xs) = args st live (map (fn (v, e) => (e, #rep v)) pairs);
     fun uses v e = Inttab.defined (Simp.count_occs e) (#id v);
     (*a parameter gets its new value when nothing needs the old one any more*)
     fun assign [] = ([], [])

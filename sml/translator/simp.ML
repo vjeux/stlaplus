@@ -91,20 +91,22 @@ fun applies_param ({pars, body, ...}: lam) =
       | _ => fold_cx go e ());
   in (go body (); false) handle Yes => true end;
 
-fun has_loop e =
+fun has_loop cases e =
   let
     exception Yes;
     fun go e () =
       (case e of
         XFix _ => raise Yes | XWhile _ => raise Yes | XHandle _ => raise Yes | XRaise _ => raise Yes | XExnId _ => raise Yes
-      | XMatch (_, cs, _, _) => if length cs > 1 then raise Yes else fold_cx go e ()
+      | XMatch (_, cs, _, _) => if not cases andalso length cs > 1 then raise Yes else fold_cx go e ()
       | XTop (t, _) => (case top_def t of Undefined => raise Yes | _ => ())
       | _ => fold_cx go e ());
   in (go e (); false) handle Yes => true end;
 
 fun may_inline (lam as {body, ...}: lam) =
-  let val n = size_cx body
-  in (n <= 5 orelse n <= 16 andalso applies_param lam) andalso not (has_loop body) end;
+  let val n = size_cx body in
+    (n <= 5 orelse n <= 16 andalso applies_param lam) andalso not (has_loop false body) orelse
+    n <= 24 andalso applies_param lam andalso not (has_loop true body)
+  end;
 
 fun note_inline top lam = if may_inline lam then Unsynchronized.change inlines (Inttab.update (top_id top, lam)) else ();
 
@@ -223,6 +225,33 @@ and bind_fields ps e b line =
         in XLet (t, e, bind_fields ps (XVar t) b line, line) end);
 
 
+(* tuples that are only taken apart *)
+
+(*Whether every use of v, a tuple of n fields, takes a field or passes it to something that does so.*)
+fun only_fields v n e =
+  let
+    exception No;
+    fun is_v e = (case e of XVar w => eq_var (v, w) | _ => false);
+    fun is_tuple p = (case p of PTuple ps => length ps = n | PWild => true | _ => false);
+    fun go e () =
+      (case e of
+        XVar w => if eq_var (v, w) then raise No else ()
+      | XSel (_, XVar _) => ()
+      | XApp (XTop (t, _), args) =>
+          let
+            val pars = (case top_def t of Function {pars, ...} => pars | _ => []);
+            fun arg i e =
+              if is_v e andalso i < length pars then (case nth pars i of PN vs => if length vs = n then () else raise No | _ => raise No)
+              else go e ();
+          in List.app (fn (i, e) => arg i e) (map_index I args) end
+      | XMatch (es, cs, k, _) =>
+          (List.app (fn (i, e) =>
+              if is_v e andalso k <> Reraise andalso forall (fn {pats, ...} => is_tuple (nth pats i)) cs then () else go e ()) (map_index I es);
+            List.app (fn {pats, body, ...} => (List.app (fn p => fold_pat_cx go p ()) pats; go body ())) cs)
+      | _ => fold_cx go e ());
+  in (go e (); true) handle No => false end;
+
+
 (* one round *)
 
 fun split_columns es (clauses: clause list) =
@@ -267,6 +296,18 @@ fun round e =
       (case cx env body of
         XLam {pars = pars', body = body', ret = ret', ...} =>
           change {pars = pars @ pars', body = body', ret = ret', name = name, loc = loc}
+      | body' as XApp (XTop (t, _), args) =>
+          (*a known function that waits for more arguments*)
+          (case top_def t of
+            Function {pars = pars1, ret = ret1, ...} =>
+              if length args < length pars1 andalso forall simple args then
+                let
+                  val {pars = pars', ...} =
+                    rename_lam Inttab.empty {pars = drop (length args) pars1, body = XUnit, ret = ret1, name = "", loc = loc};
+                  fun arg (P1 v) = XVar v | arg (PN []) = XUnit | arg (PN vs) = XTuple (map XVar vs);
+                in change {pars = pars @ pars', body = XApp (body', map arg pars'), ret = ret1, name = name, loc = loc} end
+              else {pars = pars, body = body', ret = ret, name = name, loc = loc}
+          | _ => {pars = pars, body = body', ret = ret, name = name, loc = loc})
       | body' => {pars = pars, body = body', ret = ret, name = name, loc = loc})
     and cx env e =
       (case e of
@@ -300,6 +341,17 @@ fun round e =
               XLet (w, c, d, l') => change (XLet (w, c, cx env (XLet (v, d, b, l)), l'))
             | _ =>
                 if atom a' then subst a'
+                else if (case a' of XTuple es => only_fields v (length es) b | _ => false) then
+                  (case a' of
+                    XTuple es =>
+                      if forall atom es then subst a'
+                      else
+                        (*the fields are evaluated first*)
+                        let val xs = map (fn e => if atom e then e else XVar (new_var temp RV false)) es in
+                          change (fold_rev (fn (e, x) => fn b => (case x of XVar w => if atom e then b else XLet (w, e, b, 0) | _ => b)) (es ~~ xs)
+                            (cx env (XLet (v, XTuple xs, b, l))))
+                        end
+                  | _ => raise Match)
                 else if n = 0 andalso simple a' then change (cx env b)
                 else if n = 0 then change (XSeq (a', cx env b, l))
                 else if (case a' of XLam _ => true | _ => false) andalso (n = 1 orelse is_temp v andalso n = 2 andalso once_lam v b) then subst a'
@@ -374,6 +426,49 @@ fun simplify_lam (lam: lam) : lam =
     XLam lam' => lam'
   | _ => raise Fail "simplify_lam");
 
+(*Parameters that are tuples and only taken apart are passed as several values.*)
+fun unpack tys (lam as {pars, body, ret, name, loc}: lam) : lam =
+  let
+    fun par (P1 v, Dump.TRec fs) =
+          if length fs >= 2 andalso only_fields v (length fs) body then
+            let val vs = map_index (fn (i, _) => new_var (#name v ^ string_of_int (i + 1)) RV false) fs in (PN vs, SOME (v, vs)) end
+          else (P1 v, NONE)
+      | par (p, _) = (p, NONE);
+    val res = map par (take (length pars) (pars ~~ (take (length pars) (tys @ replicate (length pars) Dump.TBad))));
+  in
+    if forall (is_none o #2) res then lam
+    else
+      simplify_lam {pars = map #1 res, ret = ret, name = name, loc = loc,
+        body = fold (fn (_, SOME (v, vs)) => (fn b => XLet (v, XTuple (map XVar vs), b, 0)) | _ => I) res body}
+  end;
+
+(*A known function with some of its arguments is a function, and nothing happens before it gets the others.*)
+fun eta e =
+  let
+    fun value e =
+      simple e orelse
+      (case e of
+        XApp (XTop (t, _), args) =>
+          (case top_def t of Function {pars, ...} => length args < length pars andalso forall value args | _ => false)
+      | XTuple es => forall value es
+      | _ => false);
+  in
+    (case e of
+      XApp (XTop (t, _), args) =>
+        (case top_def t of
+          Function {pars, ret, loc, ...} =>
+            if value e then
+              let
+                val {pars = pars', ...} = rename_lam Inttab.empty {pars = drop (length args) pars, body = XUnit, ret = ret, name = "", loc = loc};
+                fun arg (P1 v) = XVar v | arg (PN []) = XUnit | arg (PN vs) = XTuple (map XVar vs);
+              in simplify (XLam {pars = pars', body = XApp (e, map arg pars'), ret = ret, name = top_name t, loc = loc}) end
+            else e
+        | _ => e)
+    | _ => e)
+  end;
+
+val _ = Elab.eta := eta;
+val _ = Elab.unpack := unpack;
 val _ = Elab.simplify := simplify;
 val _ = Elab.simplify_lam := simplify_lam;
 val _ = Elab.note_function := note_inline;

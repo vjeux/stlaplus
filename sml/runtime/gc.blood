@@ -3,6 +3,9 @@ namespace isabelle
 // Memory management. Memory is taken in blocks of 8192 words, and a block consists of lines of 32 words. A collection
 // marks what can be reached and finds out which lines are free again; new objects fill these gaps. Objects never move.
 //
+// Most collections only look at objects that are new since the last one: the marks stay, so an object that has one is not
+// looked at again. An old object can lead to a new one only after somebody wrote into it, and `wrote` keeps a list of those.
+//
 // Allocation only asks for a collection. It happens the next time that a function looks at `vm.limit`: at that point
 // all references that are still needed are on the second stack.
 
@@ -45,15 +48,25 @@ pub struct Gc {
     pub spent: u32
     pub budget: u32
     pub rounds: u32
-    /// Collect after this many looks and overwrite what is free: finds references that the collector does not know.
+    /// Collect after this many looks and overwrite what is free: finds references that the collector does not know. With an
+    /// odd number every collection looks at everything.
     pub stress: u32
     pub count: u32
-    /// Mutable objects of the image, which can lead to new objects.
-    pub roots: Vec<u32>
+    /// Trap at this collection, to see who lost an object there.
+    pub stop: u32
+    /// Trap when this exception of the basis library is raised.
+    pub trap: u32
+    /// Old objects that were written since the last collection.
+    pub log: Vec<u32>
+    /// Lines that were in use after the last collection of everything, and whether the next one is of that kind.
+    pub kept: u32
+    pub all: bool
+    /// The smallest gap that is used, in lines.
+    pub gap: u32
 }
 
-/// The first collection comes after 512 MiB.
-pub const START_BUDGET: u32 = 4194304
+/// A collection comes after 64 MiB.
+pub const START_BUDGET: u32 = 524288
 
 pub fn Gc.new(max: u32, stress: u32) -> Gc {
     let n = max.to_u64()
@@ -61,7 +74,7 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
         wanted: false, first: 0, top: 0, max: max,
         blocks: std.Vec.zeroed_atomic_u32(n), lines: std.Vec.zeroed_atomic_u32(n * 8), marks: std.Vec.zeroed_atomic_u32(n * 256),
         part: Vec.new(), free: Vec.new(), line: 0, line_end: 0, big: 0, big_end: 0,
-        spent: 0, budget: START_BUDGET, rounds: 0, stress: stress, count: 0, roots: Vec.new()
+        spent: 0, budget: START_BUDGET, rounds: 0, stress: stress, count: 0, stop: 0, trap: 0, log: Vec.new(), kept: 0, all: true, gap: 8
     }
 }
 
@@ -107,6 +120,8 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
             let from_ = l
             while l < vm.gc.line_end && !vm.live(l) { l += 1 }
             vm.gc.line = l
+            // Small gaps cost more time than they are worth.
+            if l - from_ < vm.gc.gap { continue }
             vm.hp = from_ * LINE
             vm.hl = l * LINE
             return ()
@@ -177,10 +192,13 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
 // ---------------------------------------------------------------- collection
 
 @cold pub fn VM.collect(mut vm: VM) {
+    if vm.gc.stop != 0 && vm.gc.rounds == vm.gc.stop { let _ = panic("this collection") }
     vm.mark()
     vm.sweep()
     vm.gc.rounds += 1
     vm.gc.wanted = false
+    // In tests nothing is used twice, so that a lost object is not taken for a new one.
+    if vm.gc.stress != 0 { vm.gc.part.clear(); vm.gc.free.clear(); return () }
     vm.hp = 0
     vm.hl = 0
     vm.gc.line = 0
@@ -189,24 +207,36 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
     vm.gc.big_end = 0
 }
 
-/// Marks everything that the first values, the image or the second stack lead to.
+/// Something wrote a reference into an object.
+@inline(always) @overflow(wrap) pub fn VM.wrote(mut vm: VM, o: u32) {
+    if (vm.ld(o) & F_LOGGED) == 0 && (o < vm.start || ((at(vm.gc.marks, o >> 5) >> (o & 31)) & 1) != 0) { vm.log_object(o) }
+}
+fn VM.log_object(mut vm: VM, o: u32) { vm.st(o, vm.ld(o) | F_LOGGED); vm.gc.log.push(o) }
+
+/// Marks everything that the first values, old objects that were written or the second stack lead to.
 @overflow(wrap) fn VM.mark(mut vm: VM) {
-    let i = vm.gc.first * 8
-    while i < vm.gc.top * 8 { set_at(vm.gc.lines, i, 0); i += 1 }
-    i = vm.gc.first * 256
-    while i < vm.gc.top * 256 { set_at(vm.gc.marks, i, 0); i += 1 }
+    if vm.gc.all {
+        let i = vm.gc.first * 8
+        while i < vm.gc.top * 8 { set_at(vm.gc.lines, i, 0); i += 1 }
+        i = vm.gc.first * 256
+        while i < vm.gc.top * 256 { set_at(vm.gc.marks, i, 0); i += 1 }
+    }
     let work: Vec<u32> = Vec.with_capacity(65536)
     let a: u32 = 0
     while a < SLOTS_END { vm.reach(vm.ld(a), mut work); a += 1 }
     vm.reach(vm.self_.r, mut work)
+    // Objects of the image are written into the list only once: they are never looked at otherwise.
+    let kept: Vec<u32> = Vec.new()
     let k: u64 = 0
-    while k < vm.gc.roots.len() {
-        let o = vm.gc.roots[k]
+    while k < vm.gc.log.len() {
+        let o = vm.gc.log[k]
         let n = words_of(vm.ld(o))
         let j: u32 = 1
         while j <= n { vm.reach(vm.ld(o + j), mut work); j += 1 }
+        if o < vm.start { kept.push(o) } else { vm.st(o, vm.ld(o) & ~F_LOGGED) }
         k += 1
     }
+    vm.gc.log = kept
     let s: u32 = 0
     while s < vm.sp { vm.reach({ let m: [std.cell.Cell<u32>] = vm.stack.view_of(); m[s].get() }, mut work); s += 1 }
     vm.trace(mut work)
@@ -241,6 +271,10 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
 @overflow(wrap) fn VM.sweep(mut vm: VM) {
     vm.gc.part.clear()
     vm.gc.free.clear()
+    // With much memory in use every gap counts. Otherwise only blocks are filled up that are mostly empty.
+    let tight = vm.gc.top > vm.gc.max / 2
+    vm.gc.gap = if tight { 1 } else { 8 }
+    let most = if tight { BLOCK / LINE - 1 } else { BLOCK / LINE / 4 }
     let alive: u32 = 0
     let b = vm.gc.first
     while b < vm.gc.top {
@@ -250,7 +284,7 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
             let k: u32 = 0
             while k < 8 { used += std.u32.popcount(at(vm.gc.lines, b * 8 + k)); k += 1 }
             alive += used
-            if used == 0 { set_at(vm.gc.blocks, b, B_FREE); vm.gc.free.push(b) } else if used < BLOCK / LINE { vm.gc.part.push(b) }
+            if used == 0 { set_at(vm.gc.blocks, b, B_FREE); vm.gc.free.push(b) } else if used <= most { vm.gc.part.push(b) }
             if vm.gc.stress != 0 { vm.poison(b) }
         } else if s == B_LARGE {
             let o = b * BLOCK
@@ -265,11 +299,15 @@ pub fn Gc.new(max: u32, stress: u32) -> Gc {
         b += 1
     }
     vm.gc.spent = 0
-    vm.gc.budget = std.num.max<u32>(alive, std.num.min<u32>(START_BUDGET, (vm.gc.max - vm.gc.first) * (BLOCK / LINE) / 2))
+    let room = (vm.gc.max - vm.gc.first) * (BLOCK / LINE)
+    if vm.gc.all { vm.gc.kept = alive }
+    // Old objects that nothing needs any more are only found when everything is looked at.
+    vm.gc.all = alive - vm.gc.kept > vm.gc.kept + START_BUDGET || alive > room / 2 || vm.gc.stress != 0 && (vm.gc.stress % 2 == 1 || vm.gc.rounds % 3 == 0)
+    vm.gc.budget = std.num.min<u32>(START_BUDGET, std.num.max<u32>((room - alive) / 2, 256))
 }
-/// Overwrites the free lines of a block, so that a use of a lost object shows.
+/// Overwrites the free lines of a block, so that a use of a lost object shows, and with it the number of the collection.
 @overflow(wrap) fn VM.poison(vm: VM, b: u32) {
     let l = b * (BLOCK / LINE)
     let end = l + BLOCK / LINE
-    while l < end { if !vm.live(l) { let a = l * LINE; while a < (l + 1) * LINE { vm.st(a, 0x7ffffff0); a += 1 } }; l += 1 }
+    while l < end { if !vm.live(l) { let a = l * LINE; while a < (l + 1) * LINE { vm.st(a, POISON + vm.gc.rounds); a += 1 } }; l += 1 }
 }

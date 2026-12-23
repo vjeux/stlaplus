@@ -28,7 +28,7 @@ fun arm i ({code, inst, given}: entry) =
     val call = Gen.code_text code inst ^ "(" ^ commas (args @ ["mut vm"]) ^ ")" ^ (if fails then "?" else "");
     val body =
       (case code_ret code of
-        RV => call
+        RV => "return " ^ call  (*so that it becomes a jump*)
       | RB => "vbool(" ^ call ^ ")"
       | RU => "{ " ^ call ^ "; unit }");
   in string_of_int i ^ " => " ^ body ^ "," end;
@@ -56,7 +56,7 @@ fun call_functions name ns =
         [] => ["    fail no_function(f, mut vm)"]
       | _ =>
           ["    match i >> 7 {"] @
-          map (fn (g, _) => "        " ^ string_of_int g ^ " => call_" ^ name ^ "_g" ^ string_of_int g ^ "(i & 127, " ^ args ^ ")?,") groups @
+          map (fn (g, _) => "        " ^ string_of_int g ^ " => return call_" ^ name ^ "_g" ^ string_of_int g ^ "(i & 127, " ^ args ^ ")?,") groups @
           ["        _ => fail no_function(f, mut vm),", "    }"]) @ ["}"];
   in maps group_fn groups @ top @ [""] end;
 
@@ -83,7 +83,10 @@ fun ap_functions name ns =
           in
             (if null later then ["    let " ^ g ^ " = apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?"]
              else
-              ["    let s" ^ g ^ " = " ^ Gen.arity "enter" (length later) ^ "(" ^ commas (later @ ["mut vm"]) ^ ")",
+              (*without a look at the collector, which does not know the function and the first argument here*)
+              ["    let s" ^ g ^ " = vm.sp"] @
+              map_index (fn (i, x) => "    let _ = keep(" ^ x ^ ", s" ^ g ^ " + " ^ string_of_int i ^ ", mut vm)") later @
+              [
                "    let " ^ g ^ " = apply(" ^ f ^ ", " ^ packed p ^ ", mut vm)?",
                "    vm.sp = s" ^ g]) @ steps g ps
           end
@@ -92,6 +95,12 @@ fun ap_functions name ns =
     ["pub fn ap_" ^ name ^ "(" ^ commas (typed args) ^ ", mut vm: VM) -> V" ^ effects ^ " {",
      "    " ^ Gen.arity "poll" (length args) ^ "(" ^ commas (args @ ["mut vm"]) ^ ")",
      "    let c = f.a(0, vm).r",
+     "    if CHECKS {",
+     "        let before = vm.sp",
+     "        let r = ap_" ^ name ^ "_slow(" ^ commas args ^ ", mut vm)?",
+     "        if vm.sp != before { let _ = wrong_frame(c, before, vm) }",
+     "        return r",
+     "    }",
      "    if (c >> 20) == " ^ string_of_int (2048 + shape_id name) ^ " { return call_" ^ name ^ "(c & 0xfffff, " ^ commas args ^ ", mut vm)? }",
      "    ap_" ^ name ^ "_slow(" ^ commas args ^ ", mut vm)?",
      "}",
@@ -127,17 +136,19 @@ fun object_function name first header n =
   let val xs = params_text n in
     ["@inline(always) @overflow(wrap) pub fn " ^ name ^ string_of_int n ^ "(" ^ commas (first @ typed xs @ ["mut vm: VM"]) ^ ") -> V {",
      "    let p = vm.alloc(" ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
-     "    vm.st(p, " ^ header n ^ ")"] @
-    (if name = "closure" then ["    vm.st(p + 1, c)"] @ map_index (fn (i, x) => "    vm.st(p + " ^ string_of_int (i + 2) ^ ", " ^ x ^ ".r)") xs
-     else map_index (fn (i, x) => "    vm.st(p + " ^ string_of_int (i + 1) ^ ", " ^ x ^ ".r)") xs) @
+     "    let m = vm.words(p, " ^ string_of_int (n + (if name = "closure" then 2 else 1)) ^ ")",
+     "    m[0].set(" ^ header n ^ ")"] @
+    (if name = "closure" then ["    m[1].set(c)"] @ map_index (fn (i, x) => "    m[" ^ string_of_int (i + 2) ^ "].set(" ^ x ^ ".r)") xs
+     else map_index (fn (i, x) => "    m[" ^ string_of_int (i + 1) ^ "].set(" ^ x ^ ".r)") xs) @
     ["    V { r: p }", "}"]
   end;
 
 fun enter_function n =
   let val xs = params_text n in
     ["@inline(always) @overflow(wrap) pub fn enter" ^ string_of_int n ^ "(" ^ commas (typed xs @ ["mut vm: VM"]) ^ ") -> u32 {",
-     "    let sf = vm.sp"] @
-    map_index (fn (i, x) => "    vm.put(sf + " ^ string_of_int i ^ ", " ^ x ^ ")") xs @
+     "    let sf = vm.sp",
+     "    let m = vm.frame(sf, " ^ string_of_int n ^ ")"] @
+    map_index (fn (i, x) => "    m[" ^ string_of_int i ^ "].set(" ^ x ^ ".r)") xs @
     ["    vm.sp = sf + " ^ string_of_int n,
      "    if sf >= vm.limit { vm.pause() }",
      "    sf",
